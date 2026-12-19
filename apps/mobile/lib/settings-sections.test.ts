@@ -127,6 +127,16 @@ describe("settings sections", () => {
     expect(valueOf(sections(state()), "backup")).toBe("On demand");
   });
 
+  it("summarises the experimental Instagram toggle", () => {
+    expect(
+      valueOf(sections(state({ experimentalInstagram: true })), "experimental"),
+    ).toBe("On");
+    expect(
+      valueOf(sections(state({ experimentalInstagram: false })), "experimental"),
+    ).toBe("Off");
+    expect(valueOf(sections(state()), "experimental")).toBe("Off");
+  });
+
   it("summarises the feedback destination as emailing the author", () => {
     expect(valueOf(sections(state()), "feedback")).toBe("Email the author");
   });

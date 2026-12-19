@@ -13,12 +13,14 @@ import {
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeatureGate,
 } from "@/lib/experimental-instagram";
+import { useI18n } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 export function ExperimentalSection() {
   const router = useRouter();
+  const { t } = useI18n();
   const device = useDevicePrefs();
   const { accounts } = useAccounts();
   const enabled = device.experimentalInstagramFeed;
@@ -26,27 +28,28 @@ export function ExperimentalSection() {
 
   const openCopy =
     gate.reason === "no-account"
-      ? "Link an Instagram account in Accounts first."
+      ? t("settings.experimental.noAccountCopy")
       : gate.reason === "toggle-off"
-        ? "Turn on Instagram feed & reels first."
+        ? t("settings.experimental.toggleOffCopy")
         : gate.account?.status === "error"
-          ? "Session needs reconnect in Accounts."
+          ? t("settings.experimental.reconnectCopy")
           : gate.account
-            ? `Connected as ${gate.account.display_name}`
+            ? t("settings.experimental.connectedAs", {
+                name: gate.account.display_name,
+              })
             : undefined;
 
   return (
     <View style={styles.body}>
-      <AppText variant="meta">
-        Early, read-only experiments. These can change or disappear without
-        notice.
-      </AppText>
+      <AppText variant="meta">{t("settings.experimental.lede")}</AppText>
 
       <View style={styles.group}>
-        <AppText variant="label">Instagram</AppText>
+        <AppText variant="label">
+          {t("settings.experimental.instagram")}
+        </AppText>
         <SettingsSwitchRow
-          label="Instagram feed & reels"
-          hint="Browse Instagram posts and reels inside ppipac without the Instagram app. Uses the linked account session; read-only."
+          label={t("settings.experimental.toggle")}
+          hint={t("settings.experimental.toggleHint")}
           value={enabled}
           onValueChange={(next) =>
             void setDevicePref("experimentalInstagramFeed", next)
@@ -57,15 +60,14 @@ export function ExperimentalSection() {
       <View style={styles.group}>
         <RowList>
           <SettingsRow
-            label="Open feed"
+            label={t("settings.experimental.openFeed")}
             subtitle={openCopy}
             disabled={!gate.enabled}
             onPress={() => router.push("/(app)/experimental/instagram")}
           />
         </RowList>
         <AppText variant="micro" color={colors.moss}>
-          Experimental features are stored on this device. Nothing is posted,
-          liked or shared from ppipac.
+          {t("settings.experimental.localNote")}
         </AppText>
       </View>
 
@@ -74,12 +76,11 @@ export function ExperimentalSection() {
           tone="offline"
           action={
             <TextButton onPress={() => router.push("/(app)/accounts")}>
-              Accounts
+              {t("settings.experimental.accounts")}
             </TextButton>
           }
         >
-          No Instagram account is linked yet. Add one in Accounts, then come
-          back to open the feed.
+          {t("settings.experimental.noAccountNotice")}
         </Notice>
       ) : null}
 
@@ -88,7 +89,7 @@ export function ExperimentalSection() {
           tone="danger"
           action={
             <TextButton onPress={() => router.push("/(app)/accounts")}>
-              Reconnect
+              {t("settings.experimental.reconnect")}
             </TextButton>
           }
         >

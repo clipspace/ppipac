@@ -3173,7 +3173,8 @@ async fn instagram_browse_account(
 fn instagram_browse_error(error: crate::bridge::BridgeError) -> AppError {
     use crate::bridge::BridgeError;
     match error {
-        BridgeError::Status { status: 401 } => AppError::unauthorized(
+        BridgeError::Status { status: 401 } => AppError::unauthorized_code(
+            "instagram_session_expired",
             "Instagram session expired. Sign in again to browse.",
         ),
         BridgeError::Status { status: 404 } => AppError::bad_gateway(
@@ -3190,7 +3191,8 @@ fn instagram_browse_error(error: crate::bridge::BridgeError) -> AppError {
             status: 401,
             message,
             ..
-        } => AppError::unauthorized(
+        } => AppError::unauthorized_code(
+            "instagram_session_expired",
             message.unwrap_or_else(|| {
                 "Instagram session expired. Sign in again to browse.".to_owned()
             }),
@@ -24872,7 +24874,7 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-        assert_eq!(body["error"]["code"], "unauthorized");
+        assert_eq!(body["error"]["code"], "instagram_session_expired");
         assert_eq!(
             body["error"]["message"],
             "Instagram signed this session out. Sign in again to reconnect."

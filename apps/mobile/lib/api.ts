@@ -262,19 +262,22 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
     return result;
   } catch (error) {
     noteFailure(error);
-    if (isApiError(error)) {
-      if (error.status === 401) onUnauthorized?.();
-      if (error.status === 423) onLocked?.();
-    }
+    watchAuthFailure(error);
     throw error;
   }
 }
 
+function watchAuthFailure(error: unknown): void {
+  if (!isApiError(error)) return;
+  if (error.status === 401) onUnauthorized?.();
+  if (error.status === 423) onLocked?.();
+}
+
 /**
- * Instagram's session errors share HTTP 401 with ppipac's own auth. A dead
- * Instagram cookie must surface in the experimental screen as "reconnect in
- * Accounts", not sign the person out of ppipac, so these reads track
- * connectivity without running the global unauthorized hook.
+ * Instagram's expired-session 401 shares HTTP status with ppipac's own auth.
+ * The server marks the Instagram case with `instagram_session_expired` so it
+ * surfaces as "reconnect in Accounts" instead of signing the person out of
+ * ppipac. Any other 401 still runs the normal auth handler.
  */
 async function guardedInstagram<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -283,6 +286,9 @@ async function guardedInstagram<T>(run: () => Promise<T>): Promise<T> {
     return result;
   } catch (error) {
     noteFailure(error);
+    if (!(isApiError(error) && error.code === "instagram_session_expired")) {
+      watchAuthFailure(error);
+    }
     throw error;
   }
 }
@@ -1481,11 +1487,15 @@ export const api = {
   instagramFeed: async (
     accountId: string,
     cursor?: string | null,
+    signal?: AbortSignal,
   ): Promise<InstagramFeedPage> => {
     const page = await guardedInstagram(() =>
       requireClient().get<unknown>(
         `${API}/accounts/${encodeURIComponent(accountId)}/instagram/feed`,
-        { query: cursor ? { cursor } : undefined },
+        {
+          query: cursor ? { cursor } : undefined,
+          ...(signal ? { signal } : {}),
+        },
       ),
     );
     return normalizeInstagramFeedPage(page);
@@ -1494,11 +1504,15 @@ export const api = {
   instagramReels: async (
     accountId: string,
     cursor?: string | null,
+    signal?: AbortSignal,
   ): Promise<InstagramReelsPage> => {
     const page = await guardedInstagram(() =>
       requireClient().get<unknown>(
         `${API}/accounts/${encodeURIComponent(accountId)}/instagram/reels`,
-        { query: cursor ? { cursor } : undefined },
+        {
+          query: cursor ? { cursor } : undefined,
+          ...(signal ? { signal } : {}),
+        },
       ),
     );
     return normalizeInstagramReelsPage(page);

@@ -71,7 +71,7 @@ export const SETTINGS_SECTION_DEFINITIONS: readonly SettingsSectionDefinition[] 
   { id: "automation", group: "app", title: "Automation" },
   { id: "backup", group: "app", title: "Backup" },
   { id: "feedback", group: "app", title: "Feedback" },
-  { id: "experimental", group: "advanced", title: "Experimental" },
+  { id: "experimental", group: "advanced", title: "Experimental", titleKey: "settings.experimental.title" },
   { id: "device", group: "advanced", title: "This device" },
   {
     id: "danger",

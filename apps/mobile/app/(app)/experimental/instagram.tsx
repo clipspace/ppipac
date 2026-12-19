@@ -11,39 +11,40 @@ import { Segmented } from "@/components/ui/field";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { instagramFeatureGate } from "@/lib/experimental-instagram";
+import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 type InstagramTab = "feed" | "reels";
 
-const TAB_OPTIONS: { value: InstagramTab; label: string }[] = [
-  { value: "feed", label: "Feed" },
-  { value: "reels", label: "Reels" },
-];
-
 export default function ExperimentalInstagramScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const device = useDevicePrefs();
   const { accounts } = useAccounts();
   const [tab, setTab] = useState<InstagramTab>("feed");
   const gate = instagramFeatureGate(device.experimentalInstagramFeed, accounts);
+  const tabOptions: { value: InstagramTab; label: string }[] = [
+    { value: "feed", label: t("experimental.tabFeed") },
+    { value: "reels", label: t("experimental.tabReels") },
+  ];
 
   return (
     <Screen edges={["top"]}>
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)/settings");
           }}
         />
         <View style={styles.headerCopy}>
-          <AppText variant="section">Instagram</AppText>
+          <AppText variant="section">{t("experimental.title")}</AppText>
           <AppText variant="micro" color={colors.moss}>
-            Experimental · read-only
+            {t("experimental.lede")}
           </AppText>
         </View>
       </View>
@@ -52,16 +53,16 @@ export default function ExperimentalInstagramScreen() {
       {!gate.enabled ? (
         <View style={styles.blocked}>
           <EmptyState
-            title="Experimental feed is off"
+            title={t("experimental.offTitle")}
             body={
               gate.reason === "no-account"
-                ? "Link an Instagram account in Accounts, then turn on Instagram feed & reels in Settings → Experimental."
-                : "Turn on Instagram feed & reels in Settings → Experimental to browse posts and reels here."
+                ? t("experimental.offNoAccountBody")
+                : t("experimental.offToggleBody")
             }
             action={
               gate.reason === "no-account" ? (
                 <Button onPress={() => router.push("/(app)/accounts")}>
-                  Open Accounts
+                  {t("experimental.openAccounts")}
                 </Button>
               ) : (
                 <Button
@@ -72,7 +73,7 @@ export default function ExperimentalInstagramScreen() {
                     })
                   }
                 >
-                  Open Experimental settings
+                  {t("experimental.openSettings")}
                 </Button>
               )
             }
@@ -82,10 +83,10 @@ export default function ExperimentalInstagramScreen() {
         <>
           <View style={styles.tabs}>
             <Segmented
-              options={TAB_OPTIONS}
+              options={tabOptions}
               value={tab}
               onChange={setTab}
-              label="Instagram experiment view"
+              label={t("experimental.tabsLabel")}
             />
           </View>
           <View style={styles.body}>

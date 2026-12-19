@@ -20,6 +20,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   View,
   type LayoutChangeEvent,
@@ -27,6 +28,7 @@ import {
 import { useEvent } from "expo";
 import { Image } from "expo-image";
 import { useIsFocused } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
 import { TextButton } from "@/components/ui/button";
@@ -39,9 +41,11 @@ import {
   appendUniqueById,
   compactInstagramCount,
   instagramFeedError,
+  instagramRelativeTime,
   reelShouldPlay,
 } from "@/lib/experimental-instagram";
-import { formatRelativeTime, initials, truncate } from "@/lib/format";
+import { initials, truncate } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts, radius, space } from "@/lib/theme";
 import type { InstagramReelItem } from "@/lib/types";
 import { createPlaybackArbiter } from "@/lib/video-playback";
@@ -61,23 +65,7 @@ const videoModule = loadVideoModule();
 /** Shared across reels in this view so only one clip can ever play at once. */
 const playback = createPlaybackArbiter();
 
-function reelTimestamp(value: string | null): string {
-  if (!value) return "";
-  const trimmed = value.trim();
-  if (!trimmed) return "";
-  if (/^\d+$/.test(trimmed)) {
-    const numeric = Number(trimmed);
-    if (Number.isFinite(numeric) && numeric > 0) {
-      const milliseconds =
-        numeric >= 1_000_000_000_000 ? numeric : numeric * 1000;
-      return formatRelativeTime(milliseconds);
-    }
-    return "";
-  }
-  const date = new Date(trimmed);
-  if (Number.isNaN(date.getTime())) return "";
-  return formatRelativeTime(date);
-}
+const MAX_EMPTY_PAGE_HOPS = 10;
 
 function reelLabel(item: InstagramReelItem): string {
   const username =
@@ -94,6 +82,8 @@ interface ReelViewToken {
 }
 
 function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
+  const { t } = useI18n();
+  const insets = useSafeAreaInsets();
   const [avatarFailed, setAvatarFailed] = useState(false);
   const username =
     item.author.username.trim().replace(/^@+/, "") || "instagram";
@@ -103,7 +93,7 @@ function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
   const avatarUri = item.author.avatar_url ? item.author.avatar_url.trim() : "";
   const showAvatar = avatarUri.length > 0 && !avatarFailed;
   const caption = item.caption.trim();
-  const timestamp = reelTimestamp(item.taken_at);
+  const timestamp = instagramRelativeTime(item.taken_at);
   const authorInitials = initials(showFullName ? fullName : username);
 
   useEffect(() => {
@@ -111,7 +101,10 @@ function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
   }, [avatarUri]);
 
   return (
-    <View style={styles.bottomArea} pointerEvents="box-none">
+    <View
+      style={[styles.bottomArea, { bottom: space.md + insets.bottom }]}
+      pointerEvents="box-none"
+    >
       <View style={styles.infoPanel}>
         <View style={styles.authorRow}>
           <View style={styles.avatar}>
@@ -177,13 +170,17 @@ function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
         <View style={styles.metaRow}>
           <Icon name="play" size={11} color={colors.muted} />
           <AppText variant="micro" color={colors.muted} numberOfLines={1}>
-            {compactInstagramCount(item.play_count)} views
+            {t("experimental.reels.views", {
+              count: compactInstagramCount(item.play_count),
+            })}
           </AppText>
           <AppText variant="micro" color={colors.muted}>
             ·
           </AppText>
           <AppText variant="micro" color={colors.muted} numberOfLines={1}>
-            {compactInstagramCount(item.like_count)} likes
+            {t("experimental.reels.likes", {
+              count: compactInstagramCount(item.like_count),
+            })}
           </AppText>
         </View>
       </View>
@@ -218,6 +215,7 @@ function ReelPageChrome({
   videoAvailable,
   children,
 }: ReelPageChromeProps) {
+  const { t } = useI18n();
   const canTogglePlayback =
     videoAvailable && !errorMessage && onTogglePause !== undefined;
   let statusOverlay: ReactNode = null;
@@ -228,7 +226,7 @@ function ReelPageChrome({
         <View style={styles.messageCard}>
           <Icon name="video" size={24} color={colors.ink} />
           <AppText variant="body" color={colors.ink} style={styles.centerText}>
-            This build has no video player.
+            {t("experimental.reels.noVideoPlayer")}
           </AppText>
         </View>
       </View>
@@ -281,7 +279,11 @@ function ReelPageChrome({
           }}
           accessibilityRole="button"
           accessibilityLabel={
-            muted ? "Unmute reel" : paused ? "Play reel" : "Pause reel"
+            muted
+              ? t("experimental.reels.unmute")
+              : paused
+                ? t("experimental.reels.play")
+                : t("experimental.reels.pause")
           }
         />
       ) : null}
@@ -293,7 +295,7 @@ function ReelPageChrome({
             <Pressable
               onPress={onToggleMute}
               accessibilityRole="button"
-              accessibilityLabel="Unmute reel"
+              accessibilityLabel={t("experimental.reels.unmute")}
               hitSlop={6}
               style={({ pressed }) => [
                 styles.hintPill,
@@ -301,14 +303,18 @@ function ReelPageChrome({
               ]}
             >
               <AppText variant="micro" color={colors.ink} numberOfLines={1}>
-                Tap to unmute
+                {t("experimental.reels.tapToUnmute")}
               </AppText>
             </Pressable>
           ) : null}
           <Pressable
             onPress={onToggleMute}
             accessibilityRole="button"
-            accessibilityLabel={muted ? "Unmute reel" : "Mute reel"}
+            accessibilityLabel={
+              muted
+                ? t("experimental.reels.unmute")
+                : t("experimental.reels.mute")
+            }
             hitSlop={8}
             style={({ pressed }) => [
               styles.muteButton,
@@ -404,6 +410,7 @@ function ReelPageWithVideo({
   muted,
   onToggleMute,
 }: ReelPageProps & { video: VideoModule }) {
+  const { t } = useI18n();
   const player = video.useVideoPlayer(item.video_url, (instance) => {
     instance.loop = true;
     instance.muted = muted;
@@ -465,7 +472,7 @@ function ReelPageWithVideo({
       (shouldPlay && status === "readyToPlay" && !firstFrame));
   const playerError = error?.message?.trim();
   const errorMessage = failed
-    ? playerError || "This reel could not be played."
+    ? playerError || t("experimental.reels.playbackFailed")
     : null;
   const posterUri = item.thumbnail_url ? item.thumbnail_url.trim() : "";
   const showPoster = posterUri.length > 0 && (!firstFrame || failed);
@@ -520,16 +527,17 @@ function ReelPageWithVideo({
 }
 
 function ReelsLoading() {
+  const { t } = useI18n();
   return (
     <View
       style={styles.loadingWrap}
       accessible
       accessibilityRole="progressbar"
-      accessibilityLabel="Loading reels"
+      accessibilityLabel={t("experimental.reels.loading")}
     >
       <ActivityIndicator size="small" color={colors.accent} />
       <AppText variant="body" color={colors.ink}>
-        Loading reels…
+        {t("experimental.reels.loading")}
       </AppText>
       <View style={styles.loadingLines}>
         <SkeletonBlock
@@ -557,6 +565,7 @@ function ReelsFooter({
   error: string | null;
   onRetry: () => void;
 }) {
+  const { t } = useI18n();
   if (!error && !loadingMore) return null;
   return (
     <View style={styles.footer}>
@@ -564,7 +573,11 @@ function ReelsFooter({
         <View style={styles.footerCard}>
           <Notice
             tone="danger"
-            action={<TextButton onPress={onRetry}>Retry</TextButton>}
+            action={
+              <TextButton onPress={onRetry}>
+                {t("experimental.retry")}
+              </TextButton>
+            }
           >
             {error}
           </Notice>
@@ -573,7 +586,7 @@ function ReelsFooter({
         <View style={styles.footerRow}>
           <ActivityIndicator size="small" color={colors.accent} />
           <AppText variant="micro" color={colors.muted}>
-            Loading more reels…
+            {t("experimental.reels.loadingMore")}
           </AppText>
         </View>
       )}
@@ -583,12 +596,14 @@ function ReelsFooter({
 
 export function InstagramReelsView({ accountId }: { accountId: string }) {
   const isFocused = useIsFocused();
+  const { t } = useI18n();
   const [items, setItems] = useState<InstagramReelItem[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [initialError, setInitialError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [pageHeight, setPageHeight] = useState(0);
   const [muted, setMuted] = useState(true);
@@ -606,12 +621,21 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   const activeIndexRef = useRef(0);
   const pageHeightRef = useRef(0);
   const previousPageHeightRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const beginRequest = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    return controller;
+  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
       generationRef.current += 1;
+      abortRef.current?.abort();
     };
   }, []);
 
@@ -628,6 +652,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
       busyFirstRef.current = true;
       loadingMoreRef.current = false;
       loadMoreBlockedRef.current = false;
+      const controller = beginRequest();
       setLoadingMore(false);
       setLoadMoreError(null);
       setInitialError(null);
@@ -637,9 +662,43 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         setRefreshing(true);
       }
       try {
-        const page = await api.instagramReels(accountId);
+        let page = await api.instagramReels(
+          accountId,
+          null,
+          controller.signal,
+        );
+        const seen = new Set<string>();
+        let hops = 0;
+        while (
+          page.items.length === 0 &&
+          page.next_cursor !== null &&
+          hops < MAX_EMPTY_PAGE_HOPS &&
+          !seen.has(page.next_cursor)
+        ) {
+          if (
+            !aliveRef.current ||
+            request !== generationRef.current ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+          seen.add(page.next_cursor);
+          const cursor = page.next_cursor;
+          hops += 1;
+          const next = await api.instagramReels(
+            accountId,
+            cursor,
+            controller.signal,
+          );
+          page = {
+            items: next.items,
+            next_cursor:
+              next.next_cursor === cursor ? null : next.next_cursor,
+          };
+        }
         if (!aliveRef.current || request !== generationRef.current) return;
         cursorRef.current = page.next_cursor;
+        setNextCursor(page.next_cursor);
         if (mode === "refresh") {
           listRef.current?.scrollToOffset({ offset: 0, animated: false });
         }
@@ -647,7 +706,13 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         setActiveIndex(0);
         activeIndexRef.current = 0;
       } catch (cause) {
-        if (!aliveRef.current || request !== generationRef.current) return;
+        if (
+          !aliveRef.current ||
+          request !== generationRef.current ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
         setInitialError(instagramFeedError(cause));
       } finally {
         if (request === generationRef.current) {
@@ -659,7 +724,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         }
       }
     },
-    [accountId],
+    [accountId, beginRequest],
   );
 
   const loadMore = useCallback(
@@ -669,19 +734,31 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
       const cursor = cursorRef.current;
       if (!cursor) return;
       const request = generationRef.current;
+      const controller = beginRequest();
       loadingMoreRef.current = true;
       loadMoreBlockedRef.current = false;
       setLoadingMore(true);
       setLoadMoreError(null);
       try {
-        const page = await api.instagramReels(accountId, cursor);
+        const page = await api.instagramReels(
+          accountId,
+          cursor,
+          controller.signal,
+        );
         if (!aliveRef.current || request !== generationRef.current) return;
         setItems((current) => appendUniqueById(current, page.items));
         // A cursor that did not advance would loop forever; treat it as the end.
-        cursorRef.current =
-          page.next_cursor === cursor ? null : page.next_cursor;
+        const next = page.next_cursor === cursor ? null : page.next_cursor;
+        cursorRef.current = next;
+        setNextCursor(next);
       } catch (cause) {
-        if (!aliveRef.current || request !== generationRef.current) return;
+        if (
+          !aliveRef.current ||
+          request !== generationRef.current ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
         loadMoreBlockedRef.current = true;
         setLoadMoreError(instagramFeedError(cause));
       } finally {
@@ -691,12 +768,13 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         }
       }
     },
-    [accountId],
+    [accountId, beginRequest],
   );
 
   useEffect(() => {
     setItems([]);
     cursorRef.current = null;
+    setNextCursor(null);
     setActiveIndex(0);
     activeIndexRef.current = 0;
     setInitialError(null);
@@ -794,29 +872,69 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
     content = <ReelsLoading />;
   } else if (initialError && items.length === 0) {
     content = (
-      <View style={styles.stateWrap}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.stateWrap}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void loadFirstPage("refresh")}
+            tintColor={colors.muted}
+            colors={[colors.muted]}
+            progressBackgroundColor={colors.ground}
+          />
+        }
+        showsVerticalScrollIndicator={false}
+        alwaysBounceVertical
+      >
         <View style={styles.stateCard}>
           <Notice
             tone="danger"
             action={
               <TextButton onPress={() => void loadFirstPage("initial")}>
-                Retry
+                {t("experimental.retry")}
               </TextButton>
             }
           >
             {initialError}
           </Notice>
         </View>
-      </View>
+      </ScrollView>
     );
   } else if (items.length === 0) {
     content = (
-      <View style={styles.stateWrap}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.stateWrap}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void loadFirstPage("refresh")}
+            tintColor={colors.muted}
+            colors={[colors.muted]}
+            progressBackgroundColor={colors.ground}
+          />
+        }
+        showsVerticalScrollIndicator={false}
+        alwaysBounceVertical
+      >
         <EmptyState
-          title="No reels yet"
-          body="This linked Instagram account has no reels to show right now. Reels appear here once Instagram returns them."
+          title={t("experimental.reels.noReelsTitle")}
+          body={t("experimental.reels.noReelsBody")}
+          action={
+            nextCursor !== null ? (
+              <TextButton
+                onPress={() => void loadMore(true)}
+                disabled={loadingMore}
+              >
+                {loadingMore
+                  ? t("experimental.reels.loadingMore")
+                  : t("experimental.loadMore")}
+              </TextButton>
+            ) : undefined
+          }
         />
-      </View>
+      </ScrollView>
     );
   } else if (pageHeight <= 0) {
     content = <View style={styles.fill} />;
@@ -867,7 +985,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
             />
           }
           style={styles.list}
-          accessibilityLabel="Instagram reels"
+          accessibilityLabel={t("experimental.reels.listLabel")}
         />
         {initialError ? (
           <View style={styles.refreshBanner} pointerEvents="box-none">
@@ -876,7 +994,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
                 tone="danger"
                 action={
                   <TextButton onPress={() => void loadFirstPage("refresh")}>
-                    Retry
+                    {t("experimental.retry")}
                   </TextButton>
                 }
               >
@@ -915,7 +1033,7 @@ const styles = StyleSheet.create({
   loadingLineWide: { width: 220, height: 12 },
   loadingLine: { width: 150, height: 12 },
   stateWrap: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: space.lg,

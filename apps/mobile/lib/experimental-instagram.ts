@@ -8,6 +8,7 @@
  * and the edge cases can be tested directly.
  */
 
+import { formatRelativeTime } from "./format";
 import type {
   BridgeAccount,
   InstagramAuthor,
@@ -23,6 +24,8 @@ export const INSTAGRAM_SESSION_EXPIRED =
   "Instagram session expired — reconnect in Accounts";
 export const INSTAGRAM_FEED_UNAVAILABLE =
   "Experimental feed isn't available yet";
+export const INSTAGRAM_RATE_LIMITED =
+  "Instagram is rate limiting requests. Try again shortly.";
 export const INSTAGRAM_OFFLINE =
   "The server cannot be reached. Check your connection and try again.";
 export const INSTAGRAM_GENERIC_ERROR =
@@ -43,6 +46,26 @@ function cleanString(value: unknown): string {
 function optionalText(value: unknown): string | null {
   const next = cleanString(value);
   return next === "" ? null : next;
+}
+
+/** Mirror the bridge's URL rule: only absolute http(s) leaves the app. */
+function httpUrl(value: unknown): string | null {
+  const next = optionalText(value);
+  return next !== null && /^https?:\/\//i.test(next) ? next : null;
+}
+
+/** Timestamps are seconds/ISO strings; zero and negative mean "unknown". */
+function optionalTimestamp(value: unknown): string | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? String(value) : null;
+  }
+  const text = optionalText(value);
+  if (text === null) return null;
+  if (/^-?\d+$/.test(text)) {
+    const numeric = Number(text);
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  }
+  return text;
 }
 
 /** Non-negative integer counts; missing, negative and non-numeric become 0. */
@@ -87,7 +110,8 @@ export function normalizeInstagramAuthor(value: unknown): InstagramAuthor {
     pk: cleanString(record.pk) || cleanString(record.id) || username,
     username,
     full_name: fullName,
-    avatar_url: optionalText(record.avatar_url) ?? optionalText(record.profile_pic_url),
+    avatar_url:
+      httpUrl(record.avatar_url) ?? httpUrl(record.profile_pic_url),
   };
 }
 
@@ -100,8 +124,8 @@ function normalizeMedia(
   if (!record) return null;
   const kind: InstagramFeedMediaKind =
     record.kind === "video" ? "video" : "photo";
-  const url = optionalText(record.url);
-  const videoUrl = optionalText(record.video_url);
+  const url = httpUrl(record.url);
+  const videoUrl = httpUrl(record.video_url);
   if (!url && !videoUrl) return null;
   return {
     id: cleanString(record.id) || `${feedId}-m${index}`,
@@ -130,7 +154,8 @@ export function normalizeInstagramFeedItem(
   const record = asRecord(value);
   if (!record) return null;
   const author = normalizeInstagramAuthor(record.author);
-  const takenAt = optionalText(record.taken_at) ?? optionalText(record.timestamp);
+  const takenAt =
+    optionalTimestamp(record.taken_at) ?? optionalTimestamp(record.timestamp);
   const id =
     cleanString(record.id) ||
     `feed-${author.username}-${takenAt ?? "unknown"}-${index}`;
@@ -162,10 +187,11 @@ export function normalizeInstagramReelItem(
 ): InstagramReelItem | null {
   const record = asRecord(value);
   if (!record) return null;
-  const videoUrl = optionalText(record.video_url);
+  const videoUrl = httpUrl(record.video_url);
   if (!videoUrl) return null;
   const author = normalizeInstagramAuthor(record.author);
-  const takenAt = optionalText(record.taken_at) ?? optionalText(record.timestamp);
+  const takenAt =
+    optionalTimestamp(record.taken_at) ?? optionalTimestamp(record.timestamp);
   const id =
     cleanString(record.id) ||
     `reel-${author.username}-${takenAt ?? "unknown"}-${index}`;
@@ -178,7 +204,7 @@ export function normalizeInstagramReelItem(
     like_count: instagramCount(record.like_count),
     video_url: videoUrl,
     thumbnail_url:
-      optionalText(record.thumbnail_url) ?? optionalText(record.poster_url),
+      httpUrl(record.thumbnail_url) ?? httpUrl(record.poster_url),
     width: positiveNumber(record.width),
     height: positiveNumber(record.height),
     duration_ms: optionalCount(record.duration_ms),
@@ -308,11 +334,14 @@ export function instagramFeedError(error: unknown): string {
   const text = `${code} ${message}`;
   if (
     status === 401 ||
-    /session[_-]?expired|login[_-]?required|checkpoint|signed out|not signed in/.test(
+    /session[\s_-]*expired|login[\s_-]*required|checkpoint|signed out|not signed in/.test(
       text,
     )
   ) {
     return INSTAGRAM_SESSION_EXPIRED;
+  }
+  if (status === 429 || code === "too_many_requests") {
+    return INSTAGRAM_RATE_LIMITED;
   }
   if (
     status === 404 ||
@@ -341,8 +370,34 @@ export function compactInstagramCount(value: number): string {
     return `${text}${suffix}`;
   };
   if (rounded >= 1_000_000) return format(rounded / 1_000_000, "M");
-  if (rounded >= 1_000) return format(rounded / 1_000, "K");
+  if (rounded >= 1_000) {
+    // 999_950 would format as "1000K"; promote to the next suffix instead.
+    if (Math.round((rounded / 1_000) * 10) >= 10_000) {
+      return format(rounded / 1_000_000, "M");
+    }
+    return format(rounded / 1_000, "K");
+  }
   return String(rounded);
+}
+
+/**
+ * Feed and reel timestamps: seconds, milliseconds or ISO strings. Numeric zero
+ * and negative values are treated as absent instead of rendering year 2000.
+ */
+export function instagramRelativeTime(value: string | null | undefined): string {
+  if (!value) return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric) || numeric <= 0) return "";
+    const milliseconds =
+      numeric >= 1_000_000_000_000 ? numeric : numeric * 1000;
+    return formatRelativeTime(milliseconds);
+  }
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return "";
+  return formatRelativeTime(date);
 }
 
 /** Aspect ratio for a feed media card, clamped so a post never fills a screen. */

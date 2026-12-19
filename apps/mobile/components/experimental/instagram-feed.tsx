@@ -12,7 +12,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { Image } from "expo-image";
-import { FlashList } from "@shopify/flash-list";
+import { FlashList, useRecyclingState } from "@shopify/flash-list";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
@@ -36,8 +36,10 @@ import {
   compactInstagramCount,
   feedMediaAspect,
   instagramFeedError,
+  instagramRelativeTime,
 } from "@/lib/experimental-instagram";
-import { formatDuration, formatRelativeTime, initials } from "@/lib/format";
+import { formatDuration, initials } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import {
   colors,
   fonts,
@@ -51,7 +53,6 @@ import type { InstagramFeedItem, InstagramFeedMedia } from "@/lib/types";
 
 interface FeedFailure {
   message: string;
-  status: number | null;
 }
 
 interface FeedViewerSelection {
@@ -59,30 +60,7 @@ interface FeedViewerSelection {
   media: InstagramFeedMedia;
 }
 
-function causeStatus(cause: unknown): number | null {
-  if (typeof cause !== "object" || cause === null) return null;
-  const record = cause as { status?: unknown };
-  return typeof record.status === "number" ? record.status : null;
-}
-
-/**
- * `taken_at` may arrive as an ISO string or as a Unix timestamp string.
- * Anything the date parser cannot read is hidden rather than shown raw.
- */
-function postTimeLabel(value: string | null): string {
-  if (!value) return "";
-  const trimmed = value.trim();
-  if (!trimmed) return "";
-  if (/^\d+$/.test(trimmed)) {
-    const numeric = Number(trimmed);
-    if (Number.isFinite(numeric) && numeric > 0) {
-      const milliseconds =
-        numeric >= 1_000_000_000_000 ? numeric : numeric * 1000;
-      return formatRelativeTime(milliseconds);
-    }
-  }
-  return formatRelativeTime(trimmed);
-}
+const MAX_EMPTY_PAGE_HOPS = 10;
 
 function mediaAccessibilityLabel(
   item: InstagramFeedItem,
@@ -197,7 +175,7 @@ function MediaCarousel({
   cardWidth: number;
   onOpenMedia: (item: InstagramFeedItem, media: InstagramFeedMedia) => void;
 }) {
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useRecyclingState(0, [item.id]);
   const first = media[0];
   if (!first) return null;
 
@@ -227,6 +205,7 @@ function MediaCarousel({
       ]}
     >
       <ScrollView
+        key={item.id}
         horizontal
         pagingEnabled
         showsHorizontalScrollIndicator={false}
@@ -294,16 +273,25 @@ function FeedPostCard({
   onOpenMedia: (item: InstagramFeedItem, media: InstagramFeedMedia) => void;
 }) {
   const reducedMotion = useReducedMotion();
-  const [avatarFailed, setAvatarFailed] = useState(false);
-  const timestamp = useMemo(() => postTimeLabel(item.taken_at), [item.taken_at]);
-  const caption = item.caption.trim();
+  const { t } = useI18n();
   const avatarUri = item.author.avatar_url;
+  const [avatarFailed, setAvatarFailed] = useRecyclingState(false, [
+    avatarUri,
+  ]);
+  const timestamp = useMemo(
+    () => instagramRelativeTime(item.taken_at),
+    [item.taken_at],
+  );
+  const caption = item.caption.trim();
   const authorName = item.author.full_name || item.author.username;
   const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = item.media[0];
   const likes = compactInstagramCount(item.like_count);
   const comments = compactInstagramCount(item.comment_count);
-  const commentWord = item.comment_count === 1 ? "comment" : "comments";
+  const commentWord =
+    item.comment_count === 1
+      ? t("experimental.feed.commentOne")
+      : t("experimental.feed.commentMany");
 
   return (
     <View style={styles.card}>
@@ -405,6 +393,7 @@ function FeedPostCard({
 }
 
 function FeedSkeleton() {
+  const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const pulse = useSharedValue(reducedMotion ? 1 : 0.55);
 
@@ -430,7 +419,7 @@ function FeedSkeleton() {
       contentContainerStyle={styles.skeletonList}
       showsVerticalScrollIndicator={false}
       scrollEnabled={false}
-      accessibilityLabel="Loading Instagram feed"
+      accessibilityLabel={t("experimental.feed.loading")}
     >
       {[0, 1, 2].map((key) => (
         <Animated.View
@@ -472,6 +461,7 @@ function FeedViewer({
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const { t } = useI18n();
   const animationType = reducedMotion ? ("none" as const) : ("fade" as const);
   const item = viewer?.item ?? null;
   const media = viewer?.media ?? null;
@@ -529,12 +519,12 @@ function FeedViewer({
                       color={colors.text}
                       numberOfLines={1}
                     >
-                      Video
+                      {t("experimental.feed.video")}
                     </AppText>
                   </View>
                   <IconButton
                     icon="close"
-                    label="Close"
+                    label={t("common.close")}
                     color={colors.text}
                     onPress={onClose}
                   />
@@ -560,13 +550,13 @@ function FeedViewer({
                     color={colors.text}
                   />
                   <AppText variant="body" color={colors.text}>
-                    This media has no preview.
+                    {t("experimental.feed.noPreview")}
                   </AppText>
                 </View>
               )}
               <IconButton
                 icon="close"
-                label="Close"
+                label={t("common.close")}
                 color={colors.text}
                 onPress={onClose}
                 style={[styles.viewerClose, { top: insets.top + space.xs }]}
@@ -581,6 +571,8 @@ function FeedViewer({
 
 export function InstagramFeedView({ accountId }: { accountId: string }) {
   const { width: windowWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { t } = useI18n();
   const cardWidth = Math.max(1, windowWidth);
   const reducedMotion = useReducedMotion();
 
@@ -596,28 +588,70 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
 
   const requestRef = useRef(0);
   const loadingMoreRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const beginRequest = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    return controller;
+  }, []);
 
   const loadFirst = useCallback(
     async (mode: "initial" | "refresh") => {
       const request = requestRef.current + 1;
       requestRef.current = request;
       loadingMoreRef.current = false;
+      const controller = beginRequest();
       if (mode === "initial") setLoading(true);
       else setRefreshing(true);
       setError(null);
       setLoadMoreError(null);
       setLoadingMore(false);
       try {
-        const page = await api.instagramFeed(accountId);
+        let page = await api.instagramFeed(
+          accountId,
+          null,
+          controller.signal,
+        );
+        const seen = new Set<string>();
+        let hops = 0;
+        // Some timelines begin with cursored empty pages; keep walking them
+        // until a post appears, the cursor ends, or the hop budget runs out.
+        while (
+          page.items.length === 0 &&
+          page.next_cursor !== null &&
+          hops < MAX_EMPTY_PAGE_HOPS &&
+          !seen.has(page.next_cursor)
+        ) {
+          if (requestRef.current !== request || controller.signal.aborted) {
+            return;
+          }
+          seen.add(page.next_cursor);
+          const cursor = page.next_cursor;
+          hops += 1;
+          const next = await api.instagramFeed(
+            accountId,
+            cursor,
+            controller.signal,
+          );
+          page = {
+            items: next.items,
+            next_cursor:
+              next.next_cursor === cursor ? null : next.next_cursor,
+          };
+        }
         if (requestRef.current !== request) return;
         setItems(page.items);
         setNextCursor(page.next_cursor);
       } catch (cause) {
-        if (requestRef.current !== request) return;
-        setError({
-          message: instagramFeedError(cause),
-          status: causeStatus(cause),
-        });
+        if (
+          requestRef.current !== request ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        setError({ message: instagramFeedError(cause) });
       } finally {
         if (requestRef.current === request) {
           setLoading(false);
@@ -625,7 +659,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
         }
       }
     },
-    [accountId],
+    [accountId, beginRequest],
   );
 
   useEffect(() => {
@@ -640,14 +674,11 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
     setViewer(null);
     setChromeVisible(true);
     void loadFirst("initial");
-  }, [loadFirst]);
-
-  useEffect(
-    () => () => {
+    return () => {
       requestRef.current += 1;
-    },
-    [],
-  );
+      abortRef.current?.abort();
+    };
+  }, [loadFirst]);
 
   const handleRefresh = useCallback(() => {
     if (loading || refreshing) return;
@@ -663,18 +694,25 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
     if (nextCursor === null) return;
     const cursor = nextCursor;
     const request = requestRef.current;
+    const controller = beginRequest();
     loadingMoreRef.current = true;
     setLoadingMore(true);
     setLoadMoreError(null);
     try {
-      const page = await api.instagramFeed(accountId, cursor);
+      const page = await api.instagramFeed(
+        accountId,
+        cursor,
+        controller.signal,
+      );
       if (requestRef.current !== request) return;
       setItems((current) => appendUniqueById(current, page.items));
       setNextCursor(
         page.next_cursor === cursor ? null : page.next_cursor,
       );
     } catch (cause) {
-      if (requestRef.current !== request) return;
+      if (requestRef.current !== request || controller.signal.aborted) {
+        return;
+      }
       setLoadMoreError(instagramFeedError(cause));
     } finally {
       if (requestRef.current === request) {
@@ -682,7 +720,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
         setLoadingMore(false);
       }
     }
-  }, [accountId, loading, nextCursor, refreshing]);
+  }, [accountId, beginRequest, loading, nextCursor, refreshing]);
 
   const handleEndReached = useCallback(() => {
     if (loadMoreError !== null) return;
@@ -736,20 +774,22 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
     return (
       <ScrollView
         style={styles.root}
-        contentContainerStyle={styles.errorContent}
+        contentContainerStyle={[
+          styles.errorContent,
+          { paddingBottom: space.xl + insets.bottom },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Notice
           tone="danger"
-          action={<TextButton onPress={retryFirstLoad}>Retry</TextButton>}
+          action={
+            <TextButton onPress={retryFirstLoad}>
+              {t("experimental.retry")}
+            </TextButton>
+          }
         >
           {error.message}
         </Notice>
-        {error.status === 404 ? (
-          <AppText variant="micro" color={colors.muted}>
-            Check Accounts to confirm Instagram is still linked.
-          </AppText>
-        ) : null}
       </ScrollView>
     );
   }
@@ -758,14 +798,24 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
     return (
       <ScrollView
         style={styles.root}
-        contentContainerStyle={styles.emptyContent}
+        contentContainerStyle={[
+          styles.emptyContent,
+          { paddingBottom: space.xl + insets.bottom },
+        ]}
         refreshControl={refreshControl}
         showsVerticalScrollIndicator={false}
         alwaysBounceVertical
       >
         <EmptyState
-          title="No posts yet"
-          body="This Instagram account has no posts to show here. Pull down to check again."
+          title={t("experimental.feed.noPostsTitle")}
+          body={t("experimental.feed.noPostsBody")}
+          action={
+            nextCursor !== null ? (
+              <TextButton onPress={() => void loadMore()}>
+                {t("experimental.loadMore")}
+              </TextButton>
+            ) : undefined
+          }
         />
       </ScrollView>
     );
@@ -788,7 +838,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
                     onPress={handleRefresh}
                     disabled={refreshing || loading}
                   >
-                    Retry
+                    {t("experimental.retry")}
                   </TextButton>
                 }
               >
@@ -802,14 +852,18 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
             <View style={styles.footer}>
               <ActivityIndicator size="small" color={colors.muted} />
               <AppText variant="micro" color={colors.muted}>
-                Loading more…
+                {t("experimental.feed.loadingMore")}
               </AppText>
             </View>
           ) : loadMoreError ? (
             <View style={styles.footerNotice}>
               <Notice
                 tone="danger"
-                action={<TextButton onPress={retryLoadMore}>Retry</TextButton>}
+                action={
+                  <TextButton onPress={retryLoadMore}>
+                    {t("experimental.retry")}
+                  </TextButton>
+                }
               >
                 {loadMoreError}
               </Notice>
@@ -822,9 +876,12 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.6}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[
+          styles.listContent,
+          { paddingBottom: space.xl + insets.bottom },
+        ]}
         style={styles.root}
-        accessibilityLabel="Instagram feed"
+        accessibilityLabel={t("experimental.feed.listLabel")}
       />
       <FeedViewer
         viewer={viewer}

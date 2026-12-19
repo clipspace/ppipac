@@ -5,10 +5,13 @@ import {
   compactInstagramCount,
   feedMediaAspect,
   INSTAGRAM_FEED_UNAVAILABLE,
+  INSTAGRAM_GENERIC_ERROR,
   INSTAGRAM_OFFLINE,
+  INSTAGRAM_RATE_LIMITED,
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeatureGate,
   instagramFeedError,
+  instagramRelativeTime,
   normalizeCursor,
   normalizeInstagramFeedPage,
   normalizeInstagramFeedItem,
@@ -224,6 +227,113 @@ describe("Instagram feed normalization", () => {
     expect(reels.items[0]?.thumbnail_url).toBeNull();
   });
 
+  it("accepts bare-array envelopes and camelCase cursors", () => {
+    const feed = normalizeInstagramFeedPage([
+      {
+        id: "arr-feed",
+        author: { username: "alice" },
+        media: [{ id: "m", url: "https://cdn.example/a.jpg" }],
+      },
+    ]);
+    expect(feed.items.map((item) => item.id)).toEqual(["arr-feed"]);
+    expect(feed.next_cursor).toBeNull();
+
+    const reels = normalizeInstagramReelsPage([
+      {
+        id: "arr-reel",
+        video_url: "https://cdn.example/r.mp4",
+        author: { username: "alice" },
+      },
+    ]);
+    expect(reels.items.map((item) => item.id)).toEqual(["arr-reel"]);
+    expect(reels.next_cursor).toBeNull();
+
+    expect(
+      normalizeInstagramFeedPage({ items: [], nextCursor: "feed-next" })
+        .next_cursor,
+    ).toBe("feed-next");
+    expect(
+      normalizeInstagramReelsPage({ items: [], nextCursor: "reels-next" })
+        .next_cursor,
+    ).toBe("reels-next");
+  });
+
+  it("treats zero or negative taken_at as absent", () => {
+    const feed = normalizeInstagramFeedItem({
+      id: "zero-feed",
+      taken_at: 0,
+      author: { username: "alice" },
+      media: [{ id: "m", url: "https://cdn.example/a.jpg" }],
+    });
+    expect(feed?.taken_at).toBeNull();
+
+    const reels = normalizeInstagramReelsPage({
+      items: [
+        {
+          id: "zero-reel",
+          video_url: "https://cdn.example/r.mp4",
+          taken_at: "0",
+          author: { username: "alice" },
+        },
+        {
+          id: "neg-reel",
+          video_url: "https://cdn.example/r2.mp4",
+          taken_at: -5,
+          author: { username: "alice" },
+        },
+      ],
+    });
+    expect(reels.items.map((item) => item.taken_at)).toEqual([null, null]);
+    expect(instagramRelativeTime("0")).toBe("");
+    expect(instagramRelativeTime("-5")).toBe("");
+    expect(instagramRelativeTime(null)).toBe("");
+    expect(instagramRelativeTime("1765000000")).not.toBe("");
+  });
+
+  it("rejects non-http(s) media, avatar and video URLs", () => {
+    expect(
+      normalizeInstagramFeedItem({
+        id: "file-feed",
+        author: { username: "alice", avatar_url: "file:///etc/passwd" },
+        media: [{ id: "m", url: "file:///etc/passwd" }],
+      }),
+    ).toBeNull();
+
+    const mixed = normalizeInstagramFeedItem({
+      id: "mixed-feed",
+      author: { username: "alice", avatar_url: "javascript:alert(1)" },
+      media: [
+        {
+          id: "m",
+          url: "data:image/png;base64,AAAA",
+          video_url: "https://cdn.example/clip.mp4",
+        },
+      ],
+    });
+    expect(mixed?.author.avatar_url).toBeNull();
+    expect(mixed?.media[0]?.url).toBeNull();
+    expect(mixed?.media[0]?.video_url).toBe("https://cdn.example/clip.mp4");
+
+    const reels = normalizeInstagramReelsPage({
+      items: [
+        {
+          id: "reel-file",
+          video_url: "file:///sdcard/reel.mp4",
+          author: { username: "alice" },
+        },
+        {
+          id: "reel-ok",
+          video_url: "HTTPS://cdn.example/reel.mp4",
+          thumbnail_url: "file:///sdcard/thumb.jpg",
+          author: { username: "alice", avatar_url: "ftp://cdn.example/a.jpg" },
+        },
+      ],
+    });
+    expect(reels.items.map((item) => item.id)).toEqual(["reel-ok"]);
+    expect(reels.items[0]?.thumbnail_url).toBeNull();
+    expect(reels.items[0]?.author.avatar_url).toBeNull();
+  });
+
   it("survives garbage envelopes instead of throwing", () => {
     expect(normalizeInstagramFeedPage(null)).toEqual({
       items: [],
@@ -333,6 +443,36 @@ describe("honest error copy", () => {
     );
   });
 
+  it("maps spaced session/login messages to the reconnect hint", () => {
+    expect(
+      instagramFeedError({
+        status: 400,
+        message: "Instagram session expired. Sign in again.",
+      }),
+    ).toBe(INSTAGRAM_SESSION_EXPIRED);
+    expect(
+      instagramFeedError({ status: 403, code: "login required" }),
+    ).toBe(INSTAGRAM_SESSION_EXPIRED);
+    expect(
+      instagramFeedError({
+        status: 401,
+        code: "instagram_session_expired",
+        message: "Instagram session expired. Sign in again to browse.",
+      }),
+    ).toBe(INSTAGRAM_SESSION_EXPIRED);
+  });
+
+  it("maps rate limits and server errors honestly", () => {
+    expect(instagramFeedError({ status: 429 })).toBe(INSTAGRAM_RATE_LIMITED);
+    expect(
+      instagramFeedError({ status: 429, code: "too_many_requests" }),
+    ).toBe(INSTAGRAM_RATE_LIMITED);
+    expect(instagramFeedError({ status: 500 })).toBe(INSTAGRAM_GENERIC_ERROR);
+    expect(
+      instagramFeedError({ status: 503, code: "internal_error" }),
+    ).toBe(INSTAGRAM_GENERIC_ERROR);
+  });
+
   it("reports the server's honest Instagram messages", () => {
     expect(
       instagramFeedError({
@@ -354,10 +494,14 @@ describe("honest error copy", () => {
 });
 
 describe("view helpers", () => {
-  it("formats counts compactly", () => {
+  it("formats counts compactly and promotes at the suffix boundary", () => {
     expect(compactInstagramCount(0)).toBe("0");
     expect(compactInstagramCount(999)).toBe("999");
     expect(compactInstagramCount(1200)).toBe("1.2K");
+    expect(compactInstagramCount(12_400)).toBe("12.4K");
+    expect(compactInstagramCount(999_949)).toBe("999.9K");
+    expect(compactInstagramCount(999_950)).toBe("1M");
+    expect(compactInstagramCount(999_999)).toBe("1M");
     expect(compactInstagramCount(1_000_000)).toBe("1M");
   });
 
