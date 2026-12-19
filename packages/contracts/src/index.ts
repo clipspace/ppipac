@@ -54,6 +54,7 @@ export interface Health {
 export interface InstanceResponse {
   setup_complete: boolean;
   public_url: string;
+  /** Account cap; `0` means unlimited. */
   max_users: number;
   user_count: number;
   registration_open: boolean;
@@ -63,6 +64,7 @@ export interface InstanceResponse {
 /** Owner-only instance settings update. Omitted fields keep their value. */
 export interface InstancePatch {
   public_url?: string;
+  /** Account cap; `0` lifts the cap (unlimited). */
   max_users?: number;
 }
 
@@ -237,14 +239,17 @@ export interface UsernameCheckRequest {
 
 export interface UsernameCheckResponse {
   available: boolean;
-  /** False once `user_count >= max_users`; registering would be refused. */
+  /**
+   * False only when an explicit cap is set and `user_count >= max_users`;
+   * always true when `max_users` is `0` (unlimited).
+   */
   registration_open: boolean;
 }
 
 interface SetupRequestBase {
   /** Public web origin, absolute http(s), no trailing slash. */
   public_url: string;
-  /** Defaults to 1 and must be 1-1000. */
+  /** Optional account cap; omitted or `0` means unlimited. */
   max_users?: number;
   username: string;
   password: string;

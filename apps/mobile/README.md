@@ -391,14 +391,15 @@ servers deletes the saved key. Web and desktop do not offer it. See
 
 1. Start the server on an address the phone can reach. On a Tailscale/LAN host,
    set `BIND_ADDR=0.0.0.0` (or the Tailscale IP) and a free port, for example
-   `PORT=18090`, `INTERNAL_URL=http://127.0.0.1:18090`, `MAX_USERS=1`.
+   `PORT=18090`, `INTERNAL_URL=http://127.0.0.1:18090` (`MAX_USERS=0` or unset
+   for unlimited accounts).
 2. Start the bridge with the same `BRIDGE_TOKEN`. Use `MOCK_WHATSAPP=1` for a UI
    test without WhatsApp, or `MOCK_WHATSAPP=0` for real pairing.
 3. Install the APK (allow installation from unknown sources) and open the app.
 4. Enter the server URL in the setup screen, e.g.
    `http://100.x.y.z:18090`, and press **Test connection**.
-5. Create the first account. It becomes the owner; registration is limited by
-   `MAX_USERS` (default 1).
+5. Create the first account. It becomes the owner; registration is unlimited
+   by default (`MAX_USERS=0`), or capped by a positive `MAX_USERS`.
 6. For real WhatsApp, open **Connect WhatsApp**, scan the QR, and test text,
    media, edit/delete, deleted reveal, and view-once.
 

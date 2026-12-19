@@ -34,7 +34,7 @@ export const es: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Este servidor ppipac no acepta cuentas nuevas ahora.",
   "auth.registrationClosedHint":
-    "Las cuentas existentes pueden iniciar sesión. El propietario puede subir el límite en Ajustes.",
+    "Las cuentas existentes pueden iniciar sesión. El propietario puede subir o quitar el límite en Ajustes.",
   "auth.goToSignIn": "Ir a iniciar sesión",
   "auth.unlock": "Desbloquear",
   "auth.unlocking": "Desbloqueando…",
@@ -67,7 +67,7 @@ export const es: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "La dirección con la que se llega a este servidor. Normalmente la de tu navegador.",
   "auth.maxUsersHint":
-    "La primera cuenta es el propietario y puede subir este límite después.",
+    "Opcional. Déjalo vacío o 0 para cuentas ilimitadas; la primera cuenta es el propietario y puede cambiarlo después.",
   "auth.ownerAccountHint":
     "Usa una contraseña para iniciar sesión. La bóveda cifrada se protege con la misma contraseña, así que no hay un PIN aparte.",
   "auth.passwordMin": "Al menos 8 caracteres.",

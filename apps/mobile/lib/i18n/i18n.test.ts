@@ -82,6 +82,29 @@ describe("dictionary completeness", () => {
   });
 });
 
+describe("registration limit copy", () => {
+  it("describes unlimited accounts in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const hint = dictionaries[locale]["auth.maxUsersHint"];
+      expect(hint, locale).toContain("0");
+    }
+  });
+
+  it("never advertises the removed 1-1000 range", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of [
+        "auth.maxUsersHint",
+        "auth.registrationClosedHint",
+        "auth.serverSectionHint",
+      ] as const) {
+        expect(dictionaries[locale][key], `${locale} ${key}`).not.toMatch(
+          /1000/,
+        );
+      }
+    }
+  });
+});
+
 describe("interpolation", () => {
   it("replaces named placeholders", () => {
     expect(interpolate("Hello {name}", { name: "Ada" })).toBe("Hello Ada");

@@ -20,9 +20,9 @@ bridge protocol (not part of the public API).
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/v1/health` | no | Liveness; `{status,version}` |
-| GET | `/api/v1/instance` | no | First-run state, public URL, user limit, registration availability |
+| GET | `/api/v1/instance` | no | First-run state, public URL, account cap, registration availability |
 | POST | `/api/v1/setup` | no | First-run setup; creates the owner and stores instance settings |
-| PATCH | `/api/v1/instance` | owner | Change `public_url` and/or `max_users` |
+| PATCH | `/api/v1/instance` | owner | Change `public_url` and/or `max_users` (`0` = unlimited) |
 | POST | `/api/v1/auth/register` | no | Create account; client-generated vault for encrypted mode |
 | POST | `/api/v1/auth/username` | no | Is this name free, and is the instance still open? Call before the vault KDF |
 | POST | `/api/v1/auth/login` | no | Password login; returns user, token, and vault |
@@ -380,17 +380,18 @@ GET /api/v1/instance
 {
   "setup_complete": false,
   "public_url": "http://127.0.0.1:8080",
-  "max_users": 1,
+  "max_users": 0,
   "user_count": 0,
   "registration_open": true,
   "version": "0.1.0"
 }
 ```
 
-`GET /api/v1/instance` is public and contains no secrets. `registration_open`
-is `user_count < max_users`. `PUBLIC_URL` seeds `public_url` before setup;
-`MAX_USERS` seeds the limit (default `1`, allowed range `1..=1000`). Once setup
-runs, the database values win.
+`GET /api/v1/instance` is public and contains no secrets. `max_users` is an
+optional account cap; `0` means unlimited. `registration_open` is `true` when
+`max_users` is `0` or `user_count < max_users`. `PUBLIC_URL` seeds `public_url`
+before setup; `MAX_USERS` seeds the optional cap (default `0`, unlimited; any
+positive `u32` is an explicit cap). Once setup runs, the database values win.
 
 When `setup_complete` is false and no users exist, the web app posts:
 
@@ -400,7 +401,7 @@ Content-Type: application/json
 
 {
   "public_url": "https://chat.example.com",
-  "max_users": 1,
+  "max_users": 0,
   "username": "admin",
   "password": "…",
   "storage_mode": "encrypted",
@@ -414,7 +415,8 @@ session token. The first account is always the owner.
 - `public_url` must be an absolute `http` or `https` URL with a host. It must
   not contain credentials, a query, or a fragment; trailing slashes are trimmed
   before it is stored. It is the address people use for display and links.
-- `max_users` must be `1..=1000`.
+- `max_users` is optional: omitted, `null`, or `0` means unlimited; a positive
+  integer sets an optional cap (no upper ceiling beyond `u32`).
 - Setup can run only once. A second call returns `409` with
   `error.code = "already_setup"`.
 
@@ -427,24 +429,27 @@ Authorization: Bearer pp_…
 { "max_users": 3 }
 ```
 
-Both fields are optional; omitted fields keep their value. Non-owners get `403`.
-The response is the same shape as `GET /api/v1/instance`.
+Both fields are optional; omitted fields keep their value. Use `"max_users": 0`
+to remove the cap (unlimited). Non-owners get `403`. The response is the same
+shape as `GET /api/v1/instance`.
 
 ### Registration limit
 
 Desktop and mobile clients keep using `POST /api/v1/auth/register`; they do not
 need `/setup`. The web app uses `/setup` because it also needs to collect the
-domain and user limit.
+domain and optional user limit.
 
-The server enforces the limit on every registration:
+The server enforces an explicit cap on every registration:
 
 - `user_count == 0`: the first account is created as `owner`.
-- `user_count >= max_users`: `403` with `error.code = "registration_closed"`
-  and a message telling the user to ask the owner to raise the limit. No user
-  row or directory is created.
-- Otherwise: the account is created as `user`.
+- `max_users > 0` and `user_count >= max_users`: `403` with
+  `error.code = "registration_closed"` and a message telling the user to ask
+  the owner to raise or remove the limit. No user row or directory is created.
+- Otherwise (including any `max_users == 0`): the account is created as `user`.
 
-The owner can raise `max_users` from the web settings to re-open registration.
+`max_users = 0` is the default and means unlimited accounts. The owner can set
+a positive cap, raise it, or set it back to `0` from the web settings or
+`PATCH /api/v1/instance`.
 
 ### Public URL vs internal URL
 

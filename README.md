@@ -13,7 +13,7 @@ voice/view-once metadata, and the matching web/mobile/desktop UI.
 A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
 client, and an Expo/React Native mobile client are implemented. Encryption at
 rest, deleted-message retention, view-once media, fast bootstrap/delta sync, and
-first-run instance setup (domain + owner + user limit) work end to end. Real
+first-run instance setup (domain + owner + optional user limit) work end to end. Real
 Baileys pairing still needs a phone; the mock bridge covers the full stack
 without one.
 
@@ -31,8 +31,9 @@ still required for live accounts.
 - **Fast client protocol**: one `GET /bootstrap`, then WebSocket updates, and
   `GET /sync?since=` on reconnect. One request is enough to paint the chat list.
 - **Instance setup and limits**: a fresh instance asks for the public domain,
-  owner account, and maximum users (default **1**) via `POST /setup`. The owner
-  can raise the limit and change the domain later; registration closes at the
+  owner account, and an optional maximum number of users (**unlimited** by
+  default, `0`) via `POST /setup`. The owner can set, raise, or remove the cap
+  and change the domain later; with an explicit cap, registration closes at the
   limit (`403 registration_closed`).
 - **WhatsApp bridge** (Fastify + Baileys 7): QR pairing, text and media send,
   receive, edit/revoke/reaction/receipt events, native polls, statuses,
@@ -219,10 +220,12 @@ On a fresh data directory, open the web app. It asks for:
 
 - the **public domain** people will use (for example `https://chat.example.com`),
 - the **owner account** (username/password, encrypted or plain, vault PIN),
-- the **maximum number of users** (default **1**).
+- the **maximum number of users** (optional; leave empty or `0` for unlimited,
+  the default).
 
-The first account is the owner. Registration closes when the user count reaches
-the limit; the owner can change the limit and the public domain later in the web
+The first account is the owner. Accounts are unlimited by default; if the owner
+sets a positive limit, registration closes when the user count reaches it. The
+owner can set or remove the limit and change the public domain later in the web
 settings. Desktop and mobile ask for the server URL first; the first account they
 create becomes the owner too.
 
@@ -236,8 +239,8 @@ bridges use for `/internal/*` events and media; keep it loopback (or the Compose
 service name) and never expose it through the reverse proxy. The beta chat and
 Meta bridges use `BRIDGE_CHAT_URL` / `BRIDGE_META_URL` and require distinct
 `BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META` values (they must differ from
-`BRIDGE_TOKEN`). `MAX_USERS` sets the initial limit; the owner can raise it at
-runtime (1–1000).
+`BRIDGE_TOKEN`). `MAX_USERS` sets the initial optional cap (`0`, the default,
+means unlimited); the owner can change or remove it at runtime.
 
 ## Performance and motion
 

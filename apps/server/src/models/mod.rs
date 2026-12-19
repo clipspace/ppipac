@@ -241,7 +241,8 @@ pub struct InstanceSettings {
 impl InstanceSettings {
     #[must_use]
     pub fn registration_open(&self, user_count: u32) -> bool {
-        user_count < self.max_users
+        // `0` means unlimited; any positive value is an explicit account cap.
+        self.max_users == 0 || user_count < self.max_users
     }
 }
 

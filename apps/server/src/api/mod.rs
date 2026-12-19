@@ -11660,15 +11660,13 @@ mod tests {
         assert_eq!(body["setup_complete"], false);
         assert_eq!(body["user_count"], 0);
         assert_eq!(body["registration_open"], true);
-        assert_eq!(body["max_users"], 1);
+        assert_eq!(body["max_users"], 0);
         assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
-        for (public_url, max_users) in [
-            ("chat.example.com", 1),
-            ("ftp://chat.example.com", 1),
-            ("https://chat.example.com/?q=1", 1),
-            ("https://chat.example.com", 0),
-            ("https://chat.example.com", 1001),
+        for public_url in [
+            "chat.example.com",
+            "ftp://chat.example.com",
+            "https://chat.example.com/?q=1",
         ] {
             let (status, body) = server
                 .json(json_request(
@@ -11676,7 +11674,6 @@ mod tests {
                     "/api/v1/setup",
                     &json!({
                         "public_url": public_url,
-                        "max_users": max_users,
                         "username": "admin",
                         "password": "correct horse battery",
                         "storage_mode": "plain"
@@ -11716,6 +11713,122 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], "already_setup");
+    }
+
+    #[tokio::test]
+    async fn unlimited_registration_by_default_and_owner_can_set_or_remove_a_cap() {
+        let server = TestServer::new().await;
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 0);
+        assert_eq!(body["registration_open"], true);
+
+        // Setup without max_users leaves the instance unlimited.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/setup",
+                &json!({
+                    "public_url": "https://chat.example.com",
+                    "username": "owner",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let owner_token = body["token"].as_str().expect("token").to_owned();
+
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 0);
+        assert_eq!(body["user_count"], 1);
+        assert_eq!(body["registration_open"], true);
+
+        // Registration keeps working past the old default of one account.
+        for index in 0..5 {
+            let (_token, user) = register_plain(&server, &format!("member{index}")).await;
+            assert_eq!(user.role, UserRole::User);
+        }
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["user_count"], 6);
+        assert_eq!(body["max_users"], 0);
+        assert_eq!(body["registration_open"], true);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "later"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["registration_open"], true);
+
+        // The owner may still set an explicit cap beyond the old 1000 ceiling;
+        // it is enforced server-side.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/instance",
+                &json!({"max_users": 6}),
+                Some(&owner_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 6);
+        assert_eq!(body["registration_open"], false);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/register",
+                &json!({
+                    "username": "blocked",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "registration_closed");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/instance",
+                &json!({"max_users": 1001}),
+                Some(&owner_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 1001);
+
+        // 0 lifts the cap again.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/instance",
+                &json!({"max_users": 0}),
+                Some(&owner_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 0);
+        assert_eq!(body["registration_open"], true);
+
+        let (_token, user) = register_plain(&server, "blocked").await;
+        assert_eq!(user.role, UserRole::User);
     }
 
     #[test]
@@ -11882,7 +11995,7 @@ mod tests {
 
     #[tokio::test]
     async fn username_check_answers_before_the_client_derives_a_vault() {
-        let server = TestServer::new().await;
+        let server = TestServer::with_config(|config| config.max_users = 1).await;
         let (owner_token, _owner) = register_plain(&server, "first").await;
 
         // A free name on an instance that is already full: available, shut.
@@ -11976,7 +12089,7 @@ mod tests {
 
     #[tokio::test]
     async fn registration_is_capped_and_the_owner_can_raise_the_limit() {
-        let server = TestServer::new().await;
+        let server = TestServer::with_config(|config| config.max_users = 1).await;
 
         let (owner_token, owner) = register_plain(&server, "first").await;
         assert_eq!(owner.role, UserRole::Owner);

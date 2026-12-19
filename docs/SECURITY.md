@@ -373,10 +373,13 @@ datacenter DEK. That is phase 5 and out of scope now.
   Existing databases are backfilled so the oldest account becomes owner.
 - Only one owner exists in phase 1; there is no role-management API. The owner
   may change `public_url` and `max_users` through `PATCH /api/v1/instance`.
-- `max_users` is enforced server-side on every `POST /auth/register` and on
-  first-run `POST /setup` (allowed range `1..=1000`). When the count is reached,
-  registration fails with `403 registration_closed`; no user row or directory
-  is created.
+- `max_users` is an optional account cap (`0` = unlimited, the default; any
+  positive `u32` is accepted, with no artificial ceiling). It is enforced
+  server-side on every `POST /auth/register` and `POST /auth/username`, and
+  persisted by `PATCH /api/v1/instance` and first-run `POST /setup`. When a
+  positive cap is reached, registration fails with `403 registration_closed`;
+  no user row or directory is created. With `max_users = 0` registration stays
+  open regardless of the account count.
 - First-run setup is unauthenticated by design: the first caller becomes the
   owner. Complete setup over loopback/VPN, or keep the host firewalled until the
   owner account exists, then expose the instance.

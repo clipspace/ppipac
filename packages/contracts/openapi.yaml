@@ -371,9 +371,10 @@ paths:
       operationId: getInstance
       summary: Public first-run state
       description: |
-        Unauthenticated and secret-free. `registration_open` is true while
-        `user_count < max_users`. Clients use `setup_complete` to decide whether
-        to show first-run setup.
+        Unauthenticated and secret-free. `max_users` is an account cap where
+        `0` means unlimited. `registration_open` is true while `max_users` is
+        `0` or `user_count < max_users`. Clients use `setup_complete` to decide
+        whether to show first-run setup.
       security: []
       responses:
         "200":
@@ -390,7 +391,8 @@ paths:
       summary: Update instance settings (owner only)
       description: |
         Only the user whose `role` is `owner` may call this. Omitted fields keep
-        their current value. Raising `max_users` re-opens registration.
+        their current value. Raising `max_users` re-opens registration; `0`
+        removes the cap (unlimited accounts).
       requestBody:
         required: true
         content:
@@ -501,8 +503,10 @@ paths:
         unwrapped DEK never reach the server during registration. In `plain`
         mode no vault key material is used; the server stores data unencrypted.
 
-        The first account on an empty instance becomes `owner`. Registration is
-        closed with 403 `registration_closed` once `user_count >= max_users`.
+        The first account on an empty instance becomes `owner`. When an
+        explicit cap is set (`max_users > 0`), registration is closed with 403
+        `registration_closed` once `user_count >= max_users`. With `max_users`
+        set to `0` (the default) registration is unlimited.
       security: []
       requestBody:
         required: true
@@ -2909,16 +2913,15 @@ components:
           description: Public web origin used for display and links. No secrets.
         max_users:
           type: integer
-          minimum: 1
-          maximum: 1000
-          description: Hard server-side account limit.
+          minimum: 0
+          description: Optional server-side account cap. `0` means unlimited.
         user_count:
           type: integer
           minimum: 0
           description: Current number of accounts.
         registration_open:
           type: boolean
-          description: True while `user_count < max_users`.
+          description: True while `max_users` is `0` or `user_count < max_users`.
         version:
           type: string
           description: Server version.
@@ -2932,8 +2935,8 @@ components:
           description: Absolute http(s) URL; normalized without a trailing slash.
         max_users:
           type: integer
-          minimum: 1
-          maximum: 1000
+          minimum: 0
+          description: Optional account cap; `0` removes the cap (unlimited).
 
     UserPreferences:
       type: object
@@ -3103,7 +3106,7 @@ components:
           description: True when no account uses this name yet.
         registration_open:
           type: boolean
-          description: False once user_count has reached max_users.
+          description: False only when an explicit cap is set and user_count has reached max_users; true when unlimited.
     RegisterRequest:
       type: object
       required: [username, password, storage_mode]
@@ -3147,10 +3150,9 @@ components:
             trailing slash, query, or fragment. Stored for display and links.
         max_users:
           type: integer
-          minimum: 1
-          maximum: 1000
-          default: 1
-          description: Initial account limit. The owner can raise it later.
+          minimum: 0
+          default: 0
+          description: Optional initial account cap. `0` or omitted means unlimited; the owner can change it later.
         username:
           type: string
           minLength: 3

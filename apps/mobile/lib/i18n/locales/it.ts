@@ -35,7 +35,7 @@ export const it: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Questo server ppipac non accetta nuovi account in questo momento.",
   "auth.registrationClosedHint":
-    "Gli account esistenti possono ancora accedere. Il proprietario può alzare il limite nelle Impostazioni.",
+    "Gli account esistenti possono ancora accedere. Il proprietario può alzare o rimuovere il limite nelle Impostazioni.",
   "auth.goToSignIn": "Vai all'accesso",
   "auth.unlock": "Sblocca",
   "auth.unlocking": "Sblocco…",
@@ -68,7 +68,7 @@ export const it: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "L'indirizzo con cui si raggiunge questo server. Di solito quello nel browser.",
   "auth.maxUsersHint":
-    "Il primo account è il proprietario e può alzare questo limite in seguito.",
+    "Facoltativo. Lascia vuoto o 0 per account illimitati; il primo account è il proprietario e può cambiarlo in seguito.",
   "auth.ownerAccountHint":
     "Usa una password per accedere. La cassaforte cifrata è protetta dalla stessa password, quindi non c'è un PIN separato.",
   "auth.passwordMin": "Almeno 8 caratteri.",

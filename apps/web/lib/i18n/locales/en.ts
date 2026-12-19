@@ -36,7 +36,7 @@ export const en = {
   "auth.registrationClosedLede":
     "This ppipac server is not accepting new accounts right now.",
   "auth.registrationClosedHint":
-    "Existing accounts can still sign in. The owner can raise the limit from Settings.",
+    "Existing accounts can still sign in. The owner can raise or remove the limit from Settings.",
   "auth.goToSignIn": "Go to sign in",
   "auth.unlock": "Unlock",
   "auth.unlocking": "Unlocking…",
@@ -69,7 +69,7 @@ export const en = {
   "auth.publicDomainHint":
     "The address people use to reach this server. Usually the address in your browser.",
   "auth.maxUsersHint":
-    "The first account is the owner and can raise this limit later.",
+    "Optional. Leave empty or 0 for unlimited accounts; the first account is the owner and can change this later.",
   "auth.ownerAccountHint":
     "Use a password for signing in. The encrypted vault is wrapped with the same password, so there is no separate PIN.",
   "auth.passwordMin": "At least 8 characters.",

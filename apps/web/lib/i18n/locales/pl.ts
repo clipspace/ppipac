@@ -32,7 +32,7 @@ export const pl: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Ten serwer ppipac nie przyjmuje teraz nowych kont.",
   "auth.registrationClosedHint":
-    "Istniejące konta nadal mogą się logować. Właściciel może podnieść limit w Ustawieniach.",
+    "Istniejące konta nadal mogą się logować. Właściciel może podnieść lub usunąć limit w Ustawieniach.",
   "auth.goToSignIn": "Przejdź do logowania",
   "auth.unlock": "Odblokuj",
   "auth.unlocking": "Odblokowywanie…",
@@ -65,7 +65,7 @@ export const pl: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "Adres, pod którym ludzie osiągają ten serwer. Zwykle adres w przeglądarce.",
   "auth.maxUsersHint":
-    "Pierwsze konto jest właścicielem i może później podnieść ten limit.",
+    "Opcjonalne. Puste lub 0 oznacza brak limitu; pierwsze konto jest właścicielem i może to później zmienić.",
   "auth.ownerAccountHint":
     "Do logowania użyj hasła. Skarbiec jest chroniony tym samym hasłem, więc nie ma osobnego PIN-u.",
   "auth.passwordMin": "Co najmniej 8 znaków.",

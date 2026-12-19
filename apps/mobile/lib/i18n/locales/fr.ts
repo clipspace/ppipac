@@ -35,7 +35,7 @@ export const fr: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Ce serveur ppipac n'accepte pas de nouveaux comptes pour le moment.",
   "auth.registrationClosedHint":
-    "Les comptes existants peuvent toujours se connecter. Le propriétaire peut augmenter la limite dans les Réglages.",
+    "Les comptes existants peuvent toujours se connecter. Le propriétaire peut augmenter ou supprimer la limite dans les Réglages.",
   "auth.goToSignIn": "Aller à la connexion",
   "auth.unlock": "Déverrouiller",
   "auth.unlocking": "Déverrouillage…",
@@ -68,7 +68,7 @@ export const fr: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "L'adresse par laquelle on atteint ce serveur. En général, celle de votre navigateur.",
   "auth.maxUsersHint":
-    "Le premier compte est le propriétaire et peut augmenter cette limite plus tard.",
+    "Facultatif. Laissez vide ou 0 pour des comptes illimités ; le premier compte est le propriétaire et peut le modifier plus tard.",
   "auth.ownerAccountHint":
     "Utilisez un mot de passe pour vous connecter. Le coffre chiffré est protégé par le même mot de passe ; il n'y a pas de PIN séparé.",
   "auth.passwordMin": "Au moins 8 caractères.",
