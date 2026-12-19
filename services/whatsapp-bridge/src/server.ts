@@ -550,10 +550,25 @@ function parseVoteRequest(body: unknown): VoteRequest {
     }
     return value;
   });
+  let optionTexts: string[] = [];
+  const rawTexts = record["option_texts"];
+  if (rawTexts !== undefined) {
+    if (
+      !Array.isArray(rawTexts) ||
+      rawTexts.length !== optionIds.length ||
+      rawTexts.some(
+        (value) => typeof value !== "string" || value.length === 0 || value.length > 300,
+      )
+    ) {
+      throw new BadRequestError("option_texts must match option_ids");
+    }
+    optionTexts = rawTexts as string[];
+  }
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: requireString(record, "message_remote_id", 256),
     option_ids: optionIds,
+    ...(optionTexts.length > 0 ? { option_texts: optionTexts } : {}),
     poll_id: optionalString(record, "poll_id", 128),
   };
 }

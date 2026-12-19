@@ -5045,6 +5045,18 @@ async fn vote_message(
     storage
         .validate_vote(id, &input.option_ids, native_vote_supported)
         .await?;
+    let option_texts: Vec<String> = input
+        .option_ids
+        .iter()
+        .map(|option_id| {
+            message
+                .poll
+                .as_ref()
+                .and_then(|poll| poll.options.iter().find(|option| &option.id == option_id))
+                .map(|option| option.text.clone())
+                .unwrap_or_default()
+        })
+        .collect();
 
     // Cast the network ballot before storing the local one: if WhatsApp (or
     // the bridge) rejects it, the caller must get the real error instead of a
@@ -5058,7 +5070,13 @@ async fn vote_message(
             Some(account) => {
                 state
                     .bridge_for(source)
-                    .vote_account(account.id, remote_id, message_remote_id, &input.option_ids)
+                    .vote_account(
+                        account.id,
+                        remote_id,
+                        message_remote_id,
+                        &input.option_ids,
+                        &option_texts,
+                    )
                     .await?
             }
             // Legacy WhatsApp chats have no account row; their ballot goes
@@ -5071,6 +5089,7 @@ async fn vote_message(
                         remote_id,
                         message_remote_id,
                         &input.option_ids,
+                        &option_texts,
                     )
                     .await?
             }
@@ -8808,7 +8827,24 @@ async fn handle_poll_event(
             event.message_remote_id
         ))
     })?;
-    let mut poll = merge_native_poll(message.poll.as_ref(), event.poll);
+    // A poll_update must update the poll that is already stored, never replace
+    // a native poll with a malformed or unrelated body (which would wipe the
+    // local ballot and totals).
+    let mut poll = match message.poll.as_ref() {
+        Some(stored) if stored.native && event.poll.native && stored.id == event.poll.id => {
+            merge_native_poll(Some(stored), event.poll)
+        }
+        None if event.poll.native => merge_native_poll(None, event.poll),
+        Some(_) => {
+            tracing::warn!(
+                kind = "poll_update",
+                message_remote_id = %event.message_remote_id,
+                "poll update does not match the stored poll; ignoring"
+            );
+            return Ok(());
+        }
+        None => return Ok(()),
+    };
     resolve_poll_voter_names(storage, message.chat_id, &mut poll).await?;
     let message = storage.set_poll(message.id, &poll).await?;
     let poll = message
@@ -8832,23 +8868,86 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     let Some(existing) = existing.filter(|existing| existing.native && incoming.native) else {
         return incoming;
     };
-    let voters = merge_poll_voters(&existing.voters, incoming.voters.clone(), &incoming);
+    let incoming_has_counts = incoming.totals.iter().any(|total| total.count > 0);
+    let existing_has_counts = existing.totals.iter().any(|total| total.count > 0);
+    // An update with no totals, or an all-zero partial tally, means the bridge
+    // saw nothing — not that every voter retracted. Never let it turn known
+    // counts into zero.
+    let keep_counts = incoming.totals.is_empty()
+        || (incoming.counts_partial && !incoming_has_counts && existing_has_counts);
+    let voters = merge_poll_voters(
+        &existing.voters,
+        incoming.voters.clone(),
+        &incoming,
+        keep_counts,
+    );
     let mut merged = Poll {
         votes: existing.votes.clone(),
         voters,
-        ..incoming
+        ..incoming.clone()
     };
     // A malformed or partial update must never erase the poll body the client
     // already renders; keep the known question/options and seed missing totals.
     if merged.question.trim().is_empty() {
         merged.question = existing.question.clone();
     }
-    if merged.options.is_empty() {
+    if merged.options.is_empty() || merged.options.len() < existing.options.len() {
         merged.options = existing.options.clone();
-        merged.totals = existing.totals.clone();
-        merged.recompute_totals();
+    }
+    if keep_counts {
+        merged.totals = settle_poll_totals(&merged.options, &existing.totals);
+        merged.counts_partial = incoming.counts_partial || existing.counts_partial;
+    } else {
+        // An incomplete incoming list must not zero options it omitted; rows
+        // that are present (including a real zero after a complete retraction)
+        // stay authoritative.
+        merged.totals = settle_poll_totals_with_fallback(
+            &merged.options,
+            &incoming.totals,
+            &existing.totals,
+        );
     }
     merged
+}
+
+/// Rebuild one total row per option from `source`, zero-filling missing ids.
+fn settle_poll_totals(options: &[PollOption], source: &[PollTotal]) -> Vec<PollTotal> {
+    options
+        .iter()
+        .map(|option| PollTotal {
+            option_id: option.id.clone(),
+            count: source
+                .iter()
+                .find(|total| total.option_id == option.id)
+                .map_or(0, |total| total.count),
+        })
+        .collect()
+}
+
+/// Like [`settle_poll_totals`], but an option row missing from `incoming`
+/// keeps its stored count instead of becoming zero.
+fn settle_poll_totals_with_fallback(
+    options: &[PollOption],
+    incoming: &[PollTotal],
+    existing: &[PollTotal],
+) -> Vec<PollTotal> {
+    options
+        .iter()
+        .map(|option| PollTotal {
+            option_id: option.id.clone(),
+            count: incoming
+                .iter()
+                .find(|total| total.option_id == option.id)
+                .map(|total| total.count)
+                .or_else(|| {
+                    existing
+                        .iter()
+                        .find(|total| total.option_id == option.id)
+                        .map(|total| total.count)
+                })
+                .unwrap_or(0),
+        })
+        .collect()
 }
 
 /// Merge voter lists by identity: an incoming entry replaces the same person's
@@ -8863,20 +8962,30 @@ fn merge_poll_voters(
     existing: &[PollVoter],
     incoming: Vec<PollVoter>,
     poll: &Poll,
+    keep_counts: bool,
 ) -> Vec<PollVoter> {
     if poll.anonymous {
         return Vec::new();
     }
-    if incoming.is_empty() && poll.totals.iter().any(|total| total.count > 0) {
+    if incoming.is_empty()
+        && (keep_counts
+            || poll.counts_partial
+            || poll.totals.iter().any(|total| total.count > 0))
+    {
         return existing.to_vec();
     }
     let mut merged = incoming;
     for voter in &mut merged {
-        if voter.name.is_none() {
+        if voter
+            .name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
             voter.name = existing
                 .iter()
                 .find(|old| old.id == voter.id)
-                .and_then(|old| old.name.clone());
+                .and_then(|old| old.name.clone())
+                .filter(|name| !name.trim().is_empty());
         }
     }
     merged
@@ -9440,6 +9549,67 @@ mod tests {
         assert_eq!(updated.totals[0].count, 5);
         assert_eq!(updated.totals[1].count, 6);
         assert_eq!(updated.voters.len(), 1);
+    }
+
+    #[test]
+    fn native_poll_merge_never_zeroes_known_counts_or_names() {
+        let anna = "111@s.whatsapp.net";
+        let mut existing = visible_native_poll(vec![voter(anna, &["opt-a"])]);
+        existing.voters[0].name = Some("Anna".to_owned());
+
+        // A partial all-zero replay (bridge reconnected/history saw nothing)
+        // must keep the real tally and resolved names instead of wiping them.
+        let mut blind = existing.clone();
+        blind.counts_partial = true;
+        blind.totals = vec![
+            PollTotal {
+                option_id: "opt-a".to_owned(),
+                count: 0,
+            },
+            PollTotal {
+                option_id: "opt-b".to_owned(),
+                count: 0,
+            },
+        ];
+        blind.voters.clear();
+        let kept = merge_native_poll(Some(&existing), blind);
+        assert_eq!(kept.totals, existing.totals);
+        assert_eq!(kept.voters, existing.voters);
+        assert!(kept.counts_partial);
+
+        // An unnamed incoming voter keeps the name already resolved here.
+        let mut unnamed = existing.clone();
+        unnamed.voters[0].name = Some("   ".to_owned());
+        let named = merge_native_poll(Some(&existing), unnamed);
+        assert_eq!(named.voters[0].name.as_deref(), Some("Anna"));
+
+        // A complete tally with zero votes is a real retraction to zero.
+        let mut retracted = existing.clone();
+        retracted.counts_partial = false;
+        retracted.totals = vec![
+            PollTotal {
+                option_id: "opt-a".to_owned(),
+                count: 0,
+            },
+            PollTotal {
+                option_id: "opt-b".to_owned(),
+                count: 0,
+            },
+        ];
+        retracted.voters.clear();
+        let cleared = merge_native_poll(Some(&existing), retracted);
+        assert!(cleared.totals.iter().all(|total| total.count == 0));
+        assert!(cleared.voters.is_empty());
+
+        // A row omitted from an incoming subset keeps its stored count.
+        let mut subset = existing.clone();
+        subset.totals = vec![PollTotal {
+            option_id: "opt-a".to_owned(),
+            count: 4,
+        }];
+        let merged = merge_native_poll(Some(&existing), subset);
+        assert_eq!(merged.totals[0].count, 4);
+        assert_eq!(merged.totals[1].count, existing.totals[1].count);
     }
 
     #[test]

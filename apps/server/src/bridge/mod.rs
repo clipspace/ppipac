@@ -265,6 +265,7 @@ struct VoteRequest<'a> {
     remote_id: &'a str,
     message_remote_id: &'a str,
     option_ids: &'a [String],
+    option_texts: &'a [String],
 }
 
 #[derive(Debug, Serialize)]
@@ -958,6 +959,7 @@ impl BridgeClient {
         remote_id: &str,
         message_remote_id: &str,
         option_ids: &[String],
+        option_texts: &[String],
     ) -> Result<(), BridgeError> {
         self.post_empty(
             &self.session_path(user_id, "messages/vote"),
@@ -965,6 +967,7 @@ impl BridgeClient {
                 remote_id,
                 message_remote_id,
                 option_ids,
+                option_texts,
             },
         )
         .await
@@ -976,6 +979,7 @@ impl BridgeClient {
         remote_id: &str,
         message_remote_id: &str,
         option_ids: &[String],
+        option_texts: &[String],
     ) -> Result<(), BridgeError> {
         self.post_empty(
             &self.account_path(account_id, "vote"),
@@ -983,6 +987,7 @@ impl BridgeClient {
                 remote_id,
                 message_remote_id,
                 option_ids,
+                option_texts,
             },
         )
         .await
@@ -1171,6 +1176,12 @@ impl From<BridgeError> for AppError {
                 Some("poll_too_old") => AppError::gone(
                     message.unwrap_or_else(|| "this poll is too old to vote from here".to_owned()),
                 ),
+                Some("poll_secret_unavailable") => AppError::conflict_code(
+                    "poll_secret_unavailable",
+                    message.unwrap_or_else(|| {
+                        "WhatsApp did not share this poll's message secret, so it cannot be voted from here".to_owned()
+                    }),
+                ),
                 Some("unsupported_capability") => {
                     AppError::unsupported_capability(message.unwrap_or_else(|| {
                         "this source does not support that poll action".to_owned()
@@ -1245,6 +1256,17 @@ mod tests {
         );
         assert_eq!(error.status(), StatusCode::GONE);
         assert_eq!(error.message(), "This poll is too old to vote from here.");
+    }
+
+    #[test]
+    fn poll_secret_unavailable_keeps_409_and_code() {
+        let error = rejected(
+            409,
+            "poll_secret_unavailable",
+            "WhatsApp did not share this poll's message secret",
+        );
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "poll_secret_unavailable");
     }
 
     #[test]

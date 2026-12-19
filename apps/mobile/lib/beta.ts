@@ -1399,18 +1399,42 @@ export function pollVoteCount(poll: Poll): number {
  */
 export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   if (!current.native || !incoming.native) return incoming;
-  // An update from a bridge that does not report identities must not wipe the
-  // voters already on screen; a poll that hides them always keeps none.
   const incomingVoters = incoming.voters ?? [];
+  const currentHasCounts = current.totals.some((total) => total.count > 0);
+  const incomingHasCounts = incoming.totals.some((total) => total.count > 0);
+  // An all-zero partial update means the bridge saw nothing, not that every
+  // voter retracted. Keep the known tally and identities instead of wiping.
+  const keepCounts =
+    incoming.counts_partial === true &&
+    !incomingHasCounts &&
+    currentHasCounts;
   const keepVoters =
     !incoming.anonymous &&
     incomingVoters.length === 0 &&
     (current.voters?.length ?? 0) > 0 &&
-    incoming.totals.some((total) => total.count > 0);
+    (keepCounts ||
+      incoming.counts_partial === true ||
+      incomingHasCounts);
+  let voters = keepVoters ? (current.voters ?? []) : incomingVoters;
+  if (!keepVoters && incomingVoters.length > 0) {
+    // Preserve names already resolved on screen when an update only carries
+    // JIDs or blank names.
+    voters = incomingVoters.map((voter) => {
+      if (voter.name && voter.name.trim() !== "") return voter;
+      const oldName = current.voters
+        ?.find((old) => old.id === voter.id)
+        ?.name?.trim();
+      return oldName ? { ...voter, name: oldName } : voter;
+    });
+  }
   return {
     ...incoming,
+    totals: keepCounts ? current.totals : incoming.totals,
     votes: current.votes,
-    voters: keepVoters ? (current.voters ?? []) : incomingVoters,
+    voters,
+    counts_partial: keepCounts
+      ? incoming.counts_partial === true || current.counts_partial === true
+      : incoming.counts_partial,
   };
 }
 
