@@ -23,16 +23,27 @@ describe("locale normalization", () => {
     expect(normalizeLocale("de_DE")).toBe("de");
     expect(normalizeLocale("pt-BR")).toBe("pt");
     expect(normalizeLocale("  FR-fr  ")).toBe("fr");
+    expect(normalizeLocale("sk-SK")).toBe("sk");
+    expect(normalizeLocale("nl-NL")).toBe("nl");
+    expect(normalizeLocale("tr_TR")).toBe("tr");
+    expect(normalizeLocale("ja-JP")).toBe("ja");
+    expect(normalizeLocale("ko-KR")).toBe("ko");
+    expect(normalizeLocale("zh-CN")).toBe("zh");
+    expect(normalizeLocale("zh-Hans-CN")).toBe("zh");
+    expect(normalizeLocale("id-ID")).toBe("id");
+    expect(normalizeLocale("vi-VN")).toBe("vi");
+    expect(normalizeLocale("genz")).toBe("genz");
+    expect(normalizeLocale("GENZ")).toBe("genz");
   });
 
   it("returns null for languages without a dictionary", () => {
-    expect(normalizeLocale("ja-JP")).toBeNull();
+    expect(normalizeLocale("th-TH")).toBeNull();
     expect(normalizeLocale("")).toBeNull();
     expect(normalizeLocale(null)).toBeNull();
   });
 
   it("falls back to English through resolveLocale", () => {
-    expect(resolveLocale("ja-JP")).toBe("en");
+    expect(resolveLocale("th-TH")).toBe("en");
     expect(resolveLocale("uk-UA")).toBe("uk");
   });
 
