@@ -103,7 +103,7 @@ export interface ExtractedChatLink {
  * punctuation (and a wrapping `>`) the same way `linkify` does.
  */
 export function extractChatLinks(text: string): ExtractedChatLink[] {
-  const pattern = /https?:\/\/[^\s<]+[^\s.,;:!?)\]>]/gi;
+  const pattern = /https?:\/\/[^\s<]*[^\s.,;:!?)\]>]/gi;
   const links: ExtractedChatLink[] = [];
   const seen = new Set<string>();
   for (const match of text.matchAll(pattern)) {

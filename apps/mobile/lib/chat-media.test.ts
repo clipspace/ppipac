@@ -94,6 +94,9 @@ describe("extractChatLinks", () => {
     ]);
     expect(extractChatLinks("just @Anna and mail a@b")).toEqual([]);
     expect(extractChatLinks("")).toEqual([]);
+    expect(extractChatLinks("https://x")).toEqual([
+      { url: "https://x", label: "x" },
+    ]);
   });
 
   it("reads the host from ports, userinfo and IPv6 URLs", () => {

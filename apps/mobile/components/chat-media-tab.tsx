@@ -7,7 +7,7 @@
  * files and audio download and go through the existing share/player actions.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Linking,
@@ -26,7 +26,7 @@ import type {
   ChatMediaItemKind,
 } from "@ppipac/contracts";
 
-import { api, describeError, isMissingEndpoint } from "@/lib/api";
+import { api, describeError } from "@/lib/api";
 import {
   CHAT_MEDIA_FILTERS,
   EMPTY_CHAT_MEDIA_COUNTS,
@@ -202,13 +202,24 @@ export function ChatMediaTab({
     getNextPageParam: (lastPage) =>
       lastPage.has_more && lastPage.next_cursor ? lastPage.next_cursor : undefined,
     enabled: Boolean(chatId),
-    staleTime: 30_000,
+    staleTime: 0,
   });
 
+  const lastCounts = useRef(EMPTY_CHAT_MEDIA_COUNTS);
+  const pageCounts = query.data?.pages[0]?.counts;
+  if (pageCounts) lastCounts.current = pageCounts;
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
-  const counts = query.data?.pages[0]?.counts ?? EMPTY_CHAT_MEDIA_COUNTS;
+  const counts = pageCounts ?? lastCounts.current;
   const empty = chatMediaEmptyCopy(filter);
-  const unsupported = query.isError && isMissingEndpoint(query.error);
+  const status =
+    query.error &&
+    typeof query.error === "object" &&
+    "status" in query.error
+      ? (query.error as { status?: unknown }).status
+      : undefined;
+  // Only 405/501 mean an older server without the route; a 404 can be a
+  // deleted/left chat and must show the real server error.
+  const unsupported = query.isError && (status === 405 || status === 501);
 
   async function openItem(item: ChatMediaItem) {
     setActionError(null);
@@ -383,13 +394,15 @@ export function ChatMediaTab({
               <Pressable
                 key={key}
                 onPress={() => void openItem(item)}
-                disabled={busy}
+                disabled={busyKey !== null}
                 accessibilityRole="button"
                 accessibilityLabel={`${title}. ${detail}. ${meta}`}
                 accessibilityHint={actionHint}
+                accessibilityState={{ disabled: busyKey !== null }}
                 style={({ pressed }) => [
                   styles.row,
                   pressed ? { backgroundColor: colors.wash } : null,
+                  busyKey !== null && !busy ? styles.rowDisabled : null,
                 ]}
               >
                 <MediaThumb item={item} reduced={reduced} />
@@ -494,6 +507,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.card,
     minHeight: 72,
   },
+  rowDisabled: { opacity: 0.55 },
   thumb: {
     width: 56,
     height: 56,

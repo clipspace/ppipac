@@ -1576,10 +1576,14 @@ impl UserStorage {
         let mut seen_links = HashSet::new();
         for row in &rows {
             let message = self.message_from_row(row)?;
+            // A view-once message's text is as private as its media: never
+            // extract links or expose the body before the deliberate open.
+            if message.view_once {
+                continue;
+            }
             let timestamp_ms = message.timestamp.timestamp_millis();
             if let Some(media) = message.media.as_ref() {
                 let hidden_media = media.view_once
-                    || message.view_once
                     || media.ephemeral
                     || media.expires_at.is_some();
                 if hidden_media {
@@ -7539,6 +7543,37 @@ mod tests {
         assert_eq!(repeated[1].url, "https://b.example/x");
         assert!(extract_links("no links here @user").is_empty());
         assert!(extract_links("https://").is_empty());
+        assert_eq!(
+            extract_links("https://x"),
+            vec![ExtractedLink {
+                url: "https://x".to_owned(),
+                label: "x".to_owned(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_media_hides_view_once_text_and_its_links() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-once-text", "Once text").await;
+        let normal = new_message(chat.id, "normal https://example.com/ok", 1_000);
+        let normal = storage.insert_message(normal).await.expect("normal");
+        let mut once = new_message(chat.id, "secret https://example.com/secret", 2_000);
+        once.view_once = true;
+        storage.insert_message(once).await.expect("once");
+
+        let page = storage
+            .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+            .await
+            .expect("media");
+        assert_eq!(page.counts.all, 1);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].message_id, normal.id);
+        assert_eq!(page.items[0].url.as_deref(), Some("https://example.com/ok"));
+        assert_eq!(
+            page.items[0].text.as_deref(),
+            Some("normal https://example.com/ok")
+        );
     }
 
     #[tokio::test]
