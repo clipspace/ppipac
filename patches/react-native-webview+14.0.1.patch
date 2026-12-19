@@ -1,16 +1,19 @@
 diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
-index f83033b..70ca463 100644
+index f83033b..b073be0 100644
 --- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
 +++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
-@@ -83,6 +83,19 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+@@ -83,6 +83,22 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
          settings.allowUniversalAccessFromFileURLs = false
          settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
  
 +        // Autofill / Credential Manager over a WebView can crash the whole app
 +        // on some Android builds when a third-party password manager opens its
 +        // popup (the platform Autofill session throws on the main thread).
-+        // No ppipac WebView needs native autofill: the Instagram page stays
-+        // usable by typing or pasting the password, and 2FA runs in the page.
++        // NO_EXCLUDE_DESCENDANTS is deliberate: it also excludes the WebView's
++        // virtual HTML password/OTP fields from in-page autofill, so password
++        // managers do not open their popup here at all. The trade-off is typing
++        // or pasting the password and 2FA code manually in exchange for not
++        // triggering the platform crash; normal login/2FA still works.
 +        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 +            try {
 +                webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -22,7 +25,7 @@ index f83033b..70ca463 100644
          // Fixes broken full-screen modals/galleries due to body height being 0.
          webView.layoutParams = ViewGroup.LayoutParams(
              ViewGroup.LayoutParams.MATCH_PARENT,
-@@ -135,7 +148,15 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+@@ -135,7 +151,15 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
                  )
              }
          })

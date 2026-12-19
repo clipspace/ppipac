@@ -1,9 +1,12 @@
+import { readdirSync, readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
   INSTAGRAM_BROWSER_STOPPED_HINT,
   INSTAGRAM_FINISH_SIGN_IN_HINT,
   INSTAGRAM_LOGIN_CLICK_SCRIPT,
+  INSTAGRAM_LOGIN_RECOVERY_INITIAL,
   INSTAGRAM_LOGIN_URL,
   INSTAGRAM_MOBILE_USER_AGENT,
   INSTAGRAM_NOT_SIGNED_IN,
@@ -25,12 +28,19 @@ import {
   instagramLoginMessage,
   instagramLoginPhase,
   instagramOriginWhitelist,
+  instagramRecoveryLoadStarted,
+  instagramRecoveryProcessGone,
+  instagramRecoveryReloadStarted,
+  instagramRecoveryReset,
   instagramSessionAvailable,
   instagramSessionError,
   instagramSignInReady,
   isInstagramPasskeyBlockedMessage,
   readInstagramSession,
 } from "./instagram-session";
+
+const mobileRoot = decodeURIComponent(new URL("../", import.meta.url).pathname);
+const repoRoot = decodeURIComponent(new URL("../../../", import.meta.url).pathname);
 
 describe("Instagram host allow-list", () => {
   it("allows Instagram and its asset hosts, subdomains included", () => {
@@ -422,6 +432,15 @@ describe("Instagram login page direct entry", () => {
     expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toMatch(/querySelectorAll/);
     expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toMatch(/\/passkey\/i/);
     expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain('style.display = "none"');
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("aria-label");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("hasInteractiveDescendant");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain('role="link"');
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("passkeyHiddenDisplay");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("MutationObserver");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("observer.disconnect");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).not.toContain(
+      "setTimeout(hidePasskeyButtons",
+    );
     expect(INSTAGRAM_BROWSER_STOPPED_HINT).toMatch(/Reload/);
   });
 });
@@ -574,6 +593,40 @@ describe("Instagram login issue logging", () => {
     expect(line).not.toContain("instagram.com");
   });
 
+  it("redacts Cookie and Authorization headers and key=value secrets", () => {
+    const cookieLine = instagramIssueLine(
+      "cookie",
+      new Error("Cookie: sessionid=SECRETVALUE; csrftoken=CSRFVALUE; ds_user_id=42"),
+    );
+    expect(cookieLine).toContain("Cookie: [redacted]");
+    expect(cookieLine).not.toContain("SECRETVALUE");
+    expect(cookieLine).not.toContain("CSRFVALUE");
+    expect(cookieLine).not.toContain("ds_user_id=42");
+
+    const authLine = instagramIssueLine(
+      "auth",
+      new Error(
+        "Authorization: Bearer bearer-secret access_token=TOPVALUE my.secret=HIDDEN x-password=PW Bearer another.token",
+      ),
+    );
+    expect(authLine).toContain("Authorization: Bearer [redacted]");
+    expect(authLine).toContain("access_token=[redacted]");
+    expect(authLine).toContain("my.secret=[redacted]");
+    expect(authLine).toContain("x-password=[redacted]");
+    expect(authLine).toContain("Bearer [redacted]");
+    expect(authLine).not.toContain("bearer-secret");
+    expect(authLine).not.toContain("TOPVALUE");
+    expect(authLine).not.toContain("HIDDEN");
+    expect(authLine).not.toContain("another.token");
+
+    const nameLine = instagramIssueLine("name", {
+      name: "Error sessionid=NAMESECRET",
+      message: "",
+    });
+    expect(nameLine).toContain("sessionid=[redacted]");
+    expect(nameLine).not.toContain("NAMESECRET");
+  });
+
   it("survives odd error values and bounded length", () => {
     const throwing = {
       toString() {
@@ -614,5 +667,106 @@ describe("Instagram login presentation phase", () => {
       instagramLoginPhase(signedIn, waiting),
     ];
     expect(phases).toEqual(["signedIn", "signingIn"]);
+  });
+});
+
+describe("Instagram login recovery state machine", () => {
+  const signedInRecovery = {
+    ...INSTAGRAM_LOGIN_RECOVERY_INITIAL,
+    detection: { signedIn: true, userId: "42", username: "me" },
+    readiness: { hasCookies: true, ready: true, needsPageSignIn: false },
+  };
+
+  it("ignores termination while hidden, stale or already stopped", () => {
+    expect(
+      instagramRecoveryProcessGone(INSTAGRAM_LOGIN_RECOVERY_INITIAL, {
+        visible: false,
+        generation: 0,
+      }),
+    ).toBe(INSTAGRAM_LOGIN_RECOVERY_INITIAL);
+    expect(
+      instagramRecoveryProcessGone(INSTAGRAM_LOGIN_RECOVERY_INITIAL, {
+        visible: true,
+        generation: 1,
+      }),
+    ).toBe(INSTAGRAM_LOGIN_RECOVERY_INITIAL);
+
+    const stopped = instagramRecoveryProcessGone(
+      INSTAGRAM_LOGIN_RECOVERY_INITIAL,
+      { visible: true, generation: 0 },
+    );
+    expect(stopped.stopped).toBe(true);
+    expect(
+      instagramRecoveryProcessGone(stopped, { visible: true, generation: 0 }),
+    ).toBe(stopped);
+  });
+
+  it("ignores termination while reloading and clears readiness on reload", () => {
+    const reloaded = instagramRecoveryReloadStarted(signedInRecovery);
+    expect(reloaded.generation).toBe(signedInRecovery.generation + 1);
+    expect(reloaded.reloading).toBe(true);
+    expect(reloaded.stopped).toBe(false);
+    expect(reloaded.detection).toEqual({
+      signedIn: false,
+      userId: null,
+      username: null,
+    });
+    expect(reloaded.readiness).toEqual({
+      hasCookies: false,
+      ready: false,
+      needsPageSignIn: false,
+    });
+
+    // iOS can fire termination for the old WebView as the key changes.
+    expect(
+      instagramRecoveryProcessGone(reloaded, {
+        visible: true,
+        generation: signedInRecovery.generation,
+      }),
+    ).toBe(reloaded);
+    // Even a same-generation termination is ignored until load starts.
+    expect(
+      instagramRecoveryProcessGone(reloaded, {
+        visible: true,
+        generation: reloaded.generation,
+      }),
+    ).toBe(reloaded);
+
+    const loaded = instagramRecoveryLoadStarted(reloaded);
+    expect(loaded.reloading).toBe(false);
+    expect(loaded.stopped).toBe(false);
+    const stopped = instagramRecoveryProcessGone(loaded, {
+      visible: true,
+      generation: loaded.generation,
+    });
+    expect(stopped.stopped).toBe(true);
+  });
+
+  it("reset keeps the generation and clears auth for the next opening", () => {
+    const reset = instagramRecoveryReset(signedInRecovery);
+    expect(reset.generation).toBe(signedInRecovery.generation);
+    expect(reset.stopped).toBe(false);
+    expect(reset.reloading).toBe(false);
+    expect(reset.readiness.ready).toBe(false);
+    expect(reset.detection.signedIn).toBe(false);
+  });
+});
+
+describe("Instagram WebView autofill patch", () => {
+  it("keeps the patch filename pinned to the installed webview version", () => {
+    const pkg = JSON.parse(
+      readFileSync(`${mobileRoot}package.json`, "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    const version = pkg.dependencies?.["react-native-webview"];
+    expect(version).toBe("14.0.1");
+    const patches = readdirSync(`${repoRoot}patches`);
+    const filename = `react-native-webview+${version}.patch`;
+    expect(patches).toContain(filename);
+
+    const patch = readFileSync(`${repoRoot}patches/${filename}`, "utf8");
+    expect(patch).toContain("IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS");
+    expect(patch).toContain("importantForAutofill");
+    // The trade-off is documented: in-page HTML autofill is intentionally off.
+    expect(patch).toMatch(/virtual HTML password\/OTP fields/);
   });
 });

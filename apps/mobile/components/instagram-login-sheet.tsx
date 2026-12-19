@@ -32,6 +32,7 @@ import {
   INSTAGRAM_BROWSER_STOPPED_HINT,
   INSTAGRAM_FINISH_SIGN_IN_HINT,
   INSTAGRAM_LOGIN_CLICK_SCRIPT,
+  INSTAGRAM_LOGIN_RECOVERY_INITIAL,
   INSTAGRAM_LOGIN_URL,
   INSTAGRAM_MOBILE_USER_AGENT,
   INSTAGRAM_NOT_SIGNED_IN,
@@ -49,12 +50,15 @@ import {
   instagramLoginDetection,
   instagramLoginPhase,
   instagramOriginWhitelist,
+  instagramRecoveryLoadStarted,
+  instagramRecoveryProcessGone,
+  instagramRecoveryReloadStarted,
+  instagramRecoveryReset,
   instagramSignInReady,
   isInstagramPasskeyBlockedMessage,
   readInstagramSession,
-  type InstagramLoginDetection,
+  type InstagramLoginRecovery,
   type InstagramPageState,
-  type InstagramSignInReadiness,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
 import { motion } from "@/lib/motion";
@@ -123,18 +127,6 @@ const ORIGIN_WHITELIST = instagramOriginWhitelist();
  */
 const SESSION_CHECK_DEBOUNCE_MS = 700;
 
-const NO_DETECTION: InstagramLoginDetection = {
-  signedIn: false,
-  userId: null,
-  username: null,
-};
-
-const NO_READINESS: InstagramSignInReadiness = {
-  hasCookies: false,
-  ready: false,
-  needsPageSignIn: false,
-};
-
 /** False on the web and on every APK that predates the browser or its cookies. */
 export const instagramBrowserAvailable =
   WebView !== null && CookieManager !== null;
@@ -173,10 +165,17 @@ function noteIssue(stage: string, cause: unknown) {
 /**
  * Instagram's own sign-in page in the app's browser.
  *
- * The page is the real Instagram site: the person types their password there,
- * solves Instagram's captcha or challenge if it asks, and ppipac only reads
- * the resulting cookies. No password field of ours exists, navigation stays on
- * Instagram hosts, and the WebView shares no cookies with the rest of the app.
+ * The page is the real Instagram site: the person types or pastes their
+ * password there, solves Instagram's captcha or challenge if it asks, and
+ * ppipac only reads the resulting cookies. No password field of ours exists,
+ * navigation stays on Instagram hosts, and the WebView shares no cookies with
+ * the rest of the app.
+ *
+ * Native autofill/credential-manager suggestions are disabled in the patched
+ * WebView (see patches/react-native-webview+14.0.1.patch). That intentionally
+ * also covers the page's virtual HTML password/OTP fields: on Android, a
+ * password manager's autofill popup over WebView can crash the app process, so
+ * the trade-off is manual typing/pasting plus 2FA instead of that popup.
  */
 export function InstagramLoginSheet({
   visible,
@@ -193,19 +192,19 @@ export function InstagramLoginSheet({
   // Tapping the header X collapses the header and hint block so the Instagram
   // page fills the screen. Starting a new opening brings the chrome back.
   const [chromeHidden, setChromeHidden] = useState(false);
-  // What the browser's cookie jar says about the sign-in. The finish button
-  // stays off until Instagram has set the cookies that identify an account, so
-  // the person is not sent into an error.
-  const [detection, setDetection] =
-    useState<InstagramLoginDetection>(NO_DETECTION);
-  const [readiness, setReadiness] =
-    useState<InstagramSignInReadiness>(NO_READINESS);
+  // Generation, renderer-stopped status and auth readiness live in one pure
+  // state machine so reload/termination races are testable.
+  const [recovery, setRecovery] = useState<InstagramLoginRecovery>(
+    INSTAGRAM_LOGIN_RECOVERY_INITIAL,
+  );
   const [passkeyBlocked, setPasskeyBlocked] = useState(false);
-  // A new WebView instance is created only when the person taps Reload after
-  // Android/iOS kills the renderer. Recoverable JS errors keep the page (and
-  // whatever is already typed into it) mounted.
-  const [browserKey, setBrowserKey] = useState(0);
-  const [browserStopped, setBrowserStopped] = useState(false);
+  const recoveryRef = useRef(recovery);
+  recoveryRef.current = recovery;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const mountedRef = useRef(true);
+  const openedOnce = useRef(false);
+  const activeCheck = useRef(0);
   const checking = useRef(false);
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webRef = useRef<WebViewHandle | null>(null);
@@ -216,37 +215,64 @@ export function InstagramLoginSheet({
   const reducedMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const compact = useSharedValue(0);
+  const detection = recovery.detection;
+  const readiness = recovery.readiness;
   const phase = instagramLoginPhase(detection, readiness);
+
+  function updateRecovery(
+    transform: (state: InstagramLoginRecovery) => InstagramLoginRecovery,
+  ) {
+    const next = transform(recoveryRef.current);
+    if (next === recoveryRef.current) return;
+    recoveryRef.current = next;
+    setRecovery(next);
+  }
+
+  function clearSessionCheckTimer() {
+    if (checkTimer.current !== null) {
+      clearTimeout(checkTimer.current);
+      checkTimer.current = null;
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Each opening starts clean; each closing drops the cookies the browser set.
   // The session handed to `onDone` lives only in memory and in one request.
   useEffect(() => {
     if (!visible) {
-      setDetection(NO_DETECTION);
-      setReadiness(NO_READINESS);
+      activeCheck.current += 1;
+      checking.current = false;
+      updateRecovery(instagramRecoveryReset);
       setPasskeyBlocked(false);
       setChromeHidden(false);
-      setBrowserStopped(false);
       compact.value = 0;
       return;
     }
+    activeCheck.current += 1;
+    checking.current = false;
     setError(null);
     setLoading(true);
-    setDetection(NO_DETECTION);
-    setReadiness(NO_READINESS);
+    if (openedOnce.current) {
+      updateRecovery(instagramRecoveryReloadStarted);
+    } else {
+      updateRecovery(instagramRecoveryReset);
+    }
+    openedOnce.current = true;
     setPasskeyBlocked(false);
     setChromeHidden(false);
-    setBrowserStopped(false);
     compact.value = 0;
     currentUrl.current = INSTAGRAM_LOGIN_URL;
     pageRef.current = null;
     lastCookiesRef.current = null;
     loginClickTried.current = false;
     return () => {
-      if (checkTimer.current !== null) {
-        clearTimeout(checkTimer.current);
-        checkTimer.current = null;
-      }
+      clearSessionCheckTimer();
       clearBrowserData();
     };
   }, [compact, visible]);
@@ -290,44 +316,56 @@ export function InstagramLoginSheet({
   }));
 
   function applyAuthState(cookies: unknown, page: InstagramPageState | null) {
-    setDetection(instagramLoginDetection(cookies));
-    setReadiness(instagramSignInReady(cookies, page));
+    const nextDetection = instagramLoginDetection(cookies);
+    const nextReadiness = instagramSignInReady(cookies, page);
+    updateRecovery((state) => ({
+      ...state,
+      detection: nextDetection,
+      readiness: nextReadiness,
+    }));
   }
 
   /**
    * Read the jar after a navigation and remember whether it holds a session.
    * One read runs at a time: navigation events come in bursts, and a stale
-   * answer must not overwrite a newer one.
+   * answer must not overwrite a newer one. A read started before a reload is
+   * dropped by its generation/token check.
    */
   async function checkSession() {
     if (!CookieManager || checking.current) return;
+    const generation = recoveryRef.current.generation;
+    const token = activeCheck.current + 1;
+    activeCheck.current = token;
     checking.current = true;
     try {
       const cookies = await CookieManager.get(INSTAGRAM_WEB_ORIGIN, true);
+      if (
+        !visibleRef.current ||
+        !mountedRef.current ||
+        token !== activeCheck.current ||
+        generation !== recoveryRef.current.generation
+      ) {
+        return;
+      }
       lastCookiesRef.current = cookies;
       applyAuthState(cookies, pageRef.current);
     } catch {
       // A read can fail mid-navigation. The next navigation retries; the
       // button simply stays off until one succeeds.
     } finally {
-      checking.current = false;
+      if (token === activeCheck.current) checking.current = false;
     }
   }
 
   /** Debounced check: the last navigation wins, not every redirect. */
   function scheduleSessionCheck() {
-    if (checkTimer.current !== null) clearTimeout(checkTimer.current);
+    clearSessionCheckTimer();
     checkTimer.current = setTimeout(() => {
       checkTimer.current = null;
       void checkSession();
     }, SESSION_CHECK_DEBOUNCE_MS);
   }
 
-  /**
-   * The injected probe reports what the loaded page actually shows. It drives
-   * both the one-time login click on the landing page and the Done-button
-   * readiness, so stale cookies alone never enable finish.
-   */
   /** Injecting into a WebView that is tearing down must not crash the sheet. */
   function injectScript(stage: string, script: string) {
     try {
@@ -337,6 +375,11 @@ export function InstagramLoginSheet({
     }
   }
 
+  /**
+   * The injected probe reports what the loaded page actually shows. It drives
+   * both the one-time login click on the landing page and the Done-button
+   * readiness, so stale cookies alone never enable finish.
+   */
   function handlePageProbe(raw: string) {
     let parsed: unknown;
     try {
@@ -387,32 +430,35 @@ export function InstagramLoginSheet({
   }
 
   /**
-   * Android can kill the WebView renderer (the library reports it instead of
-   * letting the process die). Keep the sheet open and offer an explicit reload
-   * rather than silently throwing away the page or auto-reloading under the
-   * person's fingers.
+   * Android/iOS can kill the WebView renderer (the library reports it instead
+   * of letting the process die). Ignore the false termination iOS fires on a
+   * normal unmount or reload key change; only surface a real stop for the
+   * current visible generation.
    */
-  function handleBrowserStopped(cause?: unknown) {
-    try {
-      if (cause !== undefined) noteIssue("render-process", cause);
-      setLoading(false);
-      setBrowserStopped(true);
-    } catch (logCause) {
-      noteIssue("render-process-handler", logCause);
-    }
+  function handleBrowserStopped(webGeneration: number, cause?: unknown) {
+    const next = instagramRecoveryProcessGone(recoveryRef.current, {
+      visible: visibleRef.current && mountedRef.current,
+      generation: webGeneration,
+    });
+    if (next === recoveryRef.current) return;
+    if (cause !== undefined) noteIssue("render-process", cause);
+    recoveryRef.current = next;
+    setRecovery(next);
+    setLoading(false);
   }
 
   function reloadBrowser() {
-    setBrowserStopped(false);
-    setError(null);
-    setLoading(true);
-    setPasskeyBlocked(false);
-    setDetection(NO_DETECTION);
-    setReadiness(NO_READINESS);
+    clearSessionCheckTimer();
+    activeCheck.current += 1;
+    checking.current = false;
+    loginClickTried.current = false;
     pageRef.current = null;
     lastCookiesRef.current = null;
     currentUrl.current = INSTAGRAM_LOGIN_URL;
-    setBrowserKey((key) => key + 1);
+    setError(null);
+    setLoading(true);
+    setPasskeyBlocked(false);
+    updateRecovery(instagramRecoveryReloadStarted);
   }
 
   function cancel() {
@@ -467,9 +513,15 @@ export function InstagramLoginSheet({
 
   const hideChrome = !instagramLoginChromeVisible(chromeHidden);
   const showFloatingBack = instagramFloatingBackVisible(chromeHidden, phase);
-  const collapsedIssue = browserStopped
+  const collapsedIssue = recovery.stopped
     ? INSTAGRAM_BROWSER_STOPPED_HINT
     : error;
+  const showFloatingNotice =
+    chromeHidden && phase === "signingIn" && Boolean(collapsedIssue);
+  const generation = recovery.generation;
+  // Below Instagram's own header controls so the pill never covers its back or
+  // close button, while staying inside the top safe area.
+  const floatingTop = insets.top + 56;
 
   return (
     <Modal
@@ -528,7 +580,7 @@ export function InstagramLoginSheet({
                 {readiness.needsPageSignIn ? (
                   <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
                 ) : null}
-                {browserStopped ? (
+                {recovery.stopped ? (
                   <Notice
                     tone="warn"
                     action={
@@ -552,7 +604,7 @@ export function InstagramLoginSheet({
           ) : (
             <View style={styles.webWrap}>
               <Browser
-                key={`instagram-browser-${browserKey}`}
+                key={`instagram-browser-${generation}`}
                 ref={webRef}
                 style={styles.web}
                 source={{ uri: INSTAGRAM_LOGIN_URL }}
@@ -572,14 +624,15 @@ export function InstagramLoginSheet({
                 }}
                 onLoadStart={() => {
                   try {
+                    // A stale WebView from before a reload must not reset the
+                    // fresh generation's state.
+                    if (generation !== recoveryRef.current.generation) return;
+                    updateRecovery(instagramRecoveryLoadStarted);
                     setLoading(true);
-                    setBrowserStopped(false);
                     // A new document invalidates the previous page probe; wait
                     // for the new probe before trusting cookies again.
                     pageRef.current = null;
                     lastCookiesRef.current = null;
-                    setDetection(NO_DETECTION);
-                    setReadiness(NO_READINESS);
                     setPasskeyBlocked(false);
                   } catch (cause) {
                     noteIssue("load-start", cause);
@@ -587,6 +640,7 @@ export function InstagramLoginSheet({
                 }}
                 onLoadEnd={(event) => {
                   try {
+                    if (generation !== recoveryRef.current.generation) return;
                     setLoading(false);
                     currentUrl.current =
                       event?.nativeEvent?.url || currentUrl.current;
@@ -598,6 +652,7 @@ export function InstagramLoginSheet({
                 }}
                 onNavigationStateChange={(state) => {
                   try {
+                    if (generation !== recoveryRef.current.generation) return;
                     if (typeof state?.url === "string" && state.url) {
                       currentUrl.current = state.url;
                     }
@@ -606,15 +661,27 @@ export function InstagramLoginSheet({
                     noteIssue("navigation-state", cause);
                   }
                 }}
-                onMessage={handleMessage}
+                onMessage={(event) => {
+                  if (generation !== recoveryRef.current.generation) return;
+                  handleMessage(event);
+                }}
                 onRenderProcessGone={(event) => {
-                  handleBrowserStopped(event?.nativeEvent?.didCrash ?? true);
+                  handleBrowserStopped(generation, {
+                    name: "WebView",
+                    message: event?.nativeEvent?.didCrash
+                      ? "renderer crashed"
+                      : "renderer killed",
+                  });
                 }}
                 onContentProcessDidTerminate={() => {
-                  handleBrowserStopped();
+                  handleBrowserStopped(generation, {
+                    name: "WebView",
+                    message: "content process terminated",
+                  });
                 }}
                 onError={() => {
                   try {
+                    if (generation !== recoveryRef.current.generation) return;
                     setLoading(false);
                     setError(
                       "The Instagram page could not load. Check the connection and try again.",
@@ -625,6 +692,7 @@ export function InstagramLoginSheet({
                 }}
                 onHttpError={() => {
                   try {
+                    if (generation !== recoveryRef.current.generation) return;
                     setLoading(false);
                   } catch (cause) {
                     noteIssue("http-error", cause);
@@ -650,18 +718,18 @@ export function InstagramLoginSheet({
         </Animated.View>
 
         {showFloatingBack ? (
-          <View style={[styles.floatingBack, { top: insets.top + 8 }]}>
+          <View style={[styles.floatingBack, { top: floatingTop }]}>
             <View style={styles.floatingBackSurface}>
               <IconButton icon="back" label="Back" onPress={cancel} />
             </View>
           </View>
         ) : null}
 
-        {hideChrome && collapsedIssue ? (
-          <View style={[styles.floatingNotice, { top: insets.top + 60 }]}>
+        {showFloatingNotice && collapsedIssue ? (
+          <View style={[styles.floatingNotice, { top: floatingTop }]}>
             <View style={styles.floatingNoticeSurface}>
               <Notice
-                tone={browserStopped ? "warn" : "danger"}
+                tone={recovery.stopped ? "warn" : "danger"}
                 action={
                   <TextButton onPress={reloadBrowser}>Reload</TextButton>
                 }
