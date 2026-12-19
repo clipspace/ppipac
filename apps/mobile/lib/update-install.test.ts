@@ -7,6 +7,7 @@ import {
   downloadProgressLabel,
   failureFrom,
   installPermissionState,
+  safeApkFileVersion,
   updateFailureLine,
   UpdateFailureError,
   verifyApkSha256,
@@ -225,5 +226,14 @@ describe("failure copy and download formatting", () => {
     );
     expect(browserFallbackUrl("  ")).toBeNull();
     expect(browserFallbackUrl(null)).toBeNull();
+  });
+
+  it("sanitizes manifest version strings before using them as a filename", () => {
+    expect(safeApkFileVersion("0.6.27")).toBe("0.6.27");
+    expect(safeApkFileVersion("../../../files/secret")).toBe(
+      "_.._.._files_secret",
+    );
+    expect(safeApkFileVersion("  ...  ")).toBe("update");
+    expect(safeApkFileVersion("a/b\\c d")).toBe("a_b_c_d");
   });
 });

@@ -82,9 +82,10 @@ export function failureFrom(
  * Which update path the app should take.
  *
  * OTA stays first when it works: a pending bundle only needs a restart and is
- * never replaced by an APK prompt. A newer `versionCode` is an APK-only update
- * (the runtime changed). When the OTA path has already failed, the newest
- * release from `latest.json` becomes an APK fallback even when its
+ * never replaced by an APK prompt, unless the OTA path itself just failed
+ * (e.g. applying the bundle was refused). A newer `versionCode` is an APK-only
+ * update (the runtime changed). When the OTA path has already failed, the
+ * newest release from `latest.json` becomes an APK fallback even when its
  * `versionCode` equals the running build — reinstalling the same build is the
  * repair path after a broken bundle — but a strictly older manifest is ignored.
  */
@@ -313,6 +314,20 @@ export function browserFallbackUrl(serverUrl: string | null | undefined): string
   const base = serverUrl?.trim().replace(/\/+$/, "");
   if (!base) return null;
   return `${base}/dl`;
+}
+
+/**
+ * Safe file-name component for the cached APK. `version` comes from
+ * `latest.json`, so never let slashes, `..` or control characters choose a
+ * path outside the dedicated update cache directory.
+ */
+export function safeApkFileVersion(version: string): string {
+  const clean = version
+    .trim()
+    .replace(/[^0-9A-Za-z._-]+/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 48);
+  return clean || "update";
 }
 
 /** The progress line shown while the APK is arriving. */

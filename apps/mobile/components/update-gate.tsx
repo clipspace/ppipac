@@ -211,6 +211,8 @@ export function UpdateGate() {
   const autoResumedRef = useRef(false);
   /** Last OTA failure line already surfaced, so polls do not re-pop it. */
   const lastJsFailureRef = useRef<string | null>(null);
+  /** Mirrors `jsApplyFailed` for callbacks that must not re-show the ready modal. */
+  const jsApplyFailedRef = useRef(false);
   /** The latest phase/update for listeners that outlive a render. */
   const stateRef = useRef<{
     phase: Phase;
@@ -355,6 +357,7 @@ export function UpdateGate() {
     setPhase("prompt");
     setFailure(null);
     setFallback(null);
+    setJsError(null);
     setNotice(null);
     setPauseReason(null);
     setApkUri(null);
@@ -378,6 +381,7 @@ export function UpdateGate() {
       skippedCodeRef.current = current.versionCode;
       void snooze(current.versionCode);
       setFallback(null);
+      setJsError(null);
       setNotice(null);
       setUpdate(null);
       setPhase("prompt");
@@ -389,6 +393,10 @@ export function UpdateGate() {
 
   const check = useCallback(async () => {
     if (downloadRef.current) return;
+    // Never let a foreground check replace a permission/installer screen that
+    // still owns the verified APK URI and the return-from-settings retry.
+    const activePhase = stateRef.current.phase;
+    if (activePhase === "permission" || activePhase === "done") return;
     // Automatic APK checks/downloads stay quiet on mobile data or an unknown
     // connection; the Wi-Fi listener below calls `check` again on arrival.
     const network = await refreshUpdateNetwork();
@@ -409,13 +417,13 @@ export function UpdateGate() {
         ),
         autoUpdateRef.current,
       );
-      if (next.versionCode === openedCodeRef.current) return;
-      if (next.versionCode === activeCodeRef.current) return;
+      if (next.versionCode > 0 && next.versionCode === openedCodeRef.current) return;
+      if (next.versionCode > 0 && next.versionCode === activeCodeRef.current) return;
       // A partial that survived a restart is shown as paused, with real numbers,
       // instead of pretending the download never happened.
       const partial = await partialDownload(next);
       if (!next.required) {
-        if (next.versionCode === skippedCodeRef.current) return;
+        if (next.versionCode > 0 && next.versionCode === skippedCodeRef.current) return;
         if (await snoozed(next.versionCode)) return;
         setFallback(null);
         setUpdate(next);
@@ -522,8 +530,11 @@ export function UpdateGate() {
       prefixStage = true,
     ) => {
       if (!mountedRef.current) return;
-      // Never replace an APK download that is already running with a prompt.
+      // Never replace an APK download or a permission/installer screen with a
+      // prompt.
       if (downloadRef.current) return;
+      const activePhase = stateRef.current.phase;
+      if (activePhase === "permission" || activePhase === "done") return;
       const next: UpdateFailure = { stage, reason };
       const line = updateFailureLine(next);
       if (!force && lastJsFailureRef.current === line) return;
@@ -577,7 +588,12 @@ export function UpdateGate() {
         // A voluntary fallback keeps the same Later/snooze rules as any
         // optional update; a required one is never hidden.
         if (!decision.apk.required) {
-          if (decision.apk.versionCode === skippedCodeRef.current) return;
+          if (
+            decision.apk.versionCode > 0 &&
+            decision.apk.versionCode === skippedCodeRef.current
+          ) {
+            return;
+          }
           if (await snoozed(decision.apk.versionCode)) return;
         }
         setJsError(null);
@@ -627,11 +643,18 @@ export function UpdateGate() {
           }, 400);
         },
       });
-      if (result === "downloaded" || result === "none") {
+      const applyFailed = jsApplyFailedRef.current;
+      if (!applyFailed && (result === "downloaded" || result === "none")) {
         lastJsFailureRef.current = null;
         if (mountedRef.current) setJsError(null);
       }
-      if (result === "downloaded" && mountedRef.current) setJsReady(true);
+      if (
+        result === "downloaded" &&
+        !applyFailed &&
+        mountedRef.current
+      ) {
+        setJsReady(true);
+      }
     } catch (cause) {
       // Surface the reason in logcat and on screen instead of pretending the
       // app is up to date; the APK fallback is the actionable path.
@@ -652,6 +675,7 @@ export function UpdateGate() {
   /** Retry the whole JS check and APK fallback after an OTA failure. */
   const retryJsFallback = useCallback(() => {
     setJsError(null);
+    jsApplyFailedRef.current = false;
     setJsApplyFailed(false);
     lastJsFailureRef.current = null;
     void pullJsUpdate();
@@ -692,6 +716,10 @@ export function UpdateGate() {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    jsApplyFailedRef.current = jsApplyFailed;
+  }, [jsApplyFailed]);
 
   useEffect(() => {
     stateRef.current = { phase, update, reason: pauseReason, uri: apkUri };
@@ -922,6 +950,7 @@ export function UpdateGate() {
               // the APK fallback instead of looking like nothing happened.
               void recordOtaFailure(updateFailureLine(next));
               setJsReady(false);
+              jsApplyFailedRef.current = true;
               setJsApplyFailed(true);
               void handleJsFailure(next.stage, next.reason, true);
             });
@@ -937,6 +966,7 @@ export function UpdateGate() {
     const retry = retryJsFallback;
     const close = () => {
       setJsError(null);
+      jsApplyFailedRef.current = false;
       setJsApplyFailed(false);
     };
     const downloadPage = browserFallbackUrl(jsError.base);
