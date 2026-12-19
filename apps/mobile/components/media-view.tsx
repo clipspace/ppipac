@@ -223,9 +223,82 @@ function ViewerMediaSurface({
    * user has already moved on.
    */
   const leavingRef = useRef(false);
+  /** True while a finger is on the current slide; a root swap waits for rest. */
+  const gestureActiveRef = useRef(false);
+  /** A download that finished during a drag/leave, applied once back at rest. */
+  const pendingVideoUriRef = useRef<string | null>(null);
+  const applyTimerRef = useRef<(() => void) | null>(null);
+  const isCurrentRef = useRef(isCurrent);
+  isCurrentRef.current = isCurrent;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  const cancelApplyTimer = useCallback(() => {
+    applyTimerRef.current?.();
+    applyTimerRef.current = null;
+  }, []);
+
+  const flushPendingVideo = useCallback(() => {
+    if (gestureActiveRef.current || leavingRef.current) return;
+    const uri = pendingVideoUriRef.current;
+    if (!uri) return;
+    if (!isCurrentRef.current || !activeRef.current) return;
+    pendingVideoUriRef.current = null;
+    setVideoUri(uri);
+    setError(null);
+  }, []);
+
+  const schedulePendingVideo = useCallback(() => {
+    if (applyTimerRef.current || !pendingVideoUriRef.current) return;
+    applyTimerRef.current = afterGesture(() => {
+      applyTimerRef.current = null;
+      flushPendingVideo();
+    });
+  }, [flushPendingVideo]);
+
   const markLeaving = useCallback(() => {
     leavingRef.current = true;
-  }, []);
+    cancelApplyTimer();
+  }, [cancelApplyTimer]);
+
+  const releaseLeaving = useCallback(() => {
+    leavingRef.current = false;
+    schedulePendingVideo();
+  }, [schedulePendingVideo]);
+
+  const handleGestureActive = useCallback(
+    (gestureActive: boolean) => {
+      gestureActiveRef.current = gestureActive;
+      if (gestureActive) {
+        cancelApplyTimer();
+        return;
+      }
+      schedulePendingVideo();
+    },
+    [cancelApplyTimer, schedulePendingVideo],
+  );
+
+  const handleSurfaceSwipe = useCallback(
+    (direction: ViewerDirection) => {
+      onSwipe(direction);
+      cancelApplyTimer();
+      // If the queue could not advance (e.g. it changed mid-swipe), release
+      // the deferred download instead of leaving the spinner stuck forever.
+      applyTimerRef.current = afterGesture(() => {
+        applyTimerRef.current = null;
+        if (isCurrentRef.current) releaseLeaving();
+      });
+    },
+    [cancelApplyTimer, onSwipe, releaseLeaving],
+  );
+
+  useEffect(
+    () => () => {
+      applyTimerRef.current?.();
+      applyTimerRef.current = null;
+    },
+    [],
+  );
 
   // The parent already downloaded the video whose bubble was tapped; a
   // neighbour video downloads only once it becomes the current slide.
@@ -268,6 +341,14 @@ function ViewerMediaSurface({
   useEffect(() => {
     if (!isVideo || !isCurrent || !active || videoUri) return;
     leavingRef.current = false;
+    gestureActiveRef.current = false;
+    const pending = pendingVideoUriRef.current;
+    if (pending) {
+      pendingVideoUriRef.current = null;
+      setVideoUri(pending);
+      setError(null);
+      return;
+    }
     let alive = true;
     const stillWanted = () => alive && !leavingRef.current;
     setVideoProgress(0);
@@ -279,7 +360,13 @@ function ViewerMediaSurface({
       },
     })
       .then((uri) => {
-        if (!stillWanted()) return;
+        if (!alive) return;
+        // Swapping the loading surface for the player mid-gesture would tear
+        // down the gesture detector under the finger; wait for rest instead.
+        if (leavingRef.current || gestureActiveRef.current) {
+          pendingVideoUriRef.current = uri;
+          return;
+        }
         setVideoUri(uri);
         setError(null);
       })
@@ -333,8 +420,10 @@ function ViewerMediaSurface({
           swipeEnabled={isCurrent && swipeEnabled}
           swipeHasPrevious={swipeHasPrevious}
           swipeHasNext={swipeHasNext}
-          onSwipe={isCurrent ? onSwipe : undefined}
+          onSwipe={isCurrent ? handleSurfaceSwipe : undefined}
           onSwipeCommit={isCurrent ? markLeaving : undefined}
+          onSwipeCancel={isCurrent ? releaseLeaving : undefined}
+          onGestureActive={isCurrent ? handleGestureActive : undefined}
           onDismiss={isCurrent ? onDismiss : undefined}
           onDismissStart={isCurrent ? markLeaving : undefined}
           onTap={isCurrent ? onToggleChrome : undefined}

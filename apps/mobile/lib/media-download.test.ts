@@ -5,6 +5,7 @@ import type { MediaRef } from "@ppipac/contracts";
 const downloadMocks = vi.hoisted(() => ({
   getInfoAsync: vi.fn(),
   createDownloadResumable: vi.fn(),
+  deleteAsync: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -27,7 +28,7 @@ vi.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "file:///cache/",
   getInfoAsync: downloadMocks.getInfoAsync,
   createDownloadResumable: downloadMocks.createDownloadResumable,
-  deleteAsync: vi.fn(),
+  deleteAsync: downloadMocks.deleteAsync,
   getContentUriAsync: vi.fn(),
 }));
 vi.mock("./api", () => ({
@@ -55,6 +56,7 @@ describe("downloadMedia", () => {
   beforeEach(() => {
     downloadMocks.getInfoAsync.mockReset();
     downloadMocks.createDownloadResumable.mockReset();
+    downloadMocks.deleteAsync.mockReset();
   });
 
   it("shares one in-flight download between the same cache target", async () => {
@@ -106,7 +108,7 @@ describe("downloadMedia", () => {
     expect(second.at(-1)).toBe(1);
   });
 
-  it("forgets a failed download so a later attempt can retry", async () => {
+  it("forgets a failed download and deletes its partial file", async () => {
     downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
     downloadMocks.createDownloadResumable
       .mockImplementationOnce(() => ({
@@ -120,8 +122,27 @@ describe("downloadMedia", () => {
     await expect(downloadMedia(video)).rejects.toThrow(
       "The download was interrupted.",
     );
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
+      "file:///cache/media-1-clip.mp4",
+      { idempotent: true },
+    );
     await expect(downloadMedia(video)).resolves.toBe("file:///cache/retry.mp4");
     expect(downloadMocks.createDownloadResumable).toHaveBeenCalledTimes(2);
+  });
+
+  it("deletes the target when the server rejects the download", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
+    downloadMocks.createDownloadResumable.mockImplementation(() => ({
+      downloadAsync: () => Promise.resolve({ status: 410, uri: "file:///cache/media-1-clip.mp4" }),
+    }));
+
+    await expect(downloadMedia(video)).rejects.toThrow(
+      "This view-once media has already been opened.",
+    );
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
+      "file:///cache/media-1-clip.mp4",
+      { idempotent: true },
+    );
   });
 
   it("returns an already cached file without another network download", async () => {

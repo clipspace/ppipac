@@ -38,6 +38,10 @@ export interface ViewerSwipeSurfaceProps {
    * The slide can stop work that must not land after the user left it.
    */
   onSwipeCommit?: () => void;
+  /** The fly-out was interrupted before it could finish (no item change). */
+  onSwipeCancel?: () => void;
+  /** Touch gesture started/ended, so the slide can defer swapping its root. */
+  onGestureActive?: (active: boolean) => void;
   /** Close the viewer after a finished swipe-down drag. */
   onDismiss?: () => void;
   /** Runs as soon as a dismiss commits (used to pause a playing clip). */
@@ -68,6 +72,8 @@ export function ViewerSwipeSurface({
   swipeHasNext = false,
   onSwipe,
   onSwipeCommit,
+  onSwipeCancel,
+  onGestureActive,
   onDismiss,
   onDismissStart,
   onTap,
@@ -117,16 +123,23 @@ export function ViewerSwipeSurface({
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      // If the slide is torn down mid-swipe, never leave the shared strip
+      // parked off-screen for the next item.
+      if (swipeXSV.value !== 0) swipeXSV.value = 0;
     };
-  }, []);
+  }, [swipeXSV]);
 
   const onSwipeRef = useRef(onSwipe);
   const onSwipeCommitRef = useRef(onSwipeCommit);
+  const onSwipeCancelRef = useRef(onSwipeCancel);
+  const onGestureActiveRef = useRef(onGestureActive);
   const onDismissRef = useRef(onDismiss);
   const onDismissStartRef = useRef(onDismissStart);
   const onTapRef = useRef(onTap);
   onSwipeRef.current = onSwipe;
   onSwipeCommitRef.current = onSwipeCommit;
+  onSwipeCancelRef.current = onSwipeCancel;
+  onGestureActiveRef.current = onGestureActive;
   onDismissRef.current = onDismiss;
   onDismissStartRef.current = onDismissStart;
   onTapRef.current = onTap;
@@ -151,6 +164,14 @@ export function ViewerSwipeSurface({
 
   const notifySwipeCommit = useCallback(() => {
     onSwipeCommitRef.current?.();
+  }, []);
+
+  const notifySwipeCancel = useCallback(() => {
+    onSwipeCancelRef.current?.();
+  }, []);
+
+  const notifyGestureActive = useCallback((isActive: boolean) => {
+    onGestureActiveRef.current?.(isActive);
   }, []);
 
   const notifyDismissStart = useCallback(() => {
@@ -184,6 +205,10 @@ export function ViewerSwipeSurface({
     const drag = Gesture.Pan()
       .maxPointers(1)
       .minDistance(8)
+      .onBegin(() => {
+        "worklet";
+        runOnJS(notifyGestureActive)(true);
+      })
       .onStart(() => {
         "worklet";
         if (dismissing.value) return;
@@ -250,6 +275,7 @@ export function ViewerSwipeSurface({
               (finished) => {
                 "worklet";
                 if (finished) runOnJS(notifySwipe)(direction);
+                else runOnJS(notifySwipeCancel)();
               },
             );
             return;
@@ -297,6 +323,7 @@ export function ViewerSwipeSurface({
       })
       .onFinalize((_event, success) => {
         "worklet";
+        runOnJS(notifyGestureActive)(false);
         // A cancelled pan never reached onEnd: put the viewer back at rest.
         lastDismiss.value = 0;
         dragAxis.value = 0;
@@ -339,6 +366,8 @@ export function ViewerSwipeSurface({
     notifyDismiss,
     notifySwipe,
     notifySwipeCommit,
+    notifySwipeCancel,
+    notifyGestureActive,
     notifyDismissStart,
   ]);
 
