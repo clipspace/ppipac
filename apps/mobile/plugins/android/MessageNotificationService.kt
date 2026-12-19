@@ -214,7 +214,15 @@ class MessageNotificationService : FirebaseMessagingService() {
 
     val senderName = data["sender_name"]?.trim().orEmpty()
     val senderId = data["sender_id"]?.trim().orEmpty()
-    val text = data["text"]?.trim().orEmpty().ifEmpty { body }
+    val kind = data["kind"]?.trim()?.lowercase().orEmpty()
+    // WhatsApp says "<sender>: sent a poll" rather than reading out the poll
+    // question. Prefer the server's kind field so an older payload can never
+    // leak the question or options into the shade.
+    val text = if (kind == "poll") {
+      "sent a poll"
+    } else {
+      data["text"]?.trim().orEmpty().ifEmpty { body }
+    }
     val timestamp = data["timestamp"]?.toLongOrNull() ?: System.currentTimeMillis()
     val isGroup = data["is_group"] == "true"
     val senderAvatar = data["sender_avatar"]

@@ -59,6 +59,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    clip pal voice, smooth send animation, settings search, and the first real
    clip pal coder job from a phone DM; these are unit-tested only and the
    batch has not been published as OTA/APK yet.
+10. **Device-check the poll fix.** Real WhatsApp ballots now hash with the full
+    32-byte SHA-256 option digest (votes cast in WhatsApp → ppipac, and
+    ppipac → WhatsApp), and poll notifications say "Kubík: sent a poll".
+    Unit/server-tested; needs a real phone vote plus an unlocked vault to
+    confirm live. Old votes cast while the hashes were truncated are not
+    recoverable from WhatsApp and stay unknown (`counts_partial`).
 
 ## Deployment notes
 

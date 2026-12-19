@@ -368,6 +368,14 @@ fn message_preview(message: &Message) -> Option<String> {
             _ => "View-once media".to_owned(),
         });
     }
+    if message.kind == MessageKind::Poll {
+        return Some(match message.poll.as_ref() {
+            Some(poll) if !poll.question.trim().is_empty() => {
+                format!("Poll: {}", poll.question.trim())
+            }
+            _ => "Poll".to_owned(),
+        });
+    }
     if let Some(text) = &message.text {
         return Some(text.clone());
     }
@@ -1326,7 +1334,12 @@ fn media_body(kind: MediaKind) -> &'static str {
 
 /// The message line on its own, without the `Sender: ` prefix: what a
 /// `MessagingStyle` bubble shows under the sender's name.
-fn notification_content(text: Option<&str>, media: Option<&MediaRef>) -> String {
+fn notification_content(kind: MessageKind, text: Option<&str>, media: Option<&MediaRef>) -> String {
+    // A poll notification reads like WhatsApp's "sent a poll": never put the
+    // question, options or votes into the shade.
+    if kind == MessageKind::Poll {
+        return "sent a poll".to_owned();
+    }
     // A view-once photo must not put its caption or "Photo" into the shade;
     // the banner only says that there is something to open.
     if media.is_some_and(|media| media.view_once) {
@@ -1348,10 +1361,12 @@ fn notification_content(text: Option<&str>, media: Option<&MediaRef>) -> String 
 ///
 /// Beeper-shaped: the conversation name is the title and the sender lives in
 /// the body, so a group name is never printed twice and a direct chat (whose
-/// title is already the sender) is not prefixed with its own name.
+/// title is already the sender) is not prefixed with its own name — except a
+/// poll, which always reads like WhatsApp's `Kubík: sent a poll`.
 fn notification_text(
     chat_title: &str,
     sender_name: Option<&str>,
+    kind: MessageKind,
     text: Option<&str>,
     media: Option<&MediaRef>,
 ) -> (String, String) {
@@ -1362,9 +1377,11 @@ fn notification_text(
     } else {
         conversation.to_owned()
     };
-    let content = notification_content(text, media);
+    let content = notification_content(kind, text, media);
     let body = match sender {
-        Some(name) if !name.eq_ignore_ascii_case(&title) => format!("{name}: {content}"),
+        Some(name) if kind == MessageKind::Poll || !name.eq_ignore_ascii_case(&title) => {
+            format!("{name}: {content}")
+        }
         _ => content,
     };
     (title, body)
@@ -1441,10 +1458,14 @@ pub(crate) async fn notify_incoming(
         _ => None,
     };
     let sender_name = saved_sender.as_deref().or(sender_name);
+    let is_poll = message.kind == MessageKind::Poll;
     let text = message.text.as_deref();
     let media = message.media.as_ref();
-    let (title, body) = notification_text(chat_title, sender_name, text, media);
-    let content = notification_content(text, media);
+    let (title, body) = notification_text(chat_title, sender_name, message.kind, text, media);
+    let content = notification_content(message.kind, text, media);
+    // Polls never mention anyone; don't let a question containing `@name`
+    // bypass the mentions-only notification filter or carry its text along.
+    let mention_text = if is_poll { None } else { text };
     let avatar = notification_avatar_url(state, user, chat_id);
     let picture = if message.view_once {
         None
@@ -1476,7 +1497,7 @@ pub(crate) async fn notify_incoming(
         Some(message.id),
         title,
         body,
-        text,
+        mention_text,
         avatar,
         picture,
         BannerMeta {
@@ -1506,7 +1527,7 @@ pub(crate) async fn notify_locked_local(
     pending: &crate::local::PendingLocal,
 ) {
     let (title, body) = locked_local_notification(pending);
-    let content = notification_content(pending.text.as_deref(), None);
+    let content = notification_content(pending.kind, pending.text.as_deref(), None);
     deliver_push(
         state,
         user,
@@ -1514,7 +1535,11 @@ pub(crate) async fn notify_locked_local(
         None,
         title,
         body,
-        pending.text.as_deref(),
+        if pending.kind == MessageKind::Poll {
+            None
+        } else {
+            pending.text.as_deref()
+        },
         None,
         None,
         BannerMeta {
@@ -1538,6 +1563,7 @@ fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, S
     notification_text(
         &pending.chat_title,
         Some(&pending.sender_name),
+        pending.kind,
         pending.text.as_deref(),
         None,
     )
@@ -1608,10 +1634,11 @@ async fn queue_locked_event(
         let (title, body) = notification_text(
             &chat_title,
             sender_name.as_deref(),
+            event.message.kind,
             text.as_deref(),
             media.as_ref(),
         );
-        let content = notification_content(text.as_deref(), media.as_ref());
+        let content = notification_content(event.message.kind, text.as_deref(), media.as_ref());
         // No chat or message ids while the vault is locked, and no picture:
         // the signed media route resolves through storage that is not open.
         deliver_push(
@@ -1621,7 +1648,11 @@ async fn queue_locked_event(
             None,
             title,
             body,
-            text.as_deref(),
+            if event.message.kind == MessageKind::Poll {
+                None
+            } else {
+                text.as_deref()
+            },
             None,
             None,
             BannerMeta {
@@ -8073,6 +8104,10 @@ async fn handle_bridge_message(
     // `@Jakub Sixta`, and keeps the names with the message.
     let (localized_text, mentions) =
         localize_mentions(storage, chat.id, event.message.text.clone()).await?;
+    let mut poll = event.message.poll;
+    if let Some(poll) = poll.as_mut() {
+        resolve_poll_voter_names(storage, chat.id, poll).await?;
+    }
 
     let mut message = storage
         .insert_message(NewMessage {
@@ -8097,7 +8132,7 @@ async fn handle_bridge_message(
                 }
             }),
             raw_metadata,
-            poll: event.message.poll,
+            poll,
             thread_id: event.message.thread_id.and_then(|id| {
                 let trimmed = id.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -8599,11 +8634,22 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
         return incoming;
     };
     let voters = merge_poll_voters(&existing.voters, incoming.voters.clone(), &incoming);
-    Poll {
+    let mut merged = Poll {
         votes: existing.votes.clone(),
         voters,
         ..incoming
+    };
+    // A malformed or partial update must never erase the poll body the client
+    // already renders; keep the known question/options and seed missing totals.
+    if merged.question.trim().is_empty() {
+        merged.question = existing.question.clone();
     }
+    if merged.options.is_empty() {
+        merged.options = existing.options.clone();
+        merged.totals = existing.totals.clone();
+        merged.recompute_totals();
+    }
+    merged
 }
 
 /// Merge voter lists by identity: an incoming entry replaces the same person's
@@ -9159,6 +9205,42 @@ mod tests {
         assert_eq!(merged.voters.len(), 1);
         assert_eq!(merged.voters[0].id, anna);
         assert_eq!(merged.voters[0].options, vec![first_option]);
+    }
+
+    #[test]
+    fn native_poll_merge_keeps_the_known_body_against_an_empty_update() {
+        let anna = "111@s.whatsapp.net";
+        let existing = visible_native_poll(vec![voter(anna, &["opt-a"])]);
+        let mut empty = existing.clone();
+        empty.options.clear();
+        empty.totals.clear();
+        empty.voters.clear();
+
+        let merged = merge_native_poll(Some(&existing), empty);
+        assert_eq!(merged.question, "Lunch?");
+        assert_eq!(merged.options, existing.options);
+        assert_eq!(merged.totals, existing.totals);
+
+        // Real bridge aggregates and voter lists survive a storage round trip.
+        let updated = merge_native_poll(
+            Some(&existing),
+            Poll {
+                totals: vec![
+                    PollTotal {
+                        option_id: "opt-a".to_owned(),
+                        count: 5,
+                    },
+                    PollTotal {
+                        option_id: "opt-b".to_owned(),
+                        count: 6,
+                    },
+                ],
+                ..visible_native_poll(vec![voter(anna, &["opt-a"])])
+            },
+        );
+        assert_eq!(updated.totals[0].count, 5);
+        assert_eq!(updated.totals[1].count, 6);
+        assert_eq!(updated.voters.len(), 1);
     }
 
     #[test]
@@ -9814,7 +9896,13 @@ mod tests {
     #[test]
     fn a_banner_names_the_conversation_once_and_puts_the_sender_in_the_body() {
         // A group: the conversation is the title, the sender prefixes the text.
-        let (title, body) = notification_text("Team", Some("Anna"), Some("see you at six"), None);
+        let (title, body) = notification_text(
+            "Team",
+            Some("Anna"),
+            MessageKind::Text,
+            Some("see you at six"),
+            None,
+        );
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: see you at six");
 
@@ -9822,6 +9910,7 @@ mod tests {
         let (_, body) = notification_text(
             "Team",
             Some("Damian Losos"),
+            MessageKind::Text,
             Some("@125413296730353 ty des taky ight"),
             None,
         );
@@ -9829,27 +9918,82 @@ mod tests {
 
         // A direct chat is already named after the sender, so the name is not
         // printed twice.
-        let (title, body) = notification_text("Anna", Some("Anna"), Some("hi"), None);
+        let (title, body) = notification_text(
+            "Anna",
+            Some("Anna"),
+            MessageKind::Text,
+            Some("hi"),
+            None,
+        );
         assert_eq!(title, "Anna");
         assert_eq!(body, "hi");
 
         // A local direct room passes an empty title: the sender becomes it.
-        let (title, body) = notification_text("", Some("Anna"), Some("hi"), None);
+        let (title, body) = notification_text(
+            "",
+            Some("Anna"),
+            MessageKind::Text,
+            Some("hi"),
+            None,
+        );
         assert_eq!(title, "Anna");
         assert_eq!(body, "hi");
 
         let image = plain_image();
-        let (title, body) = notification_text("Team", Some("Anna"), None, Some(&image));
+        let (title, body) = notification_text(
+            "Team",
+            Some("Anna"),
+            MessageKind::Image,
+            None,
+            Some(&image),
+        );
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: Photo");
 
         let mut voice = plain_image();
         voice.kind = MediaKind::Audio;
-        let (_, body) = notification_text("Anna", Some("Anna"), None, Some(&voice));
+        let (_, body) = notification_text(
+            "Anna",
+            Some("Anna"),
+            MessageKind::Audio,
+            None,
+            Some(&voice),
+        );
         assert_eq!(body, "Voice message");
 
+        // Polls read like WhatsApp's "sent a poll" in groups and 1:1 chats, and
+        // never leak the question or options into the banner.
+        let (title, body) = notification_text(
+            "Team",
+            Some("Kubík"),
+            MessageKind::Poll,
+            Some("Nga"),
+            None,
+        );
+        assert_eq!(title, "Team");
+        assert_eq!(body, "Kubík: sent a poll");
+        let (title, body) = notification_text(
+            "Kubík",
+            Some("Kubík"),
+            MessageKind::Poll,
+            Some("Nga"),
+            None,
+        );
+        assert_eq!(title, "Kubík");
+        assert_eq!(body, "Kubík: sent a poll");
+        assert_eq!(
+            notification_content(MessageKind::Poll, Some("Nga"), None),
+            "sent a poll"
+        );
+
         // The locked-vault envelope carries neither a chat nor a sender.
-        let (title, body) = notification_text("", None, None, None);
+        let (title, body) = notification_text(
+            "",
+            None,
+            MessageKind::Text,
+            None,
+            None,
+        );
         assert_eq!(title, "ppipac");
         assert_eq!(body, "New message");
     }
@@ -13000,13 +13144,17 @@ mod tests {
             transcription_status: None,
         };
         assert_eq!(
-            notification_content(Some("look at this secret"), Some(&media)),
+            notification_content(MessageKind::Image, Some("look at this secret"), Some(&media)),
             "Tap to view once"
         );
-        assert_eq!(notification_content(None, Some(&media)), "Tap to view once");
+        assert_eq!(
+            notification_content(MessageKind::Image, None, Some(&media)),
+            "Tap to view once"
+        );
         let (title, body) = notification_text(
             "Bob",
             None,
+            MessageKind::Image,
             Some("look at this secret"),
             Some(&media),
         );
@@ -18467,6 +18615,7 @@ mod tests {
             })
             .await
             .expect("message");
+        assert_eq!(message_preview(&message).as_deref(), Some("Poll: Lunch?"));
 
         let mut rx = server.state.ws.subscribe();
         let (status, body) = server

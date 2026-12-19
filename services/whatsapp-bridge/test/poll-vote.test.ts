@@ -213,11 +213,12 @@ describe("poll creation visibility", () => {
 });
 
 describe("poll ballot wire shape", () => {
-  it("hashes options with the first 16 bytes of SHA-256", () => {
+  it("hashes options with the full 32-byte SHA-256 WhatsApp expects", () => {
     const full = createHash("sha256").update("Pizza").digest();
-    expect(optionHashBytes("Pizza")).toEqual(new Uint8Array(full.subarray(0, 16)));
-    expect(optionHash("Pizza")).toBe(full.subarray(0, 16).toString("hex"));
-    expect(optionHash("Pizza")).toHaveLength(32);
+    expect(optionHashBytes("Pizza")).toEqual(new Uint8Array(full));
+    expect(optionHash("Pizza")).toBe(full.toString("hex"));
+    expect(optionHash("Pizza")).toHaveLength(64);
+    expect(optionHashBytes("Pizza")).toHaveLength(32);
   });
 
   it("encrypts a ballot the Baileys decryptor accepts", () => {
@@ -241,13 +242,65 @@ describe("poll ballot wire shape", () => {
       voterJid: ME,
     });
     expect(decrypted.selectedOptions).toHaveLength(2);
-    expect(Buffer.from(decrypted.selectedOptions[0]!)).toHaveLength(16);
+    expect(Buffer.from(decrypted.selectedOptions[0]!)).toHaveLength(32);
     expect(Buffer.from(decrypted.selectedOptions[0]!).toString("hex")).toBe(
       optionHash("Pizza"),
     );
     expect(Buffer.from(decrypted.selectedOptions[1]!).toString("hex")).toBe(
       optionHash("Sushi"),
     );
+  });
+
+  it("counts a real WhatsApp vote whose hashes are full SHA-256 digests", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const voter = "15550002222@s.whatsapp.net";
+    const fullHash = createHash("sha256").update("Sushi").digest().toString("hex");
+    expect(fullHash).toHaveLength(64);
+
+    await (session as unknown as SessionInternals).handleMessagesUpsert({
+      type: "notify",
+      messages: [
+        {
+          key: {
+            remoteJid: GROUP,
+            fromMe: false,
+            id: "wa-full-hash-vote",
+            participant: voter,
+          },
+          message: {
+            pollUpdateMessage: {
+              pollCreationMessageKey: {
+                remoteJid: GROUP,
+                fromMe: false,
+                id: POLL_ID,
+                participant: CREATOR,
+              },
+              vote: encryptPollBallot({
+                optionTexts: ["Sushi"],
+                pollMessageId: POLL_ID,
+                pollCreatorJid: CREATOR,
+                voterJid: voter,
+                messageSecret: state.encKey!,
+              }),
+            },
+          },
+          messageTimestamp: 1_700_000_300,
+        },
+      ],
+    });
+
+    expect(state.ballots.get(voter)).toEqual(["opt-2"]);
+    expect(state.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+    // The decryptor's selectedOptions really are 32 bytes, not a 16-byte slice.
+    const emitted = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(emitted?.data.poll.totals[1]?.count).toBe(1);
   });
 });
 
@@ -485,6 +538,70 @@ describe("native poll voting", () => {
     ]);
     expect(pollEvent?.data.message.poll?.counts_partial).toBe(true);
     expect(pollEvent?.data.message.poll?.anonymous).toBe(true);
+  });
+
+  it("recovers the secret and votes from a V4-wrapped history poll", () => {
+    // WhatsApp wraps the inner poll in pollCreationMessageV4 and puts the
+    // message secret on the outer envelope. Both must survive history import.
+    const secret = new Uint8Array(createHash("sha256").update("v4-outer").digest());
+    const voter = "15550004444@s.whatsapp.net";
+    const creatorPn = "15550001111@s.whatsapp.net";
+    const creatorLid = "900111@lid";
+    const wrapped: WAMessage = {
+      key: {
+        remoteJid: GROUP,
+        fromMe: false,
+        id: POLL_ID,
+        participant: creatorLid,
+        participantAlt: creatorPn,
+      },
+      message: {
+        pollCreationMessageV4: {
+          message: {
+            pollCreationMessage: {
+              name: "Lunch?",
+              options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+              selectableOptionsCount: 1,
+            },
+          },
+        },
+        messageContextInfo: { messageSecret: secret },
+      },
+      messageTimestamp: 1_700_000_000,
+    };
+    const ballot = encryptPollBallot({
+      optionTexts: ["Sushi"],
+      pollMessageId: POLL_ID,
+      pollCreatorJid: creatorPn,
+      voterJid: voter,
+      messageSecret: secret,
+    });
+    const vote: WAMessage = {
+      key: {
+        remoteJid: GROUP,
+        fromMe: false,
+        id: "wa-vote-v4",
+        participant: voter,
+      },
+      message: {
+        pollUpdateMessage: {
+          pollCreationMessageKey: {
+            remoteJid: GROUP,
+            fromMe: false,
+            id: POLL_ID,
+            participant: creatorLid,
+          },
+          vote: { encPayload: ballot.encPayload, encIv: ballot.encIv },
+        },
+      },
+      messageTimestamp: 1_700_000_100,
+    };
+
+    const recovered = decryptHistoryVotes([wrapped, vote], ME);
+    expect(recovered.undecrypted).toBe(0);
+    expect(recovered.ballots.get(POLL_ID)?.get(voter)).toEqual([
+      optionHash("Sushi"),
+    ]);
   });
 
   it("takes the vote back when the empty ballot is relayed", async () => {

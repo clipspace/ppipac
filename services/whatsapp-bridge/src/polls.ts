@@ -149,13 +149,19 @@ export function applyVote(
   return { ...poll, votes, totals: computeTotals(poll.options, votes) };
 }
 
-/** WhatsApp identifies an option by the first 16 bytes of its SHA-256. */
-export const POLL_OPTION_HASH_BYTES = 16;
+/**
+ * WhatsApp identifies an option by its full 32-byte SHA-256.
+ *
+ * A ballot's `selectedOptions` carries the complete 32-byte digest of the
+ * option text. Truncating it (an early ppipac assumption of 16 bytes) meant
+ * real WhatsApp votes never resolved to any option and outgoing ballots were
+ * rejected by WhatsApp's `poll_vote_invalid_option_hashes` check.
+ */
+export const POLL_OPTION_HASH_BYTES = 32;
 
 /**
- * Raw `sha256(option text)[0..16]` — the exact bytes a `PollVoteMessage`
- * carries. WhatsApp truncates here; keeping the full digest would never match
- * a decrypted ballot.
+ * Raw `sha256(option text)` — the exact bytes a `PollVoteMessage` carries.
+ * Kept as a named helper so the encoder and the matcher cannot drift again.
  */
 export function optionHashBytes(text: string): Uint8Array {
   const digest = createHash("sha256").update(Buffer.from(text, "utf8")).digest();

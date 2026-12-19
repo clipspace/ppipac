@@ -47,6 +47,7 @@ import {
   applyDecryptedBallot,
   normalizePollInput,
   emptyPoll,
+  optionIdsFromHashes,
   pollWithBallots,
   withCountsPartial,
   withKnownOptionIds,
@@ -1556,7 +1557,9 @@ class BaileysSession implements WhatsAppSession {
     // secret, and WhatsApp never resends the creation message.
     const secrets: Uint8Array[] = [];
     if (state.encKey !== null) secrets.push(state.encKey);
-    const ballotSecret = extractPollSecret(message.message);
+    const ballotSecret =
+      getMessageSecret(message.message) ??
+      extractPollSecret(message.message);
     if (
       ballotSecret !== null &&
       !secrets.some((secret) => bytesEqual(secret, ballotSecret))
@@ -1663,6 +1666,19 @@ class BaileysSession implements WhatsAppSession {
     hashes: string[],
   ): void {
     if (voterJid === "") return;
+    if (
+      hashes.length > 0 &&
+      state.poll.options.length > 0 &&
+      optionIdsFromHashes(state.poll.options, hashes).length === 0
+    ) {
+      // Decryption succeeded but the option hashes resolved to nothing: that
+      // is a protocol mismatch, not a retraction, and would silently leave
+      // the tally at zero.
+      this.logger.warn(
+        { pollMessageId: state.messageId, hashCount: hashes.length },
+        "decrypted poll ballot matched no known poll option",
+      );
+    }
     this.publishBallots(
       state,
       applyDecryptedBallot(state.poll.options, state.ballots, voterJid, hashes),

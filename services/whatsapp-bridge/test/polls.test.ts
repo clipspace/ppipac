@@ -24,6 +24,7 @@ import {
   extractEphemeralInfo,
   extractMediaInfo,
   extractPoll,
+  extractPollSecret,
   extractPollUpdate,
   extractPollVoteHashes,
   messageKindFromContent,
@@ -97,6 +98,24 @@ describe("poll normalization", () => {
       });
       expect(messageKindFromContent(content)).toBe("poll");
     }
+  });
+
+  it("reads the message secret from the outer envelope of a wrapped poll", () => {
+    const secret = new Uint8Array(32).fill(9);
+    const wrapped = {
+      pollCreationMessageV4: {
+        message: {
+          pollCreationMessage: {
+            name: "Which day?",
+            options: [{ optionName: "Monday" }, { optionName: "Friday" }],
+            selectableOptionsCount: 1,
+          },
+        },
+      },
+      messageContextInfo: { messageSecret: secret },
+    };
+    expect(extractPollSecret(wrapped)).toEqual(secret);
+    expect(extractPollSecret({ pollCreationMessageV4: wrapped.pollCreationMessageV4 })).toBeNull();
   });
 
   it("maps multi-select polls (selectableCount 0)", () => {

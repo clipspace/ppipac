@@ -151,7 +151,11 @@ export function decryptHistoryVotes(
 ): HistoryVotes {
   const sources = new Map<
     string,
-    { creatorJid: string; messageSecret: Uint8Array | null }
+    {
+      creatorJid: string;
+      messageSecret: Uint8Array | null;
+      key: WAMessageKey;
+    }
   >();
   for (const message of messages) {
     const messageId = message.key.id;
@@ -161,6 +165,7 @@ export function decryptHistoryVotes(
     sources.set(messageId, {
       creatorJid: getKeyAuthor(message.key, meId),
       messageSecret: extractPollSecret(message.message),
+      key: message.key,
     });
   }
 
@@ -171,7 +176,8 @@ export function decryptHistoryVotes(
     if (update === null) continue;
     // A chunked history sync can split a chat across batches, so the creation
     // message may have arrived earlier in this session instead of in `messages`.
-    const source = sources.get(update.pollMessageId) ?? lookup(update.pollMessageId);
+    const local = sources.get(update.pollMessageId);
+    const source = local ?? lookup(update.pollMessageId);
     if (source === undefined) continue;
     const voterJid = getKeyAuthor(message.key, meId);
     if (voterJid === "") continue;
@@ -185,6 +191,14 @@ export function decryptHistoryVotes(
       pollCreatorJid: source.creatorJid,
       voterJid,
       messageSecret: source.messageSecret,
+      // The creation and ballot keys carry PN/LID alternates; the addon is
+      // sealed against one concrete pair and history has no live session
+      // lookup to fall back on.
+      creatorJids:
+        local !== undefined
+          ? keyAlternates(local.key, source.creatorJid)
+          : [source.creatorJid],
+      voterJids: keyAlternates(message.key, voterJid),
     });
     if (hashes === null) {
       undecrypted += 1;
@@ -200,6 +214,21 @@ export function decryptHistoryVotes(
     ballots.set(update.pollMessageId, pollBallots);
   }
   return { ballots, undecrypted };
+}
+
+/** JID forms a history key carries (stored author plus its PN/LID alternates). */
+function keyAlternates(key: WAMessageKey, jid: string): string[] {
+  const candidates = [
+    jid,
+    key.participant,
+    key.participantAlt,
+    key.remoteJid,
+    key.remoteJidAlt,
+  ];
+  return candidates.filter(
+    (candidate): candidate is string =>
+      typeof candidate === "string" && candidate !== "",
+  );
 }
 
 /**

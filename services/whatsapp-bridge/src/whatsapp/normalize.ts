@@ -370,12 +370,23 @@ export function extractPoll(content: unknown, pollId: string): BridgePoll | null
 /**
  * The 32-byte secret WhatsApp seals every ballot of this poll with.
  *
- * WA puts it in `messageContextInfo.messageSecret` and repeats it in the poll
+ * WA puts it in the outer `messageContextInfo.messageSecret` (also on a
+ * pollCreationMessageV4 future-proof wrapper) and may repeat it in the poll
  * creation body's `encKey`. Without it neither a received vote decrypts nor an
  * outgoing one can be sealed, so a poll carried over from an older session that
  * lacks both is vote-less from here.
  */
 export function extractPollSecret(content: unknown): Uint8Array | null {
+  // Check the raw envelope first: normalizeContent unwraps a future-proof
+  // pollCreationMessageV4 and would drop the outer context that carries the
+  // secret for those polls.
+  if (isRecord(content)) {
+    const outer = isRecord(content["messageContextInfo"])
+      ? content["messageContextInfo"]
+      : undefined;
+    const fromOuter = isRecord(outer) ? toBytes(outer["messageSecret"]) : null;
+    if (fromOuter !== null && fromOuter.length > 0) return fromOuter;
+  }
   const normalized = normalizeContent(content);
   if (normalized === undefined) return null;
   const context = normalized["messageContextInfo"];

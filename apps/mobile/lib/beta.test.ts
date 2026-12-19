@@ -505,6 +505,39 @@ describe("poll helpers", () => {
     })?.counts_partial).toBe(false);
   });
 
+  it("groups every named voter under the option they chose for the votes sheet", () => {
+    const p = poll({
+      native: true,
+      voters: [
+        { id: "u1", name: "Ada", options: ["a"] },
+        { id: "u2", name: "Bob", options: ["a"] },
+        { id: "u3", name: "Cy", options: ["b"] },
+        { id: "u4", name: "Dee", options: ["a", "gone"] },
+      ],
+    });
+    expect(votersForOption(p, "a").map((voter) => voter.name)).toEqual([
+      "Ada",
+      "Bob",
+      "Dee",
+    ]);
+    expect(votersForOption(p, "b").map((voter) => voter.name)).toEqual(["Cy"]);
+    // A hidden-voter poll keeps its counts but never exposes a voter list.
+    expect(votersForOption({ ...p, anonymous: true }, "a")).toEqual([]);
+  });
+
+  it("shows real bridge totals instead of dashes once any vote was seen", () => {
+    const p = poll({
+      native: true,
+      counts_partial: true,
+      totals: [
+        { option_id: "a", count: 5 },
+        { option_id: "b", count: 6 },
+      ],
+    });
+    expect(pollTotals(p).map((total) => total.count)).toEqual([5, 6]);
+    expect(pollVoteCount(p)).toBe(11);
+  });
+
   it("shows anonymous totals while hiding who voted", () => {
     const p = poll({
       anonymous: true,
