@@ -125,13 +125,28 @@ export const SOURCE_LABELS: Record<ChatSource, string> = {
 };
 
 /**
- * Instance-local rooms copy text only. Attachments arrive as an
+ * The shared server-local lobby is text-only. Attachments arrive as an
  * `[attachment]` placeholder and reactions/replies/edits/receipts do not fan
  * out, so those flags stay false until the server grows that support.
  */
 export const LOCAL_CAPABILITIES: Capabilities = {
   ...emptyCapabilities(),
   text: true,
+};
+
+/**
+ * A 1:1 ppipac room has a single peer, so the server mirrors receipts, edits,
+ * deletes, reactions, typing and photos into the other account's vault.
+ */
+export const LOCAL_DIRECT_CAPABILITIES: Capabilities = {
+  ...LOCAL_CAPABILITIES,
+  read_receipts: true,
+  edits: true,
+  deletes: true,
+  reactions: true,
+  typing: true,
+  media: true,
+  attachments: true,
 };
 
 export function emptyCapabilities(): Capabilities {

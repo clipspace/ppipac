@@ -143,6 +143,7 @@ export const uk: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Пошук у всіх повідомленнях",
   "chat.newDirect": "Нове повідомлення ppipac",
   "chat.directHint": "Введіть ім'я користувача іншого облікового запису на цьому сервері. Повідомлення залишаються на цьому екземплярі й містять лише текст.",
+  "chat.typing": "друкує…",
   "chat.directPlaceholder": "ім'я користувача",
   "chat.directStart": "Відкрити",
   "chat.directStarting": "Відкриття…",

@@ -572,13 +572,13 @@ export default function ConversationScreen() {
     ? participants.length > 0
       ? `${participants.length} ${participants.length === 1 ? "member" : "members"}`
       : sourceLabel(chat?.source ?? "local")
-    : capabilities.presence
-      ? typing
-        ? "typing"
-        : online
+    : capabilities.typing && typing
+      ? t("chat.typing")
+      : capabilities.presence
+        ? online
           ? "online"
           : "offline"
-      : sourceLabel(chat?.source ?? "local");
+        : sourceLabel(chat?.source ?? "local");
   const participantNames = useMemo(
     () => participantLabels(participants),
     [participants],
@@ -1192,6 +1192,17 @@ export default function ConversationScreen() {
     return () => subscription.remove();
   }, [refreshNewestPage, sendRead]);
 
+  const stopTyping = useCallback(() => {
+    if (typingTimer.current) {
+      clearTimeout(typingTimer.current);
+      typingTimer.current = null;
+    }
+    if (typingSent.current) {
+      typingSent.current = false;
+      void api.sendTyping(chatId, false).catch(() => {});
+    }
+  }, [chatId]);
+
   useEffect(() => {
     return () => {
       if (typingTimer.current) clearTimeout(typingTimer.current);
@@ -1203,18 +1214,26 @@ export default function ConversationScreen() {
   // The pin timer outlives a send by design; never past the screen.
   useEffect(() => () => stopTailPin(), [stopTailPin]);
 
-  const onTyping = useCallback(() => {
-    if (!capabilities.typing) return;
-    if (!typingSent.current) {
-      typingSent.current = true;
-      void api.sendTyping(chatId, true).catch(() => {});
-    }
-    if (typingTimer.current) clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => {
-      typingSent.current = false;
-      void api.sendTyping(chatId, false).catch(() => {});
-    }, 1_500);
-  }, [capabilities.typing, chatId]);
+  const onTyping = useCallback(
+    (active = true) => {
+      if (!capabilities.typing) return;
+      if (!active) {
+        stopTyping();
+        return;
+      }
+      if (!typingSent.current) {
+        typingSent.current = true;
+        void api.sendTyping(chatId, true).catch(() => {});
+      }
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      typingTimer.current = setTimeout(stopTyping, 1_500);
+    },
+    [capabilities.typing, chatId, stopTyping],
+  );
+
+  useEffect(() => {
+    if (!capabilities.typing) stopTyping();
+  }, [capabilities.typing, stopTyping]);
 
   const rememberChatMessage = useCallback(
     (message: BetaMessage) => {
@@ -2172,10 +2191,10 @@ export default function ConversationScreen() {
                 {multiAccount && account ? ` · ${account.display_name}` : ""}
                 {chat?.kind === "channel" ? " · channel" : ""}
               </AppText>
-              {typing && !directChat ? (
+              {capabilities.typing && typing && !directChat ? (
                 <>
                   <AppText variant="micro">·</AppText>
-                  <TypingDots />
+                  <TypingDots label={t("chat.typing")} />
                 </>
               ) : null}
             </View>

@@ -599,7 +599,9 @@ export function Composer({
         {source === "local" ? (
           <p className="mb-1 text-2xs leading-5 text-moss">
             <span className="font-medium text-ink">Stays on this server.</span>{" "}
-            Text only: attachments are not copied to other accounts.
+            {capabilities.media
+              ? "Photos are copied to the other account's vault."
+              : "Text only: attachments are not copied to other accounts."}
           </p>
         ) : null}
 

@@ -131,6 +131,7 @@ export const vi: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Tìm kiếm tất cả tin nhắn",
   "chat.newDirect": "Tin nhắn ppipac mới",
   "chat.directHint": "Tên người dùng trên máy chủ này. Chỉ văn bản.",
+  "chat.typing": "đang nhập…",
   "chat.directPlaceholder": "tên người dùng",
   "chat.directStart": "Mở",
   "chat.directStarting": "Đang mở…",

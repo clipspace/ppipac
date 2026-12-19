@@ -142,6 +142,7 @@ export const es: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Buscar en todos los mensajes",
   "chat.newDirect": "Nuevo mensaje de ppipac",
   "chat.directHint": "Escribe el nombre de usuario de otra cuenta en este servidor. Los mensajes se quedan en esta instancia y son solo texto.",
+  "chat.typing": "escribiendo…",
   "chat.directPlaceholder": "nombre de usuario",
   "chat.directStart": "Abrir",
   "chat.directStarting": "Abriendo…",

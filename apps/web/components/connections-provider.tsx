@@ -25,6 +25,7 @@ import {
   type SourceId,
 } from "@/lib/beta";
 import {
+  LOCAL_DIRECT_CAPABILITIES,
   resolveCapabilities,
   resolveChatCapabilities,
   SOURCE_LABELS,
@@ -258,17 +259,11 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
         accountForChat(chat),
         definition,
       );
-      // A 1:1 ppipac room mirrors receipts, edits, deletes and reactions into
-      // the other account's own vault; the lobby has no single peer and stays
-      // text-only.
+      // A 1:1 ppipac room mirrors receipts, edits, deletes, reactions, typing
+      // and photos into the other account's own vault; the lobby has no single
+      // peer and stays text-only.
       if (source === "local" && chat?.kind === "direct") {
-        return {
-          ...capabilities,
-          read_receipts: true,
-          edits: true,
-          deletes: true,
-          reactions: true,
-        };
+        return { ...LOCAL_DIRECT_CAPABILITIES };
       }
       return capabilities;
     },

@@ -110,6 +110,7 @@ export const zh: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "搜索所有消息",
   "chat.newDirect": "新建 ppipac 消息",
   "chat.directHint": "此服务器上的用户名。仅限文本。",
+  "chat.typing": "正在输入…",
   "chat.directPlaceholder": "用户名",
   "chat.directStart": "打开",
   "chat.directStarting": "正在打开…",

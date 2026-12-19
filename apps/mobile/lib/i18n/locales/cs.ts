@@ -133,6 +133,7 @@ export const cs: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Hledat ve všech zprávách",
   "chat.newDirect": "Nová zpráva ppipac",
   "chat.directHint": "Uživatelské jméno na tomto serveru. Jen text.",
+  "chat.typing": "píše…",
   "chat.directPlaceholder": "uživatelské jméno",
   "chat.directStart": "Otevřít",
   "chat.directStarting": "Otevírám…",

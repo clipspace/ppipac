@@ -131,6 +131,7 @@ export const nl: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Alle berichten doorzoeken",
   "chat.newDirect": "Nieuw ppipac-bericht",
   "chat.directHint": "Gebruikersnaam op deze server. Alleen tekst.",
+  "chat.typing": "typt…",
   "chat.directPlaceholder": "gebruikersnaam",
   "chat.directStart": "Openen",
   "chat.directStarting": "Openen…",

@@ -131,6 +131,7 @@ export const ja: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "すべてのメッセージを検索",
   "chat.newDirect": "新しい ppipac メッセージ",
   "chat.directHint": "このサーバー上のユーザー名。テキストのみ。",
+  "chat.typing": "入力中…",
   "chat.directPlaceholder": "ユーザー名",
   "chat.directStart": "開く",
   "chat.directStarting": "開いています…",

@@ -131,6 +131,7 @@ export const id: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Cari semua pesan",
   "chat.newDirect": "Pesan ppipac baru",
   "chat.directHint": "Nama pengguna di server ini. Hanya teks.",
+  "chat.typing": "mengetik…",
   "chat.directPlaceholder": "namapengguna",
   "chat.directStart": "Buka",
   "chat.directStarting": "Membuka…",

@@ -149,10 +149,11 @@ describe("source metadata and gating", () => {
     expect(caps.read_receipts).toBe(false);
     expect(caps.edits).toBe(false);
     expect(caps.deletes).toBe(false);
+    expect(caps.typing).toBe(false);
     expect(canCreatePoll(caps)).toBe(false);
   });
 
-  it("mirrors receipts and text actions in a 1:1 ppipac room", () => {
+  it("mirrors receipts, typing and photos in a 1:1 ppipac room", () => {
     const caps = capabilitiesForChat(
       chat({ source: "local", account_id: null, kind: "direct" }),
       [],
@@ -162,9 +163,10 @@ describe("source metadata and gating", () => {
     expect(caps.edits).toBe(true);
     expect(caps.deletes).toBe(true);
     expect(caps.reactions).toBe(true);
-    // Still text-only: the server refuses media, replies and polls.
-    expect(caps.media).toBe(false);
-    expect(caps.attachments).toBe(false);
+    expect(caps.typing).toBe(true);
+    expect(caps.media).toBe(true);
+    expect(caps.attachments).toBe(true);
+    // Replies and polls still do not fan out from a local room.
     expect(caps.replies).toBe(false);
     expect(canCreatePoll(caps)).toBe(false);
   });

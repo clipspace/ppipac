@@ -107,6 +107,7 @@ export const genz: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Search all messages, fr",
   "chat.newDirect": "New ppipac message",
   "chat.directHint": "Username on this server. Text only, no cap.",
+  "chat.typing": "typing… fr",
   "chat.directPlaceholder": "username",
   "chat.directStart": "Open it",
   "chat.directStarting": "Opening… hold up",

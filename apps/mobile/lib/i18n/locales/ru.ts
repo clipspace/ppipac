@@ -142,6 +142,7 @@ export const ru: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Искать во всех сообщениях",
   "chat.newDirect": "Новое сообщение ppipac",
   "chat.directHint": "Введите имя пользователя другого аккаунта на этом сервере. Сообщения остаются на этом экземпляре и содержат только текст.",
+  "chat.typing": "печатает…",
   "chat.directPlaceholder": "имя пользователя",
   "chat.directStart": "Открыть",
   "chat.directStarting": "Открытие…",

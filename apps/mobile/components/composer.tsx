@@ -131,7 +131,8 @@ interface ComposerProps {
   /** Queue the same message for later; absent when scheduling is unavailable. */
   onSchedule?: (body: BetaMessageCreate, at: Date) => void | Promise<unknown>;
   onEditSubmit: (text: string) => void;
-  onTyping: () => void;
+  /** `false` stops the indicator immediately (send, blur); omitted means typing. */
+  onTyping: (typing?: boolean) => void;
   onCreatePoll: () => void;
   /** Device-local draft restored when the chat opens. */
   initialText?: string;
@@ -973,6 +974,7 @@ export const Composer = memo(function Composer({
     setError(null);
     setMentions([]);
     setMentionQuery(null);
+    onTyping(false);
   }
 
   async function submit() {
@@ -993,6 +995,7 @@ export const Composer = memo(function Composer({
       onEditSubmit(trimmed);
       typedSinceSeed.current = true;
       setText("");
+      onTyping(false);
       return;
     }
 
@@ -1046,7 +1049,9 @@ export const Composer = memo(function Composer({
             <AppText variant="micro" color={colors.ink} style={styles.localTitle}>
               Stays on this server.
             </AppText>{" "}
-            Text only: attachments are not copied to other accounts.
+            {supports(capabilities, "media")
+              ? "Photos are copied to the other account's vault."
+              : "Text only: attachments are not copied to other accounts."}
           </AppText>
         </View>
       ) : null}
@@ -1404,7 +1409,10 @@ export const Composer = memo(function Composer({
             selectionColor={colors.accent}
             editable={!uploading && !recording}
             onFocus={() => setImageInputFocused(true)}
-            onBlur={() => setImageInputFocused(false)}
+            onBlur={() => {
+              setImageInputFocused(false);
+              onTyping(false);
+            }}
             experimental_acceptDragAndDropTypes={
               Platform.OS === "android" && canPhoto && !editing && photoRoom > 0
                 ? IMAGE_PASTE_TYPES

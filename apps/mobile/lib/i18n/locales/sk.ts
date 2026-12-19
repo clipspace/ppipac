@@ -131,6 +131,7 @@ export const sk: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Hľadať všetky správy",
   "chat.newDirect": "Nová správa ppipac",
   "chat.directHint": "Používateľské meno na tomto serveri. Iba text.",
+  "chat.typing": "píše…",
   "chat.directPlaceholder": "používateľské meno",
   "chat.directStart": "Otvoriť",
   "chat.directStarting": "Otvára sa…",

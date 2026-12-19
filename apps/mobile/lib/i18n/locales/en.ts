@@ -136,6 +136,7 @@ export const en = {
   "chat.searchAllMessages": "Search all messages",
   "chat.newDirect": "New ppipac message",
   "chat.directHint": "Username on this server. Text only.",
+  "chat.typing": "typing…",
   "chat.directPlaceholder": "username",
   "chat.directStart": "Open",
   "chat.directStarting": "Opening…",

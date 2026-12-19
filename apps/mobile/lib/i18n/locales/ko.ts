@@ -110,6 +110,7 @@ export const ko: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "모든 메시지 검색",
   "chat.newDirect": "새 ppipac 메시지",
   "chat.directHint": "이 서버의 사용자 이름. 텍스트만 가능합니다.",
+  "chat.typing": "입력 중…",
   "chat.directPlaceholder": "사용자 이름",
   "chat.directStart": "열기",
   "chat.directStarting": "여는 중…",

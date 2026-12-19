@@ -131,6 +131,7 @@ export const tr: Record<TranslationKey, string> = {
   "chat.searchAllMessages": "Tüm mesajlarda ara",
   "chat.newDirect": "Yeni ppipac mesajı",
   "chat.directHint": "Bu sunucudaki kullanıcı adı. Yalnızca metin.",
+  "chat.typing": "yazıyor…",
   "chat.directPlaceholder": "kullanıcı adı",
   "chat.directStart": "Aç",
   "chat.directStarting": "Açılıyor…",
