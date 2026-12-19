@@ -14,6 +14,8 @@ import Animated, {
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
 import { useGenZMode } from "@/lib/gen-z";
+import { useI18n } from "@/lib/i18n";
+import { canReplyPrivately } from "@/lib/private-reply";
 import {
   canReactToMessage,
   ownReactionEmoji,
@@ -96,10 +98,12 @@ function ActionRow({
 export function MessageActionsSheet({
   message,
   capabilities,
+  chatKind,
   source,
   userId,
   onClose,
   onReply,
+  onReplyPrivately,
   onEdit,
   onDelete,
   onReveal,
@@ -110,12 +114,16 @@ export function MessageActionsSheet({
 }: {
   message: BetaMessage | null;
   capabilities: Capabilities;
+  /** Kind of the open chat; private replies are only offered in groups. */
+  chatKind?: string | null;
   /** Source of the chat; Messenger gets its smaller reaction set. */
   source?: ChatSource | null;
   /** Current user id, used to highlight and remove their own reaction. */
   userId?: string | null;
   onClose: () => void;
   onReply: (message: BetaMessage) => void;
+  /** Opens or reuses a 1:1 chat with a group message's sender. */
+  onReplyPrivately?: (message: BetaMessage) => void | Promise<void>;
   onEdit: (message: BetaMessage) => void;
   onDelete: (message: BetaMessage, forEveryone: boolean) => Promise<void>;
   onReveal: (message: BetaMessage) => Promise<void>;
@@ -135,6 +143,7 @@ export function MessageActionsSheet({
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const genZ = useGenZMode();
+  const { t } = useI18n();
 
   // A different message should not inherit the previous sheet state.
   useEffect(() => {
@@ -145,6 +154,18 @@ export function MessageActionsSheet({
   if (!active) return null;
 
   const canReply = supports(capabilities, "replies");
+  const canPrivateReply =
+    Boolean(onReplyPrivately) &&
+    canReplyPrivately({
+      chatKind,
+      direction: active.direction,
+      senderId: active.sender_id,
+      selfId: userId,
+      source,
+      capabilities,
+      deleted: active.deleted,
+      viewOnce: active.view_once,
+    });
   const canEdit =
     supports(capabilities, "edits") &&
     active.direction === "outgoing" &&
@@ -347,6 +368,19 @@ export function MessageActionsSheet({
             index={0}
             onPress={() => {
               onReply(active);
+              onClose();
+            }}
+          />
+        ) : null}
+
+        {canPrivateReply ? (
+          <ActionRow
+            icon="chat"
+            label={t("chat.replyPrivately")}
+            index={1}
+            onPress={() => {
+              if (busy) return;
+              void onReplyPrivately?.(active);
               onClose();
             }}
           />

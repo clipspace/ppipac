@@ -18,7 +18,7 @@ import type { BetaMessage } from "./types";
 export const UNKNOWN_MEMBER = "Unknown member";
 
 const GROUP_JID = /@(g\.us|newsletter)$/i;
-const PERSON_JID = /@(s\.whatsapp\.net|lid|c\.us)$/i;
+const PERSON_JID = /@(s\.whatsapp\.net|lid|hosted\.lid|hosted|c\.us)$/i;
 
 /** True for a WhatsApp group or channel id. */
 export function isGroupJid(value: string): boolean {

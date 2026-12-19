@@ -614,6 +614,19 @@ export const api = {
     guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
 
   /**
+   * Open or reuse the 1:1 direct chat with the sender of a group message.
+   * Only sources advertising `private_reply` (WhatsApp) support this; the
+   * server rejects deleted/outgoing/non-group messages and unresolvable
+   * senders, and returns the existing chat when one already exists.
+   */
+  openDirectChatFromMessage: (messageId: string): Promise<Chat> =>
+    guarded(() =>
+      requireClient().post<Chat>(`${API}/chats/direct/from-message`, {
+        message_id: messageId,
+      }),
+    ),
+
+  /**
    * Open the caller's 1:1 room with clip pal.
    *
    * The server owns the assistant account, so this is a normal direct chat:
