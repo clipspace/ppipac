@@ -56,6 +56,11 @@ impl SearchDocument {
     /// Build a document from a message and its chat metadata.
     #[must_use]
     pub fn from_message(message: &Message, chat_title: &str, chat_kind: ChatKind) -> Option<Self> {
+        // A view-once caption is as private as its media: the inbox preview and
+        // Media tab hide it, so the search index and snippets must not retain it.
+        if message.view_once {
+            return None;
+        }
         let text = message.text.clone()?;
         if text.trim().is_empty() {
             return None;

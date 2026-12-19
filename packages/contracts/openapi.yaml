@@ -224,6 +224,86 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/accounts/{id}/instagram/feed:
+    get:
+      tags: [chats]
+      operationId: getInstagramFeed
+      summary: Browse an Instagram account's home feed (read-only)
+      description: |
+        Proxies the Instagram bridge's read-only home feed. Requires an
+        Instagram account with a personal session; the server stores no
+        browsing state. Cursor opaque; omit it for the first page.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque next-page cursor from the previous response.
+          schema:
+            type: string
+            maxLength: 1024
+      responses:
+        "200":
+          description: Instagram feed page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramFeedPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /api/v1/accounts/{id}/instagram/reels:
+    get:
+      tags: [chats]
+      operationId: getInstagramReels
+      summary: Browse an Instagram account's reels (read-only)
+      description: |
+        Proxies the Instagram bridge's read-only reels listing. Requires an
+        Instagram account with a personal session; the server stores no
+        browsing state. Cursor opaque; omit it for the first page.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque next-page cursor from the previous response.
+          schema:
+            type: string
+            maxLength: 1024
+      responses:
+        "200":
+          description: Instagram reels page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramReelsPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
   /api/v1/chats/{id}/polls:
     post:
       tags: [chats]
@@ -2037,6 +2117,93 @@ paths:
           $ref: "#/components/responses/Locked"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /api/v1/link-preview:
+    get:
+      tags: [chats]
+      operationId: getLinkPreview
+      summary: Fetch link metadata for a URL
+      description: |
+        Server-side OpenGraph/Twitter/title metadata and favicon for an
+        absolute `http(s)` URL. Only public targets are allowed; private and
+        local addresses are refused, redirects are revalidated, and responses
+        are size- and time-bounded. Successful results are cached in memory for
+        30 minutes; cache hits are free, misses are rate limited per account.
+      parameters:
+        - name: url
+          in: query
+          required: true
+          description: Absolute http(s) URL to preview.
+          schema:
+            type: string
+            format: uri
+      responses:
+        "200":
+          description: Preview metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /api/v1/link-preview/image:
+    get:
+      tags: [chats]
+      operationId: getLinkPreviewImage
+      summary: Proxy a link preview image or favicon
+      description: |
+        Fetches an allowlisted preview image or favicon server-side through the
+        same SSRF guard as `/link-preview`, so clients never contact the
+        third-party host directly. Responses carry `nosniff` and
+        `Cache-Control: private, max-age=1800`.
+      parameters:
+        - name: url
+          in: query
+          required: true
+          description: Absolute http(s) URL of the image to proxy.
+          schema:
+            type: string
+            format: uri
+      responses:
+        "200":
+          description: Proxied image bytes
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, max-age=1800
+            X-Content-Type-Options:
+              schema:
+                type: string
+                const: nosniff
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
 
   /api/v1/whatsapp/session:
     post:
@@ -4070,6 +4237,148 @@ components:
       properties:
         media:
           $ref: "#/components/schemas/MediaRef"
+
+    InstagramAuthor:
+      type: object
+      required: [pk, username, full_name, avatar_url]
+      properties:
+        pk:
+          type: string
+          description: Instagram user pk as a decimal string.
+        username:
+          type: string
+        full_name:
+          type: string
+        avatar_url:
+          type: [string, "null"]
+
+    InstagramFeedMedia:
+      type: object
+      required: [id, kind, url, width, height, video_url, duration_ms]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        url:
+          type: string
+        width:
+          type: integer
+          minimum: 0
+        height:
+          type: integer
+          minimum: 0
+        video_url:
+          type: [string, "null"]
+        duration_ms:
+          type: [integer, "null"]
+          minimum: 0
+
+    InstagramFeedItem:
+      type: object
+      required: [id, kind, caption, author, taken_at, like_count, comment_count, media]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        caption:
+          type: [string, "null"]
+        author:
+          $ref: "#/components/schemas/InstagramAuthor"
+        taken_at:
+          type: integer
+          description: Unix timestamp in seconds reported by Instagram.
+        like_count:
+          type: [integer, "null"]
+        comment_count:
+          type: [integer, "null"]
+        media:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramFeedMedia"
+
+    InstagramFeedPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramFeedItem"
+        next_cursor:
+          type: [string, "null"]
+
+    InstagramReelItem:
+      type: object
+      required:
+        [id, caption, author, taken_at, play_count, like_count, video_url, thumbnail_url, width, height, duration_ms]
+      properties:
+        id:
+          type: string
+        caption:
+          type: [string, "null"]
+        author:
+          $ref: "#/components/schemas/InstagramAuthor"
+        taken_at:
+          type: integer
+          description: Unix timestamp in seconds reported by Instagram.
+        play_count:
+          type: [integer, "null"]
+        like_count:
+          type: [integer, "null"]
+        video_url:
+          type: string
+        thumbnail_url:
+          type: [string, "null"]
+        width:
+          type: integer
+          minimum: 0
+        height:
+          type: integer
+          minimum: 0
+        duration_ms:
+          type: integer
+          minimum: 0
+
+    InstagramReelsPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramReelItem"
+        next_cursor:
+          type: [string, "null"]
+
+    LinkPreview:
+      type: object
+      required:
+        [url, final_url, title, description, site_name, image_url, favicon_url, kind]
+      properties:
+        url:
+          type: string
+        final_url:
+          type: string
+          description: URL after following redirects.
+        title:
+          type: [string, "null"]
+        description:
+          type: [string, "null"]
+        site_name:
+          type: [string, "null"]
+        image_url:
+          type: [string, "null"]
+          format: uri
+          description: Absolute URL of the preview image; fetch it through `/link-preview/image`.
+        favicon_url:
+          type: [string, "null"]
+          format: uri
+          description: Absolute URL of the favicon; fetch it through `/link-preview/image`.
+        kind:
+          type: string
+          enum: [website, video, image, article]
 
     WhatsAppConnectionState:
       type: string

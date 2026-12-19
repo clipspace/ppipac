@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures_util::TryStreamExt;
 use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
@@ -780,6 +781,14 @@ mod test_hooks {
 /* Per-user storage                                                          */
 /* ------------------------------------------------------------------------- */
 
+/// Combined visibility flags of the messages referencing one media row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaMessageState {
+    pub view_once: bool,
+    pub deleted_or_hidden: bool,
+    pub chat_left: bool,
+}
+
 /// One message that should have media bytes but has no `media_id`: the input
 /// to the bridge's media backfill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -806,6 +815,30 @@ pub struct UserStorage {
     /// `messages.poll_json`; without a lock two concurrent readers can each
     /// merge into their stale snapshot and the later write loses the other.
     poll_locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
+    /// Bounded per-chat index of Media-tab candidates and counts. Media tab
+    /// pages/filters/reopens used to decrypt the whole chat on every request;
+    /// the index is cleared whenever a message/media mutation can change it.
+    chat_media_cache: std::sync::Mutex<ChatMediaCache>,
+}
+
+/// How many chats keep a decoded Media-tab index before the least-recently-used
+/// entry is evicted. Bounds memory on long-lived multi-chat accounts.
+const CHAT_MEDIA_CACHE_CHATS: usize = 8;
+
+struct ChatMediaSnapshot {
+    counts: ChatMediaCounts,
+    candidates: Vec<(ChatMediaItem, i64, u32)>,
+}
+
+struct CachedChatMedia {
+    last_used: u64,
+    snapshot: Arc<ChatMediaSnapshot>,
+}
+
+struct ChatMediaCache {
+    generation: u64,
+    tick: u64,
+    entries: HashMap<Uuid, CachedChatMedia>,
 }
 
 impl std::fmt::Debug for UserStorage {
@@ -844,6 +877,11 @@ impl UserStorage {
             media_dir: paths.media_dir(),
             paths,
             poll_locks: Mutex::new(HashMap::new()),
+            chat_media_cache: std::sync::Mutex::new(ChatMediaCache {
+                generation: 0,
+                tick: 0,
+                entries: HashMap::new(),
+            }),
         };
         // Rewrite legacy Instagram `[type message]` placeholders before the
         // account is handed out. The helper decrypts and re-encrypts rows with
@@ -1055,6 +1093,29 @@ impl UserStorage {
         );
         let row = sqlx::query(&query)
             .bind(remote_id)
+            .bind(account_id.map(|id| id.to_string()))
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(chat_from_row).transpose()
+    }
+
+    /// Find an existing direct chat for one network peer under its source and
+    /// account. Used by private replies so repeated requests reuse the row.
+    pub async fn find_direct_chat_by_remote_id_scoped(
+        &self,
+        remote_id: &str,
+        source: Source,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<Chat>, AppError> {
+        let query = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE remote_id = ? AND source = ? \
+             AND kind = 'direct' AND left_at IS NULL \
+             AND COALESCE(account_id, '') = COALESCE(?, '') \
+             ORDER BY created_at ASC, id ASC LIMIT 1"
+        );
+        let row = sqlx::query(&query)
+            .bind(remote_id)
+            .bind(source.as_str())
             .bind(account_id.map(|id| id.to_string()))
             .fetch_optional(&self.pool)
             .await?;
@@ -1451,6 +1512,7 @@ impl UserStorage {
         .execute(&self.pool)
         .await?;
 
+        self.invalidate_chat_media();
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after insert"))
@@ -1558,7 +1620,6 @@ impl UserStorage {
     /// MIME fallback), and text messages contribute each unique http(s) URL.
     /// Hidden tombstones, deleted messages, view-once and ephemeral media are
     /// excluded so hidden media can never surface through this listing.
-    #[allow(clippy::too_many_lines)]
     pub async fn list_chat_media(
         &self,
         chat_id: Uuid,
@@ -1567,21 +1628,124 @@ impl UserStorage {
         limit: u32,
     ) -> Result<ChatMediaPage, AppError> {
         let limit = usize::try_from(limit.clamp(1, 200)).unwrap_or(200);
+        // Parse the cursor before touching the index/DB so a bad cursor fails
+        // fast without a scan.
+        let cursor = match before.map(str::trim).filter(|value| !value.is_empty()) {
+            None => None,
+            Some(raw) => Some(self.parse_chat_media_cursor(chat_id, raw).await?),
+        };
+        let (generation, cached) = self.cached_chat_media(chat_id);
+        let snapshot = if let Some(snapshot) = cached {
+            snapshot
+        } else {
+            let snapshot = Arc::new(self.build_chat_media_snapshot(chat_id).await?);
+            self.store_chat_media(generation, chat_id, Arc::clone(&snapshot));
+            snapshot
+        };
+
+        let mut items = Vec::with_capacity(limit.min(snapshot.candidates.len()));
+        let mut has_more = false;
+        let mut next_cursor = None;
+        for (item, timestamp_ms, sub_index) in &snapshot.candidates {
+            if !filter.matches(item.kind) {
+                continue;
+            }
+            if let Some(cursor) = &cursor {
+                if !cursor.is_older(*timestamp_ms, &item.message_id.to_string(), *sub_index) {
+                    continue;
+                }
+            }
+            if items.len() >= limit {
+                has_more = true;
+                break;
+            }
+            next_cursor = Some(format!("{timestamp_ms}:{}:{sub_index}", item.message_id));
+            items.push(item.clone());
+        }
+        if !has_more {
+            next_cursor = None;
+        }
+        Ok(ChatMediaPage {
+            items,
+            has_more,
+            next_cursor,
+            counts: snapshot.counts.clone(),
+        })
+    }
+
+    fn invalidate_chat_media(&self) {
+        let mut cache = self
+            .chat_media_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.entries.clear();
+    }
+
+    fn cached_chat_media(&self, chat_id: Uuid) -> (u64, Option<Arc<ChatMediaSnapshot>>) {
+        let mut cache = self
+            .chat_media_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = cache.generation;
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        let snapshot = cache.entries.get_mut(&chat_id).map(|entry| {
+            entry.last_used = tick;
+            Arc::clone(&entry.snapshot)
+        });
+        (generation, snapshot)
+    }
+
+    fn store_chat_media(&self, generation: u64, chat_id: Uuid, snapshot: Arc<ChatMediaSnapshot>) {
+        let mut cache = self
+            .chat_media_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.generation != generation {
+            return;
+        }
+        if !cache.entries.contains_key(&chat_id) && cache.entries.len() >= CHAT_MEDIA_CACHE_CHATS {
+            if let Some(oldest) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(id, _)| *id)
+            {
+                cache.entries.remove(&oldest);
+            }
+        }
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        cache.entries.insert(
+            chat_id,
+            CachedChatMedia {
+                last_used: tick,
+                snapshot,
+            },
+        );
+    }
+
+    async fn build_chat_media_snapshot(
+        &self,
+        chat_id: Uuid,
+    ) -> Result<ChatMediaSnapshot, AppError> {
         let query = format!(
             "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.hidden_at IS NULL \
-             AND m.deleted_at IS NULL AND (m.media_id IS NOT NULL OR m.kind = 'text') \
+             AND m.deleted_at IS NULL AND m.view_once = 0 \
+             AND (m.media_id IS NOT NULL OR m.kind = 'text') \
+             AND (m.media_id IS NULL OR md.id IS NULL \
+                  OR (md.view_once = 0 AND md.ephemeral = 0 AND md.expires_at IS NULL)) \
              ORDER BY m.timestamp DESC, m.id DESC"
         );
-        let rows = sqlx::query(&query)
+        let mut stream = sqlx::query(&query)
             .bind(chat_id.to_string())
-            .fetch_all(&self.pool)
-            .await?;
-
+            .fetch(&self.pool);
         let mut candidates: Vec<(ChatMediaItem, i64, u32)> = Vec::new();
         let mut counts = ChatMediaCounts::default();
         let mut seen_links = HashSet::new();
-        for row in &rows {
-            let message = self.message_from_row(row)?;
+        while let Some(row) = stream.try_next().await? {
+            let message = self.message_from_row(&row)?;
             // A view-once message's text is as private as its media: never
             // extract links or expose the body before the deliberate open.
             if message.view_once {
@@ -1660,47 +1824,7 @@ impl UserStorage {
                 ));
             }
         }
-
-        let cursor = match before.map(str::trim).filter(|value| !value.is_empty()) {
-            None => None,
-            Some(raw) => Some(self.parse_chat_media_cursor(chat_id, raw).await?),
-        };
-        let filtered: Vec<(ChatMediaItem, i64, u32)> = candidates
-            .into_iter()
-            .filter(|(item, timestamp_ms, sub_index)| {
-                if !filter.matches(item.kind) {
-                    return false;
-                }
-                match &cursor {
-                    None => true,
-                    Some(cursor) => {
-                        cursor.is_older(*timestamp_ms, &item.message_id.to_string(), *sub_index)
-                    }
-                }
-            })
-            .collect();
-
-        let has_more = filtered.len() > limit;
-        let next_cursor = if has_more {
-            filtered
-                .get(limit - 1)
-                .map(|(item, timestamp_ms, sub_index)| {
-                    format!("{timestamp_ms}:{}:{sub_index}", item.message_id)
-                })
-        } else {
-            None
-        };
-        let items = filtered
-            .into_iter()
-            .take(limit)
-            .map(|(item, _, _)| item)
-            .collect();
-        Ok(ChatMediaPage {
-            items,
-            has_more,
-            next_cursor,
-            counts,
-        })
+        Ok(ChatMediaSnapshot { counts, candidates })
     }
 
     async fn parse_chat_media_cursor(
@@ -1839,6 +1963,38 @@ impl UserStorage {
             .transpose()
     }
 
+    /// Visibility state of every message that references `media_id`.
+    ///
+    /// Notification thumbnails are fetched without a session, so the serving
+    /// route re-checks the owning message and chat: any deleted or hidden copy,
+    /// a tombstoned chat, or a view-once attachment makes the media unavailable.
+    pub async fn media_message_state(
+        &self,
+        media_id: Uuid,
+    ) -> Result<Option<MediaMessageState>, AppError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) AS total, \
+                COALESCE(MAX(m.view_once), 0) AS view_once, \
+                COALESCE(MAX(CASE WHEN m.deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted, \
+                COALESCE(MAX(CASE WHEN m.hidden_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS hidden, \
+                COALESCE(MAX(CASE WHEN c.left_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS chat_left \
+             FROM messages m LEFT JOIN chats c ON c.id = m.chat_id WHERE m.media_id = ?",
+        )
+        .bind(media_id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        let total: i64 = row.try_get("total")?;
+        if total == 0 {
+            return Ok(None);
+        }
+        Ok(Some(MediaMessageState {
+            view_once: row.try_get::<i64, _>("view_once")? != 0,
+            deleted_or_hidden: row.try_get::<i64, _>("deleted")? != 0
+                || row.try_get::<i64, _>("hidden")? != 0,
+            chat_left: row.try_get::<i64, _>("chat_left")? != 0,
+        }))
+    }
+
     pub async fn find_message_by_media_id(
         &self,
         media_id: Uuid,
@@ -1876,6 +2032,7 @@ impl UserStorage {
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
+        self.invalidate_chat_media();
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after update"))
@@ -1974,6 +2131,7 @@ impl UserStorage {
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
+        self.invalidate_chat_media();
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after delete"))
@@ -1994,6 +2152,7 @@ impl UserStorage {
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
+        self.invalidate_chat_media();
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after hiding"))
@@ -2013,6 +2172,7 @@ impl UserStorage {
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
+        self.invalidate_chat_media();
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after view"))
@@ -2126,6 +2286,7 @@ impl UserStorage {
                         .bind(owner_id.to_string())
                         .execute(&self.pool)
                         .await?;
+                        self.invalidate_chat_media();
                     }
                 }
                 // Only a placeholder (no id of its own) may be dropped; if the
@@ -2139,6 +2300,7 @@ impl UserStorage {
                     tracing::warn!(message_id = %id, %remote_id, "pending row changed before it could be dropped");
                     return Ok(id);
                 }
+                self.invalidate_chat_media();
                 // The placeholder was just inserted, so it can be the chat's
                 // newest row; point the denormalized ordering column at what is
                 // actually left rather than at a deleted timestamp.
@@ -2211,6 +2373,7 @@ impl UserStorage {
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
+        self.invalidate_chat_media();
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after media attach"))
@@ -2507,6 +2670,9 @@ impl UserStorage {
                 let _ = self.delete_media_file(id);
             }
         }
+        if result.rows_affected() > 0 {
+            self.invalidate_chat_media();
+        }
         Ok(result.rows_affected())
     }
 
@@ -2563,13 +2729,18 @@ impl UserStorage {
     /// later update from overwriting another with a stale snapshot. Different
     /// polls still update in parallel.
     pub async fn lock_poll(&self, message_id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = self
-            .poll_locks
-            .lock()
-            .await
-            .entry(message_id)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone();
+        let lock = {
+            let mut locks = self.poll_locks.lock().await;
+            // Drop entries nobody else references (no live guard or waiter).
+            // Waiters clone the Arc while the map lock is held, so an active
+            // lock always has `strong_count > 1` and is never evicted.
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            Arc::clone(
+                locks
+                    .entry(message_id)
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
         lock.lock_owned().await
     }
 
@@ -2817,6 +2988,8 @@ impl UserStorage {
         // Hidden tombstones never come back through search, even when the
         // caller asked for deleted rows.
         sql.push_str(" AND m.hidden_at IS NULL");
+        // View-once text is private like its media; never match or snippet it.
+        sql.push_str(" AND m.view_once = 0");
         if !include_deleted {
             sql.push_str(" AND m.deleted_at IS NULL");
         }
@@ -2939,7 +3112,10 @@ impl UserStorage {
             chats.insert(id, (row.try_get("title")?, kind));
         }
 
-        let query = format!("{MESSAGE_SELECT} ORDER BY m.timestamp DESC, m.id DESC LIMIT ?");
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.view_once = 0 \
+             ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
+        );
         let rows = sqlx::query(&query)
             .bind(i64::try_from(limit).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
@@ -3251,6 +3427,9 @@ impl UserStorage {
             .bind(id.to_string())
             .execute(&self.pool)
             .await;
+        if result.is_ok() {
+            self.invalidate_chat_media();
+        }
         if let Err(error) = result {
             tracing::debug!(error = %error, "could not mark thumbnail available");
         }
@@ -3344,6 +3523,7 @@ impl UserStorage {
             .bind(id.to_string())
             .execute(&self.pool)
             .await?;
+        self.invalidate_chat_media();
         Ok(())
     }
 
@@ -3935,6 +4115,7 @@ impl UserStorage {
         self.set_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY, &summary.to_string())
             .await?;
         if rewritten > 0 {
+            self.invalidate_chat_media();
             tracing::info!(
                 rewritten,
                 counts = ?counts,
@@ -4461,6 +4642,32 @@ impl UserStorage {
             .map_err(Into::into)
     }
 
+    /// Every LID spelling recorded as pointing at `canonical_remote_id`.
+    ///
+    /// Reverse lookups keep a private reply from creating a phone-JID duplicate
+    /// when the only existing direct chat row is still keyed by its LID.
+    pub async fn aliased_remote_ids_for_canonical(
+        &self,
+        canonical_remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<Vec<String>, AppError> {
+        let rows = sqlx::query(
+            "SELECT remote_id FROM chat_aliases \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') \
+               AND canonical_remote_id = ? \
+             ORDER BY created_at ASC, remote_id ASC",
+        )
+        .bind(account_id.map(|id| id.to_string()))
+        .bind(canonical_remote_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            ids.push(row.try_get::<String, _>("remote_id")?);
+        }
+        Ok(ids)
+    }
+
     /// Remember that `remote_id` is a LID spelling of `canonical_remote_id`.
     ///
     /// Only a LID may be aliased and only a phone JID may be its target, so a
@@ -4526,6 +4733,21 @@ impl UserStorage {
             return Ok(false);
         }
         let account = account_id.map(|id| id.to_string());
+        // Lock acquisition order: per-poll locks are always taken BEFORE the
+        // SQLite write transaction (poll code holds `lock_poll` across its DB
+        // writes, so waiting for one while holding a write lock would deadlock)
+        // and in sorted message-id order so two merges sharing a canonical
+        // message cannot deadlock each other. Callers must not call this while
+        // already holding `lock_poll` for a message in the merge.
+        let mut poll_lock_ids =
+            merge_duplicate_poll_ids(&self.pool, alias_remote, canon_remote, account.as_deref())
+                .await?;
+        poll_lock_ids.sort_unstable();
+        poll_lock_ids.dedup();
+        let mut poll_guards = Vec::with_capacity(poll_lock_ids.len());
+        for message_id in poll_lock_ids {
+            poll_guards.push(self.lock_poll(message_id).await);
+        }
         let mut tx = self.pool.begin().await?;
 
         // A missing alias chat is the second run of an already-merged pair.
@@ -4707,6 +4929,7 @@ impl UserStorage {
             .await?;
 
         tx.commit().await?;
+        self.invalidate_chat_media();
         Ok(true)
     }
 
@@ -4725,6 +4948,13 @@ impl UserStorage {
             None => (canon.poll_json.clone(), canon.poll_enc),
         };
         let starred = canon.starred.max(alias.starred);
+        let view_once = canon.view_once.max(alias.view_once);
+        // A view-once opened under the alias row stays spent after the merge:
+        // the earliest view time wins, and any reveal from either copy keeps
+        // the archived content reachable.
+        let viewed_at = min_optional(canon.viewed_at, alias.viewed_at);
+        let revealed_at = min_optional(canon.revealed_at, alias.revealed_at);
+        let media_id = canon.media_id.or(alias.media_id);
         let (deleted_at, deleted_reason) =
             if canon.deleted_at.is_none() && alias.deleted_at.is_some() {
                 (alias.deleted_at, alias.deleted_reason.clone())
@@ -4735,8 +4965,8 @@ impl UserStorage {
 
         sqlx::query(
             "UPDATE messages SET status = ?, reactions = ?, poll_json = ?, poll_enc = ?, \
-             starred = ?, deleted_at = ?, deleted_reason = ?, edited_at = ?, updated_at = ? \
-             WHERE id = ?",
+             starred = ?, deleted_at = ?, deleted_reason = ?, edited_at = ?, view_once = ?, \
+             viewed_at = ?, revealed_at = ?, media_id = ?, updated_at = ? WHERE id = ?",
         )
         .bind(status)
         .bind(reactions)
@@ -4746,10 +4976,33 @@ impl UserStorage {
         .bind(deleted_at)
         .bind(deleted_reason.as_deref())
         .bind(edited_at)
+        .bind(i64::from(view_once != 0))
+        .bind(viewed_at)
+        .bind(revealed_at)
+        .bind(media_id.map(|id| id.to_string()))
         .bind(now_ms())
         .bind(canon.id.to_string())
         .execute(&mut **tx)
         .await?;
+
+        if let Some(media_id) = media_id {
+            let media_view_once = canon
+                .media_view_once
+                .max(alias.media_view_once)
+                .max(i64::from(view_once != 0));
+            let media_viewed_at = min_optional(canon.media_viewed_at, alias.media_viewed_at);
+            let media_revealed_at = min_optional(canon.media_revealed_at, alias.media_revealed_at);
+            sqlx::query(
+                "UPDATE media SET view_once = MAX(view_once, ?), viewed_at = ?, revealed_at = ? \
+                 WHERE id = ?",
+            )
+            .bind(media_view_once)
+            .bind(media_viewed_at)
+            .bind(media_revealed_at)
+            .bind(media_id.to_string())
+            .execute(&mut **tx)
+            .await?;
+        }
 
         // `rule_runs.message_id` is ON DELETE CASCADE: without this copy the
         // audit row of a rule that fired on the LID copy would vanish.
@@ -4985,11 +5238,26 @@ struct MergeMessage {
     deleted_at: Option<i64>,
     deleted_reason: Option<String>,
     edited_at: Option<i64>,
+    view_once: i64,
+    viewed_at: Option<i64>,
+    revealed_at: Option<i64>,
+    media_id: Option<Uuid>,
+    media_view_once: i64,
+    media_viewed_at: Option<i64>,
+    media_revealed_at: Option<i64>,
 }
 
 impl MergeMessage {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, AppError> {
         let id: String = row.try_get("id")?;
+        let media_id: Option<String> = row.try_get("media_id")?;
+        let media_id = media_id
+            .map(|value| {
+                Uuid::parse_str(&value)
+                    .map_err(|error| AppError::internal(format_args!("invalid media id: {error}")))
+            })
+            .transpose()?;
+        let media_view_once: Option<i64> = row.try_get("media_view_once")?;
         Ok(Self {
             id: Uuid::parse_str(&id)
                 .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?,
@@ -5002,6 +5270,13 @@ impl MergeMessage {
             deleted_at: row.try_get("deleted_at")?,
             deleted_reason: row.try_get("deleted_reason")?,
             edited_at: row.try_get("edited_at")?,
+            view_once: row.try_get("view_once")?,
+            viewed_at: row.try_get("viewed_at")?,
+            revealed_at: row.try_get("revealed_at")?,
+            media_id,
+            media_view_once: media_view_once.unwrap_or(0),
+            media_viewed_at: row.try_get("media_viewed_at")?,
+            media_revealed_at: row.try_get("media_revealed_at")?,
         })
     }
 }
@@ -5028,13 +5303,53 @@ async fn load_merge_messages(
     chat_id: Uuid,
 ) -> Result<Vec<MergeMessage>, AppError> {
     let rows = sqlx::query(
-        "SELECT id, remote_id, status, reactions, poll_json, poll_enc, starred, \
-         deleted_at, deleted_reason, edited_at FROM messages WHERE chat_id = ?",
+        "SELECT m.id, m.remote_id, m.status, m.reactions, m.poll_json, m.poll_enc, m.starred, \
+         m.deleted_at, m.deleted_reason, m.edited_at, m.view_once, m.viewed_at, m.revealed_at, \
+         m.media_id, md.view_once AS media_view_once, \
+         md.viewed_at AS media_viewed_at, md.revealed_at AS media_revealed_at \
+         FROM messages m LEFT JOIN media md ON md.id = m.media_id WHERE m.chat_id = ?",
     )
     .bind(chat_id.to_string())
     .fetch_all(&mut **tx)
     .await?;
     rows.iter().map(MergeMessage::from_row).collect()
+}
+
+/// Canonical messages that have a duplicate row under the alias chat and carry
+/// poll state on either side. Their per-poll locks must be held across the
+/// merge transaction so a concurrent vote/update cannot be overwritten with a
+/// stale snapshot.
+async fn merge_duplicate_poll_ids(
+    pool: &SqlitePool,
+    alias_remote: &str,
+    canon_remote: &str,
+    account: Option<&str>,
+) -> Result<Vec<Uuid>, AppError> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT c.id AS id \
+         FROM messages c \
+         JOIN chats cc ON cc.id = c.chat_id \
+         JOIN messages a ON a.remote_id = c.remote_id \
+         JOIN chats ac ON ac.id = a.chat_id \
+         WHERE cc.remote_id = ? AND COALESCE(cc.account_id, '') = COALESCE(?, '') \
+           AND ac.remote_id = ? AND COALESCE(ac.account_id, '') = COALESCE(?, '') \
+           AND c.remote_id IS NOT NULL \
+           AND (c.poll_json IS NOT NULL OR a.poll_json IS NOT NULL)",
+    )
+    .bind(canon_remote)
+    .bind(account)
+    .bind(alias_remote)
+    .bind(account)
+    .fetch_all(pool)
+    .await?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        if let Ok(id) = Uuid::parse_str(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Furthest delivery state wins: a merge must never roll ticks backwards.
@@ -5075,6 +5390,14 @@ fn merge_labels(canon: &str, alias: &str) -> Result<String, AppError> {
 fn max_optional(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Earlier of two optional timestamps; a missing side never wins over a value.
+fn min_optional(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
 }
@@ -7507,6 +7830,206 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn merge_lid_chat_unions_view_once_viewed_and_revealed_state() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        let media_new = |view_once: bool, name: &str| NewMedia {
+            id: None,
+            kind: MediaKind::Image,
+            mime_type: "image/png".to_owned(),
+            file_name: Some(name.to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        let canon_media = storage
+            .insert_media(media_new(false, "canon.png"), b"canon")
+            .await
+            .expect("canon media");
+        let alias_media = storage
+            .insert_media(media_new(true, "alias.png"), b"alias")
+            .await
+            .expect("alias media");
+        let canon = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-once".to_owned()),
+                kind: MessageKind::Image,
+                media_id: Some(canon_media.id),
+                ..new_message(pn.id, "", 1_000)
+            })
+            .await
+            .expect("canonical");
+        let alias = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-once".to_owned()),
+                kind: MessageKind::Image,
+                media_id: Some(alias_media.id),
+                view_once: true,
+                ..new_message(lid.id, "", 1_000)
+            })
+            .await
+            .expect("alias");
+        let unviewed = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-alias-opened".to_owned()),
+                ..new_message(pn.id, "same", 2_000)
+            })
+            .await
+            .expect("canonical unviewed");
+        let opened = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-alias-opened".to_owned()),
+                view_once: true,
+                ..new_message(lid.id, "same", 2_000)
+            })
+            .await
+            .expect("alias opened");
+        let at = |ms: i64| chrono::Utc.timestamp_millis_opt(ms).unwrap();
+        storage
+            .mark_viewed(canon.id, at(5_000))
+            .await
+            .expect("canon view");
+        storage
+            .mark_media_viewed(canon_media.id, at(6_000))
+            .await
+            .expect("canon media view");
+        storage
+            .mark_viewed(alias.id, at(2_000))
+            .await
+            .expect("alias view");
+        storage
+            .mark_media_viewed(alias_media.id, at(2_000))
+            .await
+            .expect("alias media view");
+        storage
+            .mark_revealed(alias.id, at(3_000))
+            .await
+            .expect("alias reveal");
+        sqlx::query("UPDATE media SET revealed_at = ? WHERE id = ?")
+            .bind(3_000_i64)
+            .bind(alias_media.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("alias media reveal");
+        storage
+            .mark_viewed(opened.id, at(1_000))
+            .await
+            .expect("alias-only view");
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let merged = storage
+            .get_message(canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert!(merged.view_once, "view-once flag unions from the alias");
+        assert_eq!(
+            merged.viewed_at,
+            Some(at(2_000)),
+            "the earliest view time wins"
+        );
+        assert_eq!(
+            merged.revealed_at,
+            Some(at(3_000)),
+            "an alias reveal keeps the archive reachable"
+        );
+        let merged_media = storage
+            .get_media(canon_media.id)
+            .await
+            .expect("media")
+            .expect("some");
+        assert!(merged_media.view_once, "media view-once flag unions too");
+        assert_eq!(merged_media.viewed_at, Some(at(2_000)));
+        assert_eq!(merged_media.revealed_at, Some(at(3_000)));
+
+        let merged_unviewed = storage
+            .get_message(unviewed.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert!(merged_unviewed.view_once);
+        assert_eq!(
+            merged_unviewed.viewed_at,
+            Some(at(1_000)),
+            "a view-once opened under the alias row cannot come back unviewed"
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_waits_for_poll_lock_before_writing() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        let canon = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
+                ..new_message(pn.id, "same", 1_000)
+            })
+            .await
+            .expect("canonical");
+        storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                poll: Some(poll_with_votes(&[("bob", "b", 2_000)])),
+                ..new_message(lid.id, "same", 1_000)
+            })
+            .await
+            .expect("alias");
+
+        let held = storage.lock_poll(canon.id).await;
+        let merge_storage = Arc::clone(&storage);
+        let handle = tokio::spawn(async move {
+            merge_storage
+                .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !handle.is_finished(),
+            "merge must wait for the canonical poll lock"
+        );
+        drop(held);
+        let merged = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("merge timeout")
+            .expect("join")
+            .expect("merge");
+        assert!(merged);
+        let message = storage
+            .get_message(canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        let poll = message.poll.expect("poll");
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "alice"));
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "bob"));
+    }
+
+    #[tokio::test]
+    async fn poll_locks_are_pruned_after_use() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        for _ in 0..50 {
+            let guard = storage.lock_poll(Uuid::new_v4()).await;
+            drop(guard);
+        }
+        let remaining = storage.poll_locks.lock().await.len();
+        assert!(remaining <= 1, "poll lock map grew to {remaining}");
+    }
+
+    #[tokio::test]
     async fn merge_lid_pairs_takes_one_backup_and_skips_the_second_run() {
         let (_dir, _manager, _user, storage) = plain_storage().await;
         let lid = make_chat(&storage, "123@lid", "Peer").await;
@@ -7596,6 +8119,157 @@ mod tests {
         assert_eq!(
             page.items[0].text.as_deref(),
             Some("normal https://example.com/ok")
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn chat_media_cache_refreshes_on_mutations_and_bounds_entries() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-cache-media", "Cache media").await;
+        let link = storage
+            .insert_message(new_message(
+                chat.id,
+                "see https://example.com/cached",
+                1_000,
+            ))
+            .await
+            .expect("link");
+        let first = storage
+            .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+            .await
+            .expect("first");
+        assert_eq!(first.counts.link, 1);
+        assert_eq!(first.items.len(), 1);
+        assert!(storage
+            .chat_media_cache
+            .lock()
+            .expect("cache")
+            .entries
+            .contains_key(&chat.id));
+
+        // A new message invalidates the cached index.
+        let image = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("new.png".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                b"png",
+            )
+            .await
+            .expect("image");
+        let photo = storage
+            .insert_message(NewMessage {
+                remote_id: Some("remote-photo".to_owned()),
+                kind: MessageKind::Image,
+                media_id: Some(image.id),
+                ..new_message(chat.id, "", 2_000)
+            })
+            .await
+            .expect("photo");
+        let second = storage
+            .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+            .await
+            .expect("second");
+        assert_eq!(second.counts.all, 2);
+        assert_eq!(second.counts.photo, 1);
+
+        // Deleting the photo invalidates again and removes it from counts.
+        storage
+            .mark_deleted(photo.id, Some("removed"))
+            .await
+            .expect("delete photo");
+        let third = storage
+            .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+            .await
+            .expect("third");
+        assert_eq!(third.counts.all, 1);
+        assert_eq!(third.counts.photo, 0);
+
+        // A new view-once message must not leak into the listing or counts.
+        let mut once = new_message(chat.id, "secret https://example.com/once", 3_000);
+        once.remote_id = Some("remote-once".to_owned());
+        once.view_once = true;
+        storage.insert_message(once).await.expect("view once");
+        let fourth = storage
+            .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+            .await
+            .expect("fourth");
+        assert_eq!(fourth.counts.all, 1);
+        assert_eq!(fourth.counts.link, 1);
+        assert!(!fourth
+            .items
+            .iter()
+            .any(|item| item.url.as_deref() == Some("https://example.com/once")));
+
+        // Deleting the remaining link empties the tab.
+        storage
+            .mark_deleted(link.id, None)
+            .await
+            .expect("delete link");
+        let fifth = storage
+            .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+            .await
+            .expect("fifth");
+        assert_eq!(fifth.counts.all, 0);
+        assert_eq!(fifth.items.len(), 0);
+
+        // A bad cursor is rejected before the chat is scanned or cached.
+        let fresh = make_chat(&storage, "jid-bad-cursor", "Bad cursor").await;
+        storage
+            .insert_message(new_message(fresh.id, "https://example.com/fresh", 1_000))
+            .await
+            .expect("fresh message");
+        let error = storage
+            .list_chat_media(fresh.id, ChatMediaFilter::All, Some("not-a-cursor"), 60)
+            .await
+            .expect_err("invalid cursor");
+        assert_eq!(error.code(), "bad_request");
+        assert!(!storage
+            .chat_media_cache
+            .lock()
+            .expect("cache")
+            .entries
+            .contains_key(&fresh.id));
+
+        // The cache is bounded: older chats are evicted as new ones are read.
+        for index in 0..12 {
+            let chat = make_chat(
+                &storage,
+                &format!("jid-cache-bound-{index}"),
+                &format!("Bound {index}"),
+            )
+            .await;
+            storage
+                .insert_message(new_message(chat.id, "hello", 1_000))
+                .await
+                .expect("message");
+            storage
+                .list_chat_media(chat.id, ChatMediaFilter::All, None, 60)
+                .await
+                .expect("media");
+        }
+        let entries = storage
+            .chat_media_cache
+            .lock()
+            .expect("cache")
+            .entries
+            .len();
+        assert!(
+            entries <= CHAT_MEDIA_CACHE_CHATS,
+            "cache kept {entries} chats"
         );
     }
 
