@@ -2,12 +2,18 @@ import Constants from "expo-constants";
 import * as Application from "expo-application";
 import { File } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
-import * as IntentLauncher from "expo-intent-launcher";
 import { Platform } from "react-native";
 import { ApiError } from "@ppipac/client-core";
 
 import { reportNetworkContact, reportNetworkFailure } from "./api";
 import { kv } from "./kv";
+import {
+  checksumFailureCopy,
+  safeApkFileVersion,
+  UpdateFailureError,
+  verifyApkSha256,
+} from "./update-install";
+import { installPermission, openInstaller } from "./update-installer";
 import {
   parseUpdateManifest,
   resolveApkUrl,
@@ -133,9 +139,22 @@ export async function latestApkRelease(
   return { ...manifest, apk_url: resolveApkUrl(manifest.apk_url, base) };
 }
 
+/** Dedicated cache folder exposed by the FileProvider's narrow cache-path. */
+function updatesDirectory(): string {
+  return `${FileSystem.cacheDirectory}ppipac-updates/`;
+}
+
 /** Where the APK lands (and where a partial keeps growing). */
 function targetFor(update: MobileUpdate): string {
-  return `${FileSystem.cacheDirectory}ppipac-${update.version}.apk`;
+  return `${updatesDirectory()}ppipac-${safeApkFileVersion(update.version)}.apk`;
+}
+
+async function ensureUpdatesDirectory(): Promise<void> {
+  const dir = updatesDirectory();
+  const info = await FileSystem.getInfoAsync(dir);
+  if (!info.exists) {
+    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  }
 }
 
 /** One record per device: only one APK download runs at a time. */
@@ -267,7 +286,16 @@ async function probeRanges(url: string): Promise<RangeSupport> {
 
 /** What a finished (or paused) attempt hands back to the updater screen. */
 export type UpdateOutcome =
-  | { status: "installed"; uri: string }
+  /**
+   * Android's package installer was opened. This is not an install: the person
+   * still has to confirm it in the system installer.
+   */
+  | { status: "installer-opened"; uri: string }
+  /**
+   * The APK downloaded and passed verification, but Android has the per-app
+   * "Install unknown apps" switch off; the UI must deep-link to settings.
+   */
+  | { status: "permission-required"; uri: string }
   /**
    * Background run: the APK is downloaded and verified, and Android's
    * installer is the only step left (it always needs a person).
@@ -330,6 +358,10 @@ export function downloadAndInstall(
   let canceled = false;
   let pauseRequested: PauseReason | null = null;
   let current: FileSystem.DownloadResumable | null = null;
+  /** The verification/installer step currently in flight, so cancel can wait. */
+  let activeFinish: Promise<UpdateOutcome> | null = null;
+  /** True once Android's installer intent was handed off; do not delete under it. */
+  let installerStarted = false;
   let written = 0;
   let total = 0;
   /** Last offset persisted to storage, so progress saves are throttled. */
@@ -362,22 +394,32 @@ export function downloadAndInstall(
 
   /** Verify the finished APK and hand it to Android's installer. */
   const finish = async (uri: string): Promise<UpdateOutcome> => {
+    if (canceled) return paused("manual");
     const info = await FileSystem.getInfoAsync(uri);
+    if (canceled) return paused("manual");
     if (!info.exists || !info.size || info.size < MIN_APK_BYTES) {
       await clearPartial(target);
-      throw new Error("The downloaded update looks incomplete. Try again.");
+      throw new UpdateFailureError(
+        "download",
+        "The downloaded update looks incomplete. It was deleted; try again.",
+      );
     }
 
     // The manifest carries a SHA-256; verify it before handing the file to
-    // Android's installer. A mismatch means a truncated or swapped download.
-    if (update.sha256) {
-      const digest = await new File(uri).digest("SHA-256");
-      if (digest.toLowerCase() !== update.sha256.trim().toLowerCase()) {
-        await clearPartial(target);
-        throw new Error(
-          "The downloaded update failed verification. Try again.",
-        );
-      }
+    // Android's installer. A mismatch means a truncated or swapped download,
+    // and a missing checksum is refused too instead of installing blind.
+    let digest: string | null = null;
+    try {
+      digest = await new File(uri).digest("SHA-256");
+    } catch {
+      digest = null;
+    }
+    // Cancel during the digest must stop, not turn into a checksum error.
+    if (canceled) return paused("manual");
+    const verdict = verifyApkSha256(update.sha256, digest);
+    if (!verdict.ok) {
+      await clearPartial(target);
+      throw new UpdateFailureError("checksum", checksumFailureCopy(verdict));
     }
 
     if (options.install === false) {
@@ -388,17 +430,63 @@ export function downloadAndInstall(
       return { status: "ready", uri };
     }
 
+    if (installPermission() === "denied") {
+      if (canceled) return paused("manual");
+      // Keep the verified APK so the retry after granting the permission does
+      // not download 40 MB again.
+      await rememberPartial(update, info.size, info.size);
+      reportNetworkContact();
+      return { status: "permission-required", uri };
+    }
+
+    if (canceled) return paused("manual");
+    installerStarted = true;
+    try {
+      await openPackageInstaller(uri);
+    } catch (cause) {
+      installerStarted = false;
+      await rememberPartial(update, info.size, info.size);
+      const reason =
+        cause instanceof UpdateFailureError
+          ? cause.reason
+          : cause instanceof Error && cause.message.trim()
+            ? cause.message.trim()
+            : "Android could not open the package installer.";
+      if (
+        /unknown apps|install unknown|permission|not allowed|REQUEST_INSTALL_PACKAGES/i.test(
+          reason,
+        )
+      ) {
+        // On an older APK without the native permission check this is how the
+        // missing "Install unknown apps" switch shows up; deep-link to it.
+        reportNetworkContact();
+        return { status: "permission-required", uri };
+      }
+      if (cause instanceof UpdateFailureError) throw cause;
+      throw new UpdateFailureError("installer", reason);
+    }
     await forgetPartial();
     reportNetworkContact();
-    await openPackageInstaller(uri);
-    return { status: "installed", uri };
+    return { status: "installer-opened", uri };
+  };
+
+  /** Run `finish` and let `cancel` wait for it instead of deleting mid-digest. */
+  const runFinish = (uri: string): Promise<UpdateOutcome> => {
+    const pending = finish(uri);
+    activeFinish = pending;
+    return pending.finally(() => {
+      if (activeFinish === pending) activeFinish = null;
+    });
   };
 
   const done = (async (): Promise<UpdateOutcome> => {
     let stopNetworkWatch: (() => void) | null = null;
     try {
     if (!isStandaloneAndroid()) {
-      throw new Error("Self-update is available in the Android app only.");
+      throw new UpdateFailureError(
+        "manifest",
+        "Self-update is available in the Android app only.",
+      );
     }
 
     const record = await readPartial();
@@ -447,7 +535,7 @@ export function downloadAndInstall(
       written = decision.written;
       total = decision.total;
       onProgress({ written, total });
-      return finish(target);
+      return runFinish(target);
     }
 
     let offset = 0;
@@ -472,6 +560,16 @@ export function downloadAndInstall(
       budgetTimer = setTimeout(
         () => void pause("unknown"),
         Math.max(0, options.deadline - Date.now()),
+      );
+    }
+
+    try {
+      await ensureUpdatesDirectory();
+    } catch {
+      await clearPartial(target);
+      throw new UpdateFailureError(
+        "download",
+        "ppipac could not prepare its cache for the update.",
       );
     }
 
@@ -509,32 +607,49 @@ export function downloadAndInstall(
       current = null;
       const onDisk = await sizeOf(target);
       written = onDisk ?? written;
-      await rememberPartial(update, written, total);
-      if (pauseRequested || canceled) {
-        return paused(pauseRequested ?? "manual");
+      if (canceled) {
+        // Cancel already cleared (or is about to clear) the partial; do not
+        // resurrect its record after the delete.
+        return paused("manual");
+      }
+      if (pauseRequested) {
+        await rememberPartial(update, written, total);
+        return paused(pauseRequested);
       }
       // A dropped connection leaves a valid prefix on disk. Keep it and let the
       // screen offer Resume instead of a scary error and a lost 18 MB.
       if (looksLikeNetworkError(cause)) {
+        await rememberPartial(update, written, total);
         reportNetworkFailure(
           new ApiError(0, "network_error", "The download lost its connection."),
         );
         return paused("offline");
       }
-      throw new Error("The update download failed. Try again.");
+      // Any other failure is terminal; do not leave a half-downloaded APK in
+      // the cache for the next attempt to trip over.
+      await clearPartial(target);
+      throw new UpdateFailureError(
+        "download",
+        "The update download failed. Try again.",
+      );
     }
     current = null;
 
-    if (pauseRequested || canceled) {
+    if (canceled) {
+      const onDisk = await sizeOf(target);
+      written = onDisk ?? written;
+      return paused("manual");
+    }
+    if (pauseRequested) {
       const onDisk = await sizeOf(target);
       written = onDisk ?? written;
       // A pause that raced the last byte has nothing left to pause: go on to
       // verification instead of showing "100% · paused".
       if (total > 0 && onDisk !== null && onDisk >= total) {
-        return finish(target);
+        return runFinish(target);
       }
       await rememberPartial(update, written, total);
-      return paused(pauseRequested ?? "manual");
+      return paused(pauseRequested);
     }
     if (!result) {
       // The native module resolved `null` without a pause request; treat it as
@@ -547,10 +662,13 @@ export function downloadAndInstall(
     const status = result.status;
     if (status !== 200 && status !== 206) {
       await clearPartial(target);
-      throw new Error(`The update server answered ${status}. Try again.`);
+      throw new UpdateFailureError(
+        "download",
+        `The update server answered ${status}. The partial download was deleted.`,
+      );
     }
 
-    return finish(result.uri);
+    return runFinish(result.uri);
     } finally {
       stopNetworkWatch?.();
     }
@@ -575,9 +693,18 @@ export function downloadAndInstall(
           // The download may have just finished; canceling is best effort.
         }
       }
-      // Whatever landed stays resumable: "Later" is not "throw it away".
-      const onDisk = await sizeOf(target);
-      if (onDisk) await rememberPartial(update, onDisk, total);
+      // Let an in-flight verification stop on the `canceled` check before the
+      // file is removed. If the installer intent was already handed off, keep
+      // the APK so Android's installer can still read it.
+      const pending = activeFinish;
+      if (pending) {
+        try {
+          await pending;
+        } catch {
+          // The attempt's error is not the cancel caller's error.
+        }
+      }
+      if (!installerStarted) await clearPartial(target);
     },
   };
 }
@@ -604,12 +731,32 @@ export async function partialDownload(
   return { written: size, total: record.total };
 }
 
-/** Hand an already downloaded APK back to Android's package installer. */
+/** Hand an already downloaded APK to Android's package installer. */
 export async function openPackageInstaller(uri: string): Promise<void> {
-  const contentUri = await FileSystem.getContentUriAsync(uri);
-  await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-    data: contentUri,
-    type: "application/vnd.android.package-archive",
-    flags: 1,
-  });
+  if (installPermission() === "denied") {
+    throw new UpdateFailureError(
+      "installer",
+      "Android has not allowed ppipac to install unknown apps.",
+    );
+  }
+  try {
+    await openInstaller(uri);
+  } catch (cause) {
+    if (cause instanceof UpdateFailureError) throw cause;
+    const reason =
+      cause instanceof Error && cause.message.trim()
+        ? cause.message.trim()
+        : "Android could not open the package installer.";
+    throw new UpdateFailureError("installer", reason);
+  }
+}
+
+/**
+ * Open the installer for a verified download and clear its resumable record.
+ * The APK file itself stays in the cache: Android's installer is still reading
+ * it while the person confirms the install.
+ */
+export async function openVerifiedInstaller(uri: string): Promise<void> {
+  await openPackageInstaller(uri);
+  await forgetPartial();
 }

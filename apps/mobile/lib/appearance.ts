@@ -36,6 +36,7 @@ import {
   schemePalette,
   type SchemePreference,
 } from "./scheme";
+import { quoteWash } from "./variant-style";
 
 export type AppearanceMode = "ppipac" | "beeper" | "whatsapp" | "instagram" | "yord";
 
@@ -52,6 +53,9 @@ export interface BubbleTokens {
   padBottom: number;
   incomingColor: string;
   outgoingColor: string;
+  /** Subtle quote-block shade inside an incoming/outgoing bubble. */
+  incomingQuoteColor: string;
+  outgoingQuoteColor: string;
   incomingText: string;
   outgoingText: string;
   /** Readable link ink; never `colors.accent` (green ink fails on green). */
@@ -128,7 +132,25 @@ export interface AppearanceModeDefinition {
  *
  * ppipac keeps the one 4 pt tail corner the theme always had.
  */
-export const APPEARANCES: AppearanceModeDefinition[] = [
+type BubbleTokensBase = Omit<
+  BubbleTokens,
+  "incomingQuoteColor" | "outgoingQuoteColor"
+>;
+
+interface AppearanceModeSpec extends Omit<AppearanceModeDefinition, "bubble"> {
+  bubble: BubbleTokensBase;
+}
+
+/** Fill the quote shades from each bubble's own fill/ink pair. */
+function withQuoteWashes(tokens: BubbleTokensBase): BubbleTokens {
+  return {
+    ...tokens,
+    incomingQuoteColor: quoteWash(tokens.incomingColor, tokens.incomingText),
+    outgoingQuoteColor: quoteWash(tokens.outgoingColor, tokens.outgoingText),
+  };
+}
+
+const APPEARANCE_SPECS: AppearanceModeSpec[] = [
   {
     id: "ppipac",
     name: "ppipac",
@@ -362,6 +384,10 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
   },
 ];
 
+export const APPEARANCES: AppearanceModeDefinition[] = APPEARANCE_SPECS.map(
+  (mode) => ({ ...mode, bubble: withQuoteWashes(mode.bubble) }),
+);
+
 export const APPEARANCE_MODES: AppearanceMode[] = APPEARANCES.map((mode) => mode.id);
 
 const DEFAULT_APPEARANCE: AppearanceMode = "ppipac";
@@ -497,7 +523,7 @@ export function bubbleTokensFor(
    */
   if (!mode.inkFromPalette && scheme === mode.scheme) return mode.bubble;
   const paletteColors = palette.colors;
-  return {
+  return withQuoteWashes({
     ...mode.bubble,
     /* `raised`, not `bubbleIn`: the bubble has always been drawn on the raised
      * surface, and the derived composer pill keeps `bubbleIn`. Switching the
@@ -514,7 +540,7 @@ export function bubbleTokensFor(
     chipColor: paletteColors.raised,
     chipText: paletteColors.mutedStrong,
     wallColor: paletteColors.wall,
-  };
+  });
 }
 
 /** Chrome contract for a mode over a specific palette and scheme (pure). */

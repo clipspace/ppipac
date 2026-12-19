@@ -1,9 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { decryptPollVote, proto, type WAMessage, type WAMessageKey } from "baileys";
 import { describe, expect, it } from "vitest";
 
+import type { BridgeConfig } from "../src/config.js";
 import type { LoggerLike } from "../src/events.js";
 import {
   emptyPoll,
@@ -26,7 +30,7 @@ import {
   decryptHistoryVotes,
   encryptPollBallot,
 } from "../src/whatsapp/poll-vote.js";
-import { testConfig } from "./helpers.js";
+import { testConfig, waitFor } from "./helpers.js";
 
 const USER_ID = "2f1c0000-0000-4000-8000-000000000050";
 const ME = "15551234567@s.whatsapp.net";
@@ -55,12 +59,15 @@ const server: ServerClient = {
   listMissingMedia: async () => [],
 };
 
-function makeSession(serverOverride: ServerClient = server) {
+function makeSession(
+  serverOverride: ServerClient = server,
+  configOverrides: Partial<BridgeConfig> = {},
+) {
   const events: EventEnvelope[] = [];
   const context: SessionContext = {
     userId: USER_ID,
     internalBaseUrl: "http://127.0.0.1:9/internal",
-    config: testConfig(),
+    config: testConfig(configOverrides),
     logger,
     server: serverOverride,
     callbacks: {
@@ -90,20 +97,44 @@ interface FakeSocket {
     options: unknown,
   ): Promise<string>;
   groupMetadata(jid: string): Promise<{ subject: string }>;
+  historyRequests: Array<{
+    count: number;
+    key: WAMessageKey;
+    timestampMs: number;
+  }>;
+  fetchMessageHistory(
+    count: number,
+    key: WAMessageKey,
+    timestampMs: number,
+  ): Promise<string>;
+  resendRequests: WAMessageKey[];
+  requestPlaceholderResend(key: WAMessageKey): Promise<string>;
   calls: RelayCall[];
 }
 
 function fakeSocket(): FakeSocket {
   const calls: RelayCall[] = [];
+  const historyRequests: FakeSocket["historyRequests"] = [];
+  const resendRequests: WAMessageKey[] = [];
   return {
     // Baileys normalizes the device suffix away when it derives our JID.
     user: { id: "15551234567:12@s.whatsapp.net" },
     calls,
+    historyRequests,
+    resendRequests,
     relayMessage: async (jid, message, options) => {
       calls.push({ jid, message, options });
       return `relay-${calls.length}`;
     },
     groupMetadata: async () => ({ subject: "Lunch club" }),
+    fetchMessageHistory: async (count, key, timestampMs) => {
+      historyRequests.push({ count, key, timestampMs });
+      return `history-${historyRequests.length}`;
+    },
+    requestPlaceholderResend: async (key) => {
+      resendRequests.push(key);
+      return `resend-${resendRequests.length}`;
+    },
   };
 }
 
@@ -414,7 +445,42 @@ describe("native poll voting", () => {
         message_remote_id: POLL_ID,
         option_ids: ["opt-1"],
       }),
-    ).rejects.toMatchObject({ code: "unsupported_capability", statusCode: 409 });
+    ).rejects.toMatchObject({
+      name: "PollSecretUnavailableError",
+      code: "poll_secret_unavailable",
+      statusCode: 409,
+    });
+  });
+
+  it("maps server option ids onto a recovered poll by option text", async () => {
+    const { session } = makeSession();
+    const internals = session as unknown as SessionInternals & {
+      messageCache: Map<string, WAMessage>;
+    };
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const secret = new Uint8Array(
+      createHash("sha256").update("text-fallback").digest(),
+    );
+    internals.messageCache.set(POLL_ID, historyPoll(secret));
+
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["11111111-1111-4111-8111-111111111111"],
+      option_texts: ["Sushi"],
+    });
+
+    expect(sock.calls).toHaveLength(1);
+    expect(internals.polls.get(POLL_ID)?.ballots.get(ME)).toEqual(["opt-2"]);
+    expect(
+      decryptPollVote(sock.calls[0]!.message.pollUpdateMessage!.vote!, {
+        pollEncKey: secret,
+        pollCreatorJid: CREATOR,
+        pollMsgId: POLL_ID,
+        voterJid: ME,
+      }).selectedOptions.map((hash) => Buffer.from(hash).toString("hex")),
+    ).toEqual([optionHash("Sushi")]);
   });
 
   it("rejects unknown options and multi-select on a single-choice poll", async () => {
@@ -864,6 +930,212 @@ describe("native poll voting", () => {
         voterJid: ME,
       }).selectedOptions,
     ).toHaveLength(1);
+  });
+
+  it("rehydrates poll state from the dedicated file after a restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-"));
+    try {
+      let stored: unknown = null;
+      const persistentServer: ServerClient = {
+        ...server,
+        getCreds: async () => stored,
+        saveCreds: async (_baseUrl, _userId, creds) => {
+          stored = creds;
+        },
+      };
+      const secret = new Uint8Array(
+        createHash("sha256").update("file-restart").digest(),
+      );
+
+      const first = makeSession(persistentServer, {
+        pollStateDir: dir,
+        credentialSaveDebounceMs: 0,
+      });
+      const firstInternals = first.session as unknown as SessionInternals & {
+        flushCreds(): Promise<void>;
+        flushPollStateFile(): Promise<void>;
+      };
+      await firstInternals.ensureAuthState();
+      const { state } = seedPoll(first.session);
+      state.encKey = secret;
+      firstInternals.persistPoll(state);
+      await firstInternals.flushCreds();
+      await firstInternals.flushPollStateFile();
+
+      // Remove the opaque credentials bucket: only the per-user file remains.
+      const credsRecord = stored as {
+        keys?: Record<string, unknown>;
+      };
+      expect(credsRecord.keys?.["ppipac:poll-state"]).toBeDefined();
+      delete credsRecord.keys?.["ppipac:poll-state"];
+
+      const second = makeSession(persistentServer, { pollStateDir: dir });
+      const secondInternals = second.session as unknown as SessionInternals;
+      await secondInternals.ensureAuthState();
+      expect(secondInternals.polls.has(POLL_ID)).toBe(true);
+      expect(secondInternals.polls.get(POLL_ID)?.encKey).toEqual(secret);
+
+      const sock = fakeSocket();
+      secondInternals.sock = sock;
+      await second.session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-2"],
+      });
+      expect(sock.calls).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers a missing poll secret from the message cache or auth store", async () => {
+    for (const source of ["cache", "store"] as const) {
+      const { session } = makeSession();
+      const internals = session as unknown as SessionInternals & {
+        messageCache: Map<string, WAMessage>;
+        keyStore: { writeState(name: string, value: unknown): void } | null;
+      };
+      await internals.ensureAuthState();
+      const { state, sock } = seedPoll(session, { encKey: null });
+      const secret = new Uint8Array(
+        createHash("sha256").update(`source-${source}`).digest(),
+      );
+      if (source === "cache") {
+        internals.messageCache.set(POLL_ID, historyPoll(secret));
+      } else {
+        internals.keyStore?.writeState("message-secret", {
+          [`${GROUP}_${CREATOR}_${POLL_ID}`]: { secret },
+        });
+      }
+
+      await session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-1"],
+      });
+      expect(sock.calls).toHaveLength(1);
+      expect(state.encKey).toEqual(secret);
+    }
+  });
+
+  it("recovers a poll from the message cache when its ballot arrives", async () => {
+    const { session, events } = makeSession();
+    const internals = session as unknown as SessionInternals & {
+      messageCache: Map<string, WAMessage>;
+    };
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const secret = new Uint8Array(
+      createHash("sha256").update("cached-poll").digest(),
+    );
+    internals.messageCache.set(POLL_ID, historyPoll(secret));
+    const voter = "15550002222@s.whatsapp.net";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], secret, null)],
+    });
+
+    const recovered = internals.polls.get(POLL_ID);
+    expect(recovered?.encKey).toEqual(secret);
+    expect(recovered?.ballots.get(voter)).toEqual(["opt-2"]);
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("requests history for an unknown poll and replays the pending ballot", async () => {
+    const { session, events } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const secret = new Uint8Array(
+      createHash("sha256").update("on-demand").digest(),
+    );
+    const voter = "15550003333@s.whatsapp.net";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], secret, secret)],
+    });
+
+    expect(sock.resendRequests).toHaveLength(1);
+    expect(sock.resendRequests[0]).toMatchObject({
+      id: POLL_ID,
+      remoteJid: GROUP,
+    });
+    expect(sock.historyRequests).toHaveLength(1);
+    expect(sock.historyRequests[0]?.key).toMatchObject({
+      id: `wa-live-${voter}`,
+      remoteJid: GROUP,
+    });
+    expect(sock.historyRequests[0]?.count).toBeGreaterThanOrEqual(50);
+    expect(internals.polls.has(POLL_ID)).toBe(false);
+
+    await internals.handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [historyPoll(secret)],
+    });
+    await waitFor(
+      () =>
+        events.some((event) => event.type === "poll_update") &&
+        internals.polls.get(POLL_ID)?.ballots.get(voter) !== undefined,
+    );
+
+    expect(internals.polls.get(POLL_ID)?.ballots.get(voter)).toEqual(["opt-2"]);
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("keeps a pending ballot when the recovered poll still lacks its secret", async () => {
+    const { session, events } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const secret = new Uint8Array(
+      createHash("sha256").update("pending-retry").digest(),
+    );
+    const voter = "15550004444@s.whatsapp.net";
+
+    // The ballot repeats no secret, so it only opens with the poll's secret.
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], secret, null)],
+    });
+    await internals.handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [pollWithoutSecret()],
+    });
+    await waitFor(() =>
+      events.some((event) => event.type === "message"),
+    );
+    expect(events.some((event) => event.type === "poll_update")).toBe(false);
+    expect(internals.polls.get(POLL_ID)?.ballots.size).toBe(0);
+
+    // A later history copy with the secret arrives and the sealed ballot is
+    // replayed instead of being discarded.
+    await internals.handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [historyPoll(secret)],
+    });
+    await waitFor(() =>
+      internals.polls.get(POLL_ID)?.ballots.get(voter) !== undefined,
+    );
+    expect(internals.polls.get(POLL_ID)?.ballots.get(voter)).toEqual(["opt-2"]);
   });
 
   it("evicts the oldest persisted polls to stay under the byte cap", async () => {

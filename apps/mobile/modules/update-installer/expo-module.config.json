@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["dev.ppipac.mobile.updates.UpdateInstallerModule"]
+  }
+}

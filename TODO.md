@@ -71,6 +71,14 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
     end to end, share-screen chat search, viewer swipe between photos/videos,
     and poll votes plus the "sent a poll" notification are unit/server-tested
     only; shipped in 0.6.27 (APK 56 / OTA `615a0cfc`) and need a phone.
+12. **Rebuild the stack for poll state recovery.** Poll state now persists to
+    `.run/polls-<user>.json` (debounced, atomic, 0600) in addition to the auth
+    store, rehydrates on bridge start, replays ballots after on-demand history,
+    recovers poll secrets from Baileys' `message-secret` store/cache, and the
+    server refuses all-zero partial overwrites. Needs the Rust server and
+    WhatsApp bridge rebuilt/restarted, then a real vote in WhatsApp on a poll
+    created after the restart → visible in ppipac, and a vote from ppipac →
+    visible in WhatsApp. Old ballots lost before persistence stay unknown.
 
 ## Deployment notes
 

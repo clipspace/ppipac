@@ -403,6 +403,14 @@ export function extractPollSecret(content: unknown): Uint8Array | null {
 
 export interface ExtractedPollUpdate {
   pollMessageId: string;
+  /** Key of the poll creation message, when the envelope carried one. */
+  pollKey: {
+    id: string;
+    remoteJid?: string | undefined;
+    fromMe?: boolean | undefined;
+    participant?: string | undefined;
+    participantAlt?: string | undefined;
+  } | null;
   vote: { encPayload: Uint8Array | null; encIv: Uint8Array | null };
   timestampMs: number | null;
 }
@@ -420,6 +428,25 @@ export function extractPollUpdate(content: unknown): ExtractedPollUpdate | null 
   const pollMessageId = key?.["id"];
   if (typeof pollMessageId !== "string" || pollMessageId.length === 0) return null;
 
+  const pickString = (value: unknown): string | undefined =>
+    typeof value === "string" && value.length > 0 ? value : undefined;
+  const pollKey =
+    key !== undefined
+      ? {
+          id: pollMessageId,
+          ...(pickString(key["remoteJid"]) !== undefined
+            ? { remoteJid: pickString(key["remoteJid"]) }
+            : {}),
+          ...(typeof key["fromMe"] === "boolean" ? { fromMe: key["fromMe"] } : {}),
+          ...(pickString(key["participant"]) !== undefined
+            ? { participant: pickString(key["participant"]) }
+            : {}),
+          ...(pickString(key["participantAlt"]) !== undefined
+            ? { participantAlt: pickString(key["participantAlt"]) }
+            : {}),
+        }
+      : null;
+
   const rawVote = isRecord(update["vote"]) ? update["vote"] : {};
   const encPayload = toBytes(rawVote["encPayload"]);
   const encIv = toBytes(rawVote["encIv"]);
@@ -432,6 +459,7 @@ export function extractPollUpdate(content: unknown): ExtractedPollUpdate | null 
 
   return {
     pollMessageId,
+    pollKey,
     vote: { encPayload, encIv },
     timestampMs: senderTimestampMs,
   };

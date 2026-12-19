@@ -1,0 +1,100 @@
+{
+  "status": "ok",
+  "more_available": true,
+  "next_max_id": "feed-cursor-2",
+  "feed_items": [
+    {
+      "media_or_ad": {
+        "pk": "1001",
+        "id": "1001_42",
+        "media_type": 1,
+        "taken_at": 1700000000,
+        "caption": { "text": "hello from the timeline" },
+        "user": {
+          "pk": 42,
+          "username": "alice",
+          "full_name": "Alice A",
+          "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51/a.jpg?stp=dst-jpg_s150x150",
+          "profile_pic_url_info": {
+            "url": "https://scontent-lhr.cdninstagram.com/v/t51/a_big.jpg?stp=dst-jpg_s150x150&oh=111&oe=AAA"
+          }
+        },
+        "image_versions2": {
+          "candidates": [
+            { "url": "https://scontent-lhr.cdninstagram.com/v/t51/photo_small.jpg", "width": 320, "height": 320 },
+            { "url": "https://scontent-lhr.cdninstagram.com/v/t51/photo_large.jpg", "width": 1080, "height": 1080 }
+          ]
+        },
+        "like_count": 12,
+        "comment_count": 3
+      }
+    },
+    {
+      "media_or_ad": {
+        "pk": "1002",
+        "id": "1002_7",
+        "media_type": 2,
+        "taken_at": 1700000100,
+        "caption": null,
+        "user": {
+          "pk": "7",
+          "username": "bob",
+          "full_name": "Bob B",
+          "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51/b.jpg?stp=dst-jpg_s150x150"
+        },
+        "image_versions2": {
+          "candidates": [
+            { "url": "https://scontent-lhr.cdninstagram.com/v/t51/video_cover.jpg", "width": 720, "height": 1280 }
+          ]
+        },
+        "video_versions": [
+          { "url": "https://scontent-lhr.cdninstagram.com/v/t51/video_720.mp4", "width": 720, "height": 1280, "type": 101 },
+          { "url": "https://scontent-lhr.cdninstagram.com/v/t51/video_1080.mp4", "width": 1080, "height": 1920, "type": 102 }
+        ],
+        "video_duration": 12.5,
+        "like_count": 5
+      }
+    },
+    {
+      "media_or_ad": {
+        "pk": "1003",
+        "id": "1003_9",
+        "media_type": 8,
+        "taken_at": 1700000200,
+        "caption": { "text": "album" },
+        "user": {
+          "pk": 9,
+          "username": "carol",
+          "full_name": "Carol C",
+          "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51/c.jpg"
+        },
+        "carousel_media": [
+          {
+            "pk": "2001",
+            "media_type": 1,
+            "image_versions2": {
+              "candidates": [
+                { "url": "https://scontent-lhr.cdninstagram.com/v/t51/carousel_1.jpg", "width": 1080, "height": 1350 }
+              ]
+            }
+          },
+          {
+            "media_type": 2,
+            "image_versions2": {
+              "candidates": [
+                { "url": "https://scontent-lhr.cdninstagram.com/v/t51/carousel_2_cover.jpg", "width": 1080, "height": 1920 }
+              ]
+            },
+            "video_versions": [
+              { "url": "https://scontent-lhr.cdninstagram.com/v/t51/carousel_2.mp4", "width": 1080, "height": 1920 }
+            ],
+            "video_duration": 5
+          }
+        ],
+        "like_count": 0,
+        "comment_count": null
+      }
+    },
+    { "media_or_ad": null }
+  ]
+}

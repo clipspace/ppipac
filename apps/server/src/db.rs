@@ -1895,7 +1895,7 @@ const SERVER_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS instance (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         public_url TEXT NOT NULL,
-        max_users INTEGER NOT NULL DEFAULT 1,
+        max_users INTEGER NOT NULL DEFAULT 0,
         setup_complete INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -2172,7 +2172,7 @@ mod tests {
 
         let instance = db.get_instance().await.expect("instance");
         assert_eq!(instance.public_url, "http://127.0.0.1:0");
-        assert_eq!(instance.max_users, 1);
+        assert_eq!(instance.max_users, 0);
         assert!(!instance.setup_complete);
         assert_eq!(db.count_users().await.expect("count"), 0);
 

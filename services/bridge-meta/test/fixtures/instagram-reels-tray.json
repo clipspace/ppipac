@@ -1,0 +1,33 @@
+{
+  "status": "ok",
+  "tray": [
+    {
+      "id": 9001,
+      "user": {
+        "pk": 77,
+        "username": "erin",
+        "full_name": "Erin E",
+        "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51/erin.jpg"
+      },
+      "items": [
+        {
+          "pk": "6001",
+          "id": "6001_77",
+          "media_type": 2,
+          "taken_at": 1700002000,
+          "caption": { "text": "tray clip" },
+          "image_versions2": {
+            "candidates": [
+              { "url": "https://scontent-lhr.cdninstagram.com/v/t51/tray_thumb.jpg", "width": 1080, "height": 1920 }
+            ]
+          },
+          "video_versions": [
+            { "url": "https://scontent-lhr.cdninstagram.com/v/t51/tray_clip.mp4", "width": 1080, "height": 1920 }
+          ],
+          "video_duration": 3.4,
+          "view_count": 44
+        }
+      ]
+    }
+  ]
+}

@@ -136,6 +136,61 @@ export function timePlacementFor({
 }
 
 /* -------------------------------------------------------------------------- */
+/* Reply quote                                                                */
+/* -------------------------------------------------------------------------- */
+
+export interface ReplyQuoteLayout {
+  /**
+   * A percentage maxWidth on the quote resolved against the row width in
+   * Yoga, not the shrink-wrapped bubble, so a short reply under a quote was
+   * stretched into a huge empty bubble. It stays null so the quote is
+   * content-sized; the row still applies this field directly.
+   */
+  maxWidthPercent: number | null;
+  showAuthor: boolean;
+  /** Long author names are capped to one ellipsized line. */
+  authorNumberOfLines: 0 | 1;
+  showSnippet: boolean;
+  /** A long quoted snippet is capped to two lines. */
+  snippetNumberOfLines: 1 | 2;
+}
+
+export interface ReplyQuoteContent {
+  author?: string | null;
+  snippet?: string | null;
+  /** The quoted message is media, so its snippet is a short media label. */
+  quotedHasMedia?: boolean;
+}
+
+/**
+ * Width/content policy for the quote block inside a reply bubble.
+ *
+ * Regression note: the original bug was the quote's `maxWidth: "92%"` (a
+ * percentage that Yoga resolved against the row's width) plus an uncapped
+ * author line. Removing the percentage cap and capping the author to one line
+ * leaves the bubble free to shrink-wrap short content such as
+ * "Damian Losos / Photo" + "tufff"; `flexShrink`/`minWidth` only let long
+ * quotes wrap inside that measured width.
+ */
+export function replyQuoteLayout({
+  author,
+  snippet,
+  quotedHasMedia = false,
+}: ReplyQuoteContent = {}): ReplyQuoteLayout {
+  const authorText = (author ?? "").trim();
+  const snippetText = (snippet ?? "").trim();
+  const showAuthor = authorText.length > 0;
+  const showSnippet = snippetText.length > 0 || quotedHasMedia;
+  return {
+    maxWidthPercent: null,
+    showAuthor,
+    authorNumberOfLines: showAuthor ? 1 : 0,
+    showSnippet,
+    snippetNumberOfLines: showSnippet ? 2 : 1,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /* Media box                                                                   */
 /* -------------------------------------------------------------------------- */
 

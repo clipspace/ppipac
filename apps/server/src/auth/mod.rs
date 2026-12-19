@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use url::Url;
 use uuid::Uuid;
 
-use crate::config::{Config, DEFAULT_MAX_USERS, MAX_USERS_LIMIT};
+use crate::config::{Config, DEFAULT_MAX_USERS};
 use crate::crypto::{self, UserKey};
 use crate::db::Database;
 use crate::error::AppError;
@@ -363,17 +363,14 @@ pub struct UsernameCheckResponse {
 #[derive(Debug, Deserialize)]
 pub struct SetupInput {
     pub public_url: String,
-    #[serde(default = "default_max_users")]
-    pub max_users: u32,
+    /// Optional account cap. Omitted, `null`, or `0` means unlimited.
+    #[serde(default)]
+    pub max_users: Option<u32>,
     pub username: String,
     pub password: String,
     pub storage_mode: StorageMode,
     #[serde(default)]
     pub vault: Option<Vault>,
-}
-
-const fn default_max_users() -> u32 {
-    DEFAULT_MAX_USERS
 }
 
 #[derive(Debug, Serialize)]
@@ -495,7 +492,7 @@ impl AuthService {
 
         let role = if user_count == 0 {
             UserRole::Owner
-        } else if user_count >= instance.max_users {
+        } else if !instance.registration_open(user_count) {
             return Err(registration_closed());
         } else {
             UserRole::User
@@ -532,7 +529,8 @@ impl AuthService {
         validate_password(&input.password)?;
         refuse_reserved_username(&input.username)?;
         let public_url = validate_public_url(&input.public_url)?;
-        validate_max_users(input.max_users)?;
+        let max_users = input.max_users.unwrap_or(DEFAULT_MAX_USERS);
+        validate_max_users(max_users)?;
 
         let response = self
             .create_account(
@@ -548,7 +546,7 @@ impl AuthService {
 
         match self
             .db
-            .update_instance(&public_url, input.max_users, true)
+            .update_instance(&public_url, max_users, true)
             .await
         {
             Ok(updated) => {
@@ -972,12 +970,10 @@ pub fn validate_password(password: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn validate_max_users(max_users: u32) -> Result<(), AppError> {
-    if !(1..=MAX_USERS_LIMIT).contains(&max_users) {
-        return Err(AppError::bad_request(format!(
-            "max_users must be between 1 and {MAX_USERS_LIMIT}"
-        )));
-    }
+/// Validate an instance account limit. Every `u32` is valid: `0` means
+/// unlimited and a positive value is an optional cap. Negative, fractional, or
+/// out-of-range values are rejected earlier by deserialization.
+pub fn validate_max_users(_max_users: u32) -> Result<(), AppError> {
     Ok(())
 }
 
@@ -1015,7 +1011,7 @@ pub fn validate_public_url(value: &str) -> Result<String, AppError> {
 fn registration_closed() -> AppError {
     AppError::forbidden_code(
         "registration_closed",
-        "Registration is closed. Ask the owner to raise the user limit.",
+        "Registration is closed. Ask the owner to raise or remove the user limit.",
     )
 }
 
@@ -1287,10 +1283,11 @@ mod tests {
 
     #[test]
     fn validates_the_user_limit() {
+        assert!(validate_max_users(0).is_ok());
         assert!(validate_max_users(1).is_ok());
         assert!(validate_max_users(1000).is_ok());
-        assert!(validate_max_users(0).is_err());
-        assert!(validate_max_users(1001).is_err());
+        assert!(validate_max_users(1001).is_ok());
+        assert!(validate_max_users(u32::MAX).is_ok());
     }
 
     #[tokio::test]
@@ -1298,7 +1295,7 @@ mod tests {
         let (_dir, service) = service().await;
         let setup = SetupInput {
             public_url: "https://chat.example.com".to_owned(),
-            max_users: 2,
+            max_users: Some(2),
             username: "admin".to_owned(),
             password: "correct horse".to_owned(),
             storage_mode: StorageMode::Plain,
@@ -1309,7 +1306,7 @@ mod tests {
 
         let again = SetupInput {
             public_url: "https://other.example.com".to_owned(),
-            max_users: 2,
+            max_users: Some(2),
             username: "other".to_owned(),
             password: "correct horse".to_owned(),
             storage_mode: StorageMode::Plain,
@@ -1320,17 +1317,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registration_stops_at_the_user_limit() {
+    async fn registration_stops_at_an_explicit_user_limit() {
         let (_dir, service) = service().await;
         service
-            .register(RegisterInput {
+            .setup(SetupInput {
+                public_url: "https://chat.example.com".to_owned(),
+                max_users: Some(1),
                 username: "first".to_owned(),
                 password: "correct horse".to_owned(),
                 storage_mode: StorageMode::Plain,
                 vault: None,
             })
             .await
-            .expect("first");
+            .expect("setup");
 
         let error = service
             .register(RegisterInput {
@@ -1342,5 +1341,47 @@ mod tests {
             .await
             .expect_err("second registration");
         assert_eq!(error.code(), "registration_closed");
+    }
+
+    #[tokio::test]
+    async fn unlimited_users_by_default_and_when_setup_omits_the_limit() {
+        let (_dir, service) = service().await;
+        service
+            .setup(SetupInput {
+                public_url: "https://chat.example.com".to_owned(),
+                max_users: None,
+                username: "owner".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: StorageMode::Plain,
+                vault: None,
+            })
+            .await
+            .expect("setup");
+        let instance = service.instance.read().await.clone();
+        assert_eq!(instance.max_users, 0);
+        assert!(instance.registration_open(1));
+        assert!(instance.registration_open(10_000));
+
+        // Registration keeps working past the old default of one seat and past
+        // the old hard cap of 1000 simulated accounts.
+        for index in 0..5 {
+            let response = service
+                .register(RegisterInput {
+                    username: format!("user{index}"),
+                    password: "correct horse".to_owned(),
+                    storage_mode: StorageMode::Plain,
+                    vault: None,
+                })
+                .await
+                .expect("registration");
+            assert_eq!(response.user.role, UserRole::User);
+        }
+        let check = service
+            .check_username(UsernameCheckInput {
+                username: "later".to_owned(),
+            })
+            .await
+            .expect("check");
+        assert!(check.registration_open);
     }
 }

@@ -169,6 +169,67 @@ pub struct AccountLoginQrStartResult {
     pub detail: String,
 }
 
+/// Read-only Instagram feed/reels contract shared with the mobile client.
+/// These routes only proxy browsing; no state is written to Instagram.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramAuthor {
+    /// Instagram user pk as a decimal string.
+    pub pk: String,
+    pub username: String,
+    pub full_name: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramFeedMedia {
+    pub id: String,
+    pub kind: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub video_url: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramFeedItem {
+    pub id: String,
+    pub kind: String,
+    pub caption: Option<String>,
+    pub author: InstagramAuthor,
+    pub taken_at: i64,
+    pub like_count: Option<u64>,
+    pub comment_count: Option<u64>,
+    pub media: Vec<InstagramFeedMedia>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramFeedPage {
+    pub items: Vec<InstagramFeedItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramReelItem {
+    pub id: String,
+    pub caption: Option<String>,
+    pub author: InstagramAuthor,
+    pub taken_at: i64,
+    pub play_count: Option<u64>,
+    pub like_count: Option<u64>,
+    pub video_url: String,
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramReelsPage {
+    pub items: Vec<InstagramReelItem>,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountSendRequest {
     pub remote_id: String,
@@ -204,6 +265,7 @@ struct VoteRequest<'a> {
     remote_id: &'a str,
     message_remote_id: &'a str,
     option_ids: &'a [String],
+    option_texts: &'a [String],
 }
 
 #[derive(Debug, Serialize)]
@@ -715,6 +777,30 @@ impl BridgeClient {
         self.get(&self.account_path(account_id, "status")).await
     }
 
+    pub async fn instagram_feed_account(
+        &self,
+        account_id: Uuid,
+        cursor: Option<&str>,
+    ) -> Result<InstagramFeedPage, BridgeError> {
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/feed"),
+            cursor.map(|cursor| vec![("cursor", cursor)]),
+        )
+        .await
+    }
+
+    pub async fn instagram_reels_account(
+        &self,
+        account_id: Uuid,
+        cursor: Option<&str>,
+    ) -> Result<InstagramReelsPage, BridgeError> {
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/reels"),
+            cursor.map(|cursor| vec![("cursor", cursor)]),
+        )
+        .await
+    }
+
     pub async fn send_account(
         &self,
         account_id: Uuid,
@@ -873,6 +959,7 @@ impl BridgeClient {
         remote_id: &str,
         message_remote_id: &str,
         option_ids: &[String],
+        option_texts: &[String],
     ) -> Result<(), BridgeError> {
         self.post_empty(
             &self.session_path(user_id, "messages/vote"),
@@ -880,6 +967,7 @@ impl BridgeClient {
                 remote_id,
                 message_remote_id,
                 option_ids,
+                option_texts,
             },
         )
         .await
@@ -891,6 +979,7 @@ impl BridgeClient {
         remote_id: &str,
         message_remote_id: &str,
         option_ids: &[String],
+        option_texts: &[String],
     ) -> Result<(), BridgeError> {
         self.post_empty(
             &self.account_path(account_id, "vote"),
@@ -898,6 +987,7 @@ impl BridgeClient {
                 remote_id,
                 message_remote_id,
                 option_ids,
+                option_texts,
             },
         )
         .await
@@ -977,7 +1067,22 @@ impl BridgeClient {
     where
         R: DeserializeOwned,
     {
-        let response = self.http.get(url).send().await?;
+        self.get_with_query(url, None).await
+    }
+
+    async fn get_with_query<R>(
+        &self,
+        url: &str,
+        query: Option<Vec<(&str, &str)>>,
+    ) -> Result<R, BridgeError>
+    where
+        R: DeserializeOwned,
+    {
+        let mut request = self.http.get(url);
+        if let Some(query) = query {
+            request = request.query(&query);
+        }
+        let response = request.send().await?;
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }
@@ -1071,6 +1176,12 @@ impl From<BridgeError> for AppError {
                 Some("poll_too_old") => AppError::gone(
                     message.unwrap_or_else(|| "this poll is too old to vote from here".to_owned()),
                 ),
+                Some("poll_secret_unavailable") => AppError::conflict_code(
+                    "poll_secret_unavailable",
+                    message.unwrap_or_else(|| {
+                        "WhatsApp did not share this poll's message secret, so it cannot be voted from here".to_owned()
+                    }),
+                ),
                 Some("unsupported_capability") => {
                     AppError::unsupported_capability(message.unwrap_or_else(|| {
                         "this source does not support that poll action".to_owned()
@@ -1145,6 +1256,17 @@ mod tests {
         );
         assert_eq!(error.status(), StatusCode::GONE);
         assert_eq!(error.message(), "This poll is too old to vote from here.");
+    }
+
+    #[test]
+    fn poll_secret_unavailable_keeps_409_and_code() {
+        let error = rejected(
+            409,
+            "poll_secret_unavailable",
+            "WhatsApp did not share this poll's message secret",
+        );
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "poll_secret_unavailable");
     }
 
     #[test]

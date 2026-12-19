@@ -48,7 +48,8 @@ See `Caddyfile.example`.
 Open `https://<your-domain>/setup` immediately after the stack is up. Until the
 first owner account exists, the setup endpoint is unauthenticated; do not leave a
 fresh instance exposed. The setup form asks for the public domain, the owner
-account, the vault PIN, and the maximum number of users (default 1).
+account, the vault PIN, and an optional maximum number of users (default
+unlimited, `0`).
 
 ## Android self-update
 

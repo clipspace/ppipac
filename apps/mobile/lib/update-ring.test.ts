@@ -90,7 +90,7 @@ describe("ringState", () => {
   });
 
   it("is a full ring when the build is downloaded", () => {
-    for (const phase of ["done", "ready"] as const) {
+    for (const phase of ["done", "ready", "permission"] as const) {
       const state = ringState(phase, HALF, TOTAL);
       expect(state.mode).toBe("determinate");
       expect(state.value).toBe(1);
@@ -115,6 +115,7 @@ describe("ringState", () => {
       "paused",
       "done",
       "error",
+      "permission",
       "ready",
     ];
     const numbers = [

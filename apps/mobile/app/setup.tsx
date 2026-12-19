@@ -1,7 +1,6 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useState } from "react";
 import {
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -12,6 +11,7 @@ import { useRouter } from "expo-router";
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
+import { KeyboardAvoider } from "@/components/ui/keyboard-avoiding";
 import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { Rule } from "@/components/ui/rule";
@@ -19,6 +19,8 @@ import { api, describeError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { DEFAULT_SERVER_URL, normalizeServerUrl } from "@/lib/settings";
+import { pendingShareNotice } from "@/lib/share-intent";
+import { useShareIntentValue } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
@@ -39,6 +41,10 @@ export default function SetupScreen() {
   const [advanced, setAdvanced] = useState(false);
   /** Android IME height; see lib/use-keyboard.ts. */
   const keyboardInset = useKeyboardInset();
+  const shareIntent = useShareIntentValue();
+  const shareNotice = shareIntent.hasShareIntent
+    ? pendingShareNotice(auth.status)
+    : null;
 
   function normalized(): string | null {
     try {
@@ -85,14 +91,14 @@ export default function SetupScreen() {
 
   return (
     <Screen edges={["top", "bottom"]}>
-      <KeyboardAvoidingView
+      <KeyboardAvoider
         style={[
           styles.flex,
           Platform.OS === "android" && keyboardInset > 0
             ? { paddingBottom: keyboardInset }
             : null,
         ]}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
       >
         <ScrollView
           contentContainerStyle={[
@@ -127,6 +133,7 @@ export default function SetupScreen() {
               <AppText variant="body" color={colors.moss}>
                 {t("setup.serverHint")}
               </AppText>
+              {shareNotice ? <Notice tone="plain">{shareNotice}</Notice> : null}
 
               <Field
                 label={t("setup.address")}
@@ -200,7 +207,7 @@ export default function SetupScreen() {
             </AppText>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </Screen>
   );
 }

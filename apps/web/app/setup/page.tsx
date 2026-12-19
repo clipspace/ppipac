@@ -85,7 +85,7 @@ function SetupForm({
   const { t } = useI18n();
   const router = useRouter();
   const [publicUrl, setPublicUrl] = useState("");
-  const [maxUsers, setMaxUsers] = useState("1");
+  const [maxUsers, setMaxUsers] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
@@ -151,7 +151,7 @@ function SetupForm({
         public_url: domain.url,
         max_users: limit.value,
         user_count: 1,
-        registration_open: limit.value > 1,
+        registration_open: limit.value === 0 || limit.value > 1,
         version: "",
       });
       void onRefresh();
@@ -228,10 +228,9 @@ function SetupForm({
               name="max-users"
               type="number"
               inputMode="numeric"
-              min={1}
-              max={1000}
+              min={0}
               step={1}
-              required
+              placeholder="Unlimited"
               value={maxUsers}
               onChange={(event) => setMaxUsers(event.target.value)}
               className={inputClass}

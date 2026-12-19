@@ -48,7 +48,8 @@ The instance is currently **beta software**:
 - Provide accurate account information and keep your password, vault PIN,
   session token, and device secure.
 - Do not share an account. The operator may limit the number of accounts
-  (`MAX_USERS`, default 1, hard maximum 1000) and may close registration.
+  (`MAX_USERS`; `0`, the default, means unlimited, and any positive value is an
+  optional cap) and may close registration.
 - The first account is the instance owner and can change instance settings.
 - You are responsible for activity under your account.
 - The operator may suspend or terminate an account for a material breach of

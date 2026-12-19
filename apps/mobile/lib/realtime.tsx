@@ -284,12 +284,21 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             queryClient.getQueryData(queryKeys.messages(message.chat_id)),
           );
           if (cache) {
+            const currentPoll = cache.pages
+              .flatMap((page) => page.messages)
+              .find((item) => item.id === message.id)?.poll;
+            const nextMessage =
+              message.poll && currentPoll
+                ? { ...message, poll: mergePollUpdate(currentPoll, message.poll) }
+                : message;
             const exists = cache.pages.some((page) =>
-              page.messages.some((item) => item.id === message.id),
+              page.messages.some((item) => item.id === nextMessage.id),
             );
             queryClient.setQueryData(
-              queryKeys.messages(message.chat_id),
-              exists ? patchMessage(cache, message.id, message) : insertMessage(cache, message),
+              queryKeys.messages(nextMessage.chat_id),
+              exists
+                ? patchMessage(cache, nextMessage.id, nextMessage)
+                : insertMessage(cache, nextMessage),
             );
           }
           return;
@@ -586,26 +595,38 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             const cache = readMessagePages(
               queryClient.getQueryData(queryKeys.messages(incoming.chat_id)),
             );
+            let mergedIncoming = incoming;
+            if (cache && incoming.poll) {
+              const currentPoll = cache.pages
+                .flatMap((page) => page.messages)
+                .find((item) => item.id === incoming.id)?.poll;
+              if (currentPoll) {
+                mergedIncoming = {
+                  ...incoming,
+                  poll: mergePollUpdate(currentPoll, incoming.poll),
+                };
+              }
+            }
             if (cache) {
               const exists = cache.pages.some((page) =>
-                page.messages.some((item) => item.id === incoming.id),
+                page.messages.some((item) => item.id === mergedIncoming.id),
               );
               queryClient.setQueryData(
-                queryKeys.messages(incoming.chat_id),
+                queryKeys.messages(mergedIncoming.chat_id),
                 exists
-                  ? patchMessage(cache, incoming.id, incoming)
-                  : insertMessage(cache, incoming),
+                  ? patchMessage(cache, mergedIncoming.id, mergedIncoming)
+                  : insertMessage(cache, mergedIncoming),
               );
             }
             const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
             queryClient.setQueryData(
               queryKeys.chats,
               rows.map((row) =>
-                row.last_message?.id === incoming.id
+                row.last_message?.id === mergedIncoming.id
                   ? {
                       ...row,
-                      chat: { ...row.chat, last_message_preview: messageSnippet(incoming) },
-                      last_message: incoming,
+                      chat: { ...row.chat, last_message_preview: messageSnippet(mergedIncoming) },
+                      last_message: mergedIncoming,
                     }
                   : row,
               ),
@@ -621,6 +642,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(chatId)),
           );
+          let mergedPoll = poll;
           if (cache) {
             // The network's update is anonymous but carries every option's
             // total. Merge it so the local ballot (and "your vote") survives
@@ -628,11 +650,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             const current = cache.pages
               .flatMap((page) => page.messages)
               .find((item) => item.id === messageId)?.poll;
+            mergedPoll = current ? mergePollUpdate(current, poll) : poll;
             queryClient.setQueryData(
               queryKeys.messages(chatId),
-              patchMessage(cache, messageId, {
-                poll: current ? mergePollUpdate(current, poll) : poll,
-              }),
+              patchMessage(cache, messageId, { poll: mergedPoll }),
             );
           }
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
@@ -644,9 +665,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
                     ...row,
                     chat: {
                       ...row.chat,
-                      last_message_preview: `Poll: ${poll.question}`,
+                      last_message_preview: `Poll: ${mergedPoll.question}`,
                     },
-                    last_message: { ...row.last_message, poll },
+                    last_message: { ...row.last_message, poll: mergedPoll },
                   }
                 : row,
             ),

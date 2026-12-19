@@ -23,6 +23,8 @@ export interface BridgeConfig {
   mediaBackfillDelayMs: number;
   /** Where the backfill keeps its resume cursor. */
   mediaBackfillStatePath: string;
+  /** Directory for the per-user durable poll state files (`""` disables). */
+  pollStateDir: string;
   /**
    * Maximum concurrent event deliveries. Keep at 1 for ordered delivery: a
    * receipt must not overtake the message event that stores its row.
@@ -128,6 +130,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     ),
     mediaBackfillStatePath:
       env["MEDIA_BACKFILL_STATE"] ?? ".run/media-backfill.json",
+    pollStateDir: env["POLL_STATE_DIR"] ?? ".run",
     eventConcurrency: parseInteger("EVENT_CONCURRENCY", env["EVENT_CONCURRENCY"], 1, 1, 32),
     eventQueueLimit: parseInteger("EVENT_QUEUE_LIMIT", env["EVENT_QUEUE_LIMIT"], 1000, 1, 100_000),
     bodyLimitBytes: DEFAULT_BODY_LIMIT_BYTES,

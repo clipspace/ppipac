@@ -29,6 +29,7 @@ describe("Gen Z mode persistence", () => {
     expect(JSON.parse(store.data.get("ppipac.genZMode.v1") ?? "{}")).toEqual({
       enabled: true,
       asked: true,
+      singleEmojiMemes: true,
     });
 
     vi.resetModules();
@@ -53,6 +54,21 @@ describe("Gen Z mode persistence", () => {
     expect(JSON.parse(store.data.get("ppipac.genZMode.v1") ?? "{}")).toEqual({
       enabled: false,
       asked: true,
+      singleEmojiMemes: true,
+    });
+  });
+
+  it("persists the single-emoji meme toggle in the same record", async () => {
+    const { setGenZEmojiMemes, setGenZMode, ensureGenZLoaded } = await import(
+      "./gen-z"
+    );
+    await setGenZMode(true);
+    await setGenZEmojiMemes(false);
+    await ensureGenZLoaded();
+    expect(JSON.parse(store.data.get("ppipac.genZMode.v1") ?? "{}")).toEqual({
+      enabled: true,
+      asked: false,
+      singleEmojiMemes: false,
     });
   });
 });

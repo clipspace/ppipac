@@ -142,7 +142,8 @@ same-origin `/api/*` by default.
 1. Open `https://<host>/setup` before announcing the instance.
 2. Set the **public URL** to the real HTTPS origin, create the owner account,
    choose encrypted storage (the vault key is derived from the owner
-   password), and set `max_users` (default 1).
+   password), and optionally set `max_users` (default `0` = unlimited; a
+   positive value caps accounts).
 3. The setup endpoint is unauthenticated until the owner exists; do not leave
    a fresh instance exposed for long.
 4. Sign in, unlock the vault, and confirm `/api/v1/health` reports the
@@ -222,7 +223,7 @@ same-origin `/api/*` by default.
 - [ ] `deploy/.env` is `0600` and not in git.
 - [ ] Distinct bridge tokens; `/internal/*` returns 404 through the proxy.
 - [ ] HTTPS only; HSTS enabled at the proxy.
-- [ ] `max_users` matches your actual circle.
+- [ ] `max_users` is `0` (unlimited) or matches your actual circle.
 - [ ] Backups exist and were restored once in a test.
 - [ ] The Android APK is signed with a real release keystore, not the debug
       key, before distributing it beyond testers.

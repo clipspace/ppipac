@@ -29,6 +29,8 @@ export function voteErrorMessage(cause: unknown): string {
       case "unsupported_capability":
         // WhatsApp-only feature, or a poll that cannot be voted on the network.
         return "Voting isn't available for this chat.";
+      case "poll_secret_unavailable":
+        return "WhatsApp didn't share this poll's secret, so it can't be voted from here.";
       case "poll_closed":
       // The poll aged out of the bridge cache, or WhatsApp no longer accepts
       // ballots for it: the server answers 410 `gone` for both.

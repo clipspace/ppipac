@@ -72,12 +72,16 @@ export function PollCard({
   const tally = pollTally(poll);
   const totalVotes = tally.total;
   const votersByOption = new Map(
-    poll.options.map((option) => [option.id, votersForOption(poll, option.id)]),
+    poll.options.map((option) => [
+      option.id,
+      votersForOption(poll, option.id).filter(
+        (voter) => voter.name !== null && voter.name !== undefined && voter.name.trim() !== "",
+      ),
+    ]),
   );
-  const namedVoters = [...votersByOption.values()].reduce(
-    (sum, list) => sum + list.length,
-    0,
-  );
+  const namedVoters = new Set(
+    [...votersByOption.values()].flatMap((list) => list.map((voter) => voter.id)),
+  ).size;
   // Nothing to open when the poll hides voters or the bridge never saw a name.
   const canViewVotes = !poll.anonymous && namedVoters > 0;
   // One of three looks: an offer to vote, a settled ballot that can still be
@@ -214,8 +218,8 @@ export function PollCard({
               {voters.length > 0 ? (
                 <AppText variant="micro" numberOfLines={1} style={styles.voters}>
                   {voters
-                    .map((voter) => voter.name)
-                    .filter(Boolean)
+                    .map((voter) => voter.name?.trim())
+                    .filter((name): name is string => Boolean(name))
                     .slice(0, 4)
                     .join(", ")}
                   {voters.length > 4 ? ` +${voters.length - 4}` : ""}

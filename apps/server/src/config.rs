@@ -12,10 +12,8 @@ use http::HeaderValue;
 /// Default maximum upload size: 50 MiB.
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 52_428_800;
 
-/// Default number of accounts a fresh instance allows.
-pub const DEFAULT_MAX_USERS: u32 = 1;
-/// Hard upper bound for the configurable instance user limit.
-pub const MAX_USERS_LIMIT: u32 = 1000;
+/// Default account limit for a fresh instance. `0` means unlimited.
+pub const DEFAULT_MAX_USERS: u32 = 0;
 
 /// Browser and native-client origins allowed by CORS out of the box.
 ///
@@ -90,10 +88,8 @@ impl Config {
             .unwrap_or_else(|_| format!("http://127.0.0.1:{port}"))
             .trim_end_matches('/')
             .to_owned();
+        // `MAX_USERS` is an optional cap; `0` (the default) means unlimited.
         let max_users = parse_env("MAX_USERS", DEFAULT_MAX_USERS)?;
-        if !(1..=MAX_USERS_LIMIT).contains(&max_users) {
-            anyhow::bail!("MAX_USERS must be between 1 and {MAX_USERS_LIMIT}");
-        }
 
         let bridge_url = env::var("BRIDGE_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned())
@@ -399,6 +395,24 @@ mod tests {
             "http://127.0.0.1:8081",
         ] {
             assert!(values.contains(&expected), "missing {expected}");
+        }
+    }
+
+    #[test]
+    fn max_users_zero_means_unlimited_and_has_no_upper_cap() {
+        assert_eq!(DEFAULT_MAX_USERS, 0);
+        let previous = env::var("MAX_USERS").ok();
+        env::remove_var("MAX_USERS");
+        assert_eq!(Config::from_env().expect("default").max_users, 0);
+        env::set_var("MAX_USERS", "0");
+        assert_eq!(Config::from_env().expect("unlimited").max_users, 0);
+        env::set_var("MAX_USERS", "1001");
+        assert_eq!(Config::from_env().expect("large").max_users, 1001);
+        env::set_var("MAX_USERS", "4294967295");
+        assert_eq!(Config::from_env().expect("u32 max").max_users, u32::MAX);
+        match previous {
+            Some(value) => env::set_var("MAX_USERS", value),
+            None => env::remove_var("MAX_USERS"),
         }
     }
 

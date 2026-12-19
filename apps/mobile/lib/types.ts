@@ -410,3 +410,59 @@ export interface UploadAsset {
   size?: number;
   file?: File;
 }
+
+/* ------------------------------------------------------- experimental feeds */
+
+export interface InstagramAuthor {
+  pk: string;
+  username: string;
+  full_name: string;
+  avatar_url: string | null;
+}
+
+export type InstagramFeedMediaKind = "photo" | "video";
+
+export interface InstagramFeedMedia {
+  id: string;
+  kind: InstagramFeedMediaKind;
+  url: string | null;
+  width: number | null;
+  height: number | null;
+  video_url: string | null;
+  duration_ms: number | null;
+}
+
+export interface InstagramFeedItem {
+  id: string;
+  kind: "photo" | "video" | "carousel";
+  caption: string;
+  author: InstagramAuthor;
+  taken_at: string | null;
+  like_count: number;
+  comment_count: number;
+  media: InstagramFeedMedia[];
+}
+
+export interface InstagramReelItem {
+  id: string;
+  caption: string;
+  author: InstagramAuthor;
+  taken_at: string | null;
+  play_count: number;
+  like_count: number;
+  video_url: string;
+  thumbnail_url: string | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+}
+
+export interface InstagramFeedPage {
+  items: InstagramFeedItem[];
+  next_cursor: string | null;
+}
+
+export interface InstagramReelsPage {
+  items: InstagramReelItem[];
+  next_cursor: string | null;
+}

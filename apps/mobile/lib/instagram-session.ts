@@ -35,11 +35,15 @@ export const INSTAGRAM_PASSKEY_BLOCKED_TYPE = "ppipac-instagram-passkey-blocked"
 
 /** Shown in the sheet before the person signs in. */
 export const INSTAGRAM_PASSWORD_ONLY_HINT =
-  "Passkeys cannot work in ppipac's browser. Sign in with your Instagram password; if Instagram offers a passkey, choose 'Try another way' or 'Use password'.";
+  "Passkeys aren't available in ppipac's browser. Type or paste your Instagram password and finish Instagram's 2FA step if it asks; if Instagram offers a passkey, choose 'Try another way' or 'Use password'.";
 
 /** Shown when Instagram's page still tried to start a passkey flow. */
 export const INSTAGRAM_PASSKEY_BLOCKED_HINT =
-  "Passkeys cannot work in ppipac. Go back and choose 'Try another way' or sign in with your password.";
+  "Passkeys aren't available in ppipac. Go back, choose 'Try another way', and sign in with your Instagram password and 2FA.";
+
+/** Shown if Android or iOS kills the WebView renderer mid-sign-in. */
+export const INSTAGRAM_BROWSER_STOPPED_HINT =
+  "Instagram's page stopped unexpectedly. Tap Reload and sign in again.";
 
 /** What Jáchym is told while the cookies exist but the page is not signed in. */
 export const INSTAGRAM_FINISH_SIGN_IN_HINT =
@@ -263,6 +267,97 @@ export const INSTAGRAM_PASSKEY_BLOCKED_SCRIPT = `(function () {
         });
       } catch (e) {}
     }
+    // Instagram can still render a "Use passkey" button before it notices the
+    // browser has no WebAuthn. Hide that dead control so the page points at
+    // the password + 2FA path instead. Only leaf-like controls are touched
+    // (never a container holding a form or "Try another way"), the hider can
+    // restore a node if the label changes, and a bounded observer follows SPA
+    // route changes such as login -> 2FA.
+    var passkeyHiddenFlag = "__ppipacPasskeyHidden";
+    var passkeyHiddenDisplay = "__ppipacPasskeyHiddenDisplay";
+    var hasInteractiveDescendant = function (node) {
+      try {
+        return !!node.querySelector(
+          'input, textarea, select, form, button, a, [role="button"], [role="link"], [contenteditable="true"]'
+        );
+      } catch (e) {
+        return true;
+      }
+    };
+    var passkeyLabel = function (node) {
+      try {
+        var aria = node.getAttribute ? (node.getAttribute("aria-label") || "") : "";
+        var text = node.textContent || "";
+        return (aria + " " + text).replace(/\s+/g, " ").trim();
+      } catch (e) {
+        return "";
+      }
+    };
+    var shouldHidePasskey = function (node) {
+      if (!node || !node.style) return false;
+      try {
+        if (node === document.body || node === document.documentElement) return false;
+      } catch (e) {}
+      if (hasInteractiveDescendant(node)) return false;
+      var label = passkeyLabel(node);
+      if (!label || label.length > 120) return false;
+      if (!/passkey/i.test(label)) return false;
+      // Never hide a wrapper/row that also carries the password fallback.
+      if (/try another way|use password|password|2fa|two-factor/i.test(label)) return false;
+      return true;
+    };
+    var hidePasskeyButtons = function () {
+      try {
+        var nodes = document.querySelectorAll('button, a, [role="button"], [role="link"]');
+        for (var i = 0; i < nodes.length; i++) {
+          var node = nodes[i];
+          if (shouldHidePasskey(node)) {
+            if (!node[passkeyHiddenFlag]) {
+              node[passkeyHiddenFlag] = true;
+              node[passkeyHiddenDisplay] = node.style.display || "";
+            }
+            node.style.display = "none";
+          } else if (node[passkeyHiddenFlag]) {
+            node[passkeyHiddenFlag] = false;
+            node.style.display = node[passkeyHiddenDisplay] || "";
+          }
+        }
+      } catch (e) {}
+    };
+    try {
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", hidePasskeyButtons);
+      }
+      hidePasskeyButtons();
+      var observer = null;
+      var pendingScan = null;
+      var scanCount = 0;
+      var MAX_SCANS = 240;
+      var scheduleScan = function () {
+        if (pendingScan !== null) return;
+        pendingScan = setTimeout(function () {
+          pendingScan = null;
+          scanCount += 1;
+          hidePasskeyButtons();
+          if (observer && scanCount >= MAX_SCANS) {
+            try { observer.disconnect(); } catch (e) {}
+            observer = null;
+          }
+        }, 50);
+      };
+      if (window.MutationObserver && document.documentElement) {
+        observer = new MutationObserver(scheduleScan);
+        observer.observe(document.documentElement, {
+          childList: true,
+          characterData: true,
+          subtree: true
+        });
+        setTimeout(function () {
+          try { if (observer) observer.disconnect(); } catch (e) {}
+          observer = null;
+        }, 60000);
+      }
+    } catch (e) {}
   } catch (e) {}
 })();
 true;`;
@@ -477,11 +572,151 @@ export function instagramLoginChromeVisible(chromeHidden: boolean): boolean {
   return !chromeHidden;
 }
 
+/**
+ * The floating back arrow stays over the fullscreen Instagram page after the
+ * header X collapses it. It is only for the signing-in phase; the confirmation
+ * panel already has its own Cancel button.
+ */
+export function instagramFloatingBackVisible(
+  chromeHidden: boolean,
+  phase: InstagramLoginPhase,
+): boolean {
+  return chromeHidden && phase === "signingIn";
+}
+
+function scrubLogText(value: string, max: number): string {
+  return value
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\b(?:Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, "Cookie: [redacted]")
+    .replace(
+      /\bAuthorization\s*:\s*Bearer\s+\S+/gi,
+      "Authorization: Bearer [redacted]",
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(
+      /\b[\w.-]*(?:token|secret|sessionid|password|passwd|ds_user_id)=([^\s&;]+)/gi,
+      (match) => `${match.slice(0, match.indexOf("=") + 1)}[redacted]`,
+    )
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+/**
+ * A single log-safe line for a handled sign-in error. It keeps the stage and
+ * the error name/message but drops URLs, headers, cookies and anything that
+ * looks like a session token so logcat never carries credentials.
+ */
+export function instagramIssueLine(stage: string, error: unknown): string {
+  let name = "Error";
+  let message = "";
+  if (error instanceof Error) {
+    name = error.name || "Error";
+    message = error.message || "";
+  } else if (typeof error === "string") {
+    message = error;
+  } else if (error && typeof error === "object") {
+    const record = error as { name?: unknown; message?: unknown };
+    if (typeof record.name === "string" && record.name) name = record.name;
+    if (typeof record.message === "string") message = record.message;
+  }
+  const safeName = scrubLogText(name, 80) || "Error";
+  const cleaned = scrubLogText(message, 180);
+  return `ppipac instagram-login ${stage}: ${safeName}${cleaned ? `: ${cleaned}` : ""}`;
+}
+
 export function instagramLoginPhase(
   detection: InstagramLoginDetection,
   readiness: InstagramSignInReadiness,
 ): InstagramLoginPhase {
   return detection.signedIn && readiness.ready ? "signedIn" : "signingIn";
+}
+
+/**
+ * State machine for the WebView renderer lifecycle. It keeps the current
+ * generation (WebView key), whether the person must tap Reload, and the auth
+ * readiness that a reload wipes back to "not signed in yet". Pure so iOS
+ * termination and reload races can be tested without a device.
+ */
+export interface InstagramLoginRecovery {
+  generation: number;
+  stopped: boolean;
+  reloading: boolean;
+  detection: InstagramLoginDetection;
+  readiness: InstagramSignInReadiness;
+}
+
+const EMPTY_DETECTION: InstagramLoginDetection = {
+  signedIn: false,
+  userId: null,
+  username: null,
+};
+
+const EMPTY_READINESS: InstagramSignInReadiness = {
+  hasCookies: false,
+  ready: false,
+  needsPageSignIn: false,
+};
+
+export const INSTAGRAM_LOGIN_RECOVERY_INITIAL: InstagramLoginRecovery = {
+  generation: 0,
+  stopped: false,
+  reloading: false,
+  detection: EMPTY_DETECTION,
+  readiness: EMPTY_READINESS,
+};
+
+function clearedRecovery(
+  state: InstagramLoginRecovery,
+): InstagramLoginRecovery {
+  return {
+    ...state,
+    stopped: false,
+    reloading: false,
+    detection: EMPTY_DETECTION,
+    readiness: EMPTY_READINESS,
+  };
+}
+
+/** A new opening or a normal close starts from a clean auth state. */
+export function instagramRecoveryReset(
+  state: InstagramLoginRecovery,
+): InstagramLoginRecovery {
+  return clearedRecovery(state);
+}
+
+/** Reloading replaces the WebView generation and clears stale readiness. */
+export function instagramRecoveryReloadStarted(
+  state: InstagramLoginRecovery,
+): InstagramLoginRecovery {
+  return {
+    ...clearedRecovery(state),
+    generation: state.generation + 1,
+    reloading: true,
+  };
+}
+
+/** `onLoadStart` on the current generation ends the reloading window. */
+export function instagramRecoveryLoadStarted(
+  state: InstagramLoginRecovery,
+): InstagramLoginRecovery {
+  return clearedRecovery(state);
+}
+
+/**
+ * Renderer termination is only real when the sheet is visible, the event
+ * belongs to the current WebView generation, and no reload is already in
+ * flight. Normal unmounts and the reload key change can fire termination
+ * callbacks on iOS, so those must be ignored.
+ */
+export function instagramRecoveryProcessGone(
+  state: InstagramLoginRecovery,
+  event: { visible: boolean; generation: number },
+): InstagramLoginRecovery {
+  if (!event.visible) return state;
+  if (event.generation !== state.generation) return state;
+  if (state.reloading || state.stopped) return state;
+  return { ...state, stopped: true };
 }
 
 /**

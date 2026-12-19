@@ -60,6 +60,21 @@ export class PollTooOldError extends BridgeError {
   }
 }
 
+/**
+ * The poll creation message was seen, but WhatsApp never shared its 32-byte
+ * message secret with this linked device, so a ballot cannot be sealed. Kept
+ * distinct from "this poll is too old" so the client can say what actually
+ * failed.
+ */
+export class PollSecretUnavailableError extends BridgeError {
+  constructor(
+    message = "WhatsApp did not share this poll's message secret, so it cannot be voted from here",
+  ) {
+    super("poll_secret_unavailable", message, 409);
+    this.name = "PollSecretUnavailableError";
+  }
+}
+
 export class BridgeUnavailableError extends BridgeError {
   constructor(message = "bridge is unavailable", statusCode = 502) {
     super("bridge_unavailable", message, statusCode);

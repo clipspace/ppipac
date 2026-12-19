@@ -121,6 +121,11 @@ export interface VoteRequest {
   message_remote_id: string;
   /** The voter's new full selection; an empty list removes the ballot. */
   option_ids: string[];
+  /**
+   * Option labels aligned with `option_ids`, so a recovered bridge poll whose
+   * option ids differ from this server's UUIDs can still map the ballot.
+   */
+  option_texts?: string[];
   poll_id?: string | null;
 }
 
@@ -638,5 +643,6 @@ export type BridgeErrorCode =
   | "locked"
   | "unsupported_capability"
   | "poll_too_old"
+  | "poll_secret_unavailable"
   | "bridge_unavailable"
   | "internal_error";

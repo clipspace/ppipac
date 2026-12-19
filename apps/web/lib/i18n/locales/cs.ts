@@ -32,7 +32,7 @@ export const cs: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Tento server ppipac teď nepřijímá nové účty.",
   "auth.registrationClosedHint":
-    "Existující účty se mohou přihlásit. Vlastník může limit zvýšit v Nastavení.",
+    "Existující účty se mohou přihlásit. Vlastník může limit zvýšit nebo zrušit v Nastavení.",
   "auth.goToSignIn": "Přejít k přihlášení",
   "auth.unlock": "Odemknout",
   "auth.unlocking": "Odemknutí…",
@@ -65,7 +65,7 @@ export const cs: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "Adresa, na které lidé dosáhnou tohoto serveru. Obvykle adresa ve vašem prohlížeči.",
   "auth.maxUsersHint":
-    "První účet je vlastník a může limit později zvýšit.",
+    "Volitelné. Prázdné nebo 0 znamená bez limitu; první účet je vlastník a může to později změnit.",
   "auth.ownerAccountHint":
     "K přihlašování použijte heslo. Šifrovaný trezor je obalen stejným heslem, takže samostatný PIN neexistuje.",
   "auth.passwordMin": "Alespoň 8 znaků.",

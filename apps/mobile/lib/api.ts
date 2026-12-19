@@ -13,6 +13,8 @@ import {
 import type {
   AuthResponse,
   Chat,
+  ChatMediaFilter,
+  ChatMediaPage,
   ChatParticipant,
   ChatParticipantsResponse,
   EncryptedVault,
@@ -74,6 +76,10 @@ import {
   type GroupParticipantAction,
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
+import {
+  normalizeInstagramFeedPage,
+  normalizeInstagramReelsPage,
+} from "./experimental-instagram";
 import { mergePreferences } from "./preferences";
 import type {
   AccountCreate,
@@ -90,6 +96,8 @@ import type {
   BetaMessagePage,
   BridgeAccount,
   ChatSource,
+  InstagramFeedPage,
+  InstagramReelsPage,
   MessageContext,
   Poll,
   PollCreate,
@@ -254,9 +262,32 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
     return result;
   } catch (error) {
     noteFailure(error);
-    if (isApiError(error)) {
-      if (error.status === 401) onUnauthorized?.();
-      if (error.status === 423) onLocked?.();
+    watchAuthFailure(error);
+    throw error;
+  }
+}
+
+function watchAuthFailure(error: unknown): void {
+  if (!isApiError(error)) return;
+  if (error.status === 401) onUnauthorized?.();
+  if (error.status === 423) onLocked?.();
+}
+
+/**
+ * Instagram's expired-session 401 shares HTTP status with ppipac's own auth.
+ * The server marks the Instagram case with `instagram_session_expired` so it
+ * surfaces as "reconnect in Accounts" instead of signing the person out of
+ * ppipac. Any other 401 still runs the normal auth handler.
+ */
+async function guardedInstagram<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    const result = await run();
+    noteContact();
+    return result;
+  } catch (error) {
+    noteFailure(error);
+    if (!(isApiError(error) && error.code === "instagram_session_expired")) {
+      watchAuthFailure(error);
     }
     throw error;
   }
@@ -730,6 +761,27 @@ export const api = {
         }),
       };
     });
+  },
+
+  /**
+   * One page of a chat's Media tab (media attachments, files, audio and
+   * extracted links) plus whole-chat counts for every filter.
+   */
+  chatMedia: (
+    chatId: string,
+    options: { kind?: ChatMediaFilter; before?: string | null; limit?: number } = {},
+  ): Promise<ChatMediaPage> => {
+    const query: Record<string, string | number> = {
+      kind: options.kind ?? "all",
+      limit: options.limit ?? 60,
+    };
+    if (options.before) query.before = options.before;
+    return guarded(() =>
+      requireClient().get<ChatMediaPage>(
+        `${API}/chats/${encodeURIComponent(chatId)}/media`,
+        { query },
+      ),
+    );
   },
 
   /** Full-text search across the authenticated user's messages. */
@@ -1425,6 +1477,46 @@ export const api = {
     guarded(() =>
       requireClient().post<WhatsAppStatus>(`${API}/whatsapp/logout`),
     ),
+
+  /* ------------------------------------------------- experimental Instagram */
+
+  /**
+   * Read-only Instagram feed page. The server owns the session cookies and
+   * returns media URLs directly, so the client only normalizes the envelope.
+   */
+  instagramFeed: async (
+    accountId: string,
+    cursor?: string | null,
+    signal?: AbortSignal,
+  ): Promise<InstagramFeedPage> => {
+    const page = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/feed`,
+        {
+          query: cursor ? { cursor } : undefined,
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+    return normalizeInstagramFeedPage(page);
+  },
+
+  instagramReels: async (
+    accountId: string,
+    cursor?: string | null,
+    signal?: AbortSignal,
+  ): Promise<InstagramReelsPage> => {
+    const page = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/reels`,
+        {
+          query: cursor ? { cursor } : undefined,
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+    return normalizeInstagramReelsPage(page);
+  },
 
   /* ----------------------------------------------------------- bootstrap/sync */
 

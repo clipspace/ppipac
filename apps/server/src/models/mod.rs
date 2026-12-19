@@ -125,6 +125,57 @@ wire_enum!(MediaKind {
     Sticker => "sticker",
 });
 
+wire_enum!(ChatMediaItemKind {
+    Photo => "photo",
+    Video => "video",
+    Sticker => "sticker",
+    Link => "link",
+    File => "file",
+    Audio => "audio",
+});
+
+/// Query filter for the chat media tab; `all` passes every
+/// [`ChatMediaItemKind`] through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatMediaFilter {
+    All,
+    Photo,
+    Video,
+    Sticker,
+    Link,
+    File,
+    Audio,
+}
+
+impl ChatMediaFilter {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(Self::All),
+            "photo" => Some(Self::Photo),
+            "video" => Some(Self::Video),
+            "sticker" => Some(Self::Sticker),
+            "link" => Some(Self::Link),
+            "file" => Some(Self::File),
+            "audio" => Some(Self::Audio),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn matches(self, kind: ChatMediaItemKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Photo => matches!(kind, ChatMediaItemKind::Photo),
+            Self::Video => matches!(kind, ChatMediaItemKind::Video),
+            Self::Sticker => matches!(kind, ChatMediaItemKind::Sticker),
+            Self::Link => matches!(kind, ChatMediaItemKind::Link),
+            Self::File => matches!(kind, ChatMediaItemKind::File),
+            Self::Audio => matches!(kind, ChatMediaItemKind::Audio),
+        }
+    }
+}
+
 wire_enum!(DeliveryStatus {
     Pending => "pending",
     Sent => "sent",
@@ -190,7 +241,8 @@ pub struct InstanceSettings {
 impl InstanceSettings {
     #[must_use]
     pub fn registration_open(&self, user_count: u32) -> bool {
-        user_count < self.max_users
+        // `0` means unlimited; any positive value is an explicit account cap.
+        self.max_users == 0 || user_count < self.max_users
     }
 }
 
@@ -497,6 +549,61 @@ pub struct MessageContext {
     pub after: Vec<Message>,
     pub has_more_before: bool,
     pub has_more_after: bool,
+}
+
+/// One entry in the chat info Media tab: a media attachment or a link
+/// extracted from a text message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMediaItem {
+    pub message_id: Uuid,
+    pub kind: ChatMediaItemKind,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub timestamp: DateTime<Utc>,
+    pub media_id: Option<Uuid>,
+    pub media_kind: Option<MediaKind>,
+    pub mime_type: Option<String>,
+    pub file_name: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub thumbnail_available: bool,
+    pub text: Option<String>,
+    pub url: Option<String>,
+    pub label: Option<String>,
+}
+
+/// Whole-chat media item counts per filter, independent of the current page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMediaCounts {
+    pub all: u64,
+    pub photo: u64,
+    pub video: u64,
+    pub sticker: u64,
+    pub link: u64,
+    pub file: u64,
+    pub audio: u64,
+}
+
+impl ChatMediaCounts {
+    pub fn record(&mut self, kind: ChatMediaItemKind) {
+        self.all += 1;
+        match kind {
+            ChatMediaItemKind::Photo => self.photo += 1,
+            ChatMediaItemKind::Video => self.video += 1,
+            ChatMediaItemKind::Sticker => self.sticker += 1,
+            ChatMediaItemKind::Link => self.link += 1,
+            ChatMediaItemKind::File => self.file += 1,
+            ChatMediaItemKind::Audio => self.audio += 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMediaPage {
+    pub items: Vec<ChatMediaItem>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+    pub counts: ChatMediaCounts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

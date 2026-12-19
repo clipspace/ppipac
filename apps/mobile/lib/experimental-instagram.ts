@@ -1,0 +1,419 @@
+/**
+ * Pure helpers for the experimental in-app Instagram feed and reels.
+ *
+ * The server contract is read-only v1: pages arrive as `{ items, next_cursor }`
+ * and media URLs point straight at Instagram's CDN. Everything that can be
+ * decided without a renderer lives here — payload normalization, cursor
+ * handling, feature gating and honest error copy — so the screens stay thin
+ * and the edge cases can be tested directly.
+ */
+
+import { formatRelativeTime } from "./format";
+import type {
+  BridgeAccount,
+  InstagramAuthor,
+  InstagramFeedItem,
+  InstagramFeedMedia,
+  InstagramFeedMediaKind,
+  InstagramFeedPage,
+  InstagramReelItem,
+  InstagramReelsPage,
+} from "./types";
+
+export const INSTAGRAM_SESSION_EXPIRED =
+  "Instagram session expired — reconnect in Accounts";
+export const INSTAGRAM_FEED_UNAVAILABLE =
+  "Experimental feed isn't available yet";
+export const INSTAGRAM_RATE_LIMITED =
+  "Instagram is rate limiting requests. Try again shortly.";
+export const INSTAGRAM_OFFLINE =
+  "The server cannot be reached. Check your connection and try again.";
+export const INSTAGRAM_GENERIC_ERROR =
+  "Couldn't load Instagram right now. Try again.";
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function cleanString(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+function optionalText(value: unknown): string | null {
+  const next = cleanString(value);
+  return next === "" ? null : next;
+}
+
+/** Mirror the bridge's URL rule: only absolute http(s) leaves the app. */
+function httpUrl(value: unknown): string | null {
+  const next = optionalText(value);
+  return next !== null && /^https?:\/\//i.test(next) ? next : null;
+}
+
+/** Timestamps are seconds/ISO strings; zero and negative mean "unknown". */
+function optionalTimestamp(value: unknown): string | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? String(value) : null;
+  }
+  const text = optionalText(value);
+  if (text === null) return null;
+  if (/^-?\d+$/.test(text)) {
+    const numeric = Number(text);
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  }
+  return text;
+}
+
+/** Non-negative integer counts; missing, negative and non-numeric become 0. */
+export function instagramCount(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.floor(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  }
+  return 0;
+}
+
+function positiveNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function optionalCount(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+  }
+  return null;
+}
+
+export function normalizeInstagramAuthor(value: unknown): InstagramAuthor {
+  const record = asRecord(value) ?? {};
+  const username = cleanString(record.username).replace(/^@+/, "") || "instagram";
+  const fullName = optionalText(record.full_name) ?? username;
+  return {
+    pk: cleanString(record.pk) || cleanString(record.id) || username,
+    username,
+    full_name: fullName,
+    avatar_url:
+      httpUrl(record.avatar_url) ?? httpUrl(record.profile_pic_url),
+  };
+}
+
+function normalizeMedia(
+  value: unknown,
+  feedId: string,
+  index: number,
+): InstagramFeedMedia | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const kind: InstagramFeedMediaKind =
+    record.kind === "video" ? "video" : "photo";
+  const url = httpUrl(record.url);
+  const videoUrl = httpUrl(record.video_url);
+  if (!url && !videoUrl) return null;
+  return {
+    id: cleanString(record.id) || `${feedId}-m${index}`,
+    kind,
+    url,
+    width: positiveNumber(record.width),
+    height: positiveNumber(record.height),
+    video_url: videoUrl,
+    duration_ms: optionalCount(record.duration_ms),
+  };
+}
+
+function feedKind(
+  raw: unknown,
+  media: readonly InstagramFeedMedia[],
+): InstagramFeedItem["kind"] {
+  if (raw === "photo" || raw === "video" || raw === "carousel") return raw;
+  if (media.length > 1) return "carousel";
+  return media[0]?.kind === "video" ? "video" : "photo";
+}
+
+export function normalizeInstagramFeedItem(
+  value: unknown,
+  index = 0,
+): InstagramFeedItem | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const author = normalizeInstagramAuthor(record.author);
+  const takenAt =
+    optionalTimestamp(record.taken_at) ?? optionalTimestamp(record.timestamp);
+  const id =
+    cleanString(record.id) ||
+    `feed-${author.username}-${takenAt ?? "unknown"}-${index}`;
+  const rawMedia = Array.isArray(record.media) ? record.media : [];
+  const media: InstagramFeedMedia[] = [];
+  const seenMedia = new Set<string>();
+  rawMedia.forEach((entry, mediaIndex) => {
+    const normalized = normalizeMedia(entry, id, mediaIndex);
+    if (!normalized || seenMedia.has(normalized.id)) return;
+    seenMedia.add(normalized.id);
+    media.push(normalized);
+  });
+  if (media.length === 0) return null;
+  return {
+    id,
+    kind: feedKind(record.kind, media),
+    caption: optionalText(record.caption) ?? "",
+    author,
+    taken_at: takenAt,
+    like_count: instagramCount(record.like_count),
+    comment_count: instagramCount(record.comment_count),
+    media,
+  };
+}
+
+export function normalizeInstagramReelItem(
+  value: unknown,
+  index = 0,
+): InstagramReelItem | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const videoUrl = httpUrl(record.video_url);
+  if (!videoUrl) return null;
+  const author = normalizeInstagramAuthor(record.author);
+  const takenAt =
+    optionalTimestamp(record.taken_at) ?? optionalTimestamp(record.timestamp);
+  const id =
+    cleanString(record.id) ||
+    `reel-${author.username}-${takenAt ?? "unknown"}-${index}`;
+  return {
+    id,
+    caption: optionalText(record.caption) ?? "",
+    author,
+    taken_at: takenAt,
+    play_count: instagramCount(record.play_count),
+    like_count: instagramCount(record.like_count),
+    video_url: videoUrl,
+    thumbnail_url:
+      httpUrl(record.thumbnail_url) ?? httpUrl(record.poster_url),
+    width: positiveNumber(record.width),
+    height: positiveNumber(record.height),
+    duration_ms: optionalCount(record.duration_ms),
+  };
+}
+
+/**
+ * A cursor is only useful when it is a non-empty string. Some servers encode
+ * "no more pages" as `null`, `""` or the literal `"null"`; all mean the end.
+ */
+export function normalizeCursor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "null" || trimmed === "undefined") return null;
+  return trimmed;
+}
+
+function rawItems(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  const record = asRecord(raw);
+  return record && Array.isArray(record.items) ? record.items : [];
+}
+
+function rawCursor(raw: unknown): unknown {
+  if (Array.isArray(raw)) return null;
+  const record = asRecord(raw);
+  return record?.next_cursor ?? record?.nextCursor ?? null;
+}
+
+export function normalizeInstagramFeedPage(raw: unknown): InstagramFeedPage {
+  const items: InstagramFeedItem[] = [];
+  const seen = new Set<string>();
+  rawItems(raw).forEach((entry, index) => {
+    const item = normalizeInstagramFeedItem(entry, index);
+    if (!item || seen.has(item.id)) return;
+    seen.add(item.id);
+    items.push(item);
+  });
+  return { items, next_cursor: normalizeCursor(rawCursor(raw)) };
+}
+
+export function normalizeInstagramReelsPage(raw: unknown): InstagramReelsPage {
+  const items: InstagramReelItem[] = [];
+  const seen = new Set<string>();
+  rawItems(raw).forEach((entry, index) => {
+    const item = normalizeInstagramReelItem(entry, index);
+    if (!item || seen.has(item.id)) return;
+    seen.add(item.id);
+    items.push(item);
+  });
+  return { items, next_cursor: normalizeCursor(rawCursor(raw)) };
+}
+
+/** Append a page while keeping ids unique and the existing order stable. */
+export function appendUniqueById<T extends { id: string }>(
+  existing: readonly T[],
+  incoming: readonly T[],
+): T[] {
+  const seen = new Set(existing.map((item) => item.id));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+/** A disconnected account is no longer linked; error/connecting still are. */
+export function isLinkedInstagramAccount(account: BridgeAccount): boolean {
+  return account.source === "instagram" && account.status !== "disconnected";
+}
+
+/** Prefer a connected Instagram account, otherwise the first linked one. */
+export function pickInstagramAccount(
+  accounts: readonly BridgeAccount[],
+): BridgeAccount | null {
+  const linked = accounts.filter(isLinkedInstagramAccount);
+  return (
+    linked.find((account) => account.status === "connected") ?? linked[0] ?? null
+  );
+}
+
+export type InstagramGateReason = "enabled" | "toggle-off" | "no-account";
+
+export interface InstagramFeatureGate {
+  enabled: boolean;
+  toggleOn: boolean;
+  account: BridgeAccount | null;
+  reason: InstagramGateReason;
+}
+
+/**
+ * "Open feed" is enabled only when the experimental toggle is on and an
+ * Instagram account is linked. The reason lets Settings say which one is
+ * missing instead of showing a dead row.
+ */
+export function instagramFeatureGate(
+  toggleOn: boolean,
+  accounts: readonly BridgeAccount[],
+): InstagramFeatureGate {
+  const account = pickInstagramAccount(accounts);
+  const enabled = toggleOn && account !== null;
+  const reason: InstagramGateReason = !account
+    ? "no-account"
+    : !toggleOn
+      ? "toggle-off"
+      : "enabled";
+  return { enabled, toggleOn, account, reason };
+}
+
+/**
+ * Turn any failure from the feed/reels endpoints into one honest sentence.
+ * 401 means the stored Instagram session is gone; 404/502 (and 405/501) mean
+ * this server or its bridge cannot provide the experimental endpoint yet.
+ */
+export function instagramFeedError(error: unknown): string {
+  const record = asRecord(error);
+  const status =
+    record && typeof record.status === "number" ? record.status : null;
+  const code =
+    record && typeof record.code === "string" ? record.code.toLowerCase() : "";
+  const message =
+    record && typeof record.message === "string"
+      ? record.message.toLowerCase()
+      : "";
+  const text = `${code} ${message}`;
+  if (
+    status === 401 ||
+    /session[\s_-]*expired|login[\s_-]*required|checkpoint|signed out|not signed in/.test(
+      text,
+    )
+  ) {
+    return INSTAGRAM_SESSION_EXPIRED;
+  }
+  if (status === 429 || code === "too_many_requests") {
+    return INSTAGRAM_RATE_LIMITED;
+  }
+  if (
+    status === 404 ||
+    status === 405 ||
+    status === 501 ||
+    status === 502 ||
+    code === "not_found" ||
+    code === "not_implemented" ||
+    code === "bridge_unavailable"
+  ) {
+    return INSTAGRAM_FEED_UNAVAILABLE;
+  }
+  if (status === 0) return INSTAGRAM_OFFLINE;
+  return INSTAGRAM_GENERIC_ERROR;
+}
+
+/** Compact counts for meta rows: 999 stays 999, 12_400 becomes 12.4K. */
+export function compactInstagramCount(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0";
+  const rounded = Math.floor(value);
+  const format = (amount: number, suffix: string): string => {
+    const oneDecimal = Math.round(amount * 10) / 10;
+    const text = Number.isInteger(oneDecimal)
+      ? String(oneDecimal)
+      : oneDecimal.toFixed(1);
+    return `${text}${suffix}`;
+  };
+  if (rounded >= 1_000_000) return format(rounded / 1_000_000, "M");
+  if (rounded >= 1_000) {
+    // 999_950 would format as "1000K"; promote to the next suffix instead.
+    if (Math.round((rounded / 1_000) * 10) >= 10_000) {
+      return format(rounded / 1_000_000, "M");
+    }
+    return format(rounded / 1_000, "K");
+  }
+  return String(rounded);
+}
+
+/**
+ * Feed and reel timestamps: seconds, milliseconds or ISO strings. Numeric zero
+ * and negative values are treated as absent instead of rendering year 2000.
+ */
+export function instagramRelativeTime(value: string | null | undefined): string {
+  if (!value) return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric) || numeric <= 0) return "";
+    const milliseconds =
+      numeric >= 1_000_000_000_000 ? numeric : numeric * 1000;
+    return formatRelativeTime(milliseconds);
+  }
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return "";
+  return formatRelativeTime(date);
+}
+
+/** Aspect ratio for a feed media card, clamped so a post never fills a screen. */
+export function feedMediaAspect(media: InstagramFeedMedia | null | undefined): number {
+  if (!media || !media.width || !media.height) return 1;
+  const ratio = media.width / media.height;
+  if (!Number.isFinite(ratio) || ratio <= 0) return 1;
+  return Math.min(1.91, Math.max(0.6, ratio));
+}
+
+/** Reels play only while on-screen, in the foreground, and on the focused screen. */
+export function reelShouldPlay(
+  index: number,
+  activeIndex: number,
+  appActive: boolean,
+  screenFocused: boolean,
+): boolean {
+  return appActive && screenFocused && index === activeIndex;
+}

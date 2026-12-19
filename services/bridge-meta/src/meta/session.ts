@@ -23,6 +23,8 @@ import type {
   ConnectionState,
   DeleteRequest,
   EditRequest,
+  InstagramFeedPage,
+  InstagramReelsPage,
   LeaveRequest,
   MediaKind,
   MessageChatRef,
@@ -100,6 +102,10 @@ export interface MetaSession {
   credentials(): MetaCredentials;
   /** Current profile photo URL for a chat or sender, when the source knows one. */
   profilePicture(remoteId: string): Promise<string | null>;
+  /** Read-only Instagram timeline feed; only personal Instagram sessions have it. */
+  instagramFeed?(cursor: string | null): Promise<InstagramFeedPage>;
+  /** Read-only Instagram reels; only personal Instagram sessions have it. */
+  instagramReels?(cursor: string | null): Promise<InstagramReelsPage>;
 }
 
 export interface MetaAdapter {

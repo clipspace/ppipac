@@ -13,6 +13,7 @@ mod db;
 mod downloads;
 mod engine;
 mod error;
+mod link_preview;
 mod local;
 mod mentions;
 mod models;

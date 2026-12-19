@@ -32,7 +32,7 @@ export const de: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Dieser ppipac-Server nimmt derzeit keine neuen Konten an.",
   "auth.registrationClosedHint":
-    "Bestehende Konten können sich weiter anmelden. Der Eigentümer kann das Limit in den Einstellungen erhöhen.",
+    "Bestehende Konten können sich weiter anmelden. Der Eigentümer kann das Limit in den Einstellungen erhöhen oder aufheben.",
   "auth.goToSignIn": "Zur Anmeldung",
   "auth.unlock": "Entsperren",
   "auth.unlocking": "Entsperren…",
@@ -65,7 +65,7 @@ export const de: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "Die Adresse, unter der dieser Server erreichbar ist. Meist die Adresse in deinem Browser.",
   "auth.maxUsersHint":
-    "Das erste Konto ist der Eigentümer und kann das Limit später erhöhen.",
+    "Optional. Leer oder 0 bedeutet unbegrenzt; das erste Konto ist der Eigentümer und kann es später ändern.",
   "auth.ownerAccountHint":
     "Verwende ein Passwort zum Anmelden. Der verschlüsselte Tresor ist mit demselben Passwort gesichert; eine separate PIN gibt es nicht.",
   "auth.passwordMin": "Mindestens 8 Zeichen.",

@@ -12,6 +12,8 @@ import { Notice } from "@/components/ui/notice";
 import { getConnectivity } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { offlineCopy } from "@/lib/offline";
+import { pendingShareNotice } from "@/lib/share-intent";
+import { useShareIntentValue } from "@/lib/share-intent-native";
 import {
   QuickUnlockError,
   deviceUnlock,
@@ -26,6 +28,10 @@ export default function UnlockScreen() {
   const auth = useAuth();
   const dialog = useDialog();
   const { offline } = useOffline();
+  const shareIntent = useShareIntentValue();
+  const shareNotice = shareIntent.hasShareIntent
+    ? pendingShareNotice(auth.status)
+    : null;
   const [secret, setSecret] = useState("");
   const [mode, setMode] = useState<Mode>(() =>
     auth.quickUnlock?.pin || auth.quickUnlock?.bio ? "quick" : "vault",
@@ -181,6 +187,8 @@ export default function UnlockScreen() {
             : "The key is derived on this device."}
         </AppText>
       )}
+
+      {shareNotice ? <Notice tone="plain">{shareNotice}</Notice> : null}
 
       {inQuickMode && quick?.bio ? (
         <Pressable

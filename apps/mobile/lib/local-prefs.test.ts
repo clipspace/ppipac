@@ -74,11 +74,24 @@ describe("device preferences", () => {
       haptics: "strong",
       appIcon: "brass",
       pinchZoom: true,
+      experimentalInstagramFeed: false,
     });
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
       haptics: "strong",
       appIcon: "brass",
       pinchZoom: true,
+      experimentalInstagramFeed: false,
+    });
+  });
+
+  it("persists the experimental Instagram feed switch off by default", async () => {
+    const { setDevicePref, getDevicePrefs } = await import("./local-prefs");
+
+    expect(getDevicePrefs().experimentalInstagramFeed).toBe(false);
+    await setDevicePref("experimentalInstagramFeed", true);
+    expect(getDevicePrefs().experimentalInstagramFeed).toBe(true);
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
+      experimentalInstagramFeed: true,
     });
   });
 
@@ -106,6 +119,7 @@ describe("device preferences", () => {
       haptics: "medium",
       appIcon: "mono",
       pinchZoom: true,
+      experimentalInstagramFeed: false,
     });
   });
 
@@ -119,6 +133,7 @@ describe("device preferences", () => {
       haptics: "medium",
       appIcon: "default",
       pinchZoom: true,
+      experimentalInstagramFeed: false,
     });
   });
 });

@@ -47,6 +47,7 @@ import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SeenBySheet } from "@/components/seen-by-sheet";
 import { latestSeenByMessageId } from "@/lib/seen-by";
+import { chatAllowsLinkPreviews } from "@/lib/link-preview";
 import { TabSwipe } from "@/components/tab-swipe";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
@@ -548,6 +549,10 @@ export default function ConversationScreen() {
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
   const participants = participantsQuery.data ?? NO_PARTICIPANTS;
   const directChat = (chat?.kind ?? "direct") === "direct";
+  // Muted, archived, left and snoozed chats stay quiet: no link-preview fetch.
+  // Until chat metadata loads, stay conservative so a deep link into a muted
+  // chat cannot fire requests from the first visible page.
+  const linkPreviewsDisabled = !chat || !chatAllowsLinkPreviews(chat);
   // The header says who this is, like the real clients: members in a group,
   // presence in a 1:1. The owning account is a tag only when there is more
   // than one to choose from; the source label is the fallback when nothing
@@ -1439,6 +1444,19 @@ export default function ConversationScreen() {
   const cancelReply = useCallback(() => setReplyTo(null), []);
   const cancelEdit = useCallback(() => setEditing(null), []);
   const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  /**
+   * The Media tab sits in the chat's own info sheet, so a tap closes the sheet
+   * and reuses the quote-jump path to load the context window, scroll the
+   * message to the middle and tint it. The shared full-screen viewer opens
+   * from the message row once it is on screen.
+   */
+  const openMessageFromMedia = useCallback(
+    (messageId: string) => {
+      setDetailsOpen(false);
+      onQuotePress(messageId);
+    },
+    [onQuotePress],
+  );
   const openPollComposer = useCallback(() => {
     if (canCreatePoll(capabilities)) setPollOpen(true);
   }, [capabilities]);
@@ -1791,6 +1809,7 @@ export default function ConversationScreen() {
               : 0
           }
           pollBusy={pollBusyId === item.message.id}
+          linkPreviewsDisabled={linkPreviewsDisabled}
           onReply={setReplyTo}
           onActions={setActionMessage}
           onOpenSeenBy={setSeenByMessage}
@@ -1815,6 +1834,7 @@ export default function ConversationScreen() {
       entranceIds,
       highlightId,
       latestSeenById,
+      linkPreviewsDisabled,
       markViewed,
       mentionNames,
       onQuotePress,
@@ -2298,6 +2318,7 @@ export default function ConversationScreen() {
         }}
         onMarkRead={sendRead}
         onExport={() => void exportConversation()}
+        onOpenMessage={openMessageFromMedia}
       />
       <SeenBySheet
         message={seenByMessage}

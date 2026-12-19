@@ -81,18 +81,30 @@ describe("normalizePublicUrl", () => {
 });
 
 describe("parseMaxUsers", () => {
-  it("accepts whole numbers inside the range", () => {
+  it("treats zero and empty input as unlimited", () => {
+    expect(parseMaxUsers(0)).toEqual({ ok: true, value: 0 });
+    expect(parseMaxUsers("0")).toEqual({ ok: true, value: 0 });
+    expect(parseMaxUsers("")).toEqual({ ok: true, value: 0 });
+    expect(parseMaxUsers("   ")).toEqual({ ok: true, value: 0 });
+  });
+
+  it("accepts positive whole numbers with no 1000 cap", () => {
     expect(parseMaxUsers(1)).toEqual({ ok: true, value: 1 });
     expect(parseMaxUsers("42")).toEqual({ ok: true, value: 42 });
     expect(parseMaxUsers(1000)).toEqual({ ok: true, value: 1000 });
+    expect(parseMaxUsers(1001)).toEqual({ ok: true, value: 1001 });
+    expect(parseMaxUsers(4_294_967_295)).toEqual({
+      ok: true,
+      value: 4_294_967_295,
+    });
   });
 
-  it("rejects empty, fractional, and out-of-range values", () => {
-    expect(parseMaxUsers("")).toMatchObject({ ok: false });
+  it("rejects fractional, negative, non-numeric, and oversized values", () => {
     expect(parseMaxUsers("2.5")).toMatchObject({ ok: false });
     expect(parseMaxUsers("many")).toMatchObject({ ok: false });
-    expect(parseMaxUsers(0)).toMatchObject({ ok: false });
-    expect(parseMaxUsers(1001)).toMatchObject({ ok: false });
+    expect(parseMaxUsers("-1")).toMatchObject({ ok: false });
+    expect(parseMaxUsers(-1)).toMatchObject({ ok: false });
+    expect(parseMaxUsers(4_294_967_296)).toMatchObject({ ok: false });
   });
 });
 
@@ -122,6 +134,19 @@ describe("registrationGate", () => {
     expect(
       registrationGate(instance({ max_users: 3, user_count: 4 })),
     ).toBe("closed");
+  });
+
+  it("stays open when max_users is 0 (unlimited)", () => {
+    expect(
+      registrationGate(
+        instance({ max_users: 0, user_count: 100, registration_open: true }),
+      ),
+    ).toBe("open");
+    expect(
+      registrationGate(
+        instance({ max_users: 0, user_count: 3, registration_open: true }),
+      ),
+    ).toBe("open");
   });
 });
 
@@ -159,6 +184,12 @@ describe("validateSetupForm", () => {
     expect(validateSetupForm(base)).toBeNull();
   });
 
+  it("accepts unlimited setup with an empty or zero limit", () => {
+    expect(validateSetupForm({ ...base, maxUsers: "" })).toBeNull();
+    expect(validateSetupForm({ ...base, maxUsers: "0" })).toBeNull();
+    expect(validateSetupForm({ ...base, maxUsers: "1001" })).toBeNull();
+  });
+
   it("accepts a valid encrypted setup with a long PIN", () => {
     expect(
       validateSetupForm({
@@ -174,7 +205,7 @@ describe("validateSetupForm", () => {
     expect(validateSetupForm({ ...base, publicUrl: "" })).toMatchObject({
       field: "publicUrl",
     });
-    expect(validateSetupForm({ ...base, maxUsers: "0" })).toMatchObject({
+    expect(validateSetupForm({ ...base, maxUsers: "many" })).toMatchObject({
       field: "maxUsers",
     });
     expect(validateSetupForm({ ...base, username: "ab" })).toMatchObject({

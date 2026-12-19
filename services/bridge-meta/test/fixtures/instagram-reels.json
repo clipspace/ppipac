@@ -1,0 +1,62 @@
+{
+  "status": "ok",
+  "items": [
+    {
+      "media": {
+        "pk": "5001",
+        "id": "5001_42",
+        "media_type": 2,
+        "taken_at": 1700001000,
+        "caption": { "text": "reel one" },
+        "user": {
+          "pk": 42,
+          "username": "alice",
+          "full_name": "Alice A",
+          "profile_pic_url_info": {
+            "url": "https://scontent-lhr.cdninstagram.com/v/t51/reel_avatar.jpg?oh=222&oe=BBB"
+          }
+        },
+        "image_versions2": {
+          "candidates": [
+            { "url": "https://scontent-lhr.cdninstagram.com/v/t51/reel_thumb.jpg?stp=dst-jpg_s150x150", "width": 150, "height": 150 }
+          ]
+        },
+        "video_versions": [
+          { "url": "https://scontent-lhr.cdninstagram.com/v/t51/reel_720.mp4", "width": 720, "height": 1280 },
+          { "url": "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4", "width": 1080, "height": 1920 }
+        ],
+        "video_duration": 15.2,
+        "play_count": 100,
+        "view_count": 90,
+        "like_count": 7,
+        "comment_count": 2
+      }
+    },
+    {
+      "media": {
+        "pk": "5002",
+        "id": "5002_43",
+        "media_type": 2,
+        "taken_at": 1700001100,
+        "caption": null,
+        "user": {
+          "pk": 43,
+          "username": "dave",
+          "full_name": "Dave D",
+          "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51/dave.jpg"
+        },
+        "thumbnail_url": "https://scontent-lhr.cdninstagram.com/v/t51/dave_thumb.jpg?stp=dst-jpg_s150x150",
+        "video_versions": [
+          { "url": "https://scontent-lhr.cdninstagram.com/v/t51/dave_reel.mp4", "width": 720, "height": 1280 }
+        ],
+        "video_duration": 8,
+        "view_count": 55,
+        "like_count": null
+      }
+    }
+  ],
+  "paging_info": {
+    "more_available": true,
+    "max_id": "reels-cursor-2"
+  }
+}

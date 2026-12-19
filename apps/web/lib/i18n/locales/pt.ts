@@ -33,7 +33,7 @@ export const pt: Record<TranslationKey, string> = {
   "auth.registrationClosedLede":
     "Este servidor ppipac não está a aceitar novas contas neste momento.",
   "auth.registrationClosedHint":
-    "As contas existentes ainda podem iniciar sessão. O proprietário pode aumentar o limite nas Definições.",
+    "As contas existentes ainda podem iniciar sessão. O proprietário pode aumentar ou remover o limite nas Definições.",
   "auth.goToSignIn": "Ir para iniciar sessão",
   "auth.unlock": "Desbloquear",
   "auth.unlocking": "A desbloquear…",
@@ -66,7 +66,7 @@ export const pt: Record<TranslationKey, string> = {
   "auth.publicDomainHint":
     "O endereço que as pessoas usam para chegar a este servidor. Normalmente o do seu navegador.",
   "auth.maxUsersHint":
-    "A primeira conta é o proprietário e pode aumentar este limite mais tarde.",
+    "Opcional. Deixe vazio ou 0 para contas ilimitadas; a primeira conta é o proprietário e pode alterar isto mais tarde.",
   "auth.ownerAccountHint":
     "Use uma palavra-passe para iniciar sessão. O cofre cifrado é protegido pela mesma palavra-passe, por isso não há um PIN separado.",
   "auth.passwordMin": "Pelo menos 8 caracteres.",

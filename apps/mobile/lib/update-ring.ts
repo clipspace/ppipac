@@ -18,6 +18,7 @@ export type RingPhase =
   | "paused"
   | "done"
   | "error"
+  | "permission"
   | "ready";
 
 /**
@@ -74,6 +75,14 @@ export function ringState(
         value: 1,
         big: "100%",
         small: "Download complete",
+        measurable: true,
+      };
+    case "permission":
+      return {
+        mode: "determinate",
+        value: 1,
+        big: "100%",
+        small: "Downloaded · permission needed",
         measurable: true,
       };
     case "prompt":

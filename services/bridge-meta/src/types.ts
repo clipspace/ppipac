@@ -343,6 +343,65 @@ export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Instagram browsing (read-only)                                            */
+/* ------------------------------------------------------------------------- */
+
+export interface InstagramBrowseAuthor {
+  /** Instagram user pk as a decimal string. */
+  pk: string;
+  username: string;
+  full_name: string;
+  avatar_url: string | null;
+}
+
+export interface InstagramFeedMedia {
+  id: string;
+  kind: "photo" | "video";
+  url: string;
+  width: number;
+  height: number;
+  video_url: string | null;
+  duration_ms: number | null;
+}
+
+export interface InstagramFeedItem {
+  id: string;
+  kind: "photo" | "video" | "carousel";
+  caption: string | null;
+  author: InstagramBrowseAuthor;
+  /** Unix timestamp in seconds. */
+  taken_at: number;
+  like_count: number | null;
+  comment_count: number | null;
+  media: InstagramFeedMedia[];
+}
+
+export interface InstagramFeedPage {
+  items: InstagramFeedItem[];
+  next_cursor: string | null;
+}
+
+export interface InstagramReelItem {
+  id: string;
+  caption: string | null;
+  author: InstagramBrowseAuthor;
+  /** Unix timestamp in seconds. */
+  taken_at: number;
+  play_count: number | null;
+  like_count: number | null;
+  video_url: string;
+  thumbnail_url: string | null;
+  width: number;
+  height: number;
+  duration_ms: number;
+}
+
+export interface InstagramReelsPage {
+  items: InstagramReelItem[];
+  next_cursor: string | null;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
 /* ------------------------------------------------------------------------- */
 

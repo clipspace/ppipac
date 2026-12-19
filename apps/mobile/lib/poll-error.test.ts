@@ -16,6 +16,15 @@ describe("vote error copy", () => {
     expect(text).not.toContain("bot voting");
   });
 
+  it("explains a poll whose message secret WhatsApp never shared", () => {
+    const text = voteErrorMessage(
+      new ApiError(409, "poll_secret_unavailable", "WhatsApp did not share this poll's message secret"),
+    );
+    expect(text).toBe(
+      "WhatsApp didn't share this poll's secret, so it can't be voted from here.",
+    );
+  });
+
   it("names the closed and already-voted conflicts", () => {
     expect(voteErrorMessage(new ApiError(409, "poll_closed", "poll is closed"))).toBe(
       "This poll is closed.",

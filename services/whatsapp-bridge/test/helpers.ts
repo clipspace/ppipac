@@ -11,7 +11,9 @@ export function testConfig(overrides: Partial<BridgeConfig> = {}): BridgeConfig 
     BRIDGE_TOKEN: "test-bridge-token",
     LOG_LEVEL: "silent",
   } as NodeJS.ProcessEnv);
-  return { ...base, ...overrides };
+  // Tests must never touch the real `.run/polls-*.json`; pass an explicit
+  // pollStateDir override when a test exercises file persistence.
+  return { ...base, pollStateDir: "", ...overrides };
 }
 
 export interface EventCollector {

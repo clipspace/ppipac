@@ -82,6 +82,12 @@ describe("linkify", () => {
     const parts = linkify("mail me@example.com or a@b");
     expect(parts.every((part) => part.type === "text")).toBe(true);
   });
+
+  it("keeps every word of a plain Czech sentence in one text run", () => {
+    expect(linkify("já ho znám ze školy")).toEqual([
+      { type: "text", value: "já ho znám ze školy" },
+    ]);
+  });
 });
 
 describe("chatPreview", () => {

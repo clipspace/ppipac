@@ -11,6 +11,8 @@ import { Notice } from "@/components/ui/notice";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import { pendingShareNotice } from "@/lib/share-intent";
+import { useShareIntentValue } from "@/lib/share-intent-native";
 import {
   signInErrorDetails,
   signInStepLabel,
@@ -23,6 +25,10 @@ export default function LoginScreen() {
   const auth = useAuth();
   const { t } = useI18n();
   const router = useRouter();
+  const shareIntent = useShareIntentValue();
+  const shareNotice = shareIntent.hasShareIntent
+    ? pendingShareNotice(auth.status)
+    : null;
   const [username, setUsername] = useState(auth.user?.username ?? "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -88,6 +94,7 @@ export default function LoginScreen() {
         </View>
       }
     >
+      {shareNotice ? <Notice tone="plain">{shareNotice}</Notice> : null}
       <Field
         label={t("auth.username")}
         value={username}

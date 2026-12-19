@@ -35,7 +35,7 @@ export type RegistrationGate =
   | "unknown";
 
 export const REGISTRATION_CLOSED_MESSAGE =
-  "Registration is closed. Ask the owner to raise the user limit.";
+  "Registration is closed. Ask the owner to raise or remove the user limit.";
 
 /**
  * One gate for every page. A missing instance (server unreachable) is
@@ -49,6 +49,7 @@ export function registrationGate(
   if (instance.registration_open === false) return "closed";
   if (
     typeof instance.max_users === "number" &&
+    instance.max_users > 0 &&
     typeof instance.user_count === "number" &&
     instance.user_count >= instance.max_users
   ) {
@@ -140,29 +141,33 @@ export function normalizePublicUrl(raw: string): PublicUrlCheck {
 /* User limit                                                                */
 /* ------------------------------------------------------------------------- */
 
-export const MAX_USERS_MIN = 1;
-export const MAX_USERS_MAX = 1000;
+/** Account cap value meaning "unlimited". Mirrors the server wire format. */
+export const MAX_USERS_UNLIMITED = 0;
+/** Largest cap the server accepts (Rust `u32::MAX`). */
+export const MAX_USERS_MAX = 4_294_967_295;
 
 export type MaxUsersCheck =
   | { ok: true; value: number }
   | { ok: false; message: string };
 
+/**
+ * Parse an optional account cap. Empty input or `0` means unlimited; any
+ * positive whole number up to the server's `u32` range is an explicit cap.
+ */
 export function parseMaxUsers(value: string | number): MaxUsersCheck {
   const text = typeof value === "number" ? String(value) : value.trim();
+  if (text === "") return { ok: true, value: MAX_USERS_UNLIMITED };
   if (!/^\d+$/.test(text)) {
-    return { ok: false, message: "Use a whole number of accounts." };
-  }
-  const parsed = Number(text);
-  if (parsed < MAX_USERS_MIN) {
     return {
       ok: false,
-      message: `Allow at least ${MAX_USERS_MIN} account: the owner.`,
+      message: "Use a whole number of accounts, or leave empty for no limit.",
     };
   }
-  if (parsed > MAX_USERS_MAX) {
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_USERS_MAX) {
     return {
       ok: false,
-      message: `Use a limit of ${MAX_USERS_MAX} accounts or fewer.`,
+      message: "Use a whole number of accounts, or leave empty for no limit.",
     };
   }
   return { ok: true, value: parsed };

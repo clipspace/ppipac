@@ -3,13 +3,17 @@ import type { ShareIntentFile } from "expo-share-intent";
 
 import {
   clearSharedAssets,
+  decideShareIntentRoute,
   initialUploadQueue,
+  isShareRoute,
   normalizeSharedText,
+  pendingShareNotice,
   peekSharedAssets,
   planSharedSend,
   shareIntentEnabled,
   shareIntentFromPayloads,
   shareIntentFromSharedPayload,
+  redirectShareSystemPath,
   shareIntentHasContent,
   sharedAssetsFromFiles,
   stagedGlyph,
@@ -337,5 +341,150 @@ describe("stagedGlyph", () => {
     expect(stagedGlyph("video")).toBe("video");
     expect(stagedGlyph("image")).toBe("image");
     expect(stagedGlyph(undefined)).toBe("image");
+  });
+});
+
+describe("share intent routing", () => {
+  it("opens the share screen once unlocked and not already there", () => {
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "unlocked",
+        pathname: "/(app)",
+      }),
+    ).toEqual({ kind: "open", href: "/share" });
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "unlocked",
+        pathname: "/share",
+      }),
+    ).toEqual({ kind: "idle" });
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: false,
+        status: "unlocked",
+        pathname: "/(app)",
+      }),
+    ).toEqual({ kind: "idle" });
+  });
+
+  it("waits out sign-in, unlock, setup and the offline gate without dropping the payload", () => {
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "signed_out",
+        pathname: "/(auth)/login",
+      }),
+    ).toEqual({ kind: "wait", reason: "signed_out", surface: "login" });
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "locked",
+        pathname: "/(auth)/unlock",
+      }),
+    ).toEqual({ kind: "wait", reason: "locked", surface: "unlock" });
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "restore_failed",
+        pathname: "/",
+      }),
+    ).toEqual({ kind: "wait", reason: "restore_failed", surface: "offline" });
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "needs_setup",
+        pathname: "/setup",
+      }),
+    ).toEqual({ kind: "wait", reason: "needs_setup", surface: "setup" });
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: true,
+        status: "booting",
+        pathname: "/",
+      }),
+    ).toEqual({ kind: "wait", reason: "booting", surface: "boot" });
+  });
+
+  it("returns to the share screen after sign-in / unlock, and stays idle once cancelled", () => {
+    // Same pending payload, auth changed under it.
+    const before = decideShareIntentRoute({
+      hasShareIntent: true,
+      status: "signed_out",
+      pathname: "/(auth)/login",
+    });
+    const after = decideShareIntentRoute({
+      hasShareIntent: true,
+      status: "unlocked",
+      pathname: "/(app)",
+    });
+    expect(before.kind).toBe("wait");
+    expect(after).toEqual({ kind: "open", href: "/share" });
+    // Cancelling clears the native payload, so the gate has nothing to do.
+    expect(
+      decideShareIntentRoute({
+        hasShareIntent: false,
+        status: "unlocked",
+        pathname: "/(app)",
+      }).kind,
+    ).toBe("idle");
+  });
+
+  it("recognises the share route with query or trailing slash", () => {
+    expect(isShareRoute("/share")).toBe(true);
+    expect(isShareRoute("/share/")).toBe(true);
+    expect(isShareRoute("/share?from=push")).toBe(true);
+    expect(isShareRoute("/(auth)/login")).toBe(false);
+    expect(isShareRoute("/share-details")).toBe(false);
+  });
+
+  it("names the wait on the screen that owns it", () => {
+    expect(pendingShareNotice("signed_out")).toContain("Sign in");
+    expect(pendingShareNotice("locked")).toContain("Unlock");
+    expect(pendingShareNotice("restore_failed")).toContain("Continue offline");
+    expect(pendingShareNotice("needs_setup")).toContain("server");
+    expect(pendingShareNotice("unlocked")).toBeNull();
+    expect(pendingShareNotice("booting")).toBeNull();
+  });
+
+  it("routes the synthetic expo-sharing link home only on a cold start", () => {
+    expect(
+      redirectShareSystemPath({
+        path: "ppipac://expo-sharing",
+        initial: true,
+      }),
+    ).toBe("/");
+    expect(
+      redirectShareSystemPath({
+        path: "ppipac://expo-sharing/",
+        initial: true,
+      }),
+    ).toBe("/");
+    expect(
+      redirectShareSystemPath({
+        path: "ppipac://expo-sharing",
+        initial: false,
+      }),
+    ).toBeNull();
+    expect(
+      redirectShareSystemPath({
+        path: "/expo-sharing",
+        initial: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("leaves real deep links untouched", () => {
+    for (const path of [
+      "ppipac:///share",
+      "ppipac://share",
+      "ppipac://expo-sharing-extra",
+      "https://ppipac.solta.tech/share",
+      "/setup",
+    ]) {
+      expect(redirectShareSystemPath({ path, initial: true })).toBe(path);
+      expect(redirectShareSystemPath({ path, initial: false })).toBe(path);
+    }
   });
 });

@@ -9,6 +9,7 @@
  * `appearance-choices.test.ts` pins every decision without a phone.
  */
 
+import { isEmojiOnlyText } from "./emoji-size";
 import { radius } from "./theme";
 
 /* -------------------------------------------------------------------------- */
@@ -51,74 +52,12 @@ export function avatarRadius(shape: AvatarShape, size: number): number {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Code point ranges that count as emoji bases. Kept as ranges instead of a
- * `\p{Extended_Pictographic}` regex because the bundle runs on Hermes, where a
- * property escape is not guaranteed; this list is the emoji blocks plus the
- * handful of BMP symbols that are drawn as emoji.
- */
-const EMOJI_RANGES: ReadonlyArray<readonly [number, number]> = [
-  [0x00a9, 0x00a9], // ©
-  [0x00ae, 0x00ae], // ®
-  [0x203c, 0x203c], // ‼
-  [0x2049, 0x2049], // ⁉
-  [0x2122, 0x2122], // ™
-  [0x2139, 0x2139], // ℹ
-  [0x2194, 0x21aa], // arrows drawn as emoji
-  [0x231a, 0x23ff], // watch, hourglass, media keys
-  [0x24c2, 0x24c2], // Ⓜ
-  [0x25aa, 0x25fe], // geometric shapes
-  [0x2600, 0x27bf], // misc symbols, weather, dingbats
-  [0x2934, 0x2935],
-  [0x2b05, 0x2b55], // big arrows and ⭕
-  [0x3030, 0x3030],
-  [0x303d, 0x303d],
-  [0x3297, 0x3297],
-  [0x3299, 0x3299],
-  [0x1f000, 0x1faff], // faces, flags, skin tones, symbols
-];
-
-/** Marks that glue or restyle a base: VS15/16, ZWJ, keycap, skin, tag chars. */
-const EMOJI_MODIFIERS = new Set([0xfe0e, 0xfe0f, 0x200d, 0x20e3]);
-const KEYCAP_BASES = new Set(["#", "*", ..."0123456789"]);
-
-function isEmojiBase(codePoint: number): boolean {
-  return EMOJI_RANGES.some(
-    ([start, end]) => codePoint >= start && codePoint <= end,
-  );
-}
-
-function isEmojiModifier(codePoint: number): boolean {
-  if (EMOJI_MODIFIERS.has(codePoint)) return true;
-  // Fitzpatrick skin tones and the tag characters a subdivision flag uses.
-  return (
-    (codePoint >= 0x1f3fb && codePoint <= 0x1f3ff) ||
-    (codePoint >= 0xe0020 && codePoint <= 0xe007f)
-  );
-}
-
-/**
- * Whether a message is nothing but emoji (and the marks around them). Text,
- * digits and punctuation make it false; a keycap such as `1️⃣` is an emoji
- * because of its enclosing mark, not because it starts with a digit.
+ * Whether a message is nothing but emoji (and the marks around them). The
+ * cluster parser and the size tiers live in `emoji-size.ts`; this wrapper
+ * keeps the older appearance helper name the bubble toggle reads.
  */
 export function isEmojiOnly(text: string | null | undefined): boolean {
-  if (!text) return false;
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  const keycap = trimmed.includes("\u20e3");
-  let base = false;
-  for (const char of trimmed) {
-    if (/\s/u.test(char)) continue;
-    const codePoint = char.codePointAt(0) ?? 0;
-    if (isEmojiBase(codePoint)) {
-      base = true;
-      continue;
-    }
-    if (isEmojiModifier(codePoint)) continue;
-    if (keycap && KEYCAP_BASES.has(char)) continue;
-    return false;
-  }
-  return base || keycap;
+  return isEmojiOnlyText(text);
 }
 
 /**

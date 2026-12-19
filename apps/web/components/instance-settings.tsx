@@ -62,7 +62,9 @@ function InstanceForm({
   onSaved: (next: InstanceResponse) => void;
 }) {
   const [publicUrl, setPublicUrl] = useState(instance.public_url ?? "");
-  const [maxUsers, setMaxUsers] = useState(String(instance.max_users));
+  const [maxUsers, setMaxUsers] = useState(
+    instance.max_users === 0 ? "" : String(instance.max_users),
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -101,13 +103,15 @@ function InstanceForm({
       });
       onSaved(next);
       setPublicUrl(next.public_url ?? domain.url);
-      setMaxUsers(String(next.max_users));
+      setMaxUsers(next.max_users === 0 ? "" : String(next.max_users));
       setSuccess(
-        next.registration_open
-          ? "Saved. New accounts can register up to the limit."
-          : next.user_count >= next.max_users
-            ? "Saved. The limit is at the current account count, so registration is closed. No accounts were removed."
-            : "Saved. Registration is currently closed. No accounts were removed.",
+        next.max_users === 0
+          ? "Saved. New accounts can register without a limit."
+          : next.registration_open
+            ? "Saved. New accounts can register up to the limit."
+            : next.user_count >= next.max_users
+              ? "Saved. The limit is at the current account count, so registration is closed. No accounts were removed."
+              : "Saved. Registration is currently closed. No accounts were removed.",
       );
     } catch (cause) {
       setError(updateErrorMessage(cause));
@@ -122,7 +126,9 @@ function InstanceForm({
         <div className="flex flex-wrap justify-between gap-2">
           <dt className="text-moss">Accounts</dt>
           <dd className="text-ink">
-            {instance.user_count} of {instance.max_users}
+            {instance.max_users === 0
+              ? `${instance.user_count} (unlimited)`
+              : `${instance.user_count} of ${instance.max_users}`}
           </dd>
         </div>
         <div className="flex flex-wrap justify-between gap-2">
@@ -138,8 +144,9 @@ function InstanceForm({
       </dl>
 
       <p className="text-xs leading-5 text-moss">
-        Raising the limit allows new registrations. Lowering it below the
-        current count blocks new registrations; it does not remove anyone.
+        Leave the limit empty or 0 for unlimited accounts. A positive limit
+        blocks new registrations once the account count reaches it; lowering
+        it never removes anyone.
       </p>
 
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
@@ -175,17 +182,16 @@ function InstanceForm({
           label="Max users"
           htmlFor="instance-max-users"
           error={fieldErrors.maxUsers ?? null}
-          hint="Between 1 and 1000. The owner counts as one account."
+          hint="Optional. Leave empty or 0 for unlimited. The owner counts as one account."
         >
           <input
             id="instance-max-users"
             name="max-users"
             type="number"
             inputMode="numeric"
-            min={1}
-            max={1000}
+            min={0}
             step={1}
-            required
+            placeholder="Unlimited"
             value={maxUsers}
             onChange={(event) => setMaxUsers(event.target.value)}
             className={inputClass}
@@ -213,7 +219,7 @@ function InstanceForm({
         <Button
           type="submit"
           variant="primary"
-          disabled={pending || !publicUrl.trim() || !maxUsers.trim()}
+          disabled={pending || !publicUrl.trim()}
         >
           {pending ? "Saving instance settings…" : "Save instance settings"}
         </Button>

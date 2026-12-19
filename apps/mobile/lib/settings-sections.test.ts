@@ -37,7 +37,7 @@ function valueOf(
 }
 
 describe("settings sections", () => {
-  it("lists the ten destinations in a stable order", () => {
+  it("lists the eleven destinations in a stable order", () => {
     expect(sections(state()).map((row) => row.id)).toEqual([
       "account",
       "chats",
@@ -47,6 +47,7 @@ describe("settings sections", () => {
       "automation",
       "backup",
       "feedback",
+      "experimental",
       "device",
       "danger",
     ]);
@@ -124,6 +125,16 @@ describe("settings sections", () => {
 
   it("reports the backup as on demand because there is no schedule", () => {
     expect(valueOf(sections(state()), "backup")).toBe("On demand");
+  });
+
+  it("summarises the experimental Instagram toggle", () => {
+    expect(
+      valueOf(sections(state({ experimentalInstagram: true })), "experimental"),
+    ).toBe("On");
+    expect(
+      valueOf(sections(state({ experimentalInstagram: false })), "experimental"),
+    ).toBe("Off");
+    expect(valueOf(sections(state()), "experimental")).toBe("Off");
   });
 
   it("summarises the feedback destination as emailing the author", () => {

@@ -52,7 +52,8 @@ export type IconName =
   | "bellOff"
   | "pin"
   | "star"
-  | "fingerprint";
+  | "fingerprint"
+  | "link";
 
 export function Icon({
   name,
@@ -359,6 +360,12 @@ export function Icon({
           <Path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" {...stroke} />
           <Path d="M8.65 22c.21-.66.45-1.32.57-2" {...stroke} />
           <Path d="M9 6.8a6 6 0 0 1 9 5.2v2" {...stroke} />
+        </>
+      ) : null}
+      {name === "link" ? (
+        <>
+          <Path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.2 1.2" {...stroke} />
+          <Path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.2-1.2" {...stroke} />
         </>
       ) : null}
     </Svg>

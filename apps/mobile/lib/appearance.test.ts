@@ -286,6 +286,37 @@ describe("bubble geometry", () => {
 });
 
 describe("bubble ink", () => {
+  function expectQuoteReadable(label: string, tokens: BubbleTokens): void {
+    // The quoted original gets its own subtle shade, distinct on both sides.
+    expect(tokens.incomingQuoteColor, `${label} quote in distinct`).not.toBe(
+      tokens.incomingColor,
+    );
+    expect(tokens.outgoingQuoteColor, `${label} quote out distinct`).not.toBe(
+      tokens.outgoingColor,
+    );
+    expectReadable(
+      `${label} quote in body`,
+      tokens.incomingText,
+      tokens.incomingQuoteColor,
+    );
+    expectReadable(
+      `${label} quote out body`,
+      tokens.outgoingText,
+      tokens.outgoingQuoteColor,
+    );
+    // The row draws the author in the bubble's own body ink.
+    expectReadable(
+      `${label} quote in author`,
+      tokens.incomingText,
+      tokens.incomingQuoteColor,
+    );
+    expectReadable(
+      `${label} quote out author`,
+      tokens.outgoingText,
+      tokens.outgoingQuoteColor,
+    );
+  }
+
   function expectBubbleReadable(label: string, tokens: BubbleTokens): void {
     expect(tokens.incomingText, label).not.toBe(tokens.incomingColor);
     expect(tokens.outgoingText, label).not.toBe(tokens.outgoingColor);
@@ -297,6 +328,7 @@ describe("bubble ink", () => {
     expectReadable(`${label} meta in`, tokens.incomingMeta, tokens.incomingColor);
     expectReadable(`${label} meta out`, tokens.outgoingMeta, tokens.outgoingColor);
     expectReadable(`${label} chip`, tokens.chipText, tokens.chipColor);
+    expectQuoteReadable(label, tokens);
   }
 
   it("is readable in every mode over its pinned palette", () => {
@@ -311,6 +343,26 @@ describe("bubble ink", () => {
       const tokens = bubbleTokensFor("ppipac", palette);
       expectBubbleReadable(`ppipac/${palette.id}`, tokens);
       expect(tokens.wallColor, palette.id).toBe(palette.colors.wall);
+    }
+  });
+
+  it("keeps the reply-quote shade distinct and readable in every mode and scheme", () => {
+    for (const mode of APPEARANCES) {
+      for (const scheme of ["dark", "light"] as const) {
+        const palette = paletteForAppearance(
+          mode.id,
+          scheme,
+          paletteById("graphite"),
+        );
+        const tokens = bubbleTokensFor(mode.id, palette, scheme);
+        expectQuoteReadable(`${mode.id}/${scheme}`, tokens);
+      }
+    }
+    for (const palette of PALETTES) {
+      for (const scheme of ["dark", "light"] as const) {
+        const tokens = bubbleTokensFor("ppipac", palette, scheme);
+        expectQuoteReadable(`ppipac/${palette.id}/${scheme}`, tokens);
+      }
     }
   });
 

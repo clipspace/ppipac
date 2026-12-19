@@ -31,6 +31,7 @@ import type { ShareIntent } from "expo-share-intent";
 
 import { useAuth } from "./auth";
 import {
+  decideShareIntentRoute,
   shareIntentEnabled,
   shareIntentFromPayloads,
   shareIntentFromSharedPayload,
@@ -256,18 +257,16 @@ function ShareIntentGate() {
     files: shareIntent.files?.map((file) => file.path ?? file.fileName) ?? null,
   });
 
+  const route = decideShareIntentRoute({ hasShareIntent, status, pathname });
+  const target = route.kind === "open" ? route.href : null;
+
   useEffect(() => {
-    if (!hasShareIntent) return;
-    // While locked, wait: unlocking must open the share screen instead of
-    // dropping the files on the inbox.
-    if (status !== "unlocked") return;
-    if (pathname === "/share") return;
-    // expo-sharing rewrites the share intent to the synthetic
-    // `ppipac://expo-sharing` deep link so the app opens its default route.
-    // That initial-link navigation can land after this effect's push and
-    // replace the share screen; re-push while the payload is still pending.
-    router.push("/share");
-  }, [hasShareIntent, pathname, router, shareKey, status]);
+    if (!target) return;
+    // Signed-out, locked, setup and offline statuses are handled by their own
+    // screens; the pending payload stays in the native receiver and this
+    // opens the share screen as soon as auth flips to unlocked.
+    router.push(target);
+  }, [hasShareIntent, pathname, router, shareKey, status, target]);
 
   return null;
 }

@@ -124,6 +124,16 @@ describe("send text", () => {
     expect(sendText(" ahoj světe\n")).toBe("ahoj světe");
     expect(sendText("a\nb ")).toBe("a\nb");
   });
+
+  it("never drops a trailing word before sending", () => {
+    // Regression: Jachym's "já ho znám ze školy" arrived in the bubble as
+    // "já ho znám ze". The send builder must hand over every word; the lost
+    // word was React Native 0.88.1's Android 15+ line-breaking bug (fixed in
+    // 0.88.2, guarded in react-native-version.test.ts).
+    const text = "já ho znám ze školy";
+    expect(sendText(text)).toBe(text);
+    expect(sendText(`${text} `)).toBe(text);
+  });
 });
 
 describe("mention insertion", () => {

@@ -6,6 +6,7 @@ import {
   HAPTIC_STRENGTHS,
   mergeDevicePrefs,
   normalizeAppIconChoice,
+  normalizeExperimentalInstagramFeed,
   normalizeHapticStrength,
   normalizePinchZoom,
 } from "./device-prefs";
@@ -32,11 +33,13 @@ describe("device preference values", () => {
       haptics: "strong",
       appIcon: "default",
       pinchZoom: true,
+      experimentalInstagramFeed: false,
     });
     expect(mergeDevicePrefs({ haptics: "off", appIcon: "mono" })).toEqual({
       haptics: "off",
       appIcon: "mono",
       pinchZoom: true,
+      experimentalInstagramFeed: false,
     });
   });
 
@@ -47,6 +50,22 @@ describe("device preference values", () => {
     expect(normalizePinchZoom(true)).toBe(true);
     expect(normalizePinchZoom(false)).toBe(false);
     expect(mergeDevicePrefs({ pinchZoom: false }).pinchZoom).toBe(false);
+  });
+
+  it("leaves the experimental Instagram feed off unless opted in", () => {
+    expect(DEFAULT_DEVICE_PREFS.experimentalInstagramFeed).toBe(false);
+    expect(normalizeExperimentalInstagramFeed(undefined)).toBe(false);
+    expect(normalizeExperimentalInstagramFeed("true")).toBe(false);
+    expect(normalizeExperimentalInstagramFeed(1)).toBe(false);
+    expect(normalizeExperimentalInstagramFeed(true)).toBe(true);
+    expect(
+      mergeDevicePrefs({ experimentalInstagramFeed: true })
+        .experimentalInstagramFeed,
+    ).toBe(true);
+    expect(
+      mergeDevicePrefs({ experimentalInstagramFeed: "yes" })
+        .experimentalInstagramFeed,
+    ).toBe(false);
   });
 
   it("survives corrupt storage", () => {

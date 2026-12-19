@@ -297,6 +297,43 @@ describe("normalisation", () => {
     ).toEqual([]);
   });
 
+  it("keeps counts, names and partial state when an incoming update saw no ballots", () => {
+    const current = poll({
+      native: true,
+      counts_partial: true,
+      voters: [{ id: "u1", name: "Ada", options: ["a"] }],
+      totals: [
+        { option_id: "a", count: 3 },
+        { option_id: "b", count: 2 },
+      ],
+    });
+    const blind = poll({
+      native: true,
+      counts_partial: true,
+      voters: [],
+      totals: [
+        { option_id: "a", count: 0 },
+        { option_id: "b", count: 0 },
+      ],
+    });
+    const merged = mergePollUpdate(current, blind);
+    expect(merged.totals.map((total) => total.count)).toEqual([3, 2]);
+    expect(merged.voters).toEqual(current.voters);
+    expect(merged.counts_partial).toBe(true);
+
+    // A blank incoming name keeps the resolved one already on screen.
+    const unnamed = poll({
+      native: true,
+      counts_partial: true,
+      voters: [{ id: "u1", name: "  ", options: ["a"] }],
+      totals: [
+        { option_id: "a", count: 4 },
+        { option_id: "b", count: 2 },
+      ],
+    });
+    expect(mergePollUpdate(current, unnamed).voters?.[0]?.name).toBe("Ada");
+  });
+
   it("falls back to the source when a chat has no source", () => {
     expect(normalizeChat({ id: "c1", title: "Old" })?.source).toBe("local");
   });

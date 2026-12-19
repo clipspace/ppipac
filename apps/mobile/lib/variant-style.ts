@@ -12,6 +12,7 @@
 
 import type { BubbleTokens } from "./appearance";
 import type { PaletteScheme } from "./palettes";
+import { contrastRatio, mixColors, relativeLuminance } from "./scheme";
 import type { Variant } from "./variant";
 
 /**
@@ -115,6 +116,26 @@ export function showsSourceTag(
   availableSources: number,
 ): boolean {
   return availableSources > 1 || modeId !== "whatsapp";
+}
+
+/**
+ * Subtle shade behind the quoted original inside a reply bubble.
+ *
+ * Derived from the bubble fill and its body ink rather than hard-coded, so a
+ * new palette or mode gets the same treatment automatically. A bubble with
+ * contrast headroom (neutral incoming bubbles, light/white bubbles) shifts
+ * 10 % toward its ink; a saturated bubble already close to the 4.5:1 floor
+ * (white on blue, black on hot pink) shifts away from its ink so contrast only
+ * grows while the shade still reads as distinct. Both stay a low-alpha step.
+ */
+export function quoteWash(bubbleColor: string, inkColor: string): string {
+  const amount = 0.1;
+  if (contrastRatio(inkColor, bubbleColor) >= 8) {
+    return mixColors(bubbleColor, inkColor, amount);
+  }
+  const inkIsLighter =
+    relativeLuminance(inkColor) > relativeLuminance(bubbleColor);
+  return mixColors(bubbleColor, inkIsLighter ? "#000000" : "#FFFFFF", amount);
 }
 
 export interface BubbleFrame {

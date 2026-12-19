@@ -1,8 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   View,
@@ -22,6 +20,7 @@ import Animated, {
 
 import { AppText } from "@/components/ui/app-text";
 import { IconButton } from "@/components/ui/button";
+import { KeyboardAvoider } from "@/components/ui/keyboard-avoiding";
 import { Reveal } from "@/components/ui/reveal";
 import { SourceGlyph } from "@/components/ui/source-glyph";
 import { AddAppsLauncher } from "@/components/add-apps";
@@ -240,10 +239,7 @@ export function AddAppsWindow({
         <Animated.View style={[styles.surface, surfaceStyle]}>
           <Animated.View style={[styles.content, contentStyle]}>
             <SafeAreaView edges={["top"]} style={styles.safe}>
-              <KeyboardAvoidingView
-                style={styles.safe}
-                behavior={Platform.OS === "ios" ? "padding" : undefined}
-              >
+              <KeyboardAvoider style={styles.safe} behavior="padding">
                 <View style={styles.safe}>
                   <View style={styles.header}>
                     <IconButton
@@ -322,7 +318,7 @@ export function AddAppsWindow({
                     ) : null}
                   </View>
                 </View>
-              </KeyboardAvoidingView>
+              </KeyboardAvoider>
             </SafeAreaView>
           </Animated.View>
         </Animated.View>
