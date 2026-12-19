@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -52,7 +53,14 @@ import {
   savedNameForPhone,
   type DeviceContact,
 } from "@/lib/device-contacts";
-import { pasteClipboardPhoto } from "@/lib/clipboard-image";
+import {
+  acceptImagePasteEvent,
+  clipboardPasteEventResult,
+  pasteClipboardPhoto,
+  subscribeClipboardImagePaste,
+  type ClipboardPasteEvent,
+  type ImagePasteStamp,
+} from "@/lib/clipboard-image";
 import {
   colorForKey,
   formatBytes,
@@ -157,6 +165,14 @@ const MAX_PHOTOS = 10;
 
 /** Air under the input row while the IME covers the screen (it is not a gap). */
 const KEYBOARD_TAIL = 8;
+
+/**
+ * Opt-in capability flag for ImagePasteEditText on Android. RN forwards this
+ * existing Fabric prop as dragAndDropFilter; our manager reads it to advertise
+ * image/* to the IME (Gboard clipboard image tap) and to intercept image paste
+ * only on this composer, never on other TextInputs.
+ */
+const IMAGE_PASTE_TYPES: string[] = ["image/*"];
 
 /** The attach sheet's close animation; another modal waits it out. */
 const SHEET_CLOSE_MS = 220;
@@ -275,6 +291,7 @@ export const Composer = memo(function Composer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [imageInputFocused, setImageInputFocused] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [deviceContacts, setDeviceContacts] = useState<DeviceContact[]>(() =>
@@ -282,6 +299,10 @@ export const Composer = memo(function Composer({
   );
   /** Local keys for staged uploads; the server id is not known until they land. */
   const uploadSeq = useRef(0);
+  /** Dedupe stamp for native image-paste events (commitContent + Paste menu). */
+  const lastImagePaste = useRef<ImagePasteStamp | null>(null);
+  /** Latest native event handler; the listener subscribes once per focus. */
+  const imagePasteHandler = useRef<(event: ClipboardPasteEvent) => void>(() => {});
   /** True while a send batch is on the wire, so the round button cannot double-fire. */
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
@@ -677,13 +698,38 @@ export const Composer = memo(function Composer({
   }
 
   /**
-   * Stage whatever photo the clipboard holds.
+   * Stage whatever image a paste action produced through the one upload path.
    *
-   * `pasteClipboardPhoto` hands back exactly the `UploadAsset` the gallery
-   * picker would have produced, and `uploadPhotos` is the only uploader — so a
-   * pasted photo gets the same preview, progress bar, cancel and send as a
-   * picked one. Every failure lands as one short line; nothing here is a
-   * silent no-op.
+   * Both the attach-sheet tile and the native keyboard/Paste-menu event return
+   * exactly the `UploadAsset` shape the gallery picker would have produced —
+   * so a pasted photo gets the same preview, progress bar, cancel and send as a
+   * picked one. Every failure lands as one short line; nothing here is a silent
+   * no-op.
+   */
+  async function attachClipboardResult(
+    result:
+      | { kind: "asset"; asset: UploadAsset }
+      | { kind: "refuse"; message: string },
+  ) {
+    if (editing) return;
+    if (photoRoom <= 0) {
+      setError("This message already has ten photos. Send them or remove one first.");
+      return;
+    }
+    if (result.kind === "refuse") {
+      setError(result.message);
+      return;
+    }
+    try {
+      await uploadPhotos([result.asset]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+    }
+  }
+
+  /**
+   * Explicit attach-sheet paste tile: reads the clipboard through
+   * `pasteClipboardPhoto` and stages the result through `attachClipboardResult`.
    */
   async function pasteFromClipboard() {
     setAttachMenu(false);
@@ -695,15 +741,52 @@ export const Composer = memo(function Composer({
     }
     try {
       const result = await pasteClipboardPhoto();
-      if (result.kind === "refuse") {
-        setError(result.message);
-        return;
-      }
-      await uploadPhotos([result.asset]);
+      await attachClipboardResult(result);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     }
   }
+
+  /**
+   * Image paste from the keyboard/system Paste menu. Native already copied the
+   * bytes into cache/clipboard-paste/ and emits the same result shape as
+   * pasteClipboardPhoto; route it through attachClipboardResult so preview,
+   * progress, size/type caps, errors and send match the attach-sheet tile.
+   */
+  function handleNativeImagePaste(event: ClipboardPasteEvent) {
+    const decision = acceptImagePasteEvent(
+      event,
+      lastImagePaste.current,
+      Date.now(),
+    );
+    if (!decision.accept) return;
+    lastImagePaste.current = decision.stamp;
+    const result = clipboardPasteEventResult(event);
+    if (!result) return;
+    setAttachMenu(false);
+    setError(null);
+    void attachClipboardResult(result);
+  }
+  imagePasteHandler.current = handleNativeImagePaste;
+
+  // Listen only while the chat field is focused (and can take a photo); the
+  // native module itself only emits after an explicit paste action.
+  useEffect(() => {
+    if (!imageInputFocused || Boolean(editing) || !canPhoto) return;
+    let cancelled = false;
+    let subscription: { remove: () => void } | null = null;
+    void subscribeClipboardImagePaste((event) => {
+      imagePasteHandler.current(event);
+    }).then((next) => {
+      if (cancelled) next?.remove();
+      else subscription = next;
+    });
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+      subscription = null;
+    };
+  }, [imageInputFocused, editing, canPhoto]);
 
   /** Photos that already live in ppipac; no upload, just reference them. */
   function attachExistingPhotos(media: MediaRef[]) {
@@ -1283,6 +1366,13 @@ export const Composer = memo(function Composer({
             textAlignVertical="top"
             selectionColor={colors.accent}
             editable={!uploading && !recording}
+            onFocus={() => setImageInputFocused(true)}
+            onBlur={() => setImageInputFocused(false)}
+            experimental_acceptDragAndDropTypes={
+              Platform.OS === "android" && canPhoto && !editing && photoRoom > 0
+                ? IMAGE_PASTE_TYPES
+                : undefined
+            }
           />
           {canAttach ? (
             <Pressable

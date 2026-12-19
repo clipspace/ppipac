@@ -86,6 +86,7 @@
       "./plugins/with-message-notifications",
       "./plugins/with-app-icons",
       "./plugins/with-update-installer",
+      "./plugins/with-image-paste",
       "expo-background-task",
       [
         "expo-share-intent",

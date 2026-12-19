@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  IMAGE_PASTE_DEDUPE_MS,
   MAX_CLIPBOARD_IMAGE_BYTES,
+  acceptImagePasteEvent,
   base64Bytes,
   clipboardExtensionForMime,
   clipboardNativeResult,
   clipboardOffer,
   clipboardPaste,
+  clipboardPasteEventResult,
   clipboardUriFromText,
+  imagePasteKey,
   type ClipboardPayload,
+  type ClipboardPasteEvent,
+  type ImagePasteStamp,
 } from "./clipboard-image";
 
 /** A real 1×1 PNG, base64 — small enough to eyeball, valid enough to sniff. */
@@ -283,6 +289,133 @@ describe("clipboardNativeResult", () => {
     expect(denied.kind === "refuse" && denied.reason).toBe("denied");
     expect(uri.kind === "refuse" && uri.reason).toBe("uri");
     expect(uri.kind === "refuse" && uri.message).toContain("file link");
+  });
+});
+
+describe("clipboardPasteEventResult", () => {
+  it("turns a native cache-file image event into an UploadAsset", () => {
+    const result = clipboardPasteEventResult({
+      state: "image",
+      uri: "file:///data/user/0/dev.ppipac.mobile/cache/clipboard-paste/clipboard-1.png",
+      mimeType: "image/png",
+      size: 2048,
+      name: "clipboard-1.png",
+      source: "content://media/external/images/media/42",
+    });
+
+    expect(result?.kind).toBe("asset");
+    if (result?.kind !== "asset") return;
+    expect(result.asset).toEqual({
+      uri: "file:///data/user/0/dev.ppipac.mobile/cache/clipboard-paste/clipboard-1.png",
+      name: "clipboard-1.png",
+      type: "image/png",
+      size: 2048,
+    });
+  });
+
+  it("keeps the refusal lines for oversized, denied and unreadable events", () => {
+    const tooLarge = clipboardPasteEventResult({ state: "too-large", size: 20 * 1024 * 1024 });
+    const denied = clipboardPasteEventResult({ state: "denied" });
+    const error = clipboardPasteEventResult({ state: "error" });
+
+    expect(tooLarge?.kind).toBe("refuse");
+    if (tooLarge?.kind === "refuse") {
+      expect(tooLarge.reason).toBe("too-large");
+      expect(tooLarge.message).toContain("20 MB");
+    }
+    expect(denied?.kind === "refuse" && denied.reason).toBe("denied");
+    expect(error?.kind === "refuse" && error.reason).toBe("unreadable");
+  });
+
+  it("ignores text/uri/none and malformed events so text paste stays untouched", () => {
+    expect(clipboardPasteEventResult({ state: "text", text: "hello" })).toBeNull();
+    expect(clipboardPasteEventResult({ state: "uri", uri: "content://x/1" })).toBeNull();
+    expect(clipboardPasteEventResult({ state: "none" })).toBeNull();
+    expect(clipboardPasteEventResult(null)).toBeNull();
+    expect(clipboardPasteEventResult({} as ClipboardPasteEvent)).toBeNull();
+  });
+});
+
+describe("acceptImagePasteEvent", () => {
+  const image: ClipboardPasteEvent = {
+    state: "image",
+    uri: "file:///cache/clipboard-1.jpg",
+    mimeType: "image/jpeg",
+    size: 10,
+    source: "content://media/external/images/media/42",
+  };
+
+  it("uses the source key, then the copied URI, then state as dedupe keys", () => {
+    expect(imagePasteKey(image)).toBe("content://media/external/images/media/42");
+    expect(
+      imagePasteKey({ state: "image", uri: "file:///cache/a.png" }),
+    ).toBe("file:///cache/a.png");
+    expect(imagePasteKey({ state: "too-large" })).toBe("too-large");
+  });
+
+  it("accepts the first image and drops the duplicate source inside the window", () => {
+    const first = acceptImagePasteEvent(image, null, 1000);
+    expect(first.accept).toBe(true);
+    expect(first.stamp).toEqual({
+      key: "content://media/external/images/media/42",
+      at: 1000,
+    });
+
+    const duplicate = acceptImagePasteEvent(
+      { ...image, uri: "file:///cache/clipboard-2.jpg" },
+      first.stamp,
+      1000 + IMAGE_PASTE_DEDUPE_MS - 1,
+    );
+    expect(duplicate.accept).toBe(false);
+    expect(duplicate.stamp).toBe(first.stamp);
+  });
+
+  it("accepts the same source again after the window or a different source immediately", () => {
+    const previous: ImagePasteStamp = {
+      key: "content://media/external/images/media/42",
+      at: 1000,
+    };
+
+    expect(
+      acceptImagePasteEvent(image, previous, 1000 + IMAGE_PASTE_DEDUPE_MS).accept,
+    ).toBe(true);
+    expect(
+      acceptImagePasteEvent(
+        { ...image, source: "content://media/external/images/media/43" },
+        previous,
+        1001,
+      ).accept,
+    ).toBe(true);
+  });
+
+  it("routes image refusal outcomes too, with their own dedupe", () => {
+    const tooLarge: ClipboardPasteEvent = {
+      state: "too-large",
+      size: 99,
+      source: "content://media/external/images/media/7",
+    };
+    const first = acceptImagePasteEvent(tooLarge, null, 500);
+    expect(first.accept).toBe(true);
+    expect(acceptImagePasteEvent(tooLarge, first.stamp, 600).accept).toBe(false);
+  });
+
+  it("ignores non-image states and malformed payloads", () => {
+    const previous: ImagePasteStamp = { key: "x", at: 1 };
+    expect(
+      acceptImagePasteEvent({ state: "text", text: "hi" }, previous, 1000).accept,
+    ).toBe(false);
+    expect(acceptImagePasteEvent({ state: "none" }, previous, 1000).accept).toBe(false);
+    expect(acceptImagePasteEvent({ state: "uri", uri: "content://x" }, previous, 1000).accept).toBe(
+      false,
+    );
+    expect(acceptImagePasteEvent({} as ClipboardPasteEvent, previous, 1000)).toEqual({
+      accept: false,
+      stamp: previous,
+    });
+    expect(acceptImagePasteEvent(null, previous, 1000)).toEqual({
+      accept: false,
+      stamp: previous,
+    });
   });
 });
 
