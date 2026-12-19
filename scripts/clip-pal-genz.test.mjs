@@ -75,6 +75,97 @@ test("buildPrompt: Gen Z tail reinforces slang tone only when enabled", () => {
   assert.ok(genZ.includes("</new-message>"));
 });
 
+test("buildPrompt: image attachment with text-only fallback is honest and keeps Gen Z", () => {
+  const attachment = {
+    mediaId: "m1",
+    kind: "image",
+    mimeType: "image/jpeg",
+    fileName: "fotka.jpg",
+    sizeBytes: 2048,
+    width: 800,
+    height: 600,
+    status: "ok",
+    // Resolved OK, but the text-only fallback prompt has canSeeImages=false.
+    sentToModel: true,
+  };
+  const prompt = buildPrompt(
+    [
+      {
+        direction: "incoming",
+        sender_name: "Jachym",
+        text: "",
+        attachments: [attachment],
+      },
+    ],
+    { text: "co je na tom?", attachments: [attachment] },
+    "Jachym",
+    { genZ: true, canSeeImages: false },
+  );
+  assert.match(prompt, /Jachym: \[image: "fotka\.jpg"/);
+  assert.match(prompt, /co je na tom\?/);
+  assert.match(prompt, /CANNOT see its pixels/);
+  assert.match(prompt, /Do NOT guess/);
+  assert.match(prompt, /cannot see its pixels right now/);
+  assert.match(prompt, /Gen Z mode is ON/);
+  assert.match(prompt, /never invent/);
+  assert.ok(!prompt.includes("included in this request as pixels"));
+});
+
+test("buildPrompt: visible image wording only when pixels were actually attached", () => {
+  const attachment = {
+    mediaId: "m1",
+    kind: "image",
+    fileName: "fotka.png",
+    sizeBytes: 1024,
+    width: 10,
+    height: 20,
+    status: "ok",
+    sentToModel: true,
+  };
+  const vision = buildPrompt(
+    [],
+    { text: "", attachments: [attachment] },
+    "Jachym",
+    { canSeeImages: true },
+  );
+  assert.match(vision, /<new-message from="Jachym">\n\[image: "fotka\.png"/);
+  assert.match(vision, /included in this request as pixels/);
+  assert.ok(!vision.includes("text-only fallback"));
+
+  const missing = buildPrompt(
+    [],
+    { text: "", attachments: [{ ...attachment, status: "missing", sentToModel: false }] },
+    "Jachym",
+    { canSeeImages: true },
+  );
+  assert.match(missing, /file unavailable/);
+  assert.match(missing, /CANNOT see its pixels/);
+});
+
+test("buildPrompt: video/audio/file metadata is acknowledged without pretending to watch it", () => {
+  const prompt = buildPrompt(
+    [],
+    {
+      text: "",
+      attachments: [
+        {
+          mediaId: "v1",
+          kind: "video",
+          fileName: "clip.mp4",
+          sizeBytes: 1024 * 1024,
+          status: "metadata",
+          sentToModel: false,
+        },
+      ],
+    },
+    "Jachym",
+  );
+  assert.match(prompt, /\[video: "clip\.mp4"/);
+  assert.match(prompt, /cannot watch or listen/);
+  assert.match(prompt, /Do not[\s\S]*invent what it contains/);
+  assert.ok(!prompt.includes("included in this request as pixels"));
+});
+
 test("preference lookup: only canonical true enables Gen Z mode", () => {
   assert.equal(GEN_Z_PREFERENCE_KEY, "messaging.gen_z_mode");
   assert.equal(genZEnabledFromRows([{ value: "true" }]), true);

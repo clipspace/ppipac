@@ -4,6 +4,7 @@
 // server, credentials are literals like "test-key".
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -12,16 +13,21 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 
 import {
+  buildRequest,
+  buildChatContent,
+  buildResponsesContent,
   callProvider,
   credentialKey,
   decodeCatalog,
   isRetryable,
   loadModels,
   modelChain,
+  modelSupportsVision,
   nextModel,
   parseJsonc,
   runChain,
   UNUSABLE_STATUS,
+  visionCapableModels,
 } from "./lib/clip-pal-model.mjs";
 import { buildSystemPrompt } from "./lib/clip-pal-prompt.mjs";
 
@@ -383,6 +389,170 @@ test("loadModels: config chain + credential store, missing key kept with a reaso
   assert.equal(models[0].kind, "chat");
   // The config override wins and its trailing slash is trimmed.
   assert.equal(models[1].baseURL, "https://router.example/v1");
+});
+
+/* ------------------------------------------------------------------------- */
+/* Multimodal payload builder                                                */
+/* ------------------------------------------------------------------------- */
+
+test("buildRequest: text-only requests stay plain strings", () => {
+  const chat = buildRequest(entry("a"), { system: "s", prompt: "hello" });
+  assert.deepEqual(chat.messages, [
+    { role: "system", content: "s" },
+    { role: "user", content: "hello" },
+  ]);
+  const responses = buildRequest(entry("a", { kind: "responses" }), {
+    system: "s",
+    prompt: "hello",
+  });
+  assert.equal(responses.input, "hello");
+  assert.equal(responses.instructions, "s");
+});
+
+test("buildRequest: image request uses OpenAI-compatible content parts", () => {
+  const images = [{ mimeType: "image/png", base64: "AAAA" }];
+  const chat = buildRequest(entry("tokenrouter"), {
+    system: "s",
+    prompt: "co je na fotce?",
+    images,
+  });
+  assert.deepEqual(chat.messages[1].content, [
+    { type: "text", text: "co je na fotce?" },
+    { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+  ]);
+  assert.deepEqual(buildChatContent("x"), "x");
+
+  const responses = buildRequest(entry("opencode", { kind: "responses" }), {
+    system: "s",
+    prompt: "co je na fotce?",
+    images,
+  });
+  assert.deepEqual(responses.input, [
+    {
+      role: "user",
+      content: [
+        { type: "input_text", text: "co je na fotce?" },
+        { type: "input_image", image_url: "data:image/png;base64,AAAA" },
+      ],
+    },
+  ]);
+  assert.equal(buildResponsesContent("x").length, 1);
+});
+
+test("callProvider: vision parts reach the provider and the key never leaks", async () => {
+  const server = await fakeServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "vidim kocku" } }] }));
+  });
+  try {
+    const result = await callProvider(entry("tokenrouter", { baseURL: server.baseURL }), {
+      system: "s",
+      prompt: "popis fotku",
+      images: [{ mimeType: "image/jpeg", base64: "BBBB" }],
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.text, "vidim kocku");
+    const content = server.requests[0].body.messages[1].content;
+    assert.equal(content[0].type, "text");
+    assert.equal(content[1].image_url.url, "data:image/jpeg;base64,BBBB");
+  } finally {
+    await server.close();
+  }
+});
+
+test("modelSupportsVision: catalog capabilities and unknown metadata", () => {
+  assert.equal(modelSupportsVision({ capabilities: { input: ["text", "image"] } }), true);
+  assert.equal(modelSupportsVision({ capabilities: { input: ["text"] } }), false);
+  assert.equal(modelSupportsVision({ modalities: { input: ["text", "image"] } }), true);
+  assert.equal(modelSupportsVision({ attachment: true }), true);
+  assert.equal(modelSupportsVision({ attachment: false }), false);
+  assert.equal(modelSupportsVision(null), null);
+  assert.equal(modelSupportsVision({ name: "unknown" }), null);
+  const models = [
+    entry("vision", { vision: true }),
+    entry("text", { vision: false }),
+    entry("unknown", { vision: null }),
+  ];
+  assert.deepEqual(
+    visionCapableModels(models).map((model) => model.provider),
+    ["vision", "unknown"],
+  );
+});
+
+test("loadModels: reads v9 catalog vision flags and CLIP_PAL_VISION_MODEL override", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clip-pal-model-"));
+  const config = join(dir, "opencode.jsonc");
+  const auth = join(dir, "auth.json");
+  const db = join(dir, "opencode.db");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      model: "tokenrouter/deepseek/text",
+      plugins: [
+        {
+          package: "/x/subq-fallback",
+          options: { chain: ["tokenrouter/deepseek/vision", "opencode/subq-vision"] },
+        },
+      ],
+    }),
+  );
+  writeFileSync(
+    auth,
+    JSON.stringify({
+      tokenrouter: { type: "api", key: "test-key" },
+      opencode: { type: "api", key: "test-key-2" },
+    }),
+  );
+  const providers = [
+    {
+      info: { id: "tokenrouter" },
+      models: [
+        { id: "deepseek/text", capabilities: { input: ["text"] } },
+        { id: "deepseek/vision", capabilities: { input: ["text", "image"] } },
+      ],
+    },
+    {
+      info: { id: "opencode" },
+      models: [
+        {
+          id: "subq-vision",
+          package: "@opencode/ai/providers/openai-compatible/responses",
+          capabilities: { input: ["text", "image", "pdf"] },
+        },
+      ],
+    },
+  ];
+  const encoded = JSON.stringify({
+    base: gzipSync(JSON.stringify(providers)).toString("base64"),
+  });
+  const script = [
+    "import sqlite3, sys",
+    "c = sqlite3.connect(sys.argv[1])",
+    'c.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")',
+    'c.execute("INSERT INTO kv VALUES (?, ?)", ("models-dev:v9:catalog", sys.argv[2]))',
+    "c.commit()",
+  ].join("\n");
+  const built = spawnSync("python3", ["-c", script, db, encoded], { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+
+  const models = loadModels({
+    env: {
+      HOME: dir,
+      OPENCODE_CONFIG: config,
+      OPENCODE_AUTH: auth,
+      OPENCODE_DB: db,
+      CLIP_PAL_VISION_MODEL: "opencode/subq-vision",
+    },
+  });
+  assert.deepEqual(
+    models.map((model) => `${model.provider}/${model.model}`),
+    ["opencode/subq-vision", "tokenrouter/deepseek/text", "tokenrouter/deepseek/vision"],
+  );
+  assert.deepEqual(
+    models.map((model) => model.vision),
+    [true, false, true],
+  );
+  assert.equal(models[0].kind, "responses");
 });
 
 test("loadModels: a provider without a credential is skipped later, not silently dropped", () => {

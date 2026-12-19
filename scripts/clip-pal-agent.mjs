@@ -38,12 +38,27 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { loadModels, runChain, sqliteQuery } from "./lib/clip-pal-model.mjs";
+import {
+  loadModels,
+  runChain,
+  sqliteQuery,
+  visionCapableModels,
+} from "./lib/clip-pal-model.mjs";
+import {
+  CONTEXT_SQL,
+  INCOMING_SQL,
+  MAX_VISION_IMAGE_BYTES,
+  MAX_VISION_IMAGES,
+  mediaFilePath,
+  parseImageHeader,
+  parseMessageRow,
+} from "./lib/clip-pal-media.mjs";
 import { classifyMessage, buildCoderPrompt } from "./lib/clip-pal-coder.mjs";
 import {
   buildPrompt,
@@ -179,13 +194,6 @@ function saveCursor(path, cursor) {
 /* Prompt and reply                                                          */
 /* ------------------------------------------------------------------------- */
 
-const CONTEXT_SQL = `
-  SELECT direction, sender_name, text
-  FROM messages
-  WHERE chat_id = ? AND text IS NOT NULL AND text != ''
-  ORDER BY timestamp DESC, rowid DESC
-  LIMIT ?`;
-
 const GEN_Z_SQL = `
   SELECT p.value AS value
   FROM user_preferences p JOIN users u ON u.id = p.user_id
@@ -314,9 +322,82 @@ function postReply(options, target, key, reply) {
   return true;
 }
 
+/**
+ * Resolve one message's attachments against the vault's plain media directory.
+ * Images within the per-message cap are read and checked by header; anything
+ * missing, corrupt, too large or over the cap stays metadata-only and gets an
+ * honest note in the prompt instead of an invented description.
+ */
+function resolveAttachments(dbPath, message, { maxImageBytes = MAX_VISION_IMAGE_BYTES } = {}) {
+  let imageCount = 0;
+  return (message.attachments || []).map((attachment) => {
+    const resolved = { ...attachment, sentToModel: false };
+    if (attachment.kind !== "image") return resolved;
+    imageCount += 1;
+    if (imageCount > MAX_VISION_IMAGES) {
+      resolved.status = "skipped";
+      return resolved;
+    }
+    const path = mediaFilePath(dbPath, attachment.mediaId);
+    if (!path || !existsSync(path)) {
+      resolved.status = "missing";
+      return resolved;
+    }
+    try {
+      const stat = statSync(path);
+      if (!stat.isFile()) {
+        resolved.status = "missing";
+        return resolved;
+      }
+      if (stat.size > maxImageBytes) {
+        resolved.status = "too_large";
+        resolved.limit = maxImageBytes;
+        resolved.sizeBytes = attachment.sizeBytes ?? stat.size;
+        return resolved;
+      }
+      const bytes = readFileSync(path);
+      const header = parseImageHeader(bytes);
+      if (!header) {
+        resolved.status = "corrupt";
+        return resolved;
+      }
+      resolved.status = "ok";
+      resolved.sentToModel = true;
+      resolved.bytes = bytes;
+      resolved.sizeBytes = stat.size;
+      resolved.mimeType = header.mime;
+      resolved.width = header.width;
+      resolved.height = header.height;
+    } catch {
+      resolved.status = "missing";
+    }
+    return resolved;
+  });
+}
+
+/** Turn resolved image attachments into the data the model request carries. */
+function visionPayload(attachments) {
+  return attachments
+    .filter((attachment) => attachment.kind === "image" && attachment.sentToModel)
+    .map((attachment) => ({
+      mimeType: attachment.mimeType,
+      base64: attachment.bytes.toString("base64"),
+      width: attachment.width,
+      height: attachment.height,
+    }));
+}
+
 async function handleMessage(options, message, target) {
   const genZ = genZForUser(options, target);
-  if (options.coderEnabled && classifyMessage(message.text) === "coder") {
+  const attachments = resolveAttachments(options.db, message);
+  const mediaMessage = attachments.length > 0;
+  // Messages with photos/files always go to the chat model: a caption like
+  // "oprav to" over a screenshot is still a chat reply, not a coder job.
+  if (
+    !mediaMessage &&
+    options.coderEnabled &&
+    classifyMessage(message.text) === "coder"
+  ) {
     if (options.dryRun) {
       const coderPrompt = buildCoderPrompt(message.text, {
         sender: message.sender_name || "user",
@@ -347,12 +428,20 @@ async function handleMessage(options, message, target) {
   const context = sqliteQuery(options.db, CONTEXT_SQL, [
     message.chat_id,
     options.context,
-  ]).reverse();
+  ])
+    .reverse()
+    .map(parseMessageRow);
+  const current = { ...message, attachments };
+  const images = visionPayload(attachments);
+  const visionModels = visionCapableModels(options.models);
+  const visionEnabled = process.env.CLIP_PAL_VISION !== "0";
+  const canTryVision =
+    !options.dryRun && visionEnabled && images.length > 0 && visionModels.length > 0;
   const prompt = buildPrompt(
     context,
-    message,
+    current,
     message.sender_name || "user",
-    { genZ },
+    { genZ, canSeeImages: false },
   );
 
   if (options.dryRun) {
@@ -367,11 +456,35 @@ async function handleMessage(options, message, target) {
 
   void postTyping(true, target);
   try {
-    const answer = await runChain(
-      options.models,
-      { system: buildSystemPrompt(genZ), prompt },
-      { log, timeoutMs: options.timeoutMs },
-    );
+    const system = buildSystemPrompt(genZ);
+    let answer = { ok: false, error: "not attempted" };
+    if (canTryVision) {
+      const visionPrompt = buildPrompt(
+        context,
+        current,
+        message.sender_name || "user",
+        { genZ, canSeeImages: true },
+      );
+      answer = await runChain(
+        visionModels,
+        { system, prompt: visionPrompt, images },
+        { log, timeoutMs: options.timeoutMs },
+      );
+      if (!answer.ok) {
+        log(
+          `vision request failed for ${message.id}, falling back to text: ${answer.error}`,
+        );
+      }
+    }
+    if (!answer.ok) {
+      // Text-only request: same honest prompt with metadata + "can't see"
+      // wording, no image parts and no base64 overhead.
+      answer = await runChain(
+        options.models,
+        { system, prompt },
+        { log, timeoutMs: options.timeoutMs },
+      );
+    }
     if (!answer.ok) {
       log(`model failed for ${message.id}: ${answer.error}`);
       return false;
@@ -395,17 +508,6 @@ async function handleMessage(options, message, target) {
 /* Batch and loop                                                            */
 /* ------------------------------------------------------------------------- */
 
-const INCOMING_SQL = `
-  SELECT m.rowid AS rowid, m.id AS id, m.chat_id AS chat_id, m.text AS text,
-         m.timestamp AS timestamp, m.sender_name AS sender_name,
-         c.remote_id AS room
-  FROM messages m JOIN chats c ON c.id = m.chat_id
-  WHERE m.rowid > ? AND m.direction = 'incoming'
-    AND m.text IS NOT NULL AND m.text != ''
-    AND c.remote_id LIKE 'ppipac:dm:%'
-  ORDER BY m.rowid ASC
-  LIMIT ?`;
-
 const USERS_SQL = "SELECT id, username FROM users";
 
 const MAX_ATTEMPTS = 3;
@@ -428,7 +530,9 @@ async function processBatch(options, cursor) {
   const messages = sqliteQuery(options.db, INCOMING_SQL, [
     cursor.rowid,
     options.max,
-  ]);
+  ])
+    .map(parseMessageRow)
+    .filter(Boolean);
   if (messages.length === 0) return 0;
 
   let users = new Map();
@@ -477,7 +581,9 @@ async function main() {
       "usage: node scripts/clip-pal-agent.mjs [--once] [--dry-run]\n" +
         "       [--interval MS] [--db PATH] [--server-db PATH] [--cursor PATH]\n" +
         "       [--context N] [--max N] [--timeout MS] [--coder-timeout MS]\n" +
-        "  CLIP_PAL_CODER=0 disables coder mode (all messages go to the chat model).\n",
+        "  CLIP_PAL_CODER=0 disables coder mode (all messages go to the chat model).\n" +
+        "  CLIP_PAL_VISION=0 disables image vision (metadata-only honest fallback).\n" +
+        "  CLIP_PAL_VISION_MODEL=provider/model puts one model first for image requests.\n",
     );
     return;
   }

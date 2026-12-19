@@ -3,6 +3,11 @@
 // Kept separate from scripts/clip-pal-agent.mjs so tests can import them
 // without starting the poller or touching a database.
 
+import {
+  attachmentsFromRow,
+  describeAttachment,
+} from "./clip-pal-media.mjs";
+
 /** Preference key synced from the phone's Gen Z toggle (server prefs.rs). */
 export const GEN_Z_PREFERENCE_KEY = "messaging.gen_z_mode";
 
@@ -75,14 +80,83 @@ function clip(text, limit) {
   return value.length > limit ? `${value.slice(0, limit)}…` : value;
 }
 
-/** Untrusted conversation + new message prompt. */
-export function buildPrompt(context, message, sender, { genZ = false } = {}) {
+function attachmentsOf(row, override) {
+  if (Array.isArray(override)) return override;
+  if (Array.isArray(row?.attachments)) return row.attachments;
+  return attachmentsFromRow(row);
+}
+
+function contextLine(row) {
+  const who = row.direction === "incoming" ? row.sender_name || "user" : "clip pal";
+  const text = clip(row.text, 2000);
+  const notes = attachmentsOf(row)
+    .map(describeAttachment)
+    .filter(Boolean)
+    .join(" ");
+  const body = [text, notes].filter(Boolean).join(" ") || "[empty]";
+  return `${who}: ${body}`;
+}
+
+/**
+ * Honest instructions for media on the new message. Text-only chats get no
+ * extra lines at all. A model only gets the "look at the image" wording when
+ * the image bytes were actually attached to the request.
+ */
+function mediaNote(attachments, canSeeImages) {
+  if (!attachments.length) return [];
+  const images = attachments.filter((a) => a.kind === "image");
+  const other = attachments.filter((a) => a.kind !== "image");
+  // sentToModel only counts as visible when this prompt actually carries the
+  // image parts (canSeeImages). The text fallback reuses the same resolved
+  // attachments with canSeeImages=false.
+  const visible = canSeeImages ? images.filter((a) => a.sentToModel) : [];
+  const unreadable = images.filter((a) => !a.sentToModel);
   const lines = [];
-  for (const row of context) {
-    const who =
-      row.direction === "incoming" ? row.sender_name || "user" : "clip pal";
-    lines.push(`${who}: ${clip(row.text, 2000)}`);
+  if (visible.length) {
+    lines.push(
+      "The attached image(s) listed above are included in this request as pixels.",
+      "Only describe details you can actually see in them. If an image is not",
+      "actually visible to you, say honestly that you received the photo but",
+      "cannot see its pixels — never invent what it shows.",
+    );
   }
+  if (unreadable.length || (images.length && !canSeeImages)) {
+    lines.push(
+      "An image was attached, but you CANNOT see its pixels with this model",
+      "(text-only fallback, unreadable file, or image skipped).",
+      "You only know the filename/size/dimensions metadata above. Do NOT guess,",
+      "describe or invent what the image shows. Honestly acknowledge in Czech",
+      "that you received the photo and that you cannot see its pixels right now.",
+      "Keep the user's requested tone (Gen Z slang when Gen Z mode is ON).",
+    );
+  }
+  if (other.length) {
+    lines.push(
+      `The user also sent a ${other.map((a) => a.kind).join("/")} attachment.`,
+      "You cannot watch or listen to its content from this metadata. Do not",
+      "invent what it contains; honestly acknowledge in Czech what you received",
+      "(kind, filename, size) and that you cannot view/play it here.",
+    );
+  }
+  return lines;
+}
+
+/** Untrusted conversation + new message prompt. */
+export function buildPrompt(
+  context,
+  message,
+  sender,
+  { genZ = false, attachments, canSeeImages = false } = {},
+) {
+  const lines = [];
+  for (const row of context || []) {
+    lines.push(contextLine(row));
+  }
+  const newAttachments = attachmentsOf(message, attachments);
+  const textBody = clip(message.text, 4000);
+  const attachmentLines = newAttachments.map(describeAttachment).filter(Boolean);
+  const body = [textBody, ...attachmentLines].filter(Boolean).join("\n");
+  const note = mediaNote(newAttachments, canSeeImages);
   const tail = genZ
     ? [
         "Reply to the new message in Czech as clip pal. Be brief, plain text,",
@@ -105,8 +179,9 @@ export function buildPrompt(context, message, sender, { genZ = false } = {}) {
     "</conversation>",
     "",
     `<new-message from="${clip(sender, 80)}">`,
-    clip(message.text, 4000),
+    body,
     "</new-message>",
+    ...(note.length ? ["", ...note] : []),
     "",
     ...tail,
   ].join("\n");
