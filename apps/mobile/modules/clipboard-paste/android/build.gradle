@@ -16,3 +16,8 @@ android {
     versionName "1.0.0"
   }
 }
+
+dependencies {
+  // ReactEditText/ReactTextInputManager for the composer's AndroidTextInput override.
+  implementation 'com.facebook.react:react-android'
+}

@@ -334,6 +334,55 @@ describe("normalisation", () => {
     expect(mergePollUpdate(current, unnamed).voters?.[0]?.name).toBe("Ada");
   });
 
+  it("never lets a partial nonzero update regress counts or drop known voters", () => {
+    const current = poll({
+      native: true,
+      voters: [
+        { id: "u1", name: "Ada", options: ["a"] },
+        { id: "u2", options: ["b"] },
+      ],
+      totals: [
+        { option_id: "a", count: 5 },
+        { option_id: "b", count: 4 },
+      ],
+    });
+    const partial = poll({
+      native: true,
+      counts_partial: true,
+      voters: [{ id: "u3", options: ["a"] }, { id: "u1", options: ["b"] }],
+      totals: [
+        { option_id: "a", count: 2 },
+        { option_id: "b", count: 1 },
+      ],
+    });
+    const merged = mergePollUpdate(current, partial);
+    expect(merged.totals.map((total) => total.count)).toEqual([5, 4]);
+    expect(merged.counts_partial).toBe(true);
+    expect(merged.voters?.map((voter) => voter.id)).toEqual(["u1", "u2", "u3"]);
+    expect(merged.voters?.find((voter) => voter.id === "u1")).toEqual({
+      id: "u1",
+      name: "Ada",
+      options: ["b"],
+    });
+
+    // A complete snapshot may still lower the tally and remove a voter.
+    const complete = poll({
+      native: true,
+      voters: [{ id: "u1", options: ["a"] }],
+      totals: [
+        { option_id: "a", count: 1 },
+        { option_id: "b", count: 0 },
+      ],
+    });
+    const lowered = mergePollUpdate(current, complete);
+    expect(lowered.totals.map((total) => total.count)).toEqual([1, 0]);
+    expect(lowered.voters?.map((voter) => voter.id)).toEqual(["u1"]);
+    expect(lowered.counts_partial).toBe(false);
+
+    // Hidden-voter polls still never expose names.
+    expect(mergePollUpdate(current, { ...partial, anonymous: true }).voters).toEqual([]);
+  });
+
   it("falls back to the source when a chat has no source", () => {
     expect(normalizeChat({ id: "c1", title: "Old" })?.source).toBe("local");
   });
@@ -677,6 +726,80 @@ describe("threads and reactions", () => {
     const both = toggleReaction(first, "👍", "u2");
     expect(groupReactions(both, "u1")[0]?.count).toBe(2);
     expect(groupReactions(both, "u1")[0]?.mine).toBe(true);
+  });
+
+  it("removes a stored variant when toggled with its canonical or toned form", () => {
+    const storedNoVs = [
+      { emoji: "❤", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    expect(toggleReaction(storedNoVs, "❤️", "u1")).toEqual([]);
+
+    const storedCanonical = [
+      { emoji: "❤️", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    expect(toggleReaction(storedCanonical, "❤", "u1")).toEqual([]);
+
+    const storedToned = [
+      { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    expect(toggleReaction(storedToned, "💅", "u1")).toEqual([]);
+    expect(toggleReaction(storedToned, "🔥", "u1")).toEqual([
+      { emoji: "🔥", sender_id: "u1", timestamp: expect.any(String) },
+    ]);
+  });
+
+  it("adds canonical and toned reactions when they are new or replacing another", () => {
+    const mine = [
+      { emoji: "❤", sender_id: "u2", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    const added = toggleReaction(mine, "❤️", "u1", "2026-12-01T10:01:00.000Z");
+    expect(added).toContainEqual({
+      emoji: "❤️",
+      sender_id: "u1",
+      timestamp: "2026-12-01T10:01:00.000Z",
+    });
+
+    const replacing = toggleReaction(
+      added,
+      "💅🏽",
+      "u1",
+      "2026-12-01T10:02:00.000Z",
+    );
+    expect(replacing).toEqual([
+      mine[0],
+      { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:02:00.000Z" },
+    ]);
+  });
+
+  it("groups legacy emoji variants into one chip with the right readers", () => {
+    const groups = groupReactions(
+      [
+        { emoji: "❤", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+        { emoji: "❤️", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
+        { emoji: "❤", sender_id: "u3", timestamp: "2026-12-01T10:02:00.000Z" },
+      ],
+      "u1",
+      { u1: "Ada", u2: "Bob", u3: "Cy" },
+    );
+    expect(groups).toEqual([
+      { emoji: "❤", count: 3, mine: true, names: ["Ada", "Bob", "Cy"] },
+    ]);
+  });
+
+  it("groups skin-tone variants with the untoned emoji", () => {
+    const groups = groupReactions(
+      [
+        { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+        { emoji: "💅", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
+        { emoji: "🔥", sender_id: "u3", timestamp: "2026-12-01T10:02:00.000Z" },
+      ],
+      "u2",
+      { u2: "Bob" },
+    );
+    expect(groups).toEqual([
+      { emoji: "💅🏽", count: 2, mine: true, names: ["Bob"] },
+      { emoji: "🔥", count: 1, mine: false, names: [] },
+    ]);
   });
 
   it("replaces a user's reaction and collapses stale duplicates", () => {

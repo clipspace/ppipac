@@ -152,6 +152,9 @@ export default function ShareScreen() {
 
   const decision = decideAuthRoute(status, "app");
   if (decision.kind === "boot") return <BootScreen message="Opening…" />;
+  if (decision.kind === "pending-share") {
+    return <BootScreen message="Opening your share…" />;
+  }
   if (decision.kind === "redirect") return <AuthRedirect href={decision.href} />;
 
   const canSend = plan.hasContent;

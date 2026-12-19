@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 import { useReducedMotion } from "react-native-reanimated";
@@ -9,6 +9,8 @@ import type { LinkPreview } from "@/lib/link-preview";
 import {
   fetchLinkPreview,
   getCachedLinkPreview,
+  linkPreviewFailureRemaining,
+  linkPreviewImageSource,
 } from "@/lib/link-preview-client";
 import { colors, fonts, radius, rules } from "@/lib/theme";
 
@@ -22,6 +24,8 @@ interface LinkPreviewCardProps {
   messageId: string;
   /** Maximum card width in px, derived from the bubble column. */
   maxWidth: number;
+  /** Forwarded so a long press on the card still opens message actions. */
+  onLongPress?: () => void;
 }
 
 function hostLabel(preview: LinkPreview): string {
@@ -54,6 +58,7 @@ function LinkPreviewCardInner({
   url,
   messageId,
   maxWidth,
+  onLongPress,
 }: LinkPreviewCardProps) {
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
@@ -84,6 +89,34 @@ function LinkPreviewCardInner({
     };
   }, [inViewport, preview, failed, url]);
 
+  // While the failure cooldown runs the card stays hidden; once it expires
+  // (and the row is still visible), clear the flag so the preview retries.
+  useEffect(() => {
+    if (!failed || !inViewport) return;
+    const remaining = linkPreviewFailureRemaining(url);
+    if (remaining <= 0) {
+      setFailed(false);
+      return;
+    }
+    const handle = setTimeout(() => setFailed(false), remaining);
+    return () => clearTimeout(handle);
+  }, [failed, inViewport, url]);
+
+  const imageSource = useMemo(
+    () =>
+      imageFailed || !preview?.image_url
+        ? null
+        : linkPreviewImageSource(preview.image_url),
+    [imageFailed, preview],
+  );
+  const faviconSource = useMemo(
+    () =>
+      faviconFailed || !preview?.favicon_url
+        ? null
+        : linkPreviewImageSource(preview.favicon_url),
+    [faviconFailed, preview],
+  );
+
   if (failed) return null;
   const width = Math.max(80, Math.min(CARD_WIDTH, maxWidth));
   if (!preview) {
@@ -99,8 +132,6 @@ function LinkPreviewCardInner({
   const title = preview.title ?? siteName;
   const description =
     preview.description && preview.description !== title ? preview.description : null;
-  const imageUrl = imageFailed ? null : preview.image_url;
-  const faviconUrl = faviconFailed ? null : preview.favicon_url;
   const open = preview.final_url || preview.url;
 
   const openLink = () => {
@@ -110,19 +141,21 @@ function LinkPreviewCardInner({
   return (
     <Pressable
       onPress={openLink}
+      onLongPress={onLongPress}
+      delayLongPress={350}
       accessibilityRole="link"
       accessibilityLabel={`Open link preview: ${title}`}
-      accessibilityHint="Opens the link in your browser"
+      accessibilityHint="Opens the link in your browser. Long press for message actions."
       style={({ pressed }) => [styles.card, { width }, pressed ? styles.pressed : null]}
     >
-      {imageUrl ? (
+      {imageSource ? (
         <View style={styles.imageFrame}>
           <Image
-            source={{ uri: imageUrl }}
+            source={imageSource}
             style={styles.image}
             contentFit="cover"
             transition={reduced ? 0 : 180}
-            recyclingKey={imageUrl}
+            recyclingKey={imageSource.uri}
             onError={() => setImageFailed(true)}
             accessible={false}
           />
@@ -130,13 +163,13 @@ function LinkPreviewCardInner({
       ) : null}
       <View style={styles.body}>
         <View style={styles.siteRow}>
-          {faviconUrl ? (
+          {faviconSource ? (
             <Image
-              source={{ uri: faviconUrl }}
+              source={faviconSource}
               style={styles.favicon}
               contentFit="cover"
               transition={0}
-              recyclingKey={faviconUrl}
+              recyclingKey={faviconSource.uri}
               onError={() => setFaviconFailed(true)}
               accessible={false}
             />

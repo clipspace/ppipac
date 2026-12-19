@@ -1,14 +1,22 @@
 /**
  * Reaction picker data and helpers.
  *
- * The "+" beside the quick reactions opens a gallery of standard emoji rather
- * than a free-text field, so the emoji list lives in `emoji-palette.ts` (the
- * default set or the Gen Z set) and this module applies the source rules and
- * selection state.
+ * The "+" beside the quick reactions opens a searchable gallery of the full
+ * emoji catalog (`emoji-catalog.ts`), with the curated Gen Z set as its first
+ * section. Quick reactions keep their small palette so the strip above the
+ * sheet stays one tap away. This module applies the per-source rules (Messenger
+ * only accepts its seven mapped reactions) and the selection state.
  */
 
 import type { Reaction } from "@ppipac/contracts";
 
+import {
+  EMOJI_CATALOG,
+  bareEmoji,
+  emojiEntry,
+  type EmojiEntry,
+} from "./emoji-catalog";
+import { emojiSections, searchEmoji } from "./emoji-search";
 import { emojiPalette } from "./emoji-palette";
 import type { Capabilities, ChatSource } from "./types";
 
@@ -16,6 +24,8 @@ export interface ReactionEmojiGroup {
   id: string;
   label: string;
   emoji: readonly string[];
+  /** The same emoji with names/keywords for search and accessibility. */
+  entries: readonly EmojiEntry[];
 }
 
 /**
@@ -24,7 +34,7 @@ export interface ReactionEmojiGroup {
  * `emoji_picker`), so only Facebook gets a restricted set here — and it stays
  * on that set in Gen Z mode too, since the Gen Z palette is not mapped.
  */
-const FACEBOOK_REACTIONS: readonly string[] = [
+export const MESSENGER_REACTION_EMOJIS: readonly string[] = Object.freeze([
   "👍",
   "❤️",
   "😂",
@@ -32,9 +42,31 @@ const FACEBOOK_REACTIONS: readonly string[] = [
   "😢",
   "😡",
   "👎",
-];
+]);
 
-const FACEBOOK_QUICK: readonly string[] = FACEBOOK_REACTIONS.slice(0, 6);
+const FACEBOOK_QUICK: readonly string[] = MESSENGER_REACTION_EMOJIS.slice(0, 6);
+
+const MESSENGER_FALLBACK_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  "👍": "thumbs up",
+  "❤️": "red heart",
+  "😂": "face with tears of joy",
+  "😮": "face with open mouth",
+  "😢": "crying face",
+  "😡": "enraged face",
+  "👎": "thumbs down",
+});
+
+const MESSENGER_ENTRIES: readonly EmojiEntry[] = Object.freeze(
+  MESSENGER_REACTION_EMOJIS.map(
+    (char): EmojiEntry =>
+      emojiEntry(char) ?? {
+        char,
+        name: MESSENGER_FALLBACK_NAMES[char] ?? char,
+        keywords: [],
+        group: "Smileys & Emotion",
+      },
+  ),
+);
 
 /** Quick reactions available for a source and palette. */
 export function quickReactionsFor(
@@ -45,22 +77,33 @@ export function quickReactionsFor(
   return emojiPalette(genZ).quick;
 }
 
-/** Gallery sections for a source and palette; Messenger offers its mapped set. */
+/**
+ * Gallery sections for a source. Messenger offers only its mapped set;
+ * everyone else gets the full catalog with Gen Z first, then the standard
+ * groups. The Gen Z section stays at the top in both modes; `genZ` still
+ * selects the quick-reaction palette.
+ */
 export function reactionEmojiGroups(
   source?: ChatSource | null,
   genZ = false,
 ): readonly ReactionEmojiGroup[] {
+  void genZ;
   if (source === "facebook") {
-    return [{ id: "facebook", label: "Messenger reactions", emoji: FACEBOOK_REACTIONS }];
+    return [
+      {
+        id: "facebook",
+        label: "Messenger reactions",
+        emoji: MESSENGER_REACTION_EMOJIS,
+        entries: MESSENGER_ENTRIES,
+      },
+    ];
   }
-  const palette = emojiPalette(genZ);
-  return [
-    {
-      id: genZ ? "gen-z" : "default",
-      label: genZ ? "Gen Z reactions" : "Reactions",
-      emoji: palette.grid,
-    },
-  ];
+  return emojiSections(EMOJI_CATALOG).map((section) => ({
+    id: section.id,
+    label: section.label,
+    emoji: section.entries.map((entry) => entry.char),
+    entries: section.entries,
+  }));
 }
 
 /** Flat emoji list for a source and palette, in gallery order. */
@@ -69,6 +112,29 @@ export function reactionEmojisFor(
   genZ = false,
 ): readonly string[] {
   return reactionEmojiGroups(source, genZ).flatMap((group) => group.emoji);
+}
+
+/** Every emoji entry a source can actually send, in gallery order. */
+export function reactionCatalogEntries(
+  source?: ChatSource | null,
+): readonly EmojiEntry[] {
+  if (source === "facebook") return MESSENGER_ENTRIES;
+  return EMOJI_CATALOG;
+}
+
+/** Search inside the source's allowed emoji (Messenger searches its 7). */
+export function searchReactionEmoji(
+  source: ChatSource | null | undefined,
+  query: string,
+): readonly EmojiEntry[] {
+  return searchEmoji(query, reactionCatalogEntries(source));
+}
+
+/** Whether the source restricts the gallery to a fixed mapped set. */
+export function isRestrictedReactionSource(
+  source?: ChatSource | null,
+): boolean {
+  return source === "facebook";
 }
 
 /** The reaction the current user has on a message, if any. */
@@ -93,13 +159,22 @@ export interface ReactionChoice {
   removes: boolean;
 }
 
+/** Tolerant equality for stored reactions that differ only by VS16/skin tone. */
+export function sameReactionEmoji(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return a === b || bareEmoji(a) === bareEmoji(b);
+}
+
 /** How tapping an emoji in the gallery behaves for the current user. */
 export function reactionChoice(
   reactions: readonly Reaction[],
   userId: string | null | undefined,
   emoji: string,
 ): ReactionChoice {
-  const selected = ownReactionEmoji(reactions, userId) === emoji;
+  const selected = sameReactionEmoji(ownReactionEmoji(reactions, userId), emoji);
   return { emoji, selected, removes: selected };
 }
 

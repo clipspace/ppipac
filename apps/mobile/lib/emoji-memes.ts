@@ -7,6 +7,8 @@
  * are introduced; the lookup stays keyed by the bare emoji.
  */
 
+import { bareEmoji } from "./emoji-catalog";
+
 export interface EmojiMeme {
   /** The emoji the treatment was requested for. */
   glyph: string;
@@ -51,18 +53,43 @@ const CAPTIONS: Readonly<Record<string, string>> = Object.freeze({
   "🚩": "red flag",
   "💩": "poop",
   "😂": "lmao",
+  "✌️": "peace out",
+  "🫥": "disappearing",
+  "🥹": "holding back tears",
+  "🫢": "gasp",
+  "🫰": "finger heart",
+  "🫵": "you",
+  "🎀": "coquette",
+  "🍿": "popcorn",
+  "🩷": "pink heart",
+  "🪩": "disco",
+  "🫀": "real heart",
+  "🧸": "soft",
+  "🍒": "cherry",
+  "🍋‍🟩": "lime",
+  "🪐": "saturn",
+  "🌷": "tulip",
+  "🕊️": "peace",
+  "🧍": "standing here",
+  "🧎": "on my knees",
+  "💃": "dance",
+  "🕺": "dance",
+  "🎧": "locked in",
+  "📿": "praying",
+  "🛐": "worship",
+  "🧋": "boba",
+  "🧊": "iced",
+  "🍓": "strawberry",
+  "🍣": "sushi",
+  "🥲": "smiling through it",
+  "😵‍💫": "dizzy",
+  "🤯": "mind blown",
+  "🤙": "hang loose",
+  "🦋": "butterflies",
 });
 
-/** Strip variation selectors (VS15/VS16) and skin-tone modifiers. */
-export function bareEmoji(emoji: string): string {
-  return Array.from(emoji.trim())
-    .filter((char) => {
-      const cp = char.codePointAt(0) ?? 0;
-      if (cp === 0xfe0e || cp === 0xfe0f) return false;
-      return cp < 0x1f3fb || cp > 0x1f3ff;
-    })
-    .join("");
-}
+/** Re-exported for callers that normalized glyphs here before. */
+export { bareEmoji };
 
 /** Captions keyed without variation selectors, for a tolerant lookup. */
 const NORMALIZED_CAPTIONS: Readonly<Record<string, string>> = Object.freeze(

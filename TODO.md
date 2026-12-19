@@ -79,6 +79,15 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
     WhatsApp bridge rebuilt/restarted, then a real vote in WhatsApp on a poll
     created after the restart → visible in ppipac, and a vote from ppipac →
     visible in WhatsApp. Old ballots lost before persistence stay unknown.
+13. **Poll merge/race hardening.** Server and mobile only
+    accept a complete native snapshot as authoritative; partial nonzero
+    updates merge monotonically (max counts, union voters) and stay
+    `counts_partial`. Per-poll locks serialize vote/update/replay writes.
+    Bridge clears poll state on device wipe, persists partial tallies across
+    restarts, keeps `remoteJidAlt` in resend keys and anchors unknown-poll
+    history at the poll timestamp. Unit/server tests cover corrupt-file
+    quarantine, 0600/atomic saves, retry, cleanup, alternate JID and concurrent
+    merges.
 
 ## Deployment notes
 

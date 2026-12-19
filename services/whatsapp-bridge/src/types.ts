@@ -126,6 +126,12 @@ export interface VoteRequest {
    * option ids differ from this server's UUIDs can still map the ballot.
    */
   option_texts?: string[];
+  /**
+   * WhatsApp timestamp (ms) of the poll creation message, sent by the server
+   * so history recovery for an unknown poll anchors at the poll instead of
+   * only the newest messages around `now`.
+   */
+  poll_timestamp_ms?: number;
   poll_id?: string | null;
 }
 

@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  effectiveHandleOnlyDrag,
   resolveOpenIndex,
   resolveSnapRelease,
   rubberBand,
   snapPixelHeights,
 } from "./sheet-snap";
+
+describe("effectiveHandleOnlyDrag", () => {
+  it("uses the full-sheet pan when handle-only mode has no header", () => {
+    expect(effectiveHandleOnlyDrag(true, true)).toBe(true);
+    expect(effectiveHandleOnlyDrag(true, false)).toBe(false);
+    expect(effectiveHandleOnlyDrag(false, true)).toBe(false);
+  });
+});
 
 describe("snapPixelHeights", () => {
   it("turns ratios into ascending pixel heights", () => {

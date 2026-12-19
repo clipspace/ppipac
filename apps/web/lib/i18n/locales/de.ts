@@ -56,6 +56,7 @@ export const de: Record<TranslationKey, string> = {
     "Dieser Server hat noch keine Konten. Erstelle das Eigentümerkonto, um die Einrichtung abzuschließen.",
   "auth.publicDomain": "Öffentliche Domain",
   "auth.maxUsers": "Max. Benutzer",
+  "auth.maxUsersPlaceholder": "Unbegrenzt",
   "auth.ownerAccount": "Eigentümerkonto",
   "auth.setupCheckFailed":
     "Der Server konnte nicht geprüft werden. Du kannst es trotzdem versuchen.",

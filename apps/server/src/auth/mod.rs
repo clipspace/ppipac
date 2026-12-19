@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use url::Url;
 use uuid::Uuid;
 
-use crate::config::{Config, DEFAULT_MAX_USERS};
+use crate::config::Config;
 use crate::crypto::{self, UserKey};
 use crate::db::Database;
 use crate::error::AppError;
@@ -529,7 +529,8 @@ impl AuthService {
         validate_password(&input.password)?;
         refuse_reserved_username(&input.username)?;
         let public_url = validate_public_url(&input.public_url)?;
-        let max_users = input.max_users.unwrap_or(DEFAULT_MAX_USERS);
+        // Omitting the limit keeps the value seeded from MAX_USERS (0 = unlimited).
+        let max_users = input.max_users.unwrap_or(stored.max_users);
         validate_max_users(max_users)?;
 
         let response = self
@@ -544,11 +545,7 @@ impl AuthService {
             )
             .await?;
 
-        match self
-            .db
-            .update_instance(&public_url, max_users, true)
-            .await
-        {
+        match self.db.update_instance(&public_url, max_users, true).await {
             Ok(updated) => {
                 *self.instance.write().await = updated;
                 Ok(response)
@@ -973,6 +970,7 @@ pub fn validate_password(password: &str) -> Result<(), AppError> {
 /// Validate an instance account limit. Every `u32` is valid: `0` means
 /// unlimited and a positive value is an optional cap. Negative, fractional, or
 /// out-of-range values are rejected earlier by deserialization.
+#[allow(clippy::unnecessary_wraps)] // kept fallible for the setup call sites; every u32 is valid
 pub fn validate_max_users(_max_users: u32) -> Result<(), AppError> {
     Ok(())
 }

@@ -1,49 +1,246 @@
-import { Pressable, StyleSheet, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Dimensions,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+} from "react-native";
 import Animated, { FadeInDown, useReducedMotion } from "react-native-reanimated";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import type { Reaction } from "@ppipac/contracts";
 
 import {
+  EMOJI_GRID_GAP,
+  EMOJI_GRID_MIN_CELL,
+  gridMetrics,
+} from "@/lib/emoji-grid";
+import { emojiEntry, type EmojiEntry } from "@/lib/emoji-catalog";
+import {
+  groupedEmojiGridItems,
+  hasEmojiQuery,
+  searchEmoji,
+  searchEmojiGridItems,
+  type EmojiGridItem,
+  type EmojiHeaderItem,
+  type EmojiRowItem,
+  type EmojiSection,
+} from "@/lib/emoji-search";
+import {
+  isRestrictedReactionSource,
   ownReactionEmoji,
-  reactionChoice,
+  reactionCatalogEntries,
   reactionEmojiGroups,
+  sameReactionEmoji,
 } from "@/lib/reaction-emoji";
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
 import type { ChatSource } from "@/lib/types";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { AppText } from "./ui/app-text";
+import { Button } from "./ui/button";
+import { SearchField } from "./ui/search-field";
+import { SHEET_CONTENT_PADDING } from "./ui/sheet";
+
+const EmojiCell = memo(function EmojiCell({
+  entry,
+  selected,
+  busy,
+  size,
+  onPick,
+}: {
+  entry: EmojiEntry;
+  selected: boolean;
+  busy?: boolean;
+  size: number;
+  onPick: (emoji: string) => void;
+}) {
+  return (
+    <Pressable
+      onPress={() => onPick(entry.char)}
+      disabled={busy}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={
+        selected ? `Remove reaction ${entry.name}` : `React with ${entry.name}`
+      }
+      accessibilityHint={
+        selected
+          ? "Removes your reaction"
+          : "Sets your reaction on this message"
+      }
+      style={({ pressed }) => [
+        styles.cell,
+        { width: size, height: Math.max(EMOJI_GRID_MIN_CELL, size) },
+        selected ? styles.cellSelected : null,
+        pressed ? { backgroundColor: colors.wash } : null,
+      ]}
+    >
+      <Text allowFontScaling={false} style={styles.emoji}>
+        {entry.char}
+      </Text>
+    </Pressable>
+  );
+});
+
+const HeaderRow = memo(function HeaderRow({
+  item,
+}: {
+  item: EmojiHeaderItem;
+}) {
+  return (
+    <View style={styles.groupHeader}>
+      <AppText variant="micro" color={colors.moss}>
+        {item.label}
+      </AppText>
+      <AppText variant="micro" color={colors.moss}>
+        {item.count}
+      </AppText>
+    </View>
+  );
+});
 
 /**
- * The emoji gallery behind the "+" in the reaction strip. It replaces free-text
- * entry so the only reactions sent are the ones the sheet can offer.
+ * The emoji gallery behind the "+" in the reaction strip: a searchable grid of
+ * the full catalog with the Gen Z set pinned as its first section. Messenger
+ * stays restricted to its seven mapped reactions (and says so); Instagram and
+ * WhatsApp get search across all emoji.
  *
- * The sheet's own ScrollView scrolls this list; the sections wrap in a flat
- * grid of 44 pt targets so every emoji stays reachable without nested scroll
- * gestures.
+ * Rows are chunked into fixed-width strips and virtualized with FlashList, so
+ * ~900 emoji scroll smoothly inside the sheet. While it is open the sheet drag
+ * moves to the grip/header (`dragFromHandleOnly`), so the panel pan cannot
+ * steal grid drags. Grid height follows the measured window/keyboard without
+ * double-subtracting an adjustResize-shrunk window.
  */
 export function ReactionGallery({
   reactions,
   userId,
   source,
-  genZ,
   busy,
   onPick,
 }: {
   reactions: readonly Reaction[];
   userId?: string | null;
   source?: ChatSource | null;
-  /** Switches the gallery to the Gen Z palette live. */
-  genZ?: boolean;
   busy?: boolean;
   onPick: (emoji: string) => void;
 }) {
   const reduced = useReducedMotion();
-  const groups = reactionEmojiGroups(source, genZ);
+  const window = useWindowDimensions();
+  const keyboardInset = useKeyboardInset();
+  const [query, setQuery] = useState("");
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+  const listRef = useRef<FlashListRef<EmojiGridItem>>(null);
+
   const own = ownReactionEmoji(reactions, userId);
+  const ownEntry = own ? emojiEntry(own) : null;
+  const restricted = isRestrictedReactionSource(source);
+  const entries = useMemo(() => reactionCatalogEntries(source), [source]);
+  const activeQuery = hasEmojiQuery(query);
+
+  const contentWidth =
+    measuredWidth ??
+    Math.max(240, window.width - SHEET_CONTENT_PADDING * 2);
+  const { columns, cellSize, gridHeight } = gridMetrics({
+    width: contentWidth,
+    windowHeight: window.height,
+    screenHeight: Dimensions.get("screen").height,
+    keyboardInset,
+  });
+
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    if (!Number.isFinite(next) || next <= 0) return;
+    setMeasuredWidth((previous) =>
+      previous !== null && Math.abs(previous - next) < 0.5 ? previous : next,
+    );
+  }, []);
+
+  const results = useMemo(
+    () => (activeQuery ? searchEmoji(query, entries) : null),
+    [activeQuery, entries, query],
+  );
+
+  const items = useMemo<EmojiGridItem[]>(() => {
+    if (results) return searchEmojiGridItems(results, columns);
+    const sections: EmojiSection[] = reactionEmojiGroups(source).map(
+      (group) => ({
+        id: group.id,
+        label: group.label,
+        entries: group.entries,
+      }),
+    );
+    return groupedEmojiGridItems(sections, columns);
+  }, [columns, results, source]);
+
+  const trimmedQuery = query.trim();
+
+  // A new query is a new list: start at the top instead of inheriting the
+  // previous scroll offset through FlashList's recycled cells.
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [query]);
+
+  const handlePick = useCallback(
+    (emoji: string) => {
+      onPick(emoji);
+    },
+    [onPick],
+  );
+  // A selected cell removes the stored reaction's exact string (it may lack
+  // VS16 compared to the catalog cell, so picking the cell char would add).
+  const handleRemove = useCallback(() => {
+    if (own) onPick(own);
+  }, [onPick, own]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: EmojiGridItem }) => {
+      if (item.kind === "header") return <HeaderRow item={item} />;
+      const row = item as EmojiRowItem;
+      return (
+        <View style={styles.row}>
+          {row.entries.map((entry) => {
+            const selected = sameReactionEmoji(own, entry.char);
+            return (
+              <EmojiCell
+                key={entry.char}
+                entry={entry}
+                selected={selected}
+                busy={busy}
+                size={cellSize}
+                onPick={selected ? handleRemove : handlePick}
+              />
+            );
+          })}
+        </View>
+      );
+    },
+    [busy, cellSize, handlePick, handleRemove, own],
+  );
+
+  const empty = activeQuery ? (
+    <View style={styles.empty}>
+      <AppText variant="meta" color={colors.moss}>
+        No emoji match “{trimmedQuery}”
+      </AppText>
+      <Button
+        variant="outline"
+        size="sm"
+        onPress={() => setQuery("")}
+        accessibilityLabel={`Clear search ${trimmedQuery}`}
+      >
+        Clear search
+      </Button>
+    </View>
+  ) : null;
 
   return (
     <Animated.View
       entering={reduced ? undefined : FadeInDown.duration(motion.duration.quick)}
       accessibilityLabel="Emoji gallery"
+      onLayout={onLayout}
       style={styles.root}
     >
       {own ? (
@@ -51,7 +248,7 @@ export function ReactionGallery({
           onPress={() => onPick(own)}
           disabled={busy}
           accessibilityRole="button"
-          accessibilityLabel={`Remove reaction ${own}`}
+          accessibilityLabel={`Remove reaction ${ownEntry?.name ?? own}`}
           style={({ pressed }) => [
             styles.remove,
             pressed ? { backgroundColor: colors.wash } : null,
@@ -60,56 +257,60 @@ export function ReactionGallery({
           <AppText variant="meta" color={colors.ink}>
             Remove reaction
           </AppText>
-          <AppText style={styles.removeEmoji}>{own}</AppText>
+          <Text allowFontScaling={false} style={styles.removeEmoji}>
+            {own}
+          </Text>
         </Pressable>
       ) : null}
 
-      {groups.map((group) => (
-        <View key={group.id} style={styles.group}>
-          <AppText variant="micro" color={colors.moss}>
-            {group.label}
-          </AppText>
-          <View style={styles.grid}>
-            {group.emoji.map((emoji) => {
-              const choice = reactionChoice(reactions, userId, emoji);
-              return (
-                <Pressable
-                  key={emoji}
-                  onPress={() => onPick(emoji)}
-                  disabled={busy}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: choice.selected }}
-                  accessibilityLabel={
-                    choice.selected
-                      ? `Remove reaction ${emoji}`
-                      : `React with ${emoji}`
-                  }
-                  accessibilityHint={
-                    choice.selected
-                      ? "Removes your reaction"
-                      : choice.removes
-                        ? undefined
-                        : "Sets your reaction on this message"
-                  }
-                  style={({ pressed }) => [
-                    styles.cell,
-                    choice.selected ? styles.cellSelected : null,
-                    pressed ? { backgroundColor: colors.wash } : null,
-                  ]}
-                >
-                  <AppText style={styles.emoji}>{emoji}</AppText>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      ))}
+      {restricted ? (
+        <AppText variant="micro" color={colors.moss}>
+          Messenger only supports these 7 reactions.
+        </AppText>
+      ) : (
+        <SearchField
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search emoji"
+          accessibilityLabel="Search emoji"
+          clearLabel="Clear emoji search"
+        />
+      )}
+
+      {activeQuery && results ? (
+        <AppText
+          variant="micro"
+          color={colors.moss}
+          accessibilityLiveRegion="polite"
+        >
+          {results.length === 0
+            ? "No results"
+            : `${results.length} emoji`}
+        </AppText>
+      ) : null}
+
+      <FlashList
+        ref={listRef}
+        data={items}
+        keyExtractor={(item) => item.id}
+        getItemType={(item) => item.kind}
+        renderItem={renderItem}
+        extraData={`${own ?? ""}:${busy ? 1 : 0}:${cellSize}`}
+        style={{ height: gridHeight }}
+        contentContainerStyle={styles.listContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        nestedScrollEnabled
+        showsVerticalScrollIndicator={false}
+        ListEmptyComponent={empty}
+        accessibilityLabel="Emoji grid"
+      />
     </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { gap: 12, paddingBottom: 8 },
+  root: { gap: 10, paddingBottom: 8 },
   remove: {
     flexDirection: "row",
     alignItems: "center",
@@ -120,16 +321,22 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
   },
-  removeEmoji: { fontSize: 18, lineHeight: 24 },
-  group: { gap: 4 },
-  grid: {
+  removeEmoji: { fontSize: 18, lineHeight: 24, color: colors.ink },
+  listContent: { paddingBottom: 8 },
+  groupHeader: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 4,
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingTop: 6,
+    paddingBottom: 4,
+    minHeight: 22,
+  },
+  row: {
+    flexDirection: "row",
+    gap: EMOJI_GRID_GAP,
+    marginBottom: EMOJI_GRID_GAP,
   },
   cell: {
-    width: 44,
-    height: 44,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: radius.control,
@@ -141,5 +348,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.wash,
     borderColor: colors.accent,
   },
-  emoji: { fontSize: 23, lineHeight: 30 },
+  emoji: { fontSize: 23, lineHeight: 30, color: colors.ink },
+  empty: {
+    alignItems: "flex-start",
+    gap: 10,
+    paddingVertical: 18,
+  },
 });

@@ -2914,6 +2914,7 @@ components:
         max_users:
           type: integer
           minimum: 0
+          maximum: 4294967295
           description: Optional server-side account cap. `0` means unlimited.
         user_count:
           type: integer
@@ -2934,9 +2935,10 @@ components:
           format: uri
           description: Absolute http(s) URL; normalized without a trailing slash.
         max_users:
-          type: integer
+          type: [integer, "null"]
           minimum: 0
-          description: Optional account cap; `0` removes the cap (unlimited).
+          maximum: 4294967295
+          description: Optional account cap; `0` removes the cap (unlimited); omitted or `null` keeps the current value.
 
     UserPreferences:
       type: object
@@ -3149,10 +3151,11 @@ components:
             Public web origin people use, absolute `http`/`https`, without a
             trailing slash, query, or fragment. Stored for display and links.
         max_users:
-          type: integer
+          type: [integer, "null"]
           minimum: 0
+          maximum: 4294967295
           default: 0
-          description: Optional initial account cap. `0` or omitted means unlimited; the owner can change it later.
+          description: Optional initial account cap. Omitted or `null` keeps the seeded `MAX_USERS` value (default `0` = unlimited); `0` sets unlimited; a positive value sets a cap. The owner can change it later.
         username:
           type: string
           minLength: 3

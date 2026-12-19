@@ -2187,6 +2187,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn existing_instance_limit_is_preserved_across_migrations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config::test(dir.path());
+        let db = Database::connect(&config).await.expect("connect");
+        db.update_instance("https://chat.example.com", 3, true)
+            .await
+            .expect("update");
+        drop(db);
+
+        // Reconnecting with the unlimited default must not reset the live row.
+        let reopened = Database::connect(&config).await.expect("reconnect");
+        let instance = reopened.get_instance().await.expect("instance");
+        assert_eq!(instance.max_users, 3);
+        assert_eq!(instance.public_url, "https://chat.example.com");
+        assert!(instance.setup_complete);
+
+        // Re-running the schema/instance migration with a fresh seed keeps it.
+        reopened
+            .migrate("http://127.0.0.1:0", 0)
+            .await
+            .expect("migrate");
+        let instance = reopened.get_instance().await.expect("instance");
+        assert_eq!(instance.max_users, 3);
+        assert_eq!(instance.public_url, "https://chat.example.com");
+    }
+
+    #[tokio::test]
     async fn roles_and_user_counts_roundtrip() {
         let (_dir, db) = database().await;
         let first = db

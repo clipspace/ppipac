@@ -56,6 +56,7 @@ export const cs: Record<TranslationKey, string> = {
     "Tento server zatím nemá žádné účty. Vytvořte účet vlastníka a dokončete nastavení.",
   "auth.publicDomain": "Veřejná doména",
   "auth.maxUsers": "Max. uživatelů",
+  "auth.maxUsersPlaceholder": "Bez limitu",
   "auth.ownerAccount": "Účet vlastníka",
   "auth.setupCheckFailed":
     "Server nešel zkontrolovat, jestli už je nastavený. Zkusit to můžete i tak.",

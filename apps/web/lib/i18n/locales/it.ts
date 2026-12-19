@@ -58,6 +58,7 @@ export const it: Record<TranslationKey, string> = {
     "Questo server non ha ancora account. Crea l'account proprietario per completare la configurazione.",
   "auth.publicDomain": "Dominio pubblico",
   "auth.maxUsers": "Utenti max",
+  "auth.maxUsersPlaceholder": "Illimitato",
   "auth.ownerAccount": "Account proprietario",
   "auth.setupCheckFailed":
     "Impossibile verificare se il server è già configurato. Puoi comunque provare.",

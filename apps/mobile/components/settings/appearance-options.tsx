@@ -28,6 +28,7 @@ import {
   useAppearanceExtras,
 } from "@/lib/appearance-extras";
 import { setGenZMode, useGenZState } from "@/lib/gen-z";
+import { GEN_Z_QUICK_EMOJI } from "@/lib/gen-z-emoji";
 import { pickImages } from "@/lib/media";
 import { colors, radius } from "@/lib/theme";
 
@@ -137,7 +138,7 @@ export function GenZModeSetting() {
       <View style={styles.copy}>
         <AppText variant="body">Gen Z mode</AppText>
         <AppText variant="micro" color={colors.moss}>
-          💀 😭 🔥 💅 🥀 🤭 for reactions and the emoji picker.
+          {GEN_Z_QUICK_EMOJI.join(" ")} for reactions and the emoji picker.
         </AppText>
       </View>
       <Switch

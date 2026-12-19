@@ -36,10 +36,10 @@ use crate::error::AppError;
 use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter, ChatMediaItem,
-    ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus,
-    Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage, MessageRead,
-    NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User,
-    Vault,
+    ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
+    DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
+    MessageRead, NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source,
+    StorageMode, User, Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -801,6 +801,11 @@ pub struct UserStorage {
     pool: SqlitePool,
     media_dir: PathBuf,
     paths: UserPaths,
+    /// Per-message locks that serialize poll read-modify-write updates.
+    /// Votes, bridge updates and replayed poll echoes all rewrite the same
+    /// `messages.poll_json`; without a lock two concurrent readers can each
+    /// merge into their stale snapshot and the later write loses the other.
+    poll_locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for UserStorage {
@@ -838,6 +843,7 @@ impl UserStorage {
             pool,
             media_dir: paths.media_dir(),
             paths,
+            poll_locks: Mutex::new(HashMap::new()),
         };
         // Rewrite legacy Instagram `[type message]` placeholders before the
         // account is handed out. The helper decrypts and re-encrypts rows with
@@ -1071,8 +1077,7 @@ impl UserStorage {
     ) -> Result<Vec<ChatWithLastMessage>, AppError> {
         // Left groups (and hidden local rooms) are tombstoned and never come
         // back through a list, bootstrap or reconnect.
-        let mut sql =
-            format!("SELECT {CHAT_COLUMNS} FROM chats WHERE left_at IS NULL");
+        let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE left_at IS NULL");
         if source.is_some() {
             sql.push_str(" AND source = ?");
         }
@@ -1553,6 +1558,7 @@ impl UserStorage {
     /// MIME fallback), and text messages contribute each unique http(s) URL.
     /// Hidden tombstones, deleted messages, view-once and ephemeral media are
     /// excluded so hidden media can never surface through this listing.
+    #[allow(clippy::too_many_lines)]
     pub async fn list_chat_media(
         &self,
         chat_id: Uuid,
@@ -1583,9 +1589,7 @@ impl UserStorage {
             }
             let timestamp_ms = message.timestamp.timestamp_millis();
             if let Some(media) = message.media.as_ref() {
-                let hidden_media = media.view_once
-                    || media.ephemeral
-                    || media.expires_at.is_some();
+                let hidden_media = media.view_once || media.ephemeral || media.expires_at.is_some();
                 if hidden_media {
                     continue;
                 }
@@ -1706,10 +1710,9 @@ impl UserStorage {
     ) -> Result<ChatMediaCursor, AppError> {
         if let Some((timestamp, rest)) = raw.split_once(':') {
             if let Some((message_id, sub_index)) = rest.split_once(':') {
-                if let (Ok(timestamp_ms), Ok(sub_index)) = (
-                    timestamp.parse::<i64>(),
-                    sub_index.parse::<u32>(),
-                ) {
+                if let (Ok(timestamp_ms), Ok(sub_index)) =
+                    (timestamp.parse::<i64>(), sub_index.parse::<u32>())
+                {
                     if Uuid::parse_str(message_id).is_ok() {
                         return Ok(ChatMediaCursor::Composite {
                             timestamp_ms,
@@ -2553,6 +2556,23 @@ impl UserStorage {
         Ok(message.poll)
     }
 
+    /// Serialize read-modify-write updates to one poll message.
+    ///
+    /// Concurrent bridge events and local votes each load the poll, merge into
+    /// it and write it back; holding this guard across that sequence keeps a
+    /// later update from overwriting another with a stale snapshot. Different
+    /// polls still update in parallel.
+    pub async fn lock_poll(&self, message_id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .poll_locks
+            .lock()
+            .await
+            .entry(message_id)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone();
+        lock.lock_owned().await
+    }
+
     /// Persist a poll state (already recomputed by the caller for local votes).
     pub async fn set_poll(&self, id: Uuid, poll: &Poll) -> Result<Message, AppError> {
         let mut poll = poll.clone();
@@ -2616,6 +2636,7 @@ impl UserStorage {
         voter_name: Option<&str>,
         native_vote_supported: bool,
     ) -> Result<(Message, Poll), AppError> {
+        let _poll_guard = self.lock_poll(message_id).await;
         let message = self
             .get_message(message_id)
             .await?
@@ -2649,6 +2670,7 @@ impl UserStorage {
 
     /// Close a poll. Idempotent: closing an already-closed poll returns it.
     pub async fn close_poll(&self, message_id: Uuid) -> Result<(Message, Poll), AppError> {
+        let _poll_guard = self.lock_poll(message_id).await;
         let message = self
             .get_message(message_id)
             .await?
@@ -5247,10 +5269,7 @@ pub fn extract_links(text: &str) -> Vec<ExtractedLink> {
             let mut raw_end = end;
             while raw_end > index {
                 let last = text[..raw_end].chars().next_back().unwrap_or('\0');
-                if matches!(
-                    last,
-                    '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>'
-                ) {
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>') {
                     raw_end -= last.len_utf8();
                 } else {
                     break;
@@ -7537,12 +7556,16 @@ mod tests {
             ]
         );
 
-        let repeated = extract_links("https://example.com/a https://example.com/a <https://b.example/x>");
+        let repeated =
+            extract_links("https://example.com/a https://example.com/a <https://b.example/x>");
         assert_eq!(repeated.len(), 2);
         assert_eq!(repeated[0].url, "https://example.com/a");
         assert_eq!(repeated[1].url, "https://b.example/x");
-        assert!(extract_links("no links here @user").is_empty());
-        assert!(extract_links("https://").is_empty());
+        assert_eq!(
+            extract_links("no links here @user"),
+            Vec::<ExtractedLink>::new()
+        );
+        assert_eq!(extract_links("https://"), Vec::<ExtractedLink>::new());
         assert_eq!(
             extract_links("https://x"),
             vec![ExtractedLink {

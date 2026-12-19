@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canSubmitSetup,
   normalizePublicUrl,
   parseMaxUsers,
   registrationGate,
@@ -147,6 +148,31 @@ describe("registrationGate", () => {
         instance({ max_users: 0, user_count: 3, registration_open: true }),
       ),
     ).toBe("open");
+  });
+});
+
+describe("canSubmitSetup", () => {
+  const base = {
+    pending: false,
+    publicUrl: "https://chat.example.com",
+    maxUsers: "",
+    username: "owner",
+    password: "password123",
+    passwordConfirm: "password123",
+  };
+
+  it("enables submit with an empty or zero unlimited limit", () => {
+    expect(canSubmitSetup(base)).toBe(true);
+    expect(canSubmitSetup({ ...base, maxUsers: "0" })).toBe(true);
+    expect(canSubmitSetup({ ...base, maxUsers: undefined })).toBe(true);
+  });
+
+  it("stays disabled while pending or required fields are empty", () => {
+    expect(canSubmitSetup({ ...base, pending: true })).toBe(false);
+    expect(canSubmitSetup({ ...base, publicUrl: " " })).toBe(false);
+    expect(canSubmitSetup({ ...base, username: "" })).toBe(false);
+    expect(canSubmitSetup({ ...base, password: "" })).toBe(false);
+    expect(canSubmitSetup({ ...base, passwordConfirm: "" })).toBe(false);
   });
 });
 

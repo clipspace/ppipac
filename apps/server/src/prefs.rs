@@ -372,7 +372,10 @@ mod tests {
         assert_eq!(values[KEY_GEN_Z_MODE], json!(false));
         let patch = json!({ KEY_GEN_Z_MODE: true });
         let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
-        assert_eq!(updates, vec![(KEY_GEN_Z_MODE.to_owned(), "true".to_owned())]);
+        assert_eq!(
+            updates,
+            vec![(KEY_GEN_Z_MODE.to_owned(), "true".to_owned())]
+        );
         let stored = resolve(&updates);
         assert_eq!(stored[KEY_GEN_Z_MODE], json!(true));
     }

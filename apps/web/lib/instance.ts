@@ -260,6 +260,27 @@ export function validateSetupForm(input: SetupFormInput): SetupFormError | null 
   return null;
 }
 
+export interface SetupSubmitState {
+  pending: boolean;
+  publicUrl: string;
+  /** Optional; empty or 0 means unlimited and must not block submit. */
+  maxUsers?: string | number;
+  username: string;
+  password: string;
+  passwordConfirm: string;
+}
+
+/** Whether the setup button should be clickable. */
+export function canSubmitSetup(state: SetupSubmitState): boolean {
+  return (
+    !state.pending &&
+    Boolean(state.publicUrl.trim()) &&
+    Boolean(state.username.trim()) &&
+    Boolean(state.password) &&
+    Boolean(state.passwordConfirm)
+  );
+}
+
 /** Message for a failed setup submit, including the expected 409 race. */
 export function setupErrorMessage(error: unknown): string {
   if (error && typeof error === "object" && "status" in error) {

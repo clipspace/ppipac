@@ -34,6 +34,7 @@ import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { useVideoInViewport } from "@/components/video-visibility";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
+import { sameReactionEmoji } from "@/lib/reaction-emoji";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   createMeasureCache,
@@ -619,7 +620,8 @@ export const MessageRow = memo(function MessageRow({
   /** WhatsApp's quick tap adds a heart and never removes one on a re-tap. */
   const hearted = message.reactions.some(
     (reaction) =>
-      reaction.sender_id === userId && reaction.emoji === QUICK_REACTION_EMOJI,
+      reaction.sender_id === userId &&
+      sameReactionEmoji(reaction.emoji, QUICK_REACTION_EMOJI),
   );
   const doubleTapRef = useRef(createDoubleTapDetector());
   const bubbleRef = useRef<ReactionBurstViewHandle>(null);
@@ -1435,6 +1437,10 @@ export const MessageRow = memo(function MessageRow({
               url={linkPreviewUrl}
               messageId={message.id}
               maxWidth={previewCardMaxWidth}
+              onLongPress={() => {
+                tapMedium();
+                onActions(message);
+              }}
             />
           ) : null}
 

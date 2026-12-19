@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Pressable,
   StyleSheet,
+  Text,
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -15,6 +16,7 @@ import { supports } from "@/lib/beta";
 import { useGenZMode } from "@/lib/gen-z";
 import {
   canReactToMessage,
+  ownReactionEmoji,
   quickReactionsFor,
   reactionChoice,
 } from "@/lib/reaction-emoji";
@@ -159,6 +161,7 @@ export function MessageActionsSheet({
     hasHandler: Boolean(onReact),
   });
   const quickReactions = quickReactionsFor(source, genZ);
+  const ownReaction = ownReactionEmoji(active.reactions, userId);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
   const canMore =
     canThread || canEdit || canReveal || (Boolean(onRemind) && !active.deleted);
@@ -254,13 +257,19 @@ export function MessageActionsSheet({
   }
 
   return (
-    <Sheet visible={Boolean(message)} onClose={onClose}>
-      <View style={styles.content}>
+    <Sheet
+      visible={Boolean(message)}
+      onClose={onClose}
+      dragFromHandleOnly={galleryOpen}
+      header={
         <View style={styles.header}>
           <AppText variant="micro" numberOfLines={2}>
             {active.deleted ? "Deleted message" : messageSnippet(active)}
           </AppText>
         </View>
+      }
+    >
+      <View style={styles.content}>
         <Rule />
 
         {canReact ? (
@@ -275,7 +284,9 @@ export function MessageActionsSheet({
                 return (
                   <Pressable
                     key={emoji}
-                    onPress={() => void react(emoji)}
+                    onPress={() =>
+                      void react(choice.selected && ownReaction ? ownReaction : emoji)
+                    }
                     disabled={busy}
                     accessibilityRole="button"
                     accessibilityState={{ selected: choice.selected }}
@@ -290,7 +301,9 @@ export function MessageActionsSheet({
                       pressed ? { backgroundColor: colors.wash } : null,
                     ]}
                   >
-                    <AppText style={styles.reactionEmoji}>{emoji}</AppText>
+                    <Text allowFontScaling={false} style={styles.reactionEmoji}>
+                      {emoji}
+                    </Text>
                   </Pressable>
                 );
               })}
@@ -310,9 +323,9 @@ export function MessageActionsSheet({
                   pressed ? { backgroundColor: colors.wash } : null,
                 ]}
               >
-                <AppText style={styles.reactionEmoji}>
+                <Text allowFontScaling={false} style={styles.reactionEmoji}>
                   {galleryOpen ? "×" : "＋"}
-                </AppText>
+                </Text>
               </Pressable>
             </Animated.View>
             {galleryOpen ? (
@@ -320,7 +333,6 @@ export function MessageActionsSheet({
                 reactions={active.reactions}
                 userId={userId}
                 source={source}
-                genZ={genZ}
                 busy={busy}
                 onPick={(emoji) => void react(emoji)}
               />
@@ -438,7 +450,7 @@ export function MessageActionsSheet({
 
 const styles = StyleSheet.create({
   content: { gap: 0 },
-  header: { paddingBottom: 10, paddingTop: 2 },
+  header: { paddingBottom: 6, paddingTop: 2 },
   reactionRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -458,7 +470,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.wash,
     borderColor: colors.accent,
   },
-  reactionEmoji: { fontSize: 21, lineHeight: 28 },
+  reactionEmoji: { fontSize: 21, lineHeight: 28, color: colors.ink },
   action: {
     flexDirection: "row",
     alignItems: "center",

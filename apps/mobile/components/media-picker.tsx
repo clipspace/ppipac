@@ -23,6 +23,7 @@ import {
   gallerySortBy,
   resolveAccessState,
   selectedItems,
+  selectionActionCopy,
   selectionPosition,
   toGalleryItems,
   toggleSelection,
@@ -30,7 +31,7 @@ import {
   type GalleryItem,
   type GallerySelection,
 } from "@/lib/media-picker";
-import { colors, fonts, layout } from "@/lib/theme";
+import { colors, fonts, layout, radius, space } from "@/lib/theme";
 import { GalleryVideoThumb } from "./gallery-video-thumb";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -222,7 +223,15 @@ export function MediaPicker({
     setUploadError(null);
   }
 
+  function clearSelection() {
+    if (uploading) return;
+    if (source === "phone") setPhoneSelection([]);
+    else setSelected([]);
+    setUploadError(null);
+  }
+
   async function commit() {
+    if (uploading) return;
     if (source === "ppipac") {
       if (selected.length === 0) return;
       onAdd(selected);
@@ -230,7 +239,6 @@ export function MediaPicker({
       onClose();
       return;
     }
-    if (uploading) return;
     const chosen = selectedItems(phoneSelection, phoneItems);
     if (chosen.length === 0) return;
     setUploading(true);
@@ -268,9 +276,80 @@ export function MediaPicker({
   const listCount = source === "phone" ? phoneItems.length : media.length;
   const awaitingAccess = source === "phone" && access === "checking";
   const loadingPhone = source === "phone" && access === "granted" && phoneLoading;
+  const action = selectionActionCopy({ count: selectedCount, uploading });
 
   return (
-    <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.93}>
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      maxHeightRatio={0.93}
+      header={
+        <View style={styles.pinnedHeader}>
+          <View style={styles.actionBar}>
+            <AppText
+              variant="micro"
+              color={selectedCount > 0 ? colors.text : colors.mutedStrong}
+              style={styles.actionStatus}
+              numberOfLines={2}
+              accessibilityLiveRegion="polite"
+            >
+              {action.status}
+            </AppText>
+            <View style={styles.actionButtons}>
+              {action.canClear ? (
+                <Pressable
+                  onPress={clearSelection}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear selected photos"
+                  hitSlop={8}
+                  style={({ pressed }) => [
+                    styles.clear,
+                    pressed ? { opacity: 0.7 } : null,
+                  ]}
+                >
+                  <AppText
+                    variant="micro"
+                    color={colors.mutedStrong}
+                    style={styles.clearText}
+                  >
+                    Clear
+                  </AppText>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={() => void commit()}
+                disabled={!action.canCommit}
+                accessibilityRole="button"
+                accessibilityLabel={action.accessibilityLabel}
+                accessibilityState={{
+                  disabled: !action.canCommit,
+                  busy: uploading,
+                }}
+                style={({ pressed }) => [
+                  styles.add,
+                  !action.canCommit ? styles.addDisabled : null,
+                  pressed ? { opacity: 0.85 } : null,
+                ]}
+              >
+                {uploading ? (
+                  <ActivityIndicator color={colors.accentInk} size="small" />
+                ) : (
+                  <AppText
+                    variant="button"
+                    color={colors.accentInk}
+                    numberOfLines={1}
+                    style={styles.addText}
+                  >
+                    {action.action}
+                  </AppText>
+                )}
+              </Pressable>
+            </View>
+          </View>
+          {uploadError ? <Notice tone="danger">{uploadError}</Notice> : null}
+        </View>
+      }
+    >
       <View style={styles.heading}>
         <AppText variant="title">Send photos</AppText>
         <AppText variant="micro">{subtitle}</AppText>
@@ -551,34 +630,6 @@ export function MediaPicker({
         </View>
       ) : null}
 
-      {uploadError ? <Notice tone="danger">{uploadError}</Notice> : null}
-
-      {selectedCount > 0 ? (
-        <View style={styles.footer}>
-          <AppText variant="micro">
-            {uploading ? "Uploading…" : `${selectedCount} selected`}
-          </AppText>
-          <Pressable
-            onPress={() => void commit()}
-            disabled={uploading}
-            accessibilityRole="button"
-            accessibilityLabel={`Add ${selectedCount} photos to the message`}
-            style={({ pressed }) => [
-              styles.add,
-              uploading ? styles.sourceDisabled : null,
-              pressed ? { opacity: 0.85 } : null,
-            ]}
-          >
-            {uploading ? (
-              <ActivityIndicator color={colors.accentInk} size="small" />
-            ) : (
-              <AppText variant="button" color={colors.accentInk}>
-                Add {selectedCount === 1 ? "photo" : `${selectedCount} photos`}
-              </AppText>
-            )}
-          </Pressable>
-        </View>
-      ) : null}
     </Sheet>
   );
 }
@@ -677,19 +728,43 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.65)",
     backgroundColor: "rgba(0,0,0,0.22)",
   },
-  footer: {
+  pinnedHeader: { gap: space.sm },
+  actionBar: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 12,
-    paddingTop: 4,
+    columnGap: space.sm,
+    rowGap: space.xs,
+    minHeight: layout.touch,
+    paddingBottom: space.xs,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
   },
+  actionStatus: { flexShrink: 1, fontFamily: fonts.uiMedium },
+  actionButtons: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    marginStart: "auto",
+  },
+  clear: {
+    minHeight: layout.touch,
+    minWidth: layout.touch,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.pill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearText: { fontFamily: fonts.uiMedium },
   add: {
-    minHeight: 44,
-    paddingHorizontal: 20,
-    borderRadius: 22,
+    minHeight: layout.touch,
+    paddingHorizontal: space.lg,
+    borderRadius: radius.pill,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.accent,
   },
+  addDisabled: { opacity: 0.4 },
+  addText: { fontFamily: fonts.uiMedium },
 });

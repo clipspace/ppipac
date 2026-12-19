@@ -89,6 +89,21 @@ import/restore endpoint yet**, and the UI says so.
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
 | GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (JPEG, ≤512×512) |
 
+### Link previews
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/link-preview?url=` | yes | Server-side OpenGraph/Twitter/title metadata and favicon for an absolute `http(s)` URL (JSON; honest error messages) |
+| GET | `/api/v1/link-preview/image?url=` | yes | Proxy a preview image or favicon through the server (allowlisted `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/x-icon`; `nosniff`; `Cache-Control: private, max-age=1800`) |
+
+Both routes fetch server-side with a strict SSRF guard: only public
+`http(s)` targets, no URL credentials, at most 3 redirects (each hop
+revalidated, including DNS answers), 5 s timeout, 1 MiB HTML / 2 MiB image
+streaming caps, and proxies disabled. Preview images and favicons must be
+requested through the image route with the bearer token so the phone never
+contacts the third-party host directly. Successful results are cached in memory
+for 30 minutes; cache hits are free, misses are rate limited per account.
+
 ### Rules
 
 | Method | Path | Auth | Purpose |
@@ -415,8 +430,9 @@ session token. The first account is always the owner.
 - `public_url` must be an absolute `http` or `https` URL with a host. It must
   not contain credentials, a query, or a fragment; trailing slashes are trimmed
   before it is stored. It is the address people use for display and links.
-- `max_users` is optional: omitted, `null`, or `0` means unlimited; a positive
-  integer sets an optional cap (no upper ceiling beyond `u32`).
+- `max_users` is optional: omitted or `null` keeps the seeded `MAX_USERS` value
+  (default `0`, unlimited); `0` sets unlimited; a positive integer (up to
+  `u32::MAX`) sets an optional cap.
 - Setup can run only once. A second call returns `409` with
   `error.code = "already_setup"`.
 
@@ -429,8 +445,8 @@ Authorization: Bearer pp_…
 { "max_users": 3 }
 ```
 
-Both fields are optional; omitted fields keep their value. Use `"max_users": 0`
-to remove the cap (unlimited). Non-owners get `403`. The response is the same
+Both fields are optional; omitted fields (or `null`) keep their value. Use
+`"max_users": 0` to remove the cap (unlimited). Non-owners get `403`. The response is the same
 shape as `GET /api/v1/instance`.
 
 ### Registration limit

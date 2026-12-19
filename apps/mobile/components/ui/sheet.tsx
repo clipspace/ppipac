@@ -35,6 +35,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { motion } from "@/lib/motion";
 import { tapLight } from "@/lib/haptics";
 import {
+  effectiveHandleOnlyDrag,
   resolveOpenIndex,
   resolveSnapRelease,
   rubberBand,
@@ -46,6 +47,9 @@ import { KeyboardAvoider } from "./keyboard-avoiding";
 /** Release thresholds for dismissing a non-snapping sheet by dragging down. */
 const DISMISS_DISTANCE = 96;
 const DISMISS_VELOCITY = 900;
+
+/** Horizontal padding of the sheet scroll content, shared with nested grids. */
+export const SHEET_CONTENT_PADDING = 20;
 
 /**
  * A paper bottom sheet built on Reanimated and Gesture Handler.
@@ -70,6 +74,7 @@ export function Sheet({
   snapPoints,
   initialSnapIndex = 0,
   dismissible = true,
+  dragFromHandleOnly = false,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -92,6 +97,14 @@ export function Sheet({
   initialSnapIndex?: number;
   /** Forced flows (e.g. a required update) ignore swipe, backdrop and back. */
   dismissible?: boolean;
+  /**
+   * Attach drag-to-dismiss only to the grip and header instead of the whole
+   * panel. Use this when the content hosts its own vertical scroller over a
+   * virtualized grid: the panel pan can then never steal the grid's drags,
+   * while the grip/header still dismisses the sheet. Without a header the
+   * grip alone is too thin a target, so the full-sheet pan stays attached.
+   */
+  dragFromHandleOnly?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const { height: screenHeight } = useWindowDimensions();
@@ -282,6 +295,7 @@ export function Sheet({
    * fast finger cannot drag a panel that is still arriving.
    */
   const draggable = dismissible && (!expandable || (settled && contentReady));
+  const handleOnly = effectiveHandleOnlyDrag(dragFromHandleOnly, Boolean(header));
 
   /**
    * Wraps the ScrollView so the pan above can declare it simultaneous with
@@ -302,10 +316,12 @@ export function Sheet({
           dragStart.value = expandable ? offset.value : 0;
           dragAnchor.value = 0;
           dragActive.value = false;
-          // `event.y` is relative to the panel, matching the ScrollView layout.
-          startedInScroll.value =
-            event.y >= scrollTop.value &&
-            event.y <= scrollTop.value + scrollHeight.value;
+          // `event.y` is relative to the panel, matching the ScrollView layout,
+          // unless the detector wraps only the grip/header (handle-only mode).
+          startedInScroll.value = handleOnly
+            ? false
+            : event.y >= scrollTop.value &&
+              event.y <= scrollTop.value + scrollHeight.value;
         })
         .onUpdate((event) => {
           const dy = event.translationY;
@@ -384,6 +400,7 @@ export function Sheet({
       dragStart,
       draggable,
       expandable,
+      handleOnly,
       maxSnapHeight,
       offset,
       panelHeight,
@@ -412,6 +429,80 @@ export function Sheet({
   );
 
   if (!visible && !closing) return null;
+
+  const dragArea = (
+    <View style={styles.dragArea}>
+      {dismissible ? <View style={styles.handle} /> : null}
+    </View>
+  );
+  const headerNode = header ? (
+    <View style={styles.header}>{header}</View>
+  ) : null;
+
+  const panel = (
+    <Animated.View
+      style={[
+        styles.panel,
+        expandable ? { height: maxSnapHeight } : { maxHeight: panelHeight },
+        panelStyle,
+      ]}
+      accessibilityViewIsModal
+      accessibilityLabel="Sheet"
+    >
+      {handleOnly ? (
+        <GestureDetector gesture={pan}>
+          <View>
+            {dragArea}
+            {headerNode}
+          </View>
+        </GestureDetector>
+      ) : (
+        <>
+          {dragArea}
+          {headerNode}
+        </>
+      )}
+      <GestureDetector gesture={scrollGesture}>
+        <Animated.ScrollView
+          style={expandable ? styles.scroll : undefined}
+          contentContainerStyle={[
+            styles.content,
+            {
+              paddingBottom: footer
+                ? 8
+                : Math.max(insets.bottom, 16) + 20 + hiddenBelow,
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={
+            Platform.OS === "ios" ? "interactive" : "on-drag"
+          }
+          nestedScrollEnabled
+          bounces={false}
+          overScrollMode="never"
+          scrollEventThrottle={16}
+          onScroll={onScroll}
+          onLayout={onScrollLayout}
+          onContentSizeChange={
+            expandable ? () => setContentReady(true) : undefined
+          }
+        >
+          {children}
+        </Animated.ScrollView>
+      </GestureDetector>
+      {footer ? (
+        <View
+          style={[
+            styles.footer,
+            { paddingBottom: Math.max(insets.bottom, 16) },
+          ]}
+        >
+          {footer}
+        </View>
+      ) : null}
+    </Animated.View>
+  );
 
   return (
     <Modal
@@ -450,60 +541,11 @@ export function Sheet({
           ) : (
             <View style={styles.backdropPress} pointerEvents="auto" />
           )}
-          <GestureDetector gesture={pan}>
-            <Animated.View
-              style={[
-                styles.panel,
-                expandable ? { height: maxSnapHeight } : { maxHeight: panelHeight },
-                panelStyle,
-              ]}
-              accessibilityViewIsModal
-              accessibilityLabel="Sheet"
-            >
-              <View style={styles.dragArea}>
-                {dismissible ? <View style={styles.handle} /> : null}
-              </View>
-              {header ? <View style={styles.header}>{header}</View> : null}
-              <GestureDetector gesture={scrollGesture}>
-                <Animated.ScrollView
-                  style={expandable ? styles.scroll : undefined}
-                  contentContainerStyle={[
-                    styles.content,
-                    {
-                      paddingBottom: footer
-                        ? 8
-                        : Math.max(insets.bottom, 16) + 20 + hiddenBelow,
-                    },
-                  ]}
-                  showsVerticalScrollIndicator={false}
-                  keyboardShouldPersistTaps="handled"
-                  keyboardDismissMode={
-                    Platform.OS === "ios" ? "interactive" : "on-drag"
-                  }
-                  bounces={false}
-                  overScrollMode="never"
-                  scrollEventThrottle={16}
-                  onScroll={onScroll}
-                  onLayout={onScrollLayout}
-                  onContentSizeChange={
-                    expandable ? () => setContentReady(true) : undefined
-                  }
-                >
-                  {children}
-                </Animated.ScrollView>
-              </GestureDetector>
-              {footer ? (
-                <View
-                  style={[
-                    styles.footer,
-                    { paddingBottom: Math.max(insets.bottom, 16) },
-                  ]}
-                >
-                  {footer}
-                </View>
-              ) : null}
-            </Animated.View>
-          </GestureDetector>
+          {handleOnly ? (
+            panel
+          ) : (
+            <GestureDetector gesture={pan}>{panel}</GestureDetector>
+          )}
         </KeyboardAvoider>
       </GestureHandlerRootView>
     </Modal>
@@ -561,7 +603,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.rule,
   },
   content: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SHEET_CONTENT_PADDING,
     gap: 16,
   },
   // At a snap height the panel has a fixed height, so the scroll area must

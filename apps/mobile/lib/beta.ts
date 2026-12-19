@@ -10,6 +10,8 @@
 import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
+import { bareEmoji } from "./emoji-catalog";
+import { ownReactionEmoji, sameReactionEmoji } from "./reaction-emoji";
 import type {
   AccountLoginCaptcha,
   AccountLoginVerifyRequest,
@@ -1391,50 +1393,104 @@ export function pollVoteCount(poll: Poll): number {
 /**
  * Fold a `poll_update` into the poll on screen.
  *
- * The network's update reports every option's total and, on a poll that shows
- * voters, who selected what. It never carries this instance's own ballot:
- * replacing the poll outright would erase "your vote"; recomputing the tally
- * from the ballot would erase everyone else's. So the incoming body wins and
- * the local ballot is kept.
+ * A native poll's update is authoritative only when it is a complete snapshot:
+ * not marked `counts_partial` and carrying a tally row for every option. Such
+ * a snapshot may lower counts or drop voters (a real unvote). A partial or
+ * sparse update is merged monotonically instead — per-option counts never
+ * decrease, voters are unioned by identity, and the result stays marked
+ * `counts_partial` as a lower bound. This instance's own ballot is never in
+ * the network update, so `votes` is always kept.
  */
 export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   if (!current.native || !incoming.native) return incoming;
+  const currentVoters = current.voters ?? [];
   const incomingVoters = incoming.voters ?? [];
-  const currentHasCounts = current.totals.some((total) => total.count > 0);
-  const incomingHasCounts = incoming.totals.some((total) => total.count > 0);
-  // An all-zero partial update means the bridge saw nothing, not that every
-  // voter retracted. Keep the known tally and identities instead of wiping.
-  const keepCounts =
-    incoming.counts_partial === true &&
-    !incomingHasCounts &&
-    currentHasCounts;
-  const keepVoters =
-    !incoming.anonymous &&
-    incomingVoters.length === 0 &&
-    (current.voters?.length ?? 0) > 0 &&
-    (keepCounts ||
-      incoming.counts_partial === true ||
-      incomingHasCounts);
-  let voters = keepVoters ? (current.voters ?? []) : incomingVoters;
-  if (!keepVoters && incomingVoters.length > 0) {
-    // Preserve names already resolved on screen when an update only carries
-    // JIDs or blank names.
-    voters = incomingVoters.map((voter) => {
-      if (voter.name && voter.name.trim() !== "") return voter;
-      const oldName = current.voters
-        ?.find((old) => old.id === voter.id)
-        ?.name?.trim();
-      return oldName ? { ...voter, name: oldName } : voter;
-    });
+  const optionIds = [
+    ...new Set([
+      ...current.options.map((option) => option.id),
+      ...incoming.options.map((option) => option.id),
+    ]),
+  ];
+  const incomingCountFor = (optionId: string): number | undefined =>
+    incoming.totals.find((total) => total.option_id === optionId)?.count;
+  const completeSnapshot =
+    incoming.counts_partial !== true &&
+    incoming.totals.length > 0 &&
+    incoming.options.length > 0 &&
+    optionIds.length > 0 &&
+    optionIds.every((optionId) => incomingCountFor(optionId) !== undefined);
+
+  // Keep the known options/ids, appending any genuinely new incoming option.
+  const options = current.options.map((option) => ({ ...option }));
+  for (const option of incoming.options) {
+    if (!options.some((known) => known.id === option.id)) {
+      options.push({ ...option });
+    }
+  }
+  const incomingById = new Map(
+    incoming.totals.map((total) => [total.option_id, total.count]),
+  );
+  const totals = options.map((option) => {
+    const currentCount =
+      current.totals.find((total) => total.option_id === option.id)?.count ?? 0;
+    const incomingCount = incomingById.get(option.id);
+    const count = completeSnapshot
+      ? (incomingCount ?? currentCount)
+      : incomingCount === undefined
+        ? currentCount
+        : Math.max(currentCount, incomingCount);
+    return { option_id: option.id, count };
+  });
+
+  const preserveNames = (voter: PollVoter): PollVoter => {
+    if (voter.name && voter.name.trim() !== "") return voter;
+    const oldName = currentVoters
+      .find((old) => old.id === voter.id)
+      ?.name?.trim();
+    return oldName ? { ...voter, name: oldName } : voter;
+  };
+
+  let voters: PollVoter[];
+  if (incoming.anonymous) {
+    voters = [];
+  } else if (completeSnapshot) {
+    const positive = totals.some((total) => total.count > 0);
+    // A public snapshot with positive counts but no voter list is an older
+    // bridge that reported totals only — keep the identities already shown.
+    voters =
+      incomingVoters.length === 0 && positive && currentVoters.length > 0
+        ? currentVoters
+        : incomingVoters.map(preserveNames);
+  } else {
+    voters = currentVoters.map((voter) => ({
+      ...voter,
+      options: [...voter.options],
+    }));
+    for (const voter of incomingVoters) {
+      const position = voters.findIndex((old) => old.id === voter.id);
+      if (position >= 0) {
+        const previous = voters[position]!;
+        const oldName = previous.name?.trim();
+        const incomingName =
+          voter.name && voter.name.trim() !== "" ? voter.name : oldName;
+        voters[position] = {
+          ...voter,
+          options: [...voter.options],
+          ...(incomingName ? { name: incomingName } : {}),
+        };
+      } else {
+        voters.push(preserveNames({ ...voter, options: [...voter.options] }));
+      }
+    }
   }
   return {
     ...incoming,
-    totals: keepCounts ? current.totals : incoming.totals,
+    options,
+    anonymous: current.anonymous || incoming.anonymous,
+    totals,
     votes: current.votes,
-    voters,
-    counts_partial: keepCounts
-      ? incoming.counts_partial === true || current.counts_partial === true
-      : incoming.counts_partial,
+    voters: current.anonymous || incoming.anonymous ? [] : voters,
+    counts_partial: !completeSnapshot,
   };
 }
 
@@ -1676,8 +1732,8 @@ export function toggleReaction(
   userId: string,
   at = new Date().toISOString(),
 ): Reaction[] {
-  const mine = reactions.find((reaction) => reaction.sender_id === userId);
-  if (mine?.emoji === emoji) {
+  const own = ownReactionEmoji(reactions, userId);
+  if (own && sameReactionEmoji(own, emoji)) {
     return reactions.filter((reaction) => reaction.sender_id !== userId);
   }
   return [
@@ -1709,7 +1765,11 @@ export function groupReactions(
   }
   const groups = new Map<string, ReactionGroup>();
   for (const reaction of latest.values()) {
-    const group = groups.get(reaction.emoji) ?? {
+    // Legacy rows may store `❤` while another sender's row has `❤️` (or a
+    // skin-tone variant); keep equivalent forms in one chip and use the first
+    // stored string as its representative display glyph.
+    const key = bareEmoji(reaction.emoji);
+    const group = groups.get(key) ?? {
       emoji: reaction.emoji,
       count: 0,
       mine: false,
@@ -1719,7 +1779,7 @@ export function groupReactions(
     if (userId && reaction.sender_id === userId) group.mine = true;
     const name = names[reaction.sender_id];
     if (name && group.names.length < 4) group.names.push(name);
-    groups.set(reaction.emoji, group);
+    groups.set(key, group);
   }
   return [...groups.values()];
 }

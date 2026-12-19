@@ -7,6 +7,14 @@
  * this as plain numbers means the decision is testable without a device.
  */
 
+/** Handle-only dragging needs a header to widen the 26px grip into a target. */
+export function effectiveHandleOnlyDrag(
+  requested: boolean,
+  hasHeader: boolean,
+): boolean {
+  return requested && hasHeader;
+}
+
 /** Ratios become ascending pixel heights; duplicates and junk are dropped. */
 export function snapPixelHeights(
   availableHeight: number,

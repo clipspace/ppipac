@@ -8,12 +8,14 @@ import {
   gridTileSize,
   indexToScrollOffset,
   mergeGalleryPage,
+  pickerSendActionCopy,
   quickScrollGrabberY,
   quickScrollIndex,
   quickScrollLabel,
   resolveAccessState,
   scrollOffsetToIndex,
   selectedItems,
+  selectionActionCopy,
   selectionPosition,
   sortAlbumsByRecency,
   toGalleryItem,
@@ -224,6 +226,92 @@ describe("selection", () => {
       "b",
       "a",
     ]);
+  });
+});
+
+describe("selectionActionCopy", () => {
+  it("keeps the pinned top bar rendered but disabled at zero selected", () => {
+    expect(selectionActionCopy({ count: 0 })).toEqual({
+      status: "Pick photos to send",
+      action: "Add",
+      accessibilityLabel: "Add photos to the message",
+      canCommit: false,
+      canClear: false,
+    });
+  });
+
+  it("enables the pink action as soon as one photo is selected", () => {
+    expect(selectionActionCopy({ count: 1 })).toEqual({
+      status: "1 selected",
+      action: "Add photo",
+      accessibilityLabel: "Add 1 photo to the message",
+      canCommit: true,
+      canClear: true,
+    });
+  });
+
+  it("pluralises the action for multiple photos", () => {
+    expect(selectionActionCopy({ count: 4 })).toEqual({
+      status: "4 selected",
+      action: "Add 4 photos",
+      accessibilityLabel: "Add 4 photos to the message",
+      canCommit: true,
+      canClear: true,
+    });
+  });
+
+  it("shows upload progress and blocks duplicate commits while uploading", () => {
+    expect(selectionActionCopy({ count: 2, uploading: true })).toEqual({
+      status: "Uploading…",
+      action: "Add 2 photos",
+      accessibilityLabel: "Uploading 2 photos",
+      canCommit: false,
+      canClear: false,
+    });
+    expect(selectionActionCopy({ count: 1, uploading: true }).accessibilityLabel).toBe(
+      "Uploading 1 photo",
+    );
+  });
+
+  it("clamps junk counts instead of exposing nonsense labels", () => {
+    for (const count of [-3, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const copy = selectionActionCopy({ count });
+      expect(copy.status).toBe("Pick photos to send");
+      expect(copy.canCommit).toBe(false);
+    }
+    expect(selectionActionCopy({ count: 2.9 }).status).toBe("2 selected");
+  });
+});
+
+describe("pickerSendActionCopy", () => {
+  it("offers no send button with nothing selected", () => {
+    expect(pickerSendActionCopy(0)).toEqual({
+      count: 0,
+      canSend: false,
+      label: "Send",
+      accessibilityLabel: "Send photos",
+    });
+  });
+
+  it("labels the top-right header pill with the selected count", () => {
+    expect(pickerSendActionCopy(1)).toEqual({
+      count: 1,
+      canSend: true,
+      label: "Send 1",
+      accessibilityLabel: "Send 1 item",
+    });
+    expect(pickerSendActionCopy(6)).toEqual({
+      count: 6,
+      canSend: true,
+      label: "Send 6",
+      accessibilityLabel: "Send 6 items",
+    });
+  });
+
+  it("clamps junk counts", () => {
+    expect(pickerSendActionCopy(-2).canSend).toBe(false);
+    expect(pickerSendActionCopy(Number.NaN).canSend).toBe(false);
+    expect(pickerSendActionCopy(3.8).label).toBe("Send 3");
   });
 });
 

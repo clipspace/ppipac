@@ -58,6 +58,7 @@ export const ru: Record<TranslationKey, string> = {
     "На этом сервере ещё нет учётных записей. Создайте учётную запись владельца, чтобы завершить настройку.",
   "auth.publicDomain": "Публичный домен",
   "auth.maxUsers": "Макс. пользователей",
+  "auth.maxUsersPlaceholder": "Без ограничения",
   "auth.ownerAccount": "Учётная запись владельца",
   "auth.setupCheckFailed":
     "Не удалось проверить, настроен ли сервер. Можно всё равно попробовать.",

@@ -266,6 +266,8 @@ struct VoteRequest<'a> {
     message_remote_id: &'a str,
     option_ids: &'a [String],
     option_texts: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll_timestamp_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -960,6 +962,7 @@ impl BridgeClient {
         message_remote_id: &str,
         option_ids: &[String],
         option_texts: &[String],
+        poll_timestamp_ms: Option<i64>,
     ) -> Result<(), BridgeError> {
         self.post_empty(
             &self.session_path(user_id, "messages/vote"),
@@ -968,6 +971,7 @@ impl BridgeClient {
                 message_remote_id,
                 option_ids,
                 option_texts,
+                poll_timestamp_ms,
             },
         )
         .await
@@ -980,6 +984,7 @@ impl BridgeClient {
         message_remote_id: &str,
         option_ids: &[String],
         option_texts: &[String],
+        poll_timestamp_ms: Option<i64>,
     ) -> Result<(), BridgeError> {
         self.post_empty(
             &self.account_path(account_id, "vote"),
@@ -988,6 +993,7 @@ impl BridgeClient {
                 message_remote_id,
                 option_ids,
                 option_texts,
+                poll_timestamp_ms,
             },
         )
         .await

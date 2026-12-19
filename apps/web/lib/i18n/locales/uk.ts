@@ -58,6 +58,7 @@ export const uk: Record<TranslationKey, string> = {
     "На цьому сервері ще немає записів. Створіть запис власника, щоб завершити налаштування.",
   "auth.publicDomain": "Публічний домен",
   "auth.maxUsers": "Макс. користувачів",
+  "auth.maxUsersPlaceholder": "Без обмеження",
   "auth.ownerAccount": "Запис власника",
   "auth.setupCheckFailed":
     "Не вдалося перевірити, чи сервер уже налаштовано. Можна все одно спробувати.",

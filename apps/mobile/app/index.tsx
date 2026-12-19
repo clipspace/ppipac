@@ -1,4 +1,4 @@
-import { useRouter } from "expo-router";
+import { usePathname, useRouter } from "expo-router";
 import { StyleSheet, View } from "react-native";
 
 import { BootScreen } from "@/components/boot-screen";
@@ -16,14 +16,22 @@ import { colors } from "@/lib/theme";
 export default function Entry() {
   const auth = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const shareIntent = useShareIntentValue();
   const shareNotice = shareIntent.hasShareIntent
     ? pendingShareNotice(auth.status)
     : null;
+  const pendingShare =
+    auth.status === "unlocked" && shareIntent.hasShareIntent;
 
-  const decision = decideAuthRoute(auth.status, "entry");
+  const decision = decideAuthRoute(auth.status, "entry", pathname, {
+    pendingShare,
+  });
   if (decision.kind === "boot") {
     return <BootScreen message="Opening…" />;
+  }
+  if (decision.kind === "pending-share") {
+    return <BootScreen message="Opening your share…" />;
   }
   if (decision.kind === "redirect") {
     return <AuthRedirect href={decision.href} />;

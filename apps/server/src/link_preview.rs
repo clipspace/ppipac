@@ -1,18 +1,26 @@
 //! Server-side rich link previews for URLs shared in chat messages.
 //!
-//! `GET /api/v1/link-preview?url=...` fetches an HTML page with a strict SSRF
-//! guard (public http(s) targets only, validated before every redirect hop and
-//! at DNS resolution time), a hard timeout, a response size cap, an in-memory
-//! LRU cache and per-account rate limiting. Only OpenGraph/Twitter/title/meta
-//! metadata and a favicon link are extracted; the page body is never sent back.
+//! `GET /api/v1/link-preview?url=...` fetches an HTML page and
+//! `GET /api/v1/link-preview/image?url=...` proxies its preview image or
+//! favicon through the server. Both share a strict SSRF guard (public http(s)
+//! targets only, validated before every redirect hop and at DNS resolution
+//! time), a hard timeout, a strict response size/content-type cap, an in-memory
+//! LRU cache and per-account rate limiting. Preview images never load directly
+//! on the phone from a third-party host.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
 use axum::extract::Query;
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::{HeaderName, HeaderValue};
+use axum::response::Response;
 use axum::Json;
+use bytes::Bytes;
+use encoding_rs::Encoding;
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
@@ -25,12 +33,17 @@ const MAX_URL_LENGTH: usize = 2_048;
 const MAX_REDIRECTS: usize = 3;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 1_048_576;
-const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+const CACHE_TTL: Duration = Duration::from_mins(30);
 const CACHE_CAPACITY: usize = 256;
-const RATE_BURST: f64 = 30.0;
-const RATE_REFILL_PER_SEC: f64 = 2.0;
+const IMAGE_CACHE_CAPACITY: usize = 64;
+const IMAGE_CACHE_TOTAL_BYTES: usize = 24 * 1024 * 1024;
+const RATE_BURST: f64 = 60.0;
+const RATE_REFILL_PER_SEC: f64 = 4.0;
 const RATE_MAX_KEYS: usize = 1_024;
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; ppipac-link-preview/1.0)";
+const HTML_ACCEPT: &str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1";
+const IMAGE_ACCEPT: &str = "image/jpeg,image/png,image/webp,image/gif,image/x-icon,image/vnd.microsoft.icon;q=0.9,*/*;q=0.1";
 
 /// Coarse category derived from `og:type` and the Twitter card type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +80,9 @@ enum PreviewError {
     BlockedHost,
     NotFound,
     NotHtml,
+    NotImage,
     TooLarge,
+    ImageTooLarge,
     TooManyRedirects,
     NotResolved,
     Timeout,
@@ -82,8 +97,14 @@ impl PreviewError {
                 AppError::forbidden("That link points to a private or local address.")
             }
             Self::NotFound => AppError::not_found("That page could not be found."),
-            Self::NotHtml => AppError::bad_request("That link is not an HTML page."),
+            // Upstream content-shape failures are gateway errors: the request
+            // itself was valid, the remote page just was not previewable HTML.
+            Self::NotHtml => AppError::bad_gateway("That link is not an HTML page."),
+            Self::NotImage => AppError::bad_gateway("That link is not an allowed image."),
             Self::TooLarge => AppError::payload_too_large("That page is too large to preview."),
+            Self::ImageTooLarge => {
+                AppError::payload_too_large("That image is too large to preview.")
+            }
             Self::TooManyRedirects => {
                 AppError::bad_gateway("The website redirected too many times.")
             }
@@ -98,6 +119,28 @@ impl PreviewError {
 /* Route handler                                                             */
 /* ------------------------------------------------------------------------- */
 
+fn cache_hit_or_charge<T>(
+    cached: Option<T>,
+    limiter: &Mutex<RateLimiter>,
+    account_key: &str,
+    now: Instant,
+) -> Result<Option<T>, ()> {
+    // Cache hits are free: scrolling a long chat over already-seen links must
+    // never consume the account's outbound fetch budget.
+    if cached.is_some() {
+        return Ok(cached);
+    }
+    let allowed = limiter.lock().map_or_else(
+        |poisoned| poisoned.into_inner().allow(account_key, now),
+        |mut limiter| limiter.allow(account_key, now),
+    );
+    if allowed {
+        Ok(None)
+    } else {
+        Err(())
+    }
+}
+
 /// `GET /api/v1/link-preview?url=...`
 pub async fn link_preview(
     AuthUser(session): AuthUser,
@@ -105,23 +148,17 @@ pub async fn link_preview(
 ) -> Result<Json<LinkPreview>, AppError> {
     let url = parse_request_url(&query.url).map_err(PreviewError::into_app_error)?;
     let key = url.to_string();
-
     let account_key = format!("user:{}", session.user.id);
-    let allowed = global_limiter().lock().map_or_else(
-        |poisoned| poisoned.into_inner().allow(&account_key, Instant::now()),
-        |mut limiter| limiter.allow(&account_key, Instant::now()),
-    );
-    if !allowed {
-        return Err(AppError::too_many_requests(
-            "Link previews are rate limited; try again shortly.",
-        ));
-    }
 
-    let global_cache_get = global_cache().lock().map_or_else(
+    let cached = global_cache().lock().map_or_else(
         |poisoned| poisoned.into_inner().get(&key, Instant::now()),
         |mut cache| cache.get(&key, Instant::now()),
     );
-    if let Some(preview) = global_cache_get {
+    let cached = cache_hit_or_charge(cached, global_limiter(), &account_key, Instant::now())
+        .map_err(|()| {
+            AppError::too_many_requests("Link previews are rate limited; try again shortly.")
+        })?;
+    if let Some(preview) = cached {
         return Ok(Json(preview));
     }
 
@@ -135,14 +172,61 @@ pub async fn link_preview(
     match global_cache().lock() {
         Ok(mut cache) => cache.insert(key, stored, now),
         Err(poisoned) => poisoned.into_inner().insert(key, stored, now),
-    };
+    }
 
     Ok(Json(preview))
+}
+
+/// `GET /api/v1/link-preview/image?url=...`: proxy a preview image or favicon
+/// through the same SSRF guard so the phone never contacts the third party.
+pub async fn link_preview_image(
+    AuthUser(session): AuthUser,
+    Query(query): Query<LinkPreviewQuery>,
+) -> Result<Response, AppError> {
+    let url = parse_request_url(&query.url).map_err(PreviewError::into_app_error)?;
+    let key = url.to_string();
+    let account_key = format!("user:{}", session.user.id);
+
+    let cached = global_image_cache().lock().map_or_else(
+        |poisoned| poisoned.into_inner().get(&key, Instant::now()),
+        |mut cache| cache.get(&key, Instant::now()),
+    );
+    let cached = cache_hit_or_charge(cached, global_limiter(), &account_key, Instant::now())
+        .map_err(|()| {
+            AppError::too_many_requests("Link previews are rate limited; try again shortly.")
+        })?;
+    let image = if let Some(image) = cached {
+        image
+    } else {
+        let fetched = tokio::time::timeout(REQUEST_TIMEOUT, fetch_image(&url))
+            .await
+            .map_err(|_| PreviewError::Timeout.into_app_error())?
+            .map_err(PreviewError::into_app_error)?;
+        let now = Instant::now();
+        match global_image_cache().lock() {
+            Ok(mut cache) => cache.insert(key, fetched.clone(), now),
+            Err(poisoned) => poisoned.into_inner().insert(key, fetched.clone(), now),
+        }
+        fetched
+    };
+
+    Ok(image_response(&image))
 }
 
 fn global_cache() -> &'static Mutex<PreviewCache> {
     static CACHE: OnceLock<Mutex<PreviewCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(PreviewCache::new(CACHE_CAPACITY, CACHE_TTL)))
+}
+
+fn global_image_cache() -> &'static Mutex<ImageCache> {
+    static CACHE: OnceLock<Mutex<ImageCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(ImageCache::new(
+            IMAGE_CACHE_CAPACITY,
+            CACHE_TTL,
+            IMAGE_CACHE_TOTAL_BYTES,
+        ))
+    })
 }
 
 fn global_limiter() -> &'static Mutex<RateLimiter> {
@@ -219,7 +303,7 @@ fn validate_public_url(url: &Url) -> Result<(), PreviewError> {
             }
             if host == "localhost"
                 || host.ends_with(".localhost")
-                || host.ends_with(".local")
+                || host.rsplit('.').next() == Some("local")
                 || host.ends_with(".internal")
                 || host.ends_with(".home.arpa")
                 || !host.contains('.')
@@ -384,6 +468,18 @@ fn http_client() -> Result<reqwest::Client, PreviewError> {
         .map_err(|_| PreviewError::Upstream)
 }
 
+#[derive(Debug, Clone, Copy)]
+enum FetchKind {
+    Html,
+    Image,
+}
+
+struct FetchedBody {
+    final_url: Url,
+    content_type: String,
+    body: Vec<u8>,
+}
+
 fn error_is_blocked_host(error: &reqwest::Error) -> bool {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(current) = source {
@@ -395,10 +491,18 @@ fn error_is_blocked_host(error: &reqwest::Error) -> bool {
     false
 }
 
-async fn fetch_preview(start: &Url) -> Result<LinkPreview, PreviewError> {
+async fn fetch_guarded(start: &Url, kind: FetchKind) -> Result<FetchedBody, PreviewError> {
     let client = http_client()?;
     let mut current = start.clone();
     let mut redirects = 0usize;
+    let max_bytes = match kind {
+        FetchKind::Html => MAX_BODY_BYTES,
+        FetchKind::Image => MAX_IMAGE_BYTES,
+    };
+    let accept = match kind {
+        FetchKind::Html => HTML_ACCEPT,
+        FetchKind::Image => IMAGE_ACCEPT,
+    };
 
     loop {
         validate_public_url(&current)?;
@@ -406,10 +510,7 @@ async fn fetch_preview(start: &Url) -> Result<LinkPreview, PreviewError> {
 
         let response = client
             .get(current.clone())
-            .header(
-                reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-            )
+            .header(reqwest::header::ACCEPT, accept)
             .header(reqwest::header::ACCEPT_LANGUAGE, "en")
             .send()
             .await
@@ -453,32 +554,180 @@ async fn fetch_preview(start: &Url) -> Result<LinkPreview, PreviewError> {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        if !(content_type.starts_with("text/html")
-            || content_type.starts_with("application/xhtml+xml"))
-        {
-            return Err(PreviewError::NotHtml);
+            .map_or_default(str::to_ascii_lowercase);
+        match kind {
+            FetchKind::Html => {
+                if !(content_type.starts_with("text/html")
+                    || content_type.starts_with("application/xhtml+xml"))
+                {
+                    return Err(PreviewError::NotHtml);
+                }
+            }
+            FetchKind::Image => {
+                if allowed_image_type(&content_type).is_none() {
+                    return Err(PreviewError::NotImage);
+                }
+            }
         }
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+            .is_some_and(|length| length > max_bytes as u64)
         {
-            return Err(PreviewError::TooLarge);
+            return Err(match kind {
+                FetchKind::Html => PreviewError::TooLarge,
+                FetchKind::Image => PreviewError::ImageTooLarge,
+            });
         }
 
         let mut stream = response.bytes_stream();
         let mut body: Vec<u8> = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| PreviewError::Upstream)?;
-            if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-                return Err(PreviewError::TooLarge);
+            if body.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(match kind {
+                    FetchKind::Html => PreviewError::TooLarge,
+                    FetchKind::Image => PreviewError::ImageTooLarge,
+                });
             }
             body.extend_from_slice(&chunk);
         }
-        let html = String::from_utf8_lossy(&body);
-        return Ok(parse_preview(&html, start, &current));
+        return Ok(FetchedBody {
+            final_url: current,
+            content_type,
+            body,
+        });
     }
+}
+
+async fn fetch_preview(start: &Url) -> Result<LinkPreview, PreviewError> {
+    let fetched = fetch_guarded(start, FetchKind::Html).await?;
+    let html = decode_html_body(&fetched.body, &fetched.content_type);
+    Ok(parse_preview(&html, start, &fetched.final_url))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedImage {
+    content_type: &'static str,
+    bytes: Bytes,
+}
+
+/// Map a remote Content-Type to the strict image allowlist. SVG is rejected
+/// because it can carry script, and HTML is never served from the proxy.
+fn allowed_image_type(content_type: &str) -> Option<&'static str> {
+    let essence = content_type.split(';').next()?.trim().to_ascii_lowercase();
+    match essence.as_str() {
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/x-icon" | "image/vnd.microsoft.icon" | "image/ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+async fn fetch_image(start: &Url) -> Result<CachedImage, PreviewError> {
+    let fetched = fetch_guarded(start, FetchKind::Image).await?;
+    let content_type = allowed_image_type(&fetched.content_type).ok_or(PreviewError::NotImage)?;
+    Ok(CachedImage {
+        content_type,
+        bytes: Bytes::from(fetched.body),
+    })
+}
+
+fn image_response(image: &CachedImage) -> Response {
+    let mut response = Response::new(Body::from(image.bytes.clone()));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(image.content_type));
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=1800"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(length) = HeaderValue::from_str(&image.bytes.len().to_string()) {
+        headers.insert(CONTENT_LENGTH, length);
+    }
+    response
+}
+
+/* ------------------------------------------------------------------------- */
+/* Charset decoding                                                          */
+/* ------------------------------------------------------------------------- */
+
+fn extract_charset_label(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let index = lower.find("charset")?;
+    let after = value.get(index + 7..)?.trim_start();
+    let after = after.strip_prefix('=')?.trim_start();
+    let label = after
+        .split(|ch: char| ch == ';' || ch.is_whitespace())
+        .next()?
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+        .to_ascii_lowercase();
+    if label.is_empty() {
+        None
+    } else {
+        Some(label)
+    }
+}
+
+fn encoding_for_label(label: &str) -> Option<&'static Encoding> {
+    Encoding::for_label(label.as_bytes())
+}
+
+fn sniff_meta_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    const PREFIX_LIMIT: usize = 4_096;
+    let prefix_len = bytes.len().min(PREFIX_LIMIT);
+    let prefix = String::from_utf8_lossy(&bytes[..prefix_len]);
+    let raw = prefix.as_bytes();
+    let mut search = 0usize;
+    while let Some(position) = find_ci(raw, b"<meta", search) {
+        let after_name = position + 5;
+        let valid_boundary = after_name < raw.len()
+            && (raw[after_name].is_ascii_whitespace() || raw[after_name] == b'/');
+        if valid_boundary {
+            let (attrs, next) = parse_attributes(&prefix, after_name);
+            if let Some(label) = attr_value(&attrs, "charset").map(str::trim) {
+                if let Some(encoding) = encoding_for_label(label) {
+                    return Some(encoding);
+                }
+            }
+            if attr_value(&attrs, "http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("content-type"))
+            {
+                if let Some(content) = attr_value(&attrs, "content") {
+                    if let Some(label) = extract_charset_label(content) {
+                        if let Some(encoding) = encoding_for_label(&label) {
+                            return Some(encoding);
+                        }
+                    }
+                }
+            }
+            search = next.max(after_name);
+        } else {
+            search = after_name;
+        }
+        if search >= raw.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// Decode HTML bytes honoring BOM, the `Content-Type` charset and `<meta>`
+/// charset declarations (common Czech pages are Windows-1250/1252 or ISO-8859-2).
+fn decode_html_body(bytes: &[u8], content_type: &str) -> String {
+    let encoding = Encoding::for_bom(bytes)
+        .map(|(encoding, _)| encoding)
+        .or_else(|| {
+            extract_charset_label(content_type).and_then(|label| encoding_for_label(&label))
+        })
+        .or_else(|| sniff_meta_encoding(bytes))
+        .unwrap_or(encoding_rs::UTF_8);
+    let (decoded, _) = encoding.decode_with_bom_removal(bytes);
+    decoded.into_owned()
 }
 
 /* ------------------------------------------------------------------------- */
@@ -492,6 +741,7 @@ struct RawMeta {
     og_site_name: Option<String>,
     og_image: Option<String>,
     og_image_secure: Option<String>,
+    og_image_url: Option<String>,
     og_type: Option<String>,
     twitter_title: Option<String>,
     twitter_description: Option<String>,
@@ -529,10 +779,23 @@ fn parse_preview(html: &str, requested: &Url, final_url: &Url) -> LinkPreview {
         })
         .filter(|site| !site.is_empty())
         .or(raw.application_name);
-    let image_url = [raw.og_image, raw.og_image_secure, raw.twitter_image]
-        .into_iter()
-        .flatten()
-        .find_map(|value| resolve_http_url(&base, &value));
+    // Prefer `og:image:secure_url`, then any candidate that resolves to https,
+    // then the remaining candidates (og:image:url, og:image, twitter:image).
+    let resolved_images: Vec<String> = [
+        raw.og_image_secure,
+        raw.og_image_url,
+        raw.og_image,
+        raw.twitter_image,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|value| resolve_http_url(&base, &value))
+    .collect();
+    let image_url = resolved_images
+        .iter()
+        .find(|url| url.starts_with("https://"))
+        .cloned()
+        .or_else(|| resolved_images.into_iter().next());
     let favicon_url = raw
         .favicon
         .as_ref()
@@ -653,7 +916,8 @@ fn handle_meta(attrs: &[(String, String)], meta: &mut RawMeta) {
         "og:description" => set_display(&mut meta.og_description, content, 500),
         "og:site_name" => set_display(&mut meta.og_site_name, content, 120),
         "og:image" => set_url(&mut meta.og_image, content),
-        "og:image:url" | "og:image:secure_url" => set_url(&mut meta.og_image_secure, content),
+        "og:image:url" => set_url(&mut meta.og_image_url, content),
+        "og:image:secure_url" => set_url(&mut meta.og_image_secure, content),
         "og:type" => set_display(&mut meta.og_type, content, 80),
         "twitter:title" => set_display(&mut meta.twitter_title, content, 300),
         "twitter:description" => set_display(&mut meta.twitter_description, content, 500),
@@ -674,14 +938,10 @@ fn handle_link(attrs: &[(String, String)], meta: &mut RawMeta) {
     };
     let tokens: Vec<String> = rel
         .split_whitespace()
-        .map(|token| token.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .collect();
     let rank = if tokens.iter().any(|token| token == "icon") {
-        if tokens.iter().any(|token| token == "shortcut") {
-            1u8
-        } else {
-            0u8
-        }
+        u8::from(tokens.iter().any(|token| token == "shortcut"))
     } else if tokens
         .iter()
         .any(|token| token == "apple-touch-icon" || token == "apple-touch-icon-precomposed")
@@ -770,7 +1030,7 @@ fn parse_attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) 
                 while i < bytes.len() && bytes[i] != quote {
                     i += 1;
                 }
-                value = html[value_start..i].to_owned();
+                html[value_start..i].clone_into(&mut value);
                 if i < bytes.len() {
                     i += 1;
                 }
@@ -779,7 +1039,7 @@ fn parse_attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) 
                 while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                     i += 1;
                 }
-                value = html[value_start..i].to_owned();
+                html[value_start..i].clone_into(&mut value);
             }
         }
         attrs.push((name, value));
@@ -889,6 +1149,7 @@ fn decode_entities(input: &str) -> String {
     output
 }
 
+#[allow(clippy::too_many_lines)]
 fn decode_entity(entity: &str) -> Option<String> {
     if let Some(number) = entity.strip_prefix('#') {
         let value = if let Some(hex) = number
@@ -902,23 +1163,135 @@ fn decode_entity(entity: &str) -> Option<String> {
         let ch = char::from_u32(value).filter(|&ch| ch != '\0')?;
         return Some(ch.to_string());
     }
-    let decoded = match entity.to_ascii_lowercase().as_str() {
+    let decoded = match entity {
         "amp" => "&",
         "lt" => "<",
         "gt" => ">",
         "quot" => "\"",
         "apos" => "'",
-        "nbsp" => " ",
+        "nbsp" | "ensp" | "emsp" | "thinsp" => " ",
         "ndash" => "–",
         "mdash" => "—",
         "hellip" => "…",
         "lsquo" => "‘",
         "rsquo" => "’",
+        "sbquo" => "‚",
         "ldquo" => "“",
         "rdquo" => "”",
+        "bdquo" => "„",
+        "lsaquo" => "‹",
+        "rsaquo" => "›",
+        "laquo" => "«",
+        "raquo" => "»",
         "copy" => "©",
         "reg" => "®",
         "trade" => "™",
+        "euro" => "€",
+        "pound" => "£",
+        "yen" => "¥",
+        "cent" => "¢",
+        "sect" => "§",
+        "para" => "¶",
+        "middot" => "·",
+        "bull" => "•",
+        "deg" => "°",
+        "plusmn" => "±",
+        "times" => "×",
+        "divide" => "÷",
+        "frac12" => "½",
+        "frac14" => "¼",
+        "frac34" => "¾",
+        "sup1" => "¹",
+        "sup2" => "²",
+        "sup3" => "³",
+        "micro" => "µ",
+        "ordf" => "ª",
+        "ordm" => "º",
+        "iexcl" => "¡",
+        "iquest" => "¿",
+        "permil" => "‰",
+        "dagger" => "†",
+        "Dagger" => "‡",
+        "shy" => "",
+        "aacute" => "á",
+        "Aacute" => "Á",
+        "eacute" => "é",
+        "Eacute" => "É",
+        "iacute" => "í",
+        "Iacute" => "Í",
+        "oacute" => "ó",
+        "Oacute" => "Ó",
+        "uacute" => "ú",
+        "Uacute" => "Ú",
+        "yacute" => "ý",
+        "Yacute" => "Ý",
+        "agrave" => "à",
+        "Agrave" => "À",
+        "egrave" => "è",
+        "Egrave" => "È",
+        "igrave" => "ì",
+        "Igrave" => "Ì",
+        "ograve" => "ò",
+        "Ograve" => "Ò",
+        "ugrave" => "ù",
+        "Ugrave" => "Ù",
+        "acirc" => "â",
+        "Acirc" => "Â",
+        "ecirc" => "ê",
+        "Ecirc" => "Ê",
+        "icirc" => "î",
+        "Icirc" => "Î",
+        "ocirc" => "ô",
+        "Ocirc" => "Ô",
+        "ucirc" => "û",
+        "Ucirc" => "Û",
+        "auml" => "ä",
+        "Auml" => "Ä",
+        "euml" => "ë",
+        "Euml" => "Ë",
+        "iuml" => "ï",
+        "Iuml" => "Ï",
+        "ouml" => "ö",
+        "Ouml" => "Ö",
+        "uuml" => "ü",
+        "Uuml" => "Ü",
+        "yuml" => "ÿ",
+        "Yuml" => "Ÿ",
+        "ntilde" => "ñ",
+        "Ntilde" => "Ñ",
+        "atilde" => "ã",
+        "Atilde" => "Ã",
+        "otilde" => "õ",
+        "Otilde" => "Õ",
+        "ccedil" => "ç",
+        "Ccedil" => "Ç",
+        "aring" => "å",
+        "Aring" => "Å",
+        "aelig" => "æ",
+        "AElig" => "Æ",
+        "oslash" => "ø",
+        "Oslash" => "Ø",
+        "szlig" => "ß",
+        "oelig" => "œ",
+        "OElig" => "Œ",
+        "ecaron" => "ě",
+        "Ecaron" => "Ě",
+        "scaron" => "š",
+        "Scaron" => "Š",
+        "ccaron" => "č",
+        "Ccaron" => "Č",
+        "rcaron" => "ř",
+        "Rcaron" => "Ř",
+        "zcaron" => "ž",
+        "Zcaron" => "Ž",
+        "tcaron" => "ť",
+        "Tcaron" => "Ť",
+        "dcaron" => "ď",
+        "Dcaron" => "Ď",
+        "ncaron" => "ň",
+        "Ncaron" => "Ň",
+        "uring" => "ů",
+        "Uring" => "Ů",
         _ => return None,
     };
     Some(decoded.to_owned())
@@ -987,6 +1360,95 @@ impl PreviewCache {
                 last_used: self.tick,
             },
         );
+    }
+}
+
+struct ImageCacheEntry {
+    image: CachedImage,
+    expires_at: Instant,
+    last_used: u64,
+}
+
+struct ImageCache {
+    entries: HashMap<String, ImageCacheEntry>,
+    capacity: usize,
+    ttl: Duration,
+    total_bytes_cap: usize,
+    total_bytes: usize,
+    tick: u64,
+}
+
+impl ImageCache {
+    fn new(capacity: usize, ttl: Duration, total_bytes_cap: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            capacity: capacity.max(1),
+            ttl,
+            total_bytes_cap,
+            total_bytes: 0,
+            tick: 0,
+        }
+    }
+
+    fn remove(&mut self, key: &str) -> Option<ImageCacheEntry> {
+        let entry = self.entries.remove(key)?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.image.bytes.len());
+        Some(entry)
+    }
+
+    fn get(&mut self, key: &str, now: Instant) -> Option<CachedImage> {
+        let expired = self
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.expires_at <= now);
+        if expired {
+            self.remove(key);
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = self.tick;
+        Some(entry.image.clone())
+    }
+
+    fn insert(&mut self, key: String, image: CachedImage, now: Instant) {
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.expires_at <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for expired_key in expired {
+            self.remove(&expired_key);
+        }
+        self.remove(&key);
+        let size = image.bytes.len();
+        if size > self.total_bytes_cap {
+            return;
+        }
+        while self.entries.len() >= self.capacity
+            || self.total_bytes.saturating_add(size) > self.total_bytes_cap
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.entries.insert(
+            key,
+            ImageCacheEntry {
+                image,
+                expires_at: now + self.ttl,
+                last_used: self.tick,
+            },
+        );
+        self.total_bytes = self.total_bytes.saturating_add(size);
     }
 }
 
@@ -1062,6 +1524,7 @@ impl RateLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
 
     fn preview_for(html: &str, url: &str) -> LinkPreview {
         let parsed = Url::parse(url).expect("url");
@@ -1142,7 +1605,6 @@ mod tests {
         let html = r#"<html><head>
           <base href="https://cdn.example.net/assets/">
           <meta property="og:image" content="img/pic.png">
-          <meta property="og:image:secure_url" content="https://other.example/x.png">
           <link rel="shortcut icon" href="data:image/png;base64,AAAA">
         </head></html>"#;
         let preview = preview_for(html, "https://example.net/page");
@@ -1242,18 +1704,15 @@ mod tests {
             "http://2130706433/",
             "http://0x7f000001/",
         ] {
-            match Url::parse(raw) {
-                Ok(parsed) => {
-                    assert!(
-                        matches!(
-                            validate_public_url(&parsed),
-                            Err(PreviewError::BlockedHost | PreviewError::InvalidUrl)
-                        ),
-                        "{raw} must be blocked, got {:?}",
-                        validate_public_url(&parsed)
-                    );
-                }
-                Err(_) => {}
+            if let Ok(parsed) = Url::parse(raw) {
+                assert!(
+                    matches!(
+                        validate_public_url(&parsed),
+                        Err(PreviewError::BlockedHost | PreviewError::InvalidUrl)
+                    ),
+                    "{raw} must be blocked, got {:?}",
+                    validate_public_url(&parsed)
+                );
             }
             assert!(parse_request_url(raw).is_err(), "{raw} must be rejected");
         }
@@ -1361,5 +1820,265 @@ mod tests {
         // Another account has its own bucket.
         assert!(limiter.allow("user:b", now));
         assert!(limiter.allow("user:a", now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn cached_previews_do_not_charge_the_rate_limiter() {
+        let limiter = Mutex::new(RateLimiter::new(1.0, 0.0));
+        let now = Instant::now();
+        // A cache hit is free even when the account's bucket is empty.
+        for _ in 0..10 {
+            assert_eq!(
+                cache_hit_or_charge(Some("cached"), &limiter, "user:a", now),
+                Ok(Some("cached"))
+            );
+        }
+        // A miss consumes the one token, and the next miss is limited.
+        assert_eq!(
+            cache_hit_or_charge::<&str>(None, &limiter, "user:a", now),
+            Ok(None)
+        );
+        assert_eq!(
+            cache_hit_or_charge::<&str>(None, &limiter, "user:a", now),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn prefers_secure_url_and_https_for_the_preview_image() {
+        let secure = r#"<html><head>
+          <meta property="og:image" content="http://cdn.example.com/plain.jpg">
+          <meta property="og:image:secure_url" content="https://cdn.example.com/secure.jpg">
+        </head></html>"#;
+        assert_eq!(
+            preview_for(secure, "https://example.com/")
+                .image_url
+                .as_deref(),
+            Some("https://cdn.example.com/secure.jpg")
+        );
+
+        let https_wins = r#"<html><head>
+          <meta property="og:image" content="http://cdn.example.com/plain.jpg">
+          <meta property="og:image:url" content="https://cdn.example.com/url.jpg">
+        </head></html>"#;
+        assert_eq!(
+            preview_for(https_wins, "https://example.com/")
+                .image_url
+                .as_deref(),
+            Some("https://cdn.example.com/url.jpg")
+        );
+
+        let only_http = r#"<html><head>
+          <meta property="og:image" content="http://cdn.example.com/plain.jpg">
+        </head></html>"#;
+        assert_eq!(
+            preview_for(only_http, "https://example.com/")
+                .image_url
+                .as_deref(),
+            Some("http://cdn.example.com/plain.jpg")
+        );
+    }
+
+    #[test]
+    fn decodes_more_named_entities() {
+        let html = r#"<html><head>
+          <meta property="og:title" content="Caf&eacute; &amp; &scaron; &ecaron; &nbsp;&raquo; &quot;x&quot;">
+          <meta property="og:description" content="&Aacute;&scaron;&Ccaron;&Rcaron;&Zcaron;&yacute;&iacute;&eacute;">
+        </head></html>"#;
+        let preview = preview_for(html, "https://example.com/");
+        // The raw NBSP collapses to a single space by clean_display_text.
+        assert_eq!(preview.title.as_deref(), Some("Café & š ě » \"x\""));
+        assert_eq!(preview.description.as_deref(), Some("ÁšČŘŽýíé"));
+    }
+
+    #[test]
+    fn decodes_windows_1252_windows_1250_and_iso_8859_2_html() {
+        // Windows-1252 via Content-Type header (Café, em dash, euro sign).
+        let html_1252 = r#"<html><head>
+          <meta property="og:title" content="Café — €10">
+        </head></html>"#;
+        let (bytes_1252, _, _) = encoding_rs::WINDOWS_1252.encode(html_1252);
+        let decoded_1252 = decode_html_body(&bytes_1252, "text/html; charset=\"windows-1252\"");
+        assert_eq!(
+            preview_for(&decoded_1252, "https://example.com/")
+                .title
+                .as_deref(),
+            Some("Café — €10")
+        );
+        // Wrong default UTF-8 decode would have produced replacement characters.
+        assert!(!decoded_1252.contains('\u{FFFD}'));
+
+        // Windows-1250 (common Czech) sniffed from <meta charset>.
+        let czech_1250 = "Příliš žluťoučký kůň úpěl ďábelské ódy: ěščřžýáíé";
+        let html_1250 = format!(
+            r#"<html><head><meta charset="windows-1250"><title>{czech_1250}</title></head></html>"#
+        );
+        let (bytes_1250, _, _) = encoding_rs::WINDOWS_1250.encode(&html_1250);
+        let decoded_1250 = decode_html_body(&bytes_1250, "text/html");
+        assert_eq!(
+            preview_for(&decoded_1250, "https://example.com/")
+                .title
+                .as_deref(),
+            Some(czech_1250)
+        );
+        assert!(!decoded_1250.contains('\u{FFFD}'));
+
+        // ISO-8859-2 via http-equiv meta declaration, including ěščřžýáíé.
+        let czech_8859 = "ěščřžýáíé ČŘŠŽĚ";
+        let html_8859 = format!(
+            r#"<html><head><meta http-equiv="Content-Type" content="text/html; charset=iso-8859-2"><meta property="og:title" content="{czech_8859}"></head></html>"#
+        );
+        let (bytes_8859, _, _) = encoding_rs::ISO_8859_2.encode(&html_8859);
+        let decoded_8859 = decode_html_body(&bytes_8859, "text/html");
+        assert_eq!(
+            preview_for(&decoded_8859, "https://example.com/")
+                .title
+                .as_deref(),
+            Some(czech_8859)
+        );
+        assert!(!decoded_8859.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn image_allowlist_and_response_headers_are_strict() {
+        assert_eq!(allowed_image_type("image/jpeg"), Some("image/jpeg"));
+        assert_eq!(
+            allowed_image_type("IMAGE/PNG; charset=binary"),
+            Some("image/png")
+        );
+        assert_eq!(allowed_image_type("image/webp"), Some("image/webp"));
+        assert_eq!(allowed_image_type("image/gif"), Some("image/gif"));
+        assert_eq!(allowed_image_type("image/x-icon"), Some("image/x-icon"));
+        assert_eq!(
+            allowed_image_type("image/vnd.microsoft.icon"),
+            Some("image/x-icon")
+        );
+        assert_eq!(allowed_image_type("text/html"), None);
+        assert_eq!(allowed_image_type("image/svg+xml"), None);
+        assert_eq!(allowed_image_type("application/octet-stream"), None);
+        assert_eq!(allowed_image_type(""), None);
+
+        let image = CachedImage {
+            content_type: "image/png",
+            bytes: Bytes::from_static(b"\x89PNG\r\n\x1a\nfake"),
+        };
+        let response = image_response(&image);
+        assert_eq!(
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=1800")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let expected_len = image.bytes.len().to_string();
+        assert_eq!(
+            response
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_len.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn image_fetch_rejects_private_and_non_http_targets_before_connecting() {
+        let loopback = Url::parse("http://127.0.0.1/pixel.png").unwrap();
+        assert_eq!(fetch_image(&loopback).await, Err(PreviewError::BlockedHost));
+        let metadata = Url::parse("http://169.254.169.254/latest").unwrap();
+        assert_eq!(fetch_image(&metadata).await, Err(PreviewError::BlockedHost));
+        let localhost = Url::parse("http://localhost/pixel.png").unwrap();
+        assert_eq!(
+            fetch_image(&localhost).await,
+            Err(PreviewError::BlockedHost)
+        );
+        let file = Url::parse("file:///etc/passwd").unwrap();
+        assert_eq!(fetch_image(&file).await, Err(PreviewError::InvalidUrl));
+    }
+
+    #[test]
+    fn image_cache_honors_ttl_lru_and_memory_cap() {
+        let make = |bytes: &[u8]| CachedImage {
+            content_type: "image/png",
+            bytes: Bytes::copy_from_slice(bytes),
+        };
+        let ttl = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut cache = ImageCache::new(10, ttl, 10);
+        cache.insert("a".into(), make(&[1, 2, 3, 4]), now);
+        cache.insert("b".into(), make(&[1, 2, 3, 4]), now);
+        assert!(cache.get("a", now + Duration::from_secs(1)).is_some());
+        // Capacity is generous, but the 10-byte memory cap forces the oldest
+        // (b) out to fit c.
+        cache.insert(
+            "c".into(),
+            make(&[1, 2, 3, 4]),
+            now + Duration::from_secs(2),
+        );
+        assert!(cache.get("b", now + Duration::from_secs(2)).is_none());
+        assert!(cache.get("a", now + Duration::from_secs(2)).is_some());
+        assert!(cache.get("c", now + Duration::from_secs(2)).is_some());
+        // Oversized entries are served once but never cached.
+        cache.insert("huge".into(), make(&[0; 11]), now + Duration::from_secs(3));
+        assert!(cache.get("huge", now + Duration::from_secs(3)).is_none());
+        // TTL expiry clears everything.
+        assert!(cache.get("a", now + Duration::from_secs(120)).is_none());
+    }
+
+    #[test]
+    fn upstream_conditions_map_to_gateway_or_payload_statuses() {
+        assert_eq!(
+            PreviewError::InvalidUrl.into_app_error().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            PreviewError::BlockedHost.into_app_error().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            PreviewError::NotFound.into_app_error().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            PreviewError::NotHtml.into_app_error().status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            PreviewError::NotImage.into_app_error().status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            PreviewError::TooLarge.into_app_error().status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            PreviewError::ImageTooLarge.into_app_error().status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            PreviewError::Timeout.into_app_error().status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            PreviewError::TooManyRedirects.into_app_error().status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            PreviewError::Upstream.into_app_error().status(),
+            StatusCode::BAD_GATEWAY
+        );
     }
 }

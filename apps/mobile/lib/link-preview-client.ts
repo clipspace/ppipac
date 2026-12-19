@@ -14,7 +14,10 @@ import {
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const FAILURE_TTL_MS = 2 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 80;
+const MAX_FAILURE_ENTRIES = 100;
 const MAX_CONCURRENT_REQUESTS = 3;
+/** Hard per-fetch timeout so a blackholed request cannot hold a queue slot. */
+export const LINK_PREVIEW_TIMEOUT_MS = 10_000;
 
 interface CacheEntry {
   preview: LinkPreview;
@@ -32,6 +35,8 @@ interface PendingRequest {
   controller: AbortController;
   waiters: Set<Waiter>;
   started: boolean;
+  timedOut: boolean;
+  timeout: ReturnType<typeof setTimeout> | null;
 }
 
 const previewCache = new Map<string, CacheEntry>();
@@ -46,10 +51,48 @@ function abortError(): Error {
   return error;
 }
 
+function timeoutError(): Error {
+  const error = new Error("Link preview request timed out");
+  error.name = "TimeoutError";
+  return error;
+}
+
 function pruneFailureCache(now: number): void {
   for (const [url, until] of failureCache) {
     if (until <= now) failureCache.delete(url);
   }
+}
+
+/** Milliseconds until a failed URL may be retried; 0 when retry is allowed. */
+export function linkPreviewFailureRemaining(
+  rawUrl: string,
+  now = Date.now(),
+): number {
+  const url = normalizeUrl(rawUrl);
+  if (!url) return 0;
+  pruneFailureCache(now);
+  const until = failureCache.get(url);
+  return until !== undefined && until > now ? until - now : 0;
+}
+
+/**
+ * Authenticated server-proxy source for a preview image or favicon. The device
+ * only talks to the ppipac server; the server fetches the third-party image
+ * under the SSRF guard, so viewing a chat never leaks the phone's IP or UA.
+ */
+export function linkPreviewImageSource(
+  rawUrl: string | null | undefined,
+): { uri: string; headers: Record<string, string> } | null {
+  if (!rawUrl) return null;
+  const url = normalizeUrl(rawUrl);
+  if (!url) return null;
+  const token = getApiToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return {
+    uri: `${getApiBaseUrl()}/api/v1/link-preview/image?url=${encodeURIComponent(url)}`,
+    headers,
+  };
 }
 
 function storeSuccess(url: string, preview: LinkPreview, now: number): void {
@@ -63,6 +106,10 @@ function storeSuccess(url: string, preview: LinkPreview, now: number): void {
 
 function storeFailure(url: string, now: number): void {
   pruneFailureCache(now);
+  if (failureCache.size >= MAX_FAILURE_ENTRIES && !failureCache.has(url)) {
+    const oldest = failureCache.keys().next().value;
+    if (oldest !== undefined) failureCache.delete(oldest);
+  }
   failureCache.set(url, now + FAILURE_TTL_MS);
 }
 
@@ -83,6 +130,10 @@ export function getCachedLinkPreview(rawUrl: string, now = Date.now()): LinkPrev
 }
 
 function cancelEntry(entry: PendingRequest): void {
+  if (entry.timeout !== null) {
+    clearTimeout(entry.timeout);
+    entry.timeout = null;
+  }
   if (pending.get(entry.url) === entry) pending.delete(entry.url);
   if (entry.started) {
     entry.controller.abort();
@@ -124,11 +175,19 @@ async function runEntry(entry: PendingRequest): Promise<void> {
     storeSuccess(entry.url, preview, Date.now());
     finishEntry(entry, (waiter) => waiter.resolve(preview));
   } catch (error) {
-    if (!entry.controller.signal.aborted) {
+    let failure: unknown = error;
+    if (entry.timedOut) {
+      failure = timeoutError();
+      storeFailure(entry.url, Date.now());
+    } else if (!entry.controller.signal.aborted) {
       storeFailure(entry.url, Date.now());
     }
-    finishEntry(entry, (waiter) => waiter.reject(error));
+    finishEntry(entry, (waiter) => waiter.reject(failure));
   } finally {
+    if (entry.timeout !== null) {
+      clearTimeout(entry.timeout);
+      entry.timeout = null;
+    }
     if (pending.get(entry.url) === entry) pending.delete(entry.url);
   }
 }
@@ -140,7 +199,12 @@ function pumpQueue(): void {
     const entry = pending.get(url);
     if (!entry) continue;
     entry.started = true;
+    entry.timedOut = false;
     activeRequests += 1;
+    entry.timeout = setTimeout(() => {
+      entry.timedOut = true;
+      entry.controller.abort();
+    }, LINK_PREVIEW_TIMEOUT_MS);
     void runEntry(entry).finally(() => {
       activeRequests -= 1;
       pumpQueue();
@@ -171,6 +235,7 @@ export function fetchLinkPreview(
     if (failedUntil > now) return Promise.reject(new Error("Preview unavailable"));
     failureCache.delete(url);
   }
+  pruneFailureCache(now);
 
   let entry = pending.get(url);
   const isNew = !entry;
@@ -180,6 +245,8 @@ export function fetchLinkPreview(
       controller: new AbortController(),
       waiters: new Set(),
       started: false,
+      timedOut: false,
+      timeout: null,
     };
     pending.set(url, entry);
   }
@@ -212,6 +279,10 @@ export function clearLinkPreviewCache(): void {
   previewCache.clear();
   failureCache.clear();
   for (const entry of [...pending.values()]) {
+    if (entry.timeout !== null) {
+      clearTimeout(entry.timeout);
+      entry.timeout = null;
+    }
     if (entry.started) entry.controller.abort();
     finishEntry(entry, (waiter) => waiter.reject(abortError()));
   }

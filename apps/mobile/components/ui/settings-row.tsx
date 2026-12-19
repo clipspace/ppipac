@@ -20,6 +20,7 @@ export function SettingsRow({
   subtitle,
   onPress,
   danger = false,
+  disabled = false,
   icon,
 }: {
   label: string;
@@ -28,6 +29,7 @@ export function SettingsRow({
   subtitle?: string;
   onPress: () => void;
   danger?: boolean;
+  disabled?: boolean;
   icon?: IconName;
 }) {
   const spoken = [label, subtitle, value].filter(Boolean).join(", ");
@@ -35,11 +37,18 @@ export function SettingsRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={spoken}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={() => {
+        if (disabled) return;
         tapLight();
         onPress();
       }}
-      style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
+      style={({ pressed }) => [
+        styles.row,
+        pressed ? styles.pressed : null,
+        disabled ? styles.disabled : null,
+      ]}
     >
       <View style={styles.rowMain}>
         {icon ? (
@@ -165,4 +174,5 @@ const styles = StyleSheet.create({
   rowValue: { color: colors.moss, textAlign: "right", flexShrink: 1 },
   hairline: { height: rules.line, marginLeft: 47 },
   pressed: { opacity: 0.7 },
+  disabled: { opacity: 0.45 },
 });

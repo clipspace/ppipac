@@ -99,6 +99,98 @@ export type ClipboardNativeAsset =
   | { kind: "asset"; asset: UploadAsset }
   | { kind: "refuse"; reason: ClipboardRefusal; message: string };
 
+/**
+ * Native event payload from the composer TextInput's image-paste hooks.
+ *
+ * It carries the same fields as `pasteImageAsync` (`state`, `uri`, `name`,
+ * `mimeType`, `size`, refusal `state`), plus `source` — the URI or clipboard
+ * key the native side used for its own duplicate guard — so JS can drop the
+ * same paste arriving twice (commitContent + Paste menu) within one window.
+ */
+export type ClipboardPasteEvent = ClipboardNativeResult & {
+  source?: string | null;
+};
+
+/** How recently the same source counts as a duplicate paste, in milliseconds. */
+export const IMAGE_PASTE_DEDUPE_MS = 1500;
+
+export interface ImagePasteStamp {
+  key: string;
+  at: number;
+}
+
+/** Stable key for one explicit image-paste event. */
+export function imagePasteKey(event: ClipboardPasteEvent): string {
+  const source = typeof event.source === "string" ? event.source.trim() : "";
+  if (source) return source;
+  if (event.state === "image") {
+    const uri = typeof event.uri === "string" ? event.uri.trim() : "";
+    if (uri) return uri;
+  }
+  if (event.state === "text") {
+    const text = typeof event.text === "string" ? event.text.trim() : "";
+    if (text) return text;
+  }
+  return event.state;
+}
+
+/**
+ * Decide whether an incoming native image-paste event should be handled.
+ *
+ * Pure: only image paste outcomes (`image`, `too-large`, `denied`, `error`)
+ * are accepted; text/URI/empty states are ignored so ordinary text paste keeps
+ * its normal behavior. The same source within `windowMs` is treated as the
+ * duplicate callback Gboard/system menus can emit for one tap.
+ */
+export function acceptImagePasteEvent(
+  event: ClipboardPasteEvent | null | undefined,
+  previous: ImagePasteStamp | null,
+  now: number,
+  windowMs: number = IMAGE_PASTE_DEDUPE_MS,
+): { accept: boolean; stamp: ImagePasteStamp | null } {
+  if (!event || typeof event !== "object") return { accept: false, stamp: previous };
+  const state = (event as { state?: unknown }).state;
+  if (
+    state !== "image" &&
+    state !== "too-large" &&
+    state !== "denied" &&
+    state !== "error"
+  ) {
+    return { accept: false, stamp: previous };
+  }
+  const key = imagePasteKey(event);
+  if (
+    previous &&
+    previous.key === key &&
+    now >= previous.at &&
+    now - previous.at < windowMs
+  ) {
+    return { accept: false, stamp: previous };
+  }
+  return { accept: true, stamp: { key, at: now } };
+}
+
+/**
+ * Native image-paste event → asset/refusal, or null when the event is not an
+ * image paste outcome and should not touch the composer.
+ */
+export function clipboardPasteEventResult(
+  event: ClipboardPasteEvent | null | undefined,
+  options: { maxBytes?: number } = {},
+): ClipboardNativeAsset | null {
+  if (!event || typeof event !== "object") return null;
+  const state = (event as { state?: unknown }).state;
+  if (
+    state !== "image" &&
+    state !== "too-large" &&
+    state !== "denied" &&
+    state !== "error"
+  ) {
+    return null;
+  }
+  return clipboardNativeResult(event, options);
+}
+
 /** The cheap probe: only ever a MIME check, no bytes are read. */
 export type ClipboardProbe =
   | { state: "image" }
@@ -546,5 +638,41 @@ async function pruneClipboardCache(
     }
   } catch {
     // Cache pruning is housekeeping; a failed listing must not fail the paste.
+  }
+}
+
+/**
+ * Subscribe to image pastes the Android TextInput captured on an explicit user
+ * paste (Gboard clipboard image tap through commitContent, or the system Paste
+ * menu). The native side emits only after that action and copies the bytes
+ * into `cache/clipboard-paste/`; this function never reads the clipboard.
+ *
+ * Loaded lazily and optional: iOS/web and older APKs do not have the event or
+ * the module, so the result is null and the attach-sheet tile still works.
+ */
+export async function subscribeClipboardImagePaste(
+  listener: (event: ClipboardPasteEvent) => void,
+): Promise<{ remove: () => void } | null> {
+  const { Platform } = await import("react-native");
+  if (Platform.OS !== "android") return null;
+  try {
+    const { requireOptionalNativeModule } = await import("expo");
+    const native = requireOptionalNativeModule("ClipboardPaste") as {
+      addListener?: (
+        event: string,
+        callback: (payload: ClipboardPasteEvent) => void,
+      ) => { remove?: () => void } | undefined;
+    } | null;
+    if (!native || typeof native.addListener !== "function") return null;
+    const subscription = native.addListener("onImagePaste", (payload) => {
+      if (payload && typeof payload === "object") listener(payload);
+    });
+    return {
+      remove: () => {
+        subscription?.remove?.();
+      },
+    };
+  } catch {
+    return null;
   }
 }
