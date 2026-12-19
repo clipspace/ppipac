@@ -45,13 +45,16 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import {
+  accessSync,
   closeSync,
+  constants as fsConstants,
   mkdirSync,
   openSync,
   readFileSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,6 +73,56 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const MAX_CAPTURE = 64 * 1024;
 const SENSITIVE_ENV = /(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY)/i;
 
+function isExecutable(path) {
+  try {
+    accessSync(path, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findOnPath(name, pathEnv, isExec = isExecutable) {
+  for (const dir of String(pathEnv || "").split(":")) {
+    if (!dir) continue;
+    const full = join(dir, name);
+    if (isExec(full)) return full;
+  }
+  return null;
+}
+
+/**
+ * Resolve the opencode binary so coder mode also works under a minimal PATH
+ * (e.g. a systemd user unit that only sets HOME). Order:
+ *   1. CLIP_PAL_OPENCODE_BIN (explicit override),
+ *   2. `opencode` found on PATH,
+ *   3. ~/.opencode/bin/opencode if it exists and is executable,
+ *   4. bare "opencode" (spawn error is reported clearly).
+ */
+export function resolveOpencodeBin(env = process.env, deps = {}) {
+  const isExec = deps.isExecutable || isExecutable;
+  if (env.CLIP_PAL_OPENCODE_BIN) return env.CLIP_PAL_OPENCODE_BIN;
+  const onPath = findOnPath("opencode", env.PATH, isExec);
+  if (onPath) return onPath;
+  const home = env.HOME || homedir();
+  const fallback = join(home, ".opencode/bin/opencode");
+  if (isExec(fallback)) return fallback;
+  return "opencode";
+}
+
+/** Ordered distinct binaries to try if spawning the configured one gets ENOENT. */
+export function opencodeFallbackBins(configured, env = process.env) {
+  const home = env.HOME || homedir();
+  const onPath = findOnPath("opencode", env.PATH, isExecutable);
+  const candidates = [
+    configured,
+    onPath,
+    "opencode",
+    join(home, ".opencode/bin/opencode"),
+  ].filter(Boolean);
+  return [...new Set(candidates)];
+}
+
 export function coderConfig(options = {}, env = process.env) {
   const envTimeout = Number(env.CLIP_PAL_CODER_TIMEOUT_MS);
   return {
@@ -77,7 +130,7 @@ export function coderConfig(options = {}, env = process.env) {
     timeoutMs:
       options.coderTimeoutMs ||
       (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_TIMEOUT_MS),
-    opencodeBin: env.CLIP_PAL_OPENCODE_BIN || "opencode",
+    opencodeBin: resolveOpencodeBin(env),
     model: env.CLIP_PAL_CODER_MODEL || undefined,
     lockPath: options.coderLockPath || join(repoRoot, ".run/clip-pal-coder.lock"),
   };
@@ -289,13 +342,25 @@ export async function runCoderJob({
         `(${config.opencodeBin} agent general, timeout ${config.timeoutMs} ms)`,
     );
     const started = Date.now();
-    const result = await runner({
-      bin: config.opencodeBin,
+    const envForRun = cleanEnv(process.env);
+    const runArgs = {
       args,
       cwd: root,
       timeoutMs: config.timeoutMs,
-      env: cleanEnv(process.env),
-    });
+      env: envForRun,
+    };
+    let result = await runner({ ...runArgs, bin: config.opencodeBin });
+    if (result.error && /ENOENT/.test(result.error)) {
+      for (const bin of opencodeFallbackBins(config.opencodeBin, process.env)) {
+        if (bin === config.opencodeBin) continue;
+        log(
+          `coder rowid ${message.rowid} (${message.id}): ` +
+            `${config.opencodeBin} spawn ENOENT, retrying with ${bin}`,
+        );
+        result = await runner({ ...runArgs, bin });
+        if (!(result.error && /ENOENT/.test(result.error))) break;
+      }
+    }
     const durationMs = Date.now() - started;
 
     const headAfter = git(root, ["rev-parse", "HEAD"]);

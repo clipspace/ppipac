@@ -1,14 +1,18 @@
 // Pure helpers for clip pal's code-change mode.
 //
 // Message rule (explicit, so it can be tested and predicted):
-//   Everything Jachym sends to clip pal is treated as a code-change request
-//   UNLESS it is:
-//     - empty,
-//     - a greeting / thanks / short acknowledgement (ahoj, čau, díky, ok…),
-//     - a question: ends with "?" or starts with a question word
-//       (co, jak, proč, kde, kdy, kdo, kolik, jestli, zda, můžeš, je, … or
-//       English what/how/why/can/do/is/…).
-//   Such messages go to the normal chat model and never start a job.
+//   A message is a code-change request ("coder") ONLY when it is an explicit,
+//   actionable coding task: it starts with an imperative action verb / command
+//   (oprav, přidej, změň, uprav, commitni, zbuilduj, deploy, najdi v repu,
+//   uprav soubor, English fix / implement / refactor / add / commit / deploy…).
+//   Everything else goes to the normal chat model:
+//     - empty messages, greetings / thanks / short acknowledgements,
+//     - questions (ends with "?" or starts with a question word),
+//     - complaints, bug reports, feature wishes and feelings ("nemůžu ti se
+//       nahrát obrázek", "potřebuju typing indicator", "chybí mi…", "je tam
+//       bug", "chtěl bych…", "bylo by fajn…", "to je ošklivé").
+//   A user complaining about a bug gets a chat reply; only a clear task such
+//   as "oprav v kódu…" starts a job.
 //
 // Nothing here spawns a process or calls a model; see scripts/clip-pal-coder.mjs
 // for the worker.
@@ -24,13 +28,30 @@ function clip(text, limit) {
   return value.length > limit ? `${value.slice(0, limit)}…` : value;
 }
 
+/** Lowercase, diacritics-free form so regexes stay readable and predictable. */
+function fold(text) {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
 const GREETING_RE =
   /^(ahoj|čau|cau|nazdar|zdar|dobrý den|dobry den|děkuji|děkuju|dekuji|diky|díky|thx|thanks|ok|okay|ok1|ano|ne|jo|njo|hmm+|test)[\s!.,]*$/i;
 
 // Words that start a question rather than a change request. Imperative verbs
 // ("přidej", "oprav", "změň") are deliberately not in this list.
 const QUESTION_START_RE =
-  /^(co|jak|jaký|jaká|jaké|jakym|jakým|proč|proc|kde|kdy|kdo|kolik|či|ci|jestli|zda|můžeš|muzes|může|muze|můžu|muzu|můžeme|muzeme|je|jsou|byl|byla|bylo|bude|budou|máš|mas|máte|mate|chceš|chces|víš|vis|what|how|why|who|when|where|which|can|could|do|does|did|is|are|will|would|should|may|have|has)\b/i;
+  /^(co|jak|jaky|jaka|jake|jakym|proc|kde|kdy|kdo|kolik|ci|jestli|zda|muzes|muze|muzu|muzeme|je|jsou|byl|byla|bylo|bude|budou|mas|mate|chces|vis|what|how|why|who|when|where|which|can|could|do|does|did|is|are|will|would|should|may|have|has)\b/;
+
+// A limited list of polite/filler lead-ins before a real imperative command.
+const LEAD_IN_RE =
+  /^(hele|poslechni|prosim|please|zkus|zkusme|ok|okay|jo|no|ted|teda|tak|a|hmm+|btw)[\s,:;-]+/;
+
+// Imperative coding actions (folded, no diacritics). Only these start a coder
+// job; complaints and feature wishes never reach this list.
+const ACTION_START_RE =
+  /^(oprav|opravit|sprav|spravit|fix|fixni|fixnout|pridej|pridat|pridejmi|zmen|zmenit|uprav|upravit|smaz|smazat|prejmenuj|prejmenovat|vytvor|vytvorit|udelej|udeleat|napis|napsat|implementuj|implementovat|refaktoruj|refaktorovat|commitni|commitnout|commit|pushni|pushnout|push|nasad|nasadit|deployni|deployovat|deploy|zbuilduj|zbuildit|buildni|build|sestav|sestavit|najdi|najit|prohledej|prohledat|odstran|odstranit|presun|presunout|prepis|prepsat|zprovozni|zprovoznit|otestuj|otestovat|zkontroluj|zkontrolovat|dopln|doplnit|zapracuj|zapracovat|add|implement|refactor|remove|delete|rename|create|update|change|build|commit|push|deploy|fix|find|search|test|run|write|edit|modify|rewrite|replace|drop|check)\b/;
 
 /**
  * Classify one incoming clip pal message: "coder" or "chat".
@@ -40,9 +61,17 @@ export function classifyMessage(text) {
   const value = String(text ?? "").trim();
   if (!value) return "chat";
   if (GREETING_RE.test(value)) return "chat";
-  if (value.endsWith("?")) return "chat";
-  if (QUESTION_START_RE.test(value)) return "chat";
-  return "coder";
+  const folded = fold(value);
+  if (folded.endsWith("?")) return "chat";
+  if (QUESTION_START_RE.test(folded)) return "chat";
+  let lead = folded.replace(/^[\s,.:;-]+/, "");
+  for (let i = 0; i < 3; i += 1) {
+    const next = lead.replace(LEAD_IN_RE, "").trim();
+    if (next === lead) break;
+    lead = next;
+  }
+  if (ACTION_START_RE.test(lead)) return "coder";
+  return "chat";
 }
 
 /** Comma / newline separated list of active files owned by other agents. */
@@ -96,7 +125,7 @@ export function buildCoderPrompt(message, { sender = "user", genZ = false } = {}
     `- whether an APK/OTA is needed and who ships it.`,
     ...(genZ
       ? [
-          `- Gen Z mode is ON: write the summary in short Gen Z Czech slang with at most 1-2 emoji, but keep every file path, commit hash, command name and test name exact.`,
+          `- Gen Z mode is ON: write the summary in short Czech Gen Z slang (brat, no cap, slay, dáváš, lowkey, …), at most 1-2 emoji, but keep every file path, commit hash, command name and test name exact.`,
         ]
       : []),
   ].join("\n");
@@ -122,7 +151,7 @@ export function cleanCoderOutput(text, limit = 1500) {
 /** Restated request for the immediate ack in chat. */
 export function ackText(message, { genZ = false, limit = 180 } = {}) {
   const value = String(message ?? "").replace(/\s+/g, " ").trim();
-  return `${genZ ? "Jdu na to, brat:" : "On it:"} ${clip(value, limit)}`;
+  return `${genZ ? "Bet, brat, jdu na to — no cap:" : "Jdu na to:"} ${clip(value, limit)}`;
 }
 
 /** Exact CLI flags verified against opencode v2.6.3 `run --help`. */
@@ -149,36 +178,52 @@ export function formatCoderReply(result, { genZ = false } = {}) {
     const minutes = Math.max(1, Math.round((result.timeoutMs || 0) / 60_000));
     lines.push(
       genZ
-        ? `Zastavil jsem to, fr: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil.`
+        ? `Zastavil jsem to, fr: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil, no cap.`
         : `Zastavil jsem to: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil.`,
     );
     if (result.commit) lines.push(`Commit: ${result.commit}`);
     if (result.leftover?.length) {
-      lines.push(`V repu zůstaly necommitnuté změny: ${result.leftover.join(", ")}`);
+      lines.push(
+        genZ
+          ? `Pozor, lowkey zůstaly necommitnuté změny: ${result.leftover.join(", ")}`
+          : `V repu zůstaly necommitnuté změny: ${result.leftover.join(", ")}`,
+      );
     }
-    lines.push("Zkus to prosím znovu, klidně s menším zadáním.");
+    lines.push(
+      genZ
+        ? "Zkus to prosím znovu, klidně s menším zadáním — dáváš."
+        : "Zkus to prosím znovu, klidně s menším zadáním.",
+    );
     return cleanCoderOutput(lines.join("\n"));
   }
   if (!result.ok) {
     const detail = clip(cleanCoderOutput(result.error || "neznámá chyba", 300), 300);
     lines.push(
       genZ
-        ? `Nepovedlo se, no cap: ${detail || "opencode skončil chybou"}`
+        ? `Nepovedlo se, no cap: ${detail || "opencode skončil chybou"} — real error, žádnej fake W.`
         : `Nepovedlo se: ${detail || "opencode skončil chybou"}`,
     );
     if (result.commit) lines.push(`Commit: ${result.commit}`);
     if (result.leftover?.length) {
-      lines.push(`V repu zůstaly necommitnuté změny: ${result.leftover.join(", ")}`);
+      lines.push(
+        genZ
+          ? `Pozor, lowkey zůstaly necommitnuté změny: ${result.leftover.join(", ")}`
+          : `V repu zůstaly necommitnuté změny: ${result.leftover.join(", ")}`,
+      );
     }
     return cleanCoderOutput(lines.join("\n"));
   }
   const summary = cleanCoderOutput(result.summary || "", 1200);
   if (summary) lines.push(`${genZ ? "Hotovo, slay:" : "Hotovo:"} ${summary}`);
-  else lines.push(genZ ? "Hotovo, slay 💅" : "Hotovo.");
+  else lines.push(genZ ? "Hotovo, slay, we ate 💅" : "Hotovo.");
   if (result.commit) lines.push(`Commit: ${result.commit}`);
   else lines.push(`Žádný nový commit (HEAD ${result.head?.slice(0, 7) || "?"}).`);
   if (result.leftover?.length) {
-    lines.push(`Pozor, zůstaly necommitnuté změny: ${result.leftover.join(", ")}`);
+    lines.push(
+      genZ
+        ? `Pozor, lowkey zůstaly necommitnuté změny: ${result.leftover.join(", ")}`
+        : `Pozor, zůstaly necommitnuté změny: ${result.leftover.join(", ")}`,
+    );
   }
   return cleanCoderOutput(lines.join("\n"), 4000);
 }

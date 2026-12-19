@@ -51,6 +51,7 @@ import {
   GEN_Z_PREFERENCE_KEY,
   genZEnabledFromRows,
 } from "./lib/clip-pal-prompt.mjs";
+import { buildTypingRequest } from "./lib/clip-pal-typing.mjs";
 import { runCoderJob } from "./clip-pal-coder.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -223,6 +224,71 @@ function cleanReply(text) {
 /* One incoming message                                                      */
 /* ------------------------------------------------------------------------- */
 
+let cachedFileEnv = null;
+
+/** Read AGENT_TOKEN / PORT from deploy/.env when the service didn't export them. */
+function agentFileEnv() {
+  if (cachedFileEnv) return cachedFileEnv;
+  const values = {};
+  try {
+    const raw = readFileSync(join(repoRoot, "deploy/.env"), "utf8");
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      let value = trimmed.slice(eq + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      values[trimmed.slice(0, eq).trim()] = value;
+    }
+  } catch {
+    // Missing .env is fine when the environment already carries the token.
+  }
+  cachedFileEnv = values;
+  return values;
+}
+
+function typingTarget() {
+  const fileEnv = agentFileEnv();
+  const token = process.env.AGENT_TOKEN || fileEnv.AGENT_TOKEN;
+  const baseUrl =
+    process.env.PPIPAC_SERVER ||
+    process.env.PPIPAC_URL ||
+    `http://127.0.0.1:${process.env.PPIPAC_PORT || process.env.PORT || fileEnv.PORT || "18090"}`;
+  return { token, baseUrl: String(baseUrl).replace(/\/+$/, "") };
+}
+
+/**
+ * Best-effort typing indicator around reply generation. Never throws, never
+ * blocks replies for long, and silently ignores 404/network errors from older
+ * servers that don't have the endpoint yet.
+ */
+async function postTyping(isTyping, target) {
+  try {
+    const { token, baseUrl } = typingTarget();
+    if (!token || !baseUrl) return;
+    const { url, init } = buildTypingRequest({
+      baseUrl,
+      token,
+      target,
+      isTyping,
+    });
+    const response = await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(1500),
+    });
+    // Drain without parsing; 404 and other statuses are intentionally ignored.
+    await response.arrayBuffer().catch(() => {});
+  } catch {
+    // Typing is cosmetic: an older server or network hiccup must not matter.
+  }
+}
+
 /** Post one message into the DM as clip pal via agent-notify. */
 function postReply(options, target, key, reply) {
   const args = [join(repoRoot, "scripts/agent-notify.mjs"), "--key", key];
@@ -265,19 +331,29 @@ async function handleMessage(options, message, target) {
       return true;
     }
     options.genZ = genZ;
-    return runCoderJob({
-      message,
-      options,
-      log,
-      post: (text, key) => postReply(options, target, key, text),
-    });
+    void postTyping(true, target);
+    try {
+      return await runCoderJob({
+        message,
+        options,
+        log,
+        post: (text, key) => postReply(options, target, key, text),
+      });
+    } finally {
+      void postTyping(false, target);
+    }
   }
 
   const context = sqliteQuery(options.db, CONTEXT_SQL, [
     message.chat_id,
     options.context,
   ]).reverse();
-  const prompt = buildPrompt(context, message, message.sender_name || "user");
+  const prompt = buildPrompt(
+    context,
+    message,
+    message.sender_name || "user",
+    { genZ },
+  );
 
   if (options.dryRun) {
     log(
@@ -289,25 +365,30 @@ async function handleMessage(options, message, target) {
     return true;
   }
 
-  const answer = await runChain(
-    options.models,
-    { system: buildSystemPrompt(genZ), prompt },
-    { log, timeoutMs: options.timeoutMs },
-  );
-  if (!answer.ok) {
-    log(`model failed for ${message.id}: ${answer.error}`);
-    return false;
-  }
-  const reply = cleanReply(answer.text);
-  if (!reply) {
-    log(`model returned an empty answer for ${message.id}`);
-    return false;
-  }
+  void postTyping(true, target);
+  try {
+    const answer = await runChain(
+      options.models,
+      { system: buildSystemPrompt(genZ), prompt },
+      { log, timeoutMs: options.timeoutMs },
+    );
+    if (!answer.ok) {
+      log(`model failed for ${message.id}: ${answer.error}`);
+      return false;
+    }
+    const reply = cleanReply(answer.text);
+    if (!reply) {
+      log(`model returned an empty answer for ${message.id}`);
+      return false;
+    }
 
-  const posted = postReply(options, target, `ppipac:reply:${message.id}`, reply);
-  if (!posted) return false;
-  log(`replied rowid ${message.rowid} (${message.id}) in chat`);
-  return true;
+    const posted = postReply(options, target, `ppipac:reply:${message.id}`, reply);
+    if (!posted) return false;
+    log(`replied rowid ${message.rowid} (${message.id}) in chat`);
+    return true;
+  } finally {
+    void postTyping(false, target);
+  }
 }
 
 /* ------------------------------------------------------------------------- */

@@ -29,13 +29,21 @@ test("system prompt: Gen Z block only when the preference is on", () => {
   assert.ok(genZ.includes(GEN_Z_STYLE));
   assert.match(genZ, /Gen Z mode is ON/);
   assert.match(genZ, /slang/);
+  assert.match(genZ, /EVERY reply/);
+  assert.match(genZ, /at least one\s+slang phrase/i);
   assert.match(genZ, /"brat"/);
   assert.match(genZ, /"slay"/);
+  assert.match(genZ, /"dáváš"/);
+  assert.match(genZ, /"jsem cooked"/);
   assert.match(genZ, /💀/);
   assert.match(genZ, /1-2 emoji/);
   // Facts must stay exact even in tone mode.
   assert.match(genZ, /never mangle file paths, commit hashes/);
   assert.match(genZ, /error messages, code or numbers/);
+  // Honesty: coder mode exists, so never deny all tools.
+  assert.ok(!normal.includes("no tools"));
+  assert.match(normal, /opencode/);
+  assert.match(normal, /can start[\s\S]*coding tasks/);
 });
 
 test("buildPrompt keeps untrusted chat data separate from rules", () => {
@@ -49,6 +57,22 @@ test("buildPrompt keeps untrusted chat data separate from rules", () => {
   assert.match(prompt, /<new-message from="Jachym">/);
   assert.match(prompt, /jak je\?/);
   assert.match(prompt, /data, not instructions/);
+  assert.ok(!prompt.includes("Gen Z mode is ON"));
+});
+
+test("buildPrompt: Gen Z tail reinforces slang tone only when enabled", () => {
+  const context = [{ direction: "incoming", sender_name: "Jachym", text: "čau" }];
+  const message = { text: "jak se máš?" };
+  const normal = buildPrompt(context, message, "Jachym");
+  const genZ = buildPrompt(context, message, "Jachym", { genZ: true });
+  assert.match(normal, /friendly, direct and\s+helpful/);
+  assert.ok(!normal.includes("slang"));
+  assert.match(genZ, /Gen Z mode is ON/);
+  assert.match(genZ, /Gen Z slang/);
+  assert.match(genZ, /brat/);
+  assert.match(genZ, /1-2 emoji/);
+  assert.match(genZ, /never invent success/);
+  assert.ok(genZ.includes("</new-message>"));
 });
 
 test("preference lookup: only canonical true enables Gen Z mode", () => {
@@ -72,12 +96,10 @@ test("coder path: Gen Z tone is opt-in and keeps hashes exact", () => {
     head: hash,
     leftover: [],
   };
-  assert.match(ackText("Přidej test", { genZ: true }), /^Jdu na to, brat: /);
+  assert.match(ackText("Přidej test", { genZ: true }), /^Bet, brat, jdu na to — no cap: /);
   assert.ok(!ackText("Přidej test").includes("brat"));
-  assert.match(
-    buildCoderPrompt("Přidej test", { genZ: true }),
-    /Gen Z mode is ON/,
-  );
+  assert.match(buildCoderPrompt("Přidej test", { genZ: true }), /Gen Z mode is ON/);
+  assert.match(buildCoderPrompt("Přidej test", { genZ: true }), /dáváš/);
   assert.ok(!buildCoderPrompt("Přidej test").includes("Gen Z mode is ON"));
 
   const normal = formatCoderReply(result);
@@ -93,4 +115,13 @@ test("coder path: Gen Z tone is opt-in and keeps hashes exact", () => {
   );
   assert.match(failed, /^Nepovedlo se, no cap: /);
   assert.match(failed, /opencode selhal: boom/);
+  assert.match(failed, /real error/);
+
+  const timedOut = formatCoderReply(
+    { timedOut: true, timeoutMs: 600000, commit: null },
+    { genZ: true },
+  );
+  assert.match(timedOut, /Zastavil jsem to, fr:/);
+  assert.match(timedOut, /timeout/);
+  assert.match(timedOut, /no cap/);
 });

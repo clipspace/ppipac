@@ -23,6 +23,7 @@ import {
   runChain,
   UNUSABLE_STATUS,
 } from "./lib/clip-pal-model.mjs";
+import { buildSystemPrompt } from "./lib/clip-pal-prompt.mjs";
 
 /* ------------------------------------------------------------------------- */
 /* JSONC                                                                     */
@@ -286,6 +287,27 @@ test("callProvider: responses request and output parsing", async () => {
     assert.equal(request.body.model, "subq-savant-1.4-free");
     assert.equal(request.body.instructions, "system rules");
     assert.equal(request.body.input, "user text");
+  } finally {
+    await server.close();
+  }
+});
+
+test("callProvider: Gen Z system prompt reaches the provider with the chat prompt", async () => {
+  const server = await fakeServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "slay" } }] }));
+  });
+  try {
+    const result = await callProvider(
+      entry("tokenrouter", { baseURL: server.baseURL, model: "deepseek/x" }),
+      { system: buildSystemPrompt(true), prompt: "ahoj, jak je?" },
+    );
+    assert.equal(result.ok, true);
+    const [request] = server.requests;
+    assert.equal(request.body.messages[0].role, "system");
+    assert.match(request.body.messages[0].content, /Gen Z mode is ON/);
+    assert.match(request.body.messages[0].content, /no cap/);
+    assert.equal(request.body.messages[1].content, "ahoj, jak je?");
   } finally {
     await server.close();
   }

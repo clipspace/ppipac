@@ -12,6 +12,11 @@ import {
   formatCoderReply,
   opencodeArgs,
 } from "./lib/clip-pal-coder.mjs";
+import {
+  coderConfig,
+  opencodeFallbackBins,
+  resolveOpencodeBin,
+} from "./clip-pal-coder.mjs";
 
 test("classifyMessage: greetings and questions stay chat", () => {
   for (const text of [
@@ -35,18 +40,89 @@ test("classifyMessage: greetings and questions stay chat", () => {
   }
 });
 
-test("classifyMessage: requests become coder jobs", () => {
+test("classifyMessage: complaints, bug reports and feature wishes stay chat", () => {
+  for (const text of [
+    "nemůžu ti se nahrát obrázek",
+    "potřebuju typing indicator",
+    "potřebuju aby jsi měl lepší profilovku",
+    "potřebuju zapracovat na tvojí GenZ mluvě",
+    "Nefunguje nahrávání obrázků",
+    "Je tam bug v chatu",
+    "Chtěl bych lepší profilovku",
+    "Bylo by fajn přidat tmavý režim",
+    "Profilovka je ošklivá",
+    "To je mid, chce to lepší vibe",
+    "Můžeš opravit tu chybu",
+    "zkus to opravit",
+    "opravdu?",
+  ]) {
+    assert.equal(classifyMessage(text), "chat", JSON.stringify(text));
+  }
+});
+
+test("classifyMessage: explicit actionable coding tasks become coder jobs", () => {
   for (const text of [
     "Přidej tmavý režim",
     "Oprav tohle: tlačítko nejde zmáčknout",
     "Změň barvu pozadí na černou",
+    "oprav v kódu nahrávání obrázků",
+    "přidej do appky typing indicator",
+    "commitni to na beta",
+    "zbuilduj to",
+    "deploy na server",
+    "najdi v repu kde je avatar",
+    "uprav soubor scripts/clip-pal-agent.mjs",
+    "Prosím oprav chybu v přihlášení",
     "fix the typo in README",
+    "implement the typing endpoint",
+    "refactor the coder classifier",
     "add a test for the parser",
+    "add typing indicator to the app",
     "smaž starý skript",
     "Přejmenuj to na něco lepšího",
   ]) {
     assert.equal(classifyMessage(text), "coder", JSON.stringify(text));
   }
+});
+
+test("resolveOpencodeBin: env override, PATH, ~/.opencode/bin fallback", () => {
+  const fake = (match) => (path) => path === match;
+  assert.equal(
+    resolveOpencodeBin(
+      { CLIP_PAL_OPENCODE_BIN: "/x/opencode", PATH: "/fake/bin" },
+      { isExecutable: fake("/fake/bin/opencode") },
+    ),
+    "/x/opencode",
+  );
+  assert.equal(
+    resolveOpencodeBin(
+      { PATH: "/fake/bin" },
+      { isExecutable: fake("/fake/bin/opencode") },
+    ),
+    "/fake/bin/opencode",
+  );
+  assert.equal(
+    resolveOpencodeBin(
+      { PATH: "/nope", HOME: "/home/u" },
+      { isExecutable: fake("/home/u/.opencode/bin/opencode") },
+    ),
+    "/home/u/.opencode/bin/opencode",
+  );
+  assert.equal(
+    resolveOpencodeBin(
+      { PATH: "/nope", HOME: "/home/u" },
+      { isExecutable: () => false },
+    ),
+    "opencode",
+  );
+  assert.equal(
+    coderConfig({}, { PATH: "", HOME: "/home/u", CLIP_PAL_CODER_TIMEOUT_MS: "1234" }).timeoutMs,
+    1234,
+  );
+  assert.deepEqual(
+    new Set(opencodeFallbackBins("/home/u/.opencode/bin/opencode", { PATH: "", HOME: "/home/u" })),
+    new Set(["/home/u/.opencode/bin/opencode", "opencode"]),
+  );
 });
 
 test("buildCoderPrompt: carries the request and repo ground rules", () => {
@@ -72,8 +148,8 @@ test("cleanCoderOutput: strips markdown/ANSI and bounds length", () => {
 });
 
 test("ackText: short plain restatement", () => {
-  assert.equal(ackText("  Přidej   tmavý režim  "), "On it: Přidej tmavý režim");
-  assert.ok(ackText("a".repeat(500)).length <= "On it: ".length + 181);
+  assert.equal(ackText("  Přidej   tmavý režim  "), "Jdu na to: Přidej tmavý režim");
+  assert.ok(ackText("a".repeat(500)).length <= "Jdu na to: ".length + 181);
 });
 
 test("opencodeArgs: v2.6.3 flags, general agent, stdin-free invocation shape", () => {
@@ -171,7 +247,7 @@ test("runCoderJob: mock runner posts ack then final reply, no real opencode", as
     });
     assert.equal(ok, true);
     assert.equal(calls.length, 2);
-    assert.equal(calls[0].text, "On it: Přidej tmavý režim");
+    assert.equal(calls[0].text, "Jdu na to: Přidej tmavý režim");
     assert.equal(calls[0].key, "ppipac:coder-ack:m1");
     assert.match(calls[1].text, /^Hotovo: Změněno X\./);
     assert.equal(calls[1].key, "ppipac:reply:m1");
@@ -190,6 +266,28 @@ test("runCoderJob: mock runner posts ack then final reply, no real opencode", as
     });
     assert.equal(failed, true);
     assert.match(calls[1].text, /^Nepovedlo se: opencode selhal: boom/);
+
+    // ENOENT fallback: retry with the next candidate binary (mock runner).
+    calls.length = 0;
+    const tried = [];
+    const recovered = await runCoderJob({
+      message: { rowid: 9, id: "m3", text: "Oprav to", sender_name: "Jachym" },
+      repoRoot: dir,
+      options: { coderTimeoutMs: 5000, coderLockPath: lockPath },
+      log: () => {},
+      post,
+      runner: async ({ bin }) => {
+        tried.push(bin);
+        if (tried.length === 1) {
+          return { timedOut: false, code: null, signal: null, stdout: "", stderr: "", error: "spawn opencode ENOENT" };
+        }
+        return { timedOut: false, code: 0, signal: null, stdout: "Opraveno.", stderr: "", error: null };
+      },
+    });
+    assert.equal(recovered, true);
+    assert.equal(tried.length, 2);
+    assert.notEqual(tried[0], tried[1]);
+    assert.match(calls[1].text, /^Hotovo: Opraveno\./);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
