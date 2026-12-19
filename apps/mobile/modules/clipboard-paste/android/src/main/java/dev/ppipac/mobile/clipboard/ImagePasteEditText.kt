@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.DragEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import androidx.core.view.inputmethod.EditorInfoCompat
 import com.facebook.react.views.textinput.ReactEditText
 
@@ -33,6 +34,7 @@ import com.facebook.react.views.textinput.ReactEditText
  * read outside an explicit paste action.
  */
 class ImagePasteEditText(context: Context) : ReactEditText(context) {
+  private var advertisedImagePaste: Boolean? = null
 
   internal fun acceptsImagePaste(): Boolean {
     val filters = dragAndDropFilter ?: return false
@@ -44,16 +46,13 @@ class ImagePasteEditText(context: Context) : ReactEditText(context) {
 
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
     val connection = super.onCreateInputConnection(outAttrs) ?: return null
-    if (!acceptsImagePaste()) return connection
+    val accepts = acceptsImagePaste()
+    advertisedImagePaste = accepts
+    if (!accepts) return connection
 
     // EditorInfoCompat writes EditorInfo.contentMimeTypes on API 25+ and the
     // compat extras bundle on API 24, so Gboard on Android 7.0 sees it too.
-    val mimeTypes =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-          outAttrs.contentMimeTypes?.toMutableList() ?: mutableListOf()
-        } else {
-          mutableListOf()
-        }
+    val mimeTypes = EditorInfoCompat.getContentMimeTypes(outAttrs).toMutableList()
     val alreadyAdvertised = mimeTypes.any { type ->
       val mime = type.trim().lowercase()
       mime == "image/*" || mime.startsWith("image/")
@@ -61,11 +60,22 @@ class ImagePasteEditText(context: Context) : ReactEditText(context) {
     if (!alreadyAdvertised) mimeTypes.add("image/*")
     EditorInfoCompat.setContentMimeTypes(outAttrs, mimeTypes.toTypedArray())
 
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    // InputContentInfo / InputConnection.commitContent are API 25 (N_MR1).
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
       ImagePasteInputConnection(connection, this)
     } else {
       connection
     }
+  }
+
+  /** Called after prop updates; restarts the IME if opt-in flipped while focused. */
+  internal fun syncImagePasteCapability() {
+    val accepts = acceptsImagePaste()
+    val advertised = advertisedImagePaste ?: return
+    if (accepts == advertised || !isFocused) return
+    advertisedImagePaste = null
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    imm?.restartInput(this)
   }
 
   override fun onTextContextMenuItem(id: Int): Boolean {
@@ -79,13 +89,14 @@ class ImagePasteEditText(context: Context) : ReactEditText(context) {
         null
       }
       if (clip != null && clip.itemCount > 0) {
-        val inspection = ClipboardImageStore.inspectClip(context, clip)
+        val inspection = ClipboardImageStore.inspectClipForPaste(context, clip)
         if (ClipboardImageStore.inspectionHasImage(context, inspection)) {
           val source = ClipboardImageStore.inspectionSourceKey(inspection)
           val appContext = context.applicationContext
+          val strongImage = inspection.clipHasImage
           ImagePasteBridge.submitCopy(source) {
             ClipboardImageStore.copyImageFromInspection(appContext, inspection)
-                ?: ClipboardImageStore.CopyResult.Error
+                ?: if (strongImage) ClipboardImageStore.CopyResult.Error else ClipboardImageStore.CopyResult.NotImage
           }
           return true
         }

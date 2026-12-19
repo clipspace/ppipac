@@ -9,6 +9,8 @@ import android.os.Bundle
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Shared image reader for every explicit paste action.
@@ -34,6 +36,7 @@ internal object ClipboardImageStore {
       val name: String,
       val mimeType: String,
       val size: Long,
+      val fingerprint: String,
     ) : CopyResult()
 
     object Denied : CopyResult()
@@ -64,6 +67,7 @@ internal object ClipboardImageStore {
               putString("name", result.name)
               putString("mimeType", result.mimeType)
               putLong("size", result.size)
+              putString("fingerprint", result.fingerprint)
             }
         CopyResult.Denied -> stateBundle("denied")
         is CopyResult.TooLarge ->
@@ -121,7 +125,12 @@ internal object ClipboardImageStore {
   }
 
   /** Every URI/text shape a ClipData can hold, without reading any image bytes. */
-  fun inspectClip(context: Context, clip: ClipData): ClipInspection {
+  fun inspectClip(
+    context: Context,
+    clip: ClipData,
+    textUriTokens: Boolean = true,
+    coerceText: Boolean = true,
+  ): ClipInspection {
     val description = clip.description
     var clipHasImage = false
     if (description != null) {
@@ -168,12 +177,48 @@ internal object ClipboardImageStore {
         }
       }
       val itemText = item.text?.toString()
-          ?: runCatching { item.coerceToText(context)?.toString() }.getOrNull()
-      parseText(itemText)
+          ?: if (coerceText) {
+            runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+          } else {
+            null
+          }
+      if (textUriTokens) {
+        parseText(itemText)
+      } else if (itemText != null && text == null && itemText.trim().isNotEmpty()) {
+        text = itemText
+      }
       if (item.uri != null) firstUri = firstUri ?: item.uri.toString()
     }
 
     return ClipInspection(clipHasImage, candidates, text, firstUri)
+  }
+
+  /**
+   * Paste-menu inspection: only structural ClipData URIs (item URI, intent
+   * data, clip URI) and genuine `text/uri-list` / declared-image clip text may
+   * become candidates. Plain prose that happens to contain a file path or URL
+   * stays plain text so the normal Paste action is never swallowed. No
+   * `coerceToText` provider I/O runs on the main thread.
+   */
+  fun inspectClipForPaste(context: Context, clip: ClipData): ClipInspection {
+    val description = clip.description
+    var clipHasImage = false
+    var hasUriList = false
+    if (description != null) {
+      for (index in 0 until description.mimeTypeCount) {
+        val mime = runCatching { description.getMimeType(index) }.getOrNull()
+        if (mime == null) continue
+        val lower = mime.lowercase()
+        if (lower.startsWith("image/")) clipHasImage = true
+        if (lower == "text/uri-list") hasUriList = true
+      }
+    }
+    return inspectClip(
+        context = context,
+        clip = clip,
+        textUriTokens = clipHasImage || hasUriList,
+        coerceText = false,
+    )
   }
 
   /** True when a system Paste menu tap should be handled as an image paste. */
@@ -189,15 +234,25 @@ internal object ClipboardImageStore {
    * can proceed.
    */
   fun copyImageFromInspection(context: Context, inspection: ClipInspection): CopyResult? {
+    var sawDenied = false
+    var sawError = false
     for (uri in inspection.candidates) {
       if (!inspection.clipHasImage && !isLikelyImageUri(context, uri)) continue
       when (val result = copyImage(context, uri, inspection.clipHasImage)) {
         is CopyResult.Image -> return result
+        CopyResult.Denied -> sawDenied = true
+        is CopyResult.TooLarge -> return result
         CopyResult.NotImage -> continue
-        else -> return result
+        CopyResult.Error -> sawError = true
       }
     }
-    if (inspection.clipHasImage) return CopyResult.Error
+    if (inspection.clipHasImage) {
+      return when {
+        sawDenied -> CopyResult.Denied
+        sawError -> CopyResult.Error
+        else -> CopyResult.Error
+      }
+    }
     return null
   }
 
@@ -209,64 +264,43 @@ internal object ClipboardImageStore {
     return "clipboard"
   }
 
-  /** Declared MIME or a common image extension: cheap enough for the main thread. */
-  fun isLikelyImageUri(context: Context, uri: Uri): Boolean {
+  /**
+   * Declared MIME or a common image extension. Pass `queryResolver = false` on
+   * the UI thread when only the cheap extension / scheme hint is needed.
+   */
+  fun isLikelyImageUri(
+    context: Context,
+    uri: Uri,
+    queryResolver: Boolean = true,
+  ): Boolean {
     val scheme = uri.scheme?.lowercase()
     if (scheme != "content" && scheme != "file") return false
-    val declared = try {
-      context.contentResolver.getType(uri)
-    } catch (_: Exception) {
-      null
-    }?.lowercase()
-    if (declared != null && declared.startsWith("image/")) return true
+    if (queryResolver) {
+      val declared = try {
+        context.contentResolver.getType(uri)
+      } catch (_: Exception) {
+        null
+      }?.lowercase()
+      if (declared != null) {
+        if (declared.startsWith("image/")) return true
+        if (declared != "*/*" && declared != "application/octet-stream") return false
+      }
+    }
     val name = (uri.lastPathSegment ?: uri.path ?: "").lowercase()
     val extension = name.substringAfterLast('.', "")
     return extension in imageExtensions
-  }
-
-  /**
-   * Used for a `content://` URI arriving as commitText. Checks the declared
-   * type and extension first; for providers that declare nothing, sniffs the
-   * first bytes so we only consume a real image and never swallow plain text.
-   */
-  fun isImageUri(context: Context, uri: Uri): Boolean {
-    val scheme = uri.scheme?.lowercase()
-    if (scheme != "content" && scheme != "file") return false
-    val declared = try {
-      context.contentResolver.getType(uri)
-    } catch (_: Exception) {
-      null
-    }?.lowercase()
-    if (declared != null && declared.startsWith("image/")) return true
-    if (declared != null && declared != "*/*" && declared != "application/octet-stream") {
-      return false
-    }
-    return sniffUriImageMime(context, uri) != null
-  }
-
-  private fun sniffUriImageMime(context: Context, uri: Uri): String? {
-    val header = ByteArray(32)
-    var length = 0
-    try {
-      val input = context.contentResolver.openInputStream(uri) ?: return null
-      input.use { stream ->
-        while (length < header.size) {
-          val read = stream.read(header, length, header.size - length)
-          if (read < 0) break
-          if (read == 0) continue
-          length += read
-        }
-      }
-    } catch (_: Exception) {
-      return null
-    }
-    return sniffImageMime(header, length)
   }
 
   // ------------------------------------------------------------------
   // Copying one URI into cache/clipboard-paste/
   // ------------------------------------------------------------------
 
+  /**
+   * Serialized because the explicit tile (IO dispatcher) and the TextInput
+   * paste bridge (its own single thread) can copy at the same time; cleanup
+   * must never delete another copy's temp file or collide on a name.
+   */
+  @Synchronized
   fun copyImage(context: Context, uri: Uri, clipHasImage: Boolean): CopyResult {
     val resolver = context.contentResolver
     val declaredMime = try {
@@ -281,11 +315,12 @@ internal object ClipboardImageStore {
     if (!pasteDir.exists()) pasteDir.mkdirs()
     cleanupCache(pasteDir)
 
-    val stamp = System.currentTimeMillis()
+    val stamp = "${System.currentTimeMillis()}-${stampSeq.incrementAndGet()}"
     val temp = File(pasteDir, "clipboard-$stamp.tmp")
     val header = ByteArray(32)
     var headerLength = 0
     var total = 0L
+    val digest = MessageDigest.getInstance("SHA-256")
 
     try {
       val input = try {
@@ -314,6 +349,7 @@ internal object ClipboardImageStore {
               temp.delete()
               return CopyResult.TooLarge(total)
             }
+            digest.update(buffer, 0, read)
             output.write(buffer, 0, read)
           }
         }
@@ -367,11 +403,20 @@ internal object ClipboardImageStore {
       }
     }
 
+    val digestBytes = digest.digest()
+    val fingerprintBuilder = StringBuilder(digestBytes.size * 2)
+    for (byte in digestBytes) {
+      val value = byte.toInt() and 0xFF
+      if (value < 16) fingerprintBuilder.append('0')
+      fingerprintBuilder.append(value.toString(16))
+    }
+
     return CopyResult.Image(
       uri = Uri.fromFile(finalFile).toString(),
       name = finalFile.name,
       mimeType = mime,
       size = total,
+      fingerprint = fingerprintBuilder.toString(),
     )
   }
 
@@ -430,6 +475,7 @@ internal object ClipboardImageStore {
   }
 
   /** Must match MAX_CLIPBOARD_IMAGE_BYTES in lib/clipboard-image.ts. */
+  private val stampSeq = AtomicLong(0)
   private const val MAX_BYTES = 16L * 1024L * 1024L
   private const val PASTE_DIRECTORY = "clipboard-paste"
   private const val CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L

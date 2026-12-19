@@ -773,6 +773,7 @@ export const Composer = memo(function Composer({
   // native module itself only emits after an explicit paste action.
   useEffect(() => {
     if (!imageInputFocused || Boolean(editing) || !canPhoto) return;
+    lastImagePaste.current = null;
     let cancelled = false;
     let subscription: { remove: () => void } | null = null;
     void subscribeClipboardImagePaste((event) => {

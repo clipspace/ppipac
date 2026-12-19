@@ -109,6 +109,8 @@ export type ClipboardNativeAsset =
  */
 export type ClipboardPasteEvent = ClipboardNativeResult & {
   source?: string | null;
+  /** SHA-256 of the copied image bytes; dedupes the same tap across URIs. */
+  fingerprint?: string | null;
 };
 
 /** How recently the same source counts as a duplicate paste, in milliseconds. */
@@ -121,6 +123,9 @@ export interface ImagePasteStamp {
 
 /** Stable key for one explicit image-paste event. */
 export function imagePasteKey(event: ClipboardPasteEvent): string {
+  const fingerprint =
+    typeof event.fingerprint === "string" ? event.fingerprint.trim() : "";
+  if (fingerprint) return `sha256:${fingerprint}`;
   const source = typeof event.source === "string" ? event.source.trim() : "";
   if (source) return source;
   if (event.state === "image") {

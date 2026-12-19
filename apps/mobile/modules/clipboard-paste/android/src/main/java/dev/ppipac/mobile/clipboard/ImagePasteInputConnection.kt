@@ -14,9 +14,10 @@ import androidx.annotation.RequiresApi
  * JS instead of being rejected or inserted as a URI string.
  *
  * Non-image content is passed straight to the wrapped connection, preserving
- * normal IME behavior. Only created on API 25+ where InputContentInfo exists.
+ * normal IME behavior. Only created on API 25+ (N_MR1) where InputContentInfo
+ * and InputConnection.commitContent exist.
  */
-@RequiresApi(Build.VERSION_CODES.N)
+@RequiresApi(Build.VERSION_CODES.N_MR1)
 internal class ImagePasteInputConnection(
   target: InputConnection,
   private val editText: ImagePasteEditText,
@@ -45,7 +46,10 @@ internal class ImagePasteInputConnection(
     }
 
     val appContext = editText.context.applicationContext
-    if (!descriptionHasImage && !ClipboardImageStore.isLikelyImageUri(appContext, uri)) {
+    // Only MIME/cheap extension checks on the UI thread; provider reads happen
+    // in ClipboardImageStore.copyImage on the bridge executor.
+    if (!descriptionHasImage &&
+        !ClipboardImageStore.isLikelyImageUri(appContext, uri, queryResolver = false)) {
       return super.commitContent(inputContentInfo, flags, opts)
     }
 
@@ -87,7 +91,7 @@ internal class ImagePasteInputConnection(
           val uri = runCatching { Uri.parse(token) }.getOrNull()
           if (uri != null) {
             val appContext = editText.context.applicationContext
-            if (ClipboardImageStore.isImageUri(appContext, uri)) {
+            if (ClipboardImageStore.isLikelyImageUri(appContext, uri, queryResolver = true)) {
               val source = uri.toString()
               ImagePasteBridge.submitCopy(source) {
                 ClipboardImageStore.copyImage(appContext, uri, clipHasImage = false)

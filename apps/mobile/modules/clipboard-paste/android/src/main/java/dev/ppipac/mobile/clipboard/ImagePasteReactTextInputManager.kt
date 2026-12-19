@@ -25,4 +25,9 @@ class ImagePasteReactTextInputManager : ReactTextInputManager() {
         )
     return editText
   }
+
+  override fun onAfterUpdateTransaction(view: ReactEditText) {
+    super.onAfterUpdateTransaction(view)
+    (view as? ImagePasteEditText)?.syncImagePasteCapability()
+  }
 }

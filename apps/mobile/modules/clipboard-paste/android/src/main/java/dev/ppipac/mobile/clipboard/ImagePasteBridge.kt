@@ -11,10 +11,10 @@ import java.util.concurrent.Executors
  * Expo `ClipboardPaste` module's `onImagePaste` event.
  *
  * Image copies run off the main thread (a 16 MiB provider read must not jank
- * the composer), then emit a small result bundle on the main thread. The same
- * source URI arriving twice within [DEDUPE_WINDOW_MS] (for example a Gboard
- * commitContent followed by the system Paste menu callback) is dropped once so
- * one tap never attaches two copies.
+ * the composer), then emit a small result bundle on the main thread. Duplicate
+ * suppression lives in JS (using the content fingerprint / source URI), so an
+ * event emitted before the composer subscribes cannot poison the next
+ * legitimate paste's dedupe window.
  */
 internal object ImagePasteBridge {
   private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -22,11 +22,6 @@ internal object ImagePasteBridge {
   }
   private val mainHandler = Handler(Looper.getMainLooper())
   private val listeners = CopyOnWriteArrayList<(Bundle) -> Unit>()
-  private val dedupeLock = Any()
-  private var lastSource: String? = null
-  private var lastAt = 0L
-
-  private const val DEDUPE_WINDOW_MS = 1500L
 
   fun addListener(listener: (Bundle) -> Unit) {
     listeners.addIfAbsent(listener)
@@ -60,20 +55,11 @@ internal object ImagePasteBridge {
   }
 
   private fun emit(source: String, bundle: Bundle) {
-    if (!acceptSource(source)) return
     bundle.putString("source", source)
     mainHandler.post {
       for (listener in listeners) {
         runCatching { listener(bundle) }
       }
     }
-  }
-
-  private fun acceptSource(source: String): Boolean = synchronized(dedupeLock) {
-    val now = System.currentTimeMillis()
-    if (source == lastSource && now - lastAt in 0 until DEDUPE_WINDOW_MS) return false
-    lastSource = source
-    lastAt = now
-    true
   }
 }
