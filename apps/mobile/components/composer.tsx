@@ -81,6 +81,12 @@ import {
   type UploadEvent,
   type UploadState,
 } from "@/lib/upload-preview";
+import {
+  MAX_PHOTO_ATTACHMENTS,
+  planPhotoBatch,
+  photoBatchRoom,
+  SerialTaskQueue,
+} from "@/lib/upload-batch";
 import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
@@ -161,7 +167,7 @@ interface Staged {
 }
 
 /** The same ceiling WhatsApp uses for one photo message. */
-const MAX_PHOTOS = 10;
+const MAX_PHOTOS = MAX_PHOTO_ATTACHMENTS;
 
 /** Air under the input row while the IME covers the screen (it is not a gap). */
 const KEYBOARD_TAIL = 8;
@@ -299,6 +305,12 @@ export const Composer = memo(function Composer({
   );
   /** Local keys for staged uploads; the server id is not known until they land. */
   const uploadSeq = useRef(0);
+  /** Synchronous mirror of `staged`, so rapid paste/upload calls see the cap. */
+  const stagedRef = useRef<Staged[]>([]);
+  /** How many upload batches/attachments are active; `uploading` stays true until 0. */
+  const pendingUploadsRef = useRef(0);
+  /** Photo uploads run one batch at a time so progress and slots stay honest. */
+  const [uploadQueue] = useState(() => new SerialTaskQueue());
   /** Dedupe stamp for native image-paste events (commitContent + Paste menu). */
   const lastImagePaste = useRef<ImagePasteStamp | null>(null);
   /** Latest native event handler; the listener subscribes once per focus. */
@@ -314,7 +326,7 @@ export const Composer = memo(function Composer({
 
   useEffect(() => {
     if (editing) {
-      setStaged([]);
+      updateStaged(() => []);
       setViewOnce(false);
       setAttachMenu(false);
       setMentions([]);
@@ -519,6 +531,29 @@ export const Composer = memo(function Composer({
     });
   }
 
+  /** Apply a staged-list update and keep the synchronous mirror in step. */
+  function updateStaged(updater: (current: Staged[]) => Staged[]) {
+    const next = updater(stagedRef.current);
+    stagedRef.current = next;
+    setStaged(next);
+  }
+
+  /** Mark a batch as active; the shared flag clears only when every one ends. */
+  function beginUpload() {
+    pendingUploadsRef.current += 1;
+    setUploading(true);
+  }
+
+  function endUpload() {
+    pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
+    if (pendingUploadsRef.current === 0) {
+      setUploading(false);
+      setProgress(0);
+      setUploadIndex(0);
+      setUploadTotal(0);
+    }
+  }
+
   /** A fresh local key for one staged upload. */
   function nextUploadKey(): string {
     uploadSeq.current += 1;
@@ -541,7 +576,7 @@ export const Composer = memo(function Composer({
       ...(asset.size !== undefined ? { size: asset.size } : {}),
       upload: UPLOAD_START,
     };
-    setStaged((current) => [...current, next].slice(0, MAX_PHOTOS));
+    updateStaged((current) => [...current, next].slice(0, MAX_PHOTOS));
     return key;
   }
 
@@ -552,7 +587,7 @@ export const Composer = memo(function Composer({
    * found: a finished upload never resurrects it.
    */
   function applyUpload(key: string, event: UploadEvent, media?: MediaRef) {
-    setStaged((current) =>
+    updateStaged((current) =>
       current.map((item) =>
         item.key === key
           ? {
@@ -565,49 +600,52 @@ export const Composer = memo(function Composer({
     );
   }
 
-  /** Upload photos one by one so every ring reports real, per-file progress. */
+  /**
+   * Upload photos one by one so every ring reports real, per-file progress.
+   * The cap is checked against the synchronous staged mirror before anything is
+   * staged, and batches are serialized: a native paste during an upload queues
+   * behind it instead of starting a second loop or orphaning an upload.
+   */
   async function uploadPhotos(assets: UploadAsset[]) {
     if (assets.length === 0) return;
     if (offline) {
       setError(offlineCopy("send-media"));
       return;
     }
-    const room = Math.max(0, MAX_PHOTOS - staged.length);
-    const batch = assets.slice(0, room);
+    const batch = planPhotoBatch(assets, stagedRef.current.length, MAX_PHOTOS);
     if (batch.length === 0) return;
     setError(null);
-    setUploading(true);
-    setUploadTotal(batch.length);
-    setUploadIndex(1);
-    setProgress(0);
     const entries = batch.map((asset) => ({
       asset,
       key: stageUpload(asset, kindForMime(asset.type)),
     }));
+    beginUpload();
     try {
-      for (const [index, { asset, key }] of entries.entries()) {
-        setUploadIndex(index + 1);
+      await uploadQueue.enqueue(async () => {
+        setUploadTotal(batch.length);
+        setUploadIndex(1);
         setProgress(0);
-        try {
-          const media = await uploadAsset(asset, {
-            onProgress: (percent) => {
-              setProgress(percent);
-              applyUpload(key, { type: "progress", percent });
-            },
-          });
-          applyUpload(key, { type: "done" }, media);
-        } catch (cause) {
-          const message =
-            cause instanceof Error ? cause.message : t("composer.attachFailed");
-          applyUpload(key, { type: "failed", error: message });
-          setError(message);
+        for (const [index, { asset, key }] of entries.entries()) {
+          setUploadIndex(index + 1);
+          setProgress(0);
+          try {
+            const media = await uploadAsset(asset, {
+              onProgress: (percent) => {
+                setProgress(percent);
+                applyUpload(key, { type: "progress", percent });
+              },
+            });
+            applyUpload(key, { type: "done" }, media);
+          } catch (cause) {
+            const message =
+              cause instanceof Error ? cause.message : t("composer.attachFailed");
+            applyUpload(key, { type: "failed", error: message });
+            setError(message);
+          }
         }
-      }
+      });
     } finally {
-      setUploading(false);
-      setProgress(0);
-      setUploadIndex(0);
-      setUploadTotal(0);
+      endUpload();
     }
   }
 
@@ -627,7 +665,7 @@ export const Composer = memo(function Composer({
       setError(offlineCopy("send-media"));
       return;
     }
-    setUploading(true);
+    beginUpload();
     setProgress(0);
     let key: string | null = null;
     try {
@@ -647,7 +685,7 @@ export const Composer = memo(function Composer({
       // A non-photo attachment is one per message: it replaces the strip once
       // it lands, exactly as before. If it was removed mid-flight, keep the
       // rest untouched.
-      setStaged((current) => {
+      updateStaged((current) => {
         const uploaded = current.find((item) => item.key === key);
         return uploaded ? [uploaded] : current;
       });
@@ -657,8 +695,7 @@ export const Composer = memo(function Composer({
       if (key) applyUpload(key, { type: "failed", error: message });
       setError(message);
     } finally {
-      setUploading(false);
-      setProgress(0);
+      endUpload();
     }
   }
 
@@ -712,7 +749,7 @@ export const Composer = memo(function Composer({
       | { kind: "refuse"; message: string },
   ) {
     if (editing) return;
-    if (photoRoom <= 0) {
+    if (photoBatchRoom(stagedRef.current.length) <= 0) {
       setError("This message already has ten photos. Send them or remove one first.");
       return;
     }
@@ -735,7 +772,7 @@ export const Composer = memo(function Composer({
     setAttachMenu(false);
     setError(null);
     if (editing) return;
-    if (photoRoom <= 0) {
+    if (photoBatchRoom(stagedRef.current.length) <= 0) {
       setError("This message already has ten photos. Send them or remove one first.");
       return;
     }
@@ -792,7 +829,7 @@ export const Composer = memo(function Composer({
   /** Photos that already live in ppipac; no upload, just reference them. */
   function attachExistingPhotos(media: MediaRef[]) {
     setError(null);
-    setStaged((current) => {
+    updateStaged((current) => {
       const next = [...current];
       const seen = new Set(
         next.flatMap((entry) => (entry.media ? [entry.media.id] : [])),
@@ -814,8 +851,8 @@ export const Composer = memo(function Composer({
   }
 
   function removeStaged(index: number) {
-    const next = staged.filter((_, at) => at !== index);
-    setStaged(next);
+    const next = stagedRef.current.filter((_, at) => at !== index);
+    updateStaged(() => next);
     if (next.length === 0) setViewOnce(false);
   }
 
@@ -857,7 +894,7 @@ export const Composer = memo(function Composer({
         name: `voice-note-${Date.now()}.m4a`,
         type: "audio/mp4",
       };
-      setUploading(true);
+      beginUpload();
       setProgress(0);
       const uploadKey = stageUpload(asset, "audio");
       try {
@@ -870,7 +907,7 @@ export const Composer = memo(function Composer({
         });
         applyUpload(uploadKey, { type: "done" }, media);
         // One voice note per message, like a document: it takes the strip.
-        setStaged((current) => {
+        updateStaged((current) => {
           const uploaded = current.find((item) => item.key === uploadKey);
           return uploaded ? [uploaded] : current;
         });
@@ -880,8 +917,7 @@ export const Composer = memo(function Composer({
         applyUpload(uploadKey, { type: "failed", error: message });
         setError(message);
       } finally {
-        setUploading(false);
-        setProgress(0);
+        endUpload();
       }
     } catch (cause) {
       setError(
@@ -932,7 +968,7 @@ export const Composer = memo(function Composer({
     typedSinceSeed.current = true;
     setText("");
     onTextChange?.("");
-    setStaged([]);
+    updateStaged(() => []);
     setViewOnce(false);
     setError(null);
     setMentions([]);

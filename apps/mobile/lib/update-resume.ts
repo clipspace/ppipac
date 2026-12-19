@@ -116,6 +116,22 @@ export function serializePartialRecord(record: PartialRecord): string {
   return JSON.stringify(record);
 }
 
+/**
+ * URIs a clean-up may delete: the current target, plus the stored record's
+ * file only when that record points at the same version/path. A record from a
+ * different update must never make this cleanup delete another build's APK.
+ */
+export function partialCleanupUris(
+  target: string,
+  record: PartialRecord | null,
+): string[] {
+  const uris = [target];
+  if (record && record.fileUri === target && !uris.includes(record.fileUri)) {
+    uris.push(record.fileUri);
+  }
+  return uris;
+}
+
 /** What the server said about `Range` support, or that it could not be asked. */
 export type RangeSupport = "advertised" | "missing" | "unreachable";
 

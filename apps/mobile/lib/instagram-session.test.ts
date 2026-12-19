@@ -1,10 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   INSTAGRAM_BROWSER_STOPPED_HINT,
+  INSTAGRAM_CLEAR_STORAGE_SCRIPT,
   INSTAGRAM_FINISH_SIGN_IN_HINT,
+  clearInstagramBrowserData,
   INSTAGRAM_LOGIN_CLICK_SCRIPT,
   INSTAGRAM_LOGIN_RECOVERY_INITIAL,
   INSTAGRAM_LOGIN_URL,
@@ -768,5 +770,61 @@ describe("Instagram WebView autofill patch", () => {
     expect(patch).toContain("importantForAutofill");
     // The trade-off is documented: in-page HTML autofill is intentionally off.
     expect(patch).toMatch(/virtual HTML password\/OTP fields/);
+  });
+});
+
+describe("Instagram browser data clearing", () => {
+  it("wipes localStorage and sessionStorage in the WebView script", () => {
+    expect(INSTAGRAM_CLEAR_STORAGE_SCRIPT).toContain("localStorage.clear()");
+    expect(INSTAGRAM_CLEAR_STORAGE_SCRIPT).toContain("sessionStorage.clear()");
+  });
+
+  it("clears cookies, DOM storage, cache, history and form data", async () => {
+    const events: string[] = [];
+    const clearAll = vi.fn(async () => {
+      events.push("cookies");
+      return true;
+    });
+    const flush = vi.fn(async () => {
+      events.push("flush");
+    });
+    await clearInstagramBrowserData({
+      cookieManager: { clearAll, flush },
+      injectScript: (script) => {
+        events.push(script === INSTAGRAM_CLEAR_STORAGE_SCRIPT ? "storage" : "other");
+      },
+      clearCache: (includeDiskFiles) => {
+        events.push(includeDiskFiles ? "cache-disk" : "cache-memory");
+      },
+      clearHistory: () => events.push("history"),
+      clearFormData: () => events.push("form"),
+    });
+    expect(clearAll).toHaveBeenCalledWith(true);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      "storage",
+      "history",
+      "form",
+      "cache-disk",
+      "cookies",
+      "flush",
+    ]);
+  });
+
+  it("continues clearing when one native bridge throws", async () => {
+    const clearAll = vi.fn(async () => true);
+    await expect(
+      clearInstagramBrowserData({
+        cookieManager: { clearAll },
+        injectScript: () => {
+          throw new Error("torn down");
+        },
+        clearCache: () => {
+          throw new Error("old build");
+        },
+        clearHistory: () => undefined,
+      }),
+    ).resolves.toBeUndefined();
+    expect(clearAll).toHaveBeenCalledWith(true);
   });
 });

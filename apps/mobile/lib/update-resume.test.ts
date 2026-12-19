@@ -5,6 +5,7 @@ import {
   decideResume,
   looksLikeNetworkError,
   parsePartialRecord,
+  partialCleanupUris,
   partialKey,
   partialProgress,
   pausedCopy,
@@ -245,5 +246,24 @@ describe("recognising a connection failure", () => {
     expect(looksLikeNetworkError(new Error("Update canceled."))).toBe(false);
     expect(looksLikeNetworkError(null)).toBe(false);
     expect(looksLikeNetworkError(undefined)).toBe(false);
+  });
+});
+
+describe("partial cleanup scope", () => {
+  const currentTarget = "file:///cache/ppipac-updates/ppipac-0.6.27.apk";
+
+  it("includes the record file only when it matches the current target", () => {
+    expect(
+      partialCleanupUris(
+        currentTarget,
+        record({
+          fileUri: "file:///cache/ppipac-updates/ppipac-0.6.26.apk",
+        }),
+      ),
+    ).toEqual([currentTarget]);
+    expect(
+      partialCleanupUris(currentTarget, record({ fileUri: currentTarget })),
+    ).toEqual([currentTarget]);
+    expect(partialCleanupUris(currentTarget, null)).toEqual([currentTarget]);
   });
 });

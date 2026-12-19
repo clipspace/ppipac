@@ -30,6 +30,7 @@ import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
 import { afterGesture, closeAction, closeDecision } from "@/lib/close-guard";
 import {
+  discardMediaDownload,
   downloadMedia,
   fetchMediaObjectUrl,
   imageSource,
@@ -638,6 +639,42 @@ function MediaViewBody({
   const viewerScale = useSharedValue(0.985);
   /** The one-time view was already reported for this mount. */
   const recordedView = useRef(false);
+  /** Unique one-shot (open=1) temp files this mount owns. */
+  const oneShotUris = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const viewerWasOpen = useRef(false);
+  const releaseOneShot = useCallback((uri: string) => {
+    if (!oneShotUris.current.delete(uri)) return;
+    void discardMediaDownload(uri);
+  }, []);
+  const releaseAllOneShot = useCallback(() => {
+    const uris = [...oneShotUris.current];
+    oneShotUris.current.clear();
+    for (const uri of uris) void discardMediaDownload(uri);
+  }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      releaseAllOneShot();
+    };
+  }, [releaseAllOneShot]);
+  // Closing the full-screen viewer drops any one-shot view-once temp bytes
+  // (and forgets the local video URI so a reopened view re-checks the server
+  // instead of replaying the old temp file).
+  useEffect(() => {
+    if (fullOpen) {
+      viewerWasOpen.current = true;
+      return;
+    }
+    if (!viewerWasOpen.current) return;
+    viewerWasOpen.current = false;
+    if (videoUri && oneShotUris.current.has(videoUri)) {
+      releaseOneShot(videoUri);
+      setVideoUri(null);
+    }
+    releaseAllOneShot();
+  }, [fullOpen, releaseAllOneShot, releaseOneShot, videoUri]);
   /** Fingers on the photo, written from the pinch worklets. */
   const pointers = useSharedValue(0);
   /** Swipe-down-to-dismiss: the photo area's offset and backdrop fade (0..1). */
@@ -1164,12 +1201,22 @@ function MediaViewBody({
       setError(null);
       setVideoHint(null);
       setDownloadProgress(0);
+      releaseAllOneShot();
+      let oneShotUri: string | null = null;
       try {
         const request = requestForOpen();
         const uri = await downloadMedia(media!, {
           ...request,
           onProgress: setDownloadProgress,
         });
+        if (!mountedRef.current) {
+          if (request.open) void discardMediaDownload(uri);
+          return;
+        }
+        if (request.open) {
+          oneShotUris.current.add(uri);
+          oneShotUri = uri;
+        }
         recordView();
         if (media!.kind === "video" && inlineVideoAvailable) {
           // The bytes are local and this build has a player: open the same
@@ -1199,6 +1246,7 @@ function MediaViewBody({
           await Linking.openURL(uri);
         }
       } catch (cause) {
+        if (oneShotUri) releaseOneShot(oneShotUri);
         const reason =
           cause instanceof Error ? cause.message : "The media could not be opened.";
         if (viewOnce && /already been opened|already viewed/i.test(reason)) {

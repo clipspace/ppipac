@@ -25,6 +25,7 @@ import {
   looksLikeNetworkError,
   partialKey,
   parsePartialRecord,
+  partialCleanupUris,
   serializePartialRecord,
   samePartialKey,
   type PartialRecord,
@@ -251,8 +252,7 @@ function forgetPartial(): Promise<void> {
 /** Delete every partial this release has ever had. */
 async function clearPartial(target: string): Promise<void> {
   const record = await readPartial();
-  const uris = new Set<string>([target]);
-  if (record) uris.add(record.fileUri);
+  const uris = partialCleanupUris(target, record);
   await queueStore(async () => {
     for (const uri of uris) {
       try {

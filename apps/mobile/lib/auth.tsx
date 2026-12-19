@@ -43,6 +43,8 @@ import {
 } from "./api";
 import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
+import { clearLinkPreviewCaches } from "./link-preview-client";
+import { purgeMediaCache } from "./media";
 import { decideUnlockKey } from "./offline";
 import { unregisterPushToken } from "./push";
 import {
@@ -257,8 +259,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  /**
+   * Sensitive, account-scoped caches that must never cross a logout, account
+   * switch or server change: cached link previews and downloaded media.
+   */
+  const clearSensitiveCaches = useCallback(() => {
+    clearLinkPreviewCaches();
+    void purgeMediaCache().catch(() => undefined);
+  }, []);
+
   const adoptSession = useCallback(
     (session: StoredSession, nextStatus: AuthStatus) => {
+      const previous = sessionRef.current;
+      if (
+        !previous ||
+        previous.token !== session.token ||
+        previous.user.id !== session.user.id ||
+        previous.serverUrl !== session.serverUrl
+      ) {
+        clearSensitiveCaches();
+      }
       sessionRef.current = session;
       setApiToken(session.token);
       setSessionToken(session.token);
@@ -266,7 +286,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthStatus(nextStatus);
       void writeSession(session);
     },
-    [setAuthStatus],
+    [clearSensitiveCaches, setAuthStatus],
   );
 
   const dropSession = useCallback(() => {
@@ -280,6 +300,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setKekSource(null);
     setHasStoredSession(false);
+    clearSensitiveCaches();
     void clearSession();
     void wipeQuickUnlock()
       .catch(() => undefined)
@@ -294,7 +315,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           });
         }
       });
-  }, []);
+  }, [clearSensitiveCaches]);
 
   const lockLocally = useCallback(() => {
     zeroize(dekRef.current);
@@ -920,6 +941,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     lockLocally();
     dropSession();
     clearQueryCache();
+    clearLinkPreviewCaches();
+    await purgeMediaCache().catch(() => undefined);
     setRestoreError(null);
     setAuthStatus("signed_out");
   }, [dropSession, lockLocally, setAuthStatus]);
@@ -983,10 +1006,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         dropSession();
         clearQueryCache();
       }
+      clearSensitiveCaches();
       setRestoreError(null);
       setAuthStatus("signed_out");
     },
-    [dropSession, lockLocally, setAuthStatus],
+    [clearSensitiveCaches, dropSession, lockLocally, setAuthStatus],
   );
 
   const value = useMemo<AuthContextValue>(
