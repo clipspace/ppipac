@@ -6,6 +6,7 @@ import dev.ppipac.spike.data.formatFullTimestamp
 import dev.ppipac.spike.data.formatPhone
 import dev.ppipac.spike.data.latestSeenByMessageId
 import dev.ppipac.spike.data.readerLabel
+import dev.ppipac.spike.data.seenByForMessage
 import dev.ppipac.spike.data.seenBySummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -97,6 +98,7 @@ class SeenByTest {
     private fun message(
         id: String,
         direction: String = "outgoing",
+        status: String = "read",
         reads: List<MessageRead> = emptyList(),
     ) = Message(
         id = id,
@@ -107,7 +109,7 @@ class SeenByTest {
         kind = "text",
         text = id,
         timestamp = "2026-12-17T00:00:00Z",
-        status = "read",
+        status = status,
         deleted = false,
         reads = reads,
     )
@@ -137,5 +139,37 @@ class SeenByTest {
     fun `direct chats never show the seen-by line`() {
         val read = message("m1", reads = listOf(read("a@lid", "Ina")))
         assertNull(latestSeenByMessageId(listOf(read), direct = true))
+    }
+
+    @Test
+    fun `a delivered message with stale readers never qualifies`() {
+        val delivered = message(
+            "m2",
+            status = "delivered",
+            reads = listOf(read("b@lid", "Adam")),
+        )
+        val read = message("m1", reads = listOf(read("a@lid", "Ina")))
+        assertEquals("m1", latestSeenByMessageId(listOf(read, delivered)))
+        assertNull(latestSeenByMessageId(listOf(delivered)))
+    }
+
+    @Test
+    fun `the seen-by line requires an outgoing read group message with readers`() {
+        val readers = listOf(read("a@lid", "Ina"))
+        assertEquals("Seen by Ina", seenByForMessage(message("m1", reads = readers), direct = false))
+        assertNull(seenByForMessage(message("m1", reads = readers), direct = true))
+        assertNull(
+            seenByForMessage(
+                message("m1", status = "delivered", reads = readers),
+                direct = false,
+            ),
+        )
+        assertNull(
+            seenByForMessage(
+                message("m1", direction = "incoming", reads = readers),
+                direct = false,
+            ),
+        )
+        assertNull(seenByForMessage(message("m1"), direct = false))
     }
 }

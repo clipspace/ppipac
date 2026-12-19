@@ -61,10 +61,27 @@ fun seenBySummary(readers: List<MessageRead>, maxNames: Int = SEEN_BY_NAMES): St
 }
 
 /**
- * The id of the newest outgoing message that carries a reader list, as
- * `latestSeenByMessageId()` in `lib/seen-by.ts`. Beeper semantics: the
+ * The `Seen by` line of one bubble: only an outgoing group message that was
+ * actually read gets one. A 1:1 keeps the ticks, an incoming bubble has nobody
+ * to list, and a delivered-only bubble never turns a delivery ack into
+ * "Seen by"; with no readers it returns null rather than claiming "Seen by 0".
+ *
+ * `seenBy` in `components/message-row.tsx`.
+ */
+fun seenByForMessage(message: Message, direct: Boolean): String? {
+    if (message.direction != "outgoing") return null
+    if (direct) return null
+    if (message.status != "read") return null
+    return seenBySummary(message.reads)
+}
+
+/**
+ * The id of the newest outgoing message that carries a reader list from a real
+ * read, as `latestSeenByMessageId()` in `lib/seen-by.ts`. Beeper semantics: the
  * `Seen by` line belongs only to the latest own message with receipts, never
- * to every bubble above it. Direct chats never show the line.
+ * to every bubble above it. A delivered-only message (or one whose stale
+ * readers came from a delivery ack) never qualifies. Direct chats never show
+ * the line.
  *
  * RN walks its newest-first thread and stops at the first match; the Kotlin
  * log is chronological (oldest first), so the walk starts at the tail.
@@ -76,6 +93,7 @@ fun latestSeenByMessageId(
     if (direct) return null
     for (message in messages.asReversed()) {
         if (message.direction != "outgoing") continue
+        if (message.status != "read") continue
         if (message.reads.isEmpty()) continue
         return message.id
     }

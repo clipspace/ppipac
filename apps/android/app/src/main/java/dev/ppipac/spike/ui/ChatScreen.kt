@@ -135,7 +135,7 @@ import dev.ppipac.spike.data.pollVoteFailure
 import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.latestSeenByMessageId
-import dev.ppipac.spike.data.seenBySummary
+import dev.ppipac.spike.data.seenByForMessage
 import dev.ppipac.spike.data.selectedPollOptions
 import dev.ppipac.spike.data.SenderScheme
 import dev.ppipac.spike.data.senderColor
@@ -678,13 +678,14 @@ private fun Bubble(
     onOpenSeenBy: (Message) -> Unit,
 ) {
     val outgoing = message.direction == "outgoing"
-    // `seenBy` in message-row.tsx: only our own group bubbles can have readers.
-    // A 1:1 keeps the plain ticks, and an incoming bubble has nobody we could
-    // list; with no readers the line disappears rather than claiming
-    // "Seen by 0". The line itself belongs only to the latest own message with
-    // receipts; every bubble keeps its ticks, and the ticks still open the
-    // reader list.
-    val seenBy = if (outgoing && !direct) seenBySummary(message.reads) else null
+    // `seenBy` in message-row.tsx: only our own group bubbles that were
+    // actually read get a reader line. A 1:1 keeps the plain ticks, an incoming
+    // bubble has nobody we could list, and a delivered-only bubble must never
+    // turn a delivery ack into "Seen by". With no readers the line disappears
+    // rather than claiming "Seen by 0". The line itself belongs only to the
+    // latest own message with receipts; every bubble keeps its ticks, and the
+    // ticks still open the reader list.
+    val seenBy = seenByForMessage(message, direct)
     val seenByLine = if (showSeenBy) seenBy else null
     val openSeenBy: (() -> Unit)? = if (seenBy != null) {
         ({ onOpenSeenBy(message) })
