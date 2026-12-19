@@ -862,8 +862,9 @@ impl Source {
                 private_reply: false,
                 ..Capabilities::FULL
             },
-            // Discord DMs need a channel id from a bridge call we do not have.
-            Self::Discord => Capabilities {
+            // Discord and Matrix direct chats need a channel/room id from a
+            // bridge call we do not have.
+            Self::Discord | Self::Matrix => Capabilities {
                 private_reply: false,
                 ..Capabilities::FULL
             },
@@ -875,23 +876,9 @@ impl Source {
                 private_reply: false,
                 ..Capabilities::FULL
             },
-            // Matrix direct chats need a new room from a bridge call we do not have.
-            Self::Matrix => Capabilities {
-                private_reply: false,
-                ..Capabilities::FULL
-            },
-            // Graph API limits: no threads, edits, presence, stickers.
-            Self::Instagram => Capabilities {
-                threads: false,
-                edits: false,
-                native_polls: false,
-                presence: false,
-                stickers: false,
-                private_reply: false,
-                ..Capabilities::FULL
-            },
-            // Same Graph API limits as Instagram; reactions are available.
-            Self::Facebook => Capabilities {
+            // Graph API limits: no threads, edits, presence, stickers,
+            // private replies.
+            Self::Instagram | Self::Facebook => Capabilities {
                 threads: false,
                 edits: false,
                 native_polls: false,

@@ -4742,6 +4742,9 @@ impl UserStorage {
         let mut poll_lock_ids =
             merge_duplicate_poll_ids(&self.pool, alias_remote, canon_remote, account.as_deref())
                 .await?;
+        // Both the canonical row and the alias row are locked: a ballot on
+        // either message id must wait until the merge has deleted the alias
+        // copy, or its write could land in a row the merge just dropped.
         poll_lock_ids.sort_unstable();
         poll_lock_ids.dedup();
         let mut poll_guards = Vec::with_capacity(poll_lock_ids.len());
@@ -5326,7 +5329,7 @@ async fn merge_duplicate_poll_ids(
     account: Option<&str>,
 ) -> Result<Vec<Uuid>, AppError> {
     let rows = sqlx::query(
-        "SELECT DISTINCT c.id AS id \
+        "SELECT DISTINCT c.id AS canon_id, a.id AS alias_id \
          FROM messages c \
          JOIN chats cc ON cc.id = c.chat_id \
          JOIN messages a ON a.remote_id = c.remote_id \
@@ -5342,11 +5345,13 @@ async fn merge_duplicate_poll_ids(
     .bind(account)
     .fetch_all(pool)
     .await?;
-    let mut ids = Vec::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len().saturating_mul(2));
     for row in rows {
-        let id: String = row.try_get("id")?;
-        if let Ok(id) = Uuid::parse_str(&id) {
-            ids.push(id);
+        for column in ["canon_id", "alias_id"] {
+            let id: String = row.try_get(column)?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                ids.push(id);
+            }
         }
     }
     Ok(ids)
@@ -8000,6 +8005,57 @@ mod tests {
         assert!(
             !handle.is_finished(),
             "merge must wait for the canonical poll lock"
+        );
+        drop(held);
+        let merged = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("merge timeout")
+            .expect("join")
+            .expect("merge");
+        assert!(merged);
+        let message = storage
+            .get_message(canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        let poll = message.poll.expect("poll");
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "alice"));
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "bob"));
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_waits_for_alias_poll_lock_before_writing() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        let canon = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
+                ..new_message(pn.id, "same", 1_000)
+            })
+            .await
+            .expect("canonical");
+        let alias = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                poll: Some(poll_with_votes(&[("bob", "b", 2_000)])),
+                ..new_message(lid.id, "same", 1_000)
+            })
+            .await
+            .expect("alias");
+
+        let held = storage.lock_poll(alias.id).await;
+        let merge_storage = Arc::clone(&storage);
+        let handle = tokio::spawn(async move {
+            merge_storage
+                .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !handle.is_finished(),
+            "merge must wait for the alias poll lock"
         );
         drop(held);
         let merged = tokio::time::timeout(Duration::from_secs(5), handle)

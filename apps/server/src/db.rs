@@ -2079,6 +2079,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bridge_account_capability_backfill_keeps_explicit_false_and_source_defaults() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user(
+                "legacy-caps",
+                "phc-hash",
+                StorageMode::Plain,
+                UserRole::Owner,
+                1,
+            )
+            .await
+            .expect("user");
+        let whatsapp = db
+            .create_bridge_account(
+                user.id,
+                Source::Whatsapp,
+                "WhatsApp",
+                None,
+                AccountStatus::Connected,
+                Source::Whatsapp.capabilities(),
+                None,
+            )
+            .await
+            .expect("whatsapp");
+        let telegram = db
+            .create_bridge_account(
+                user.id,
+                Source::Telegram,
+                "Telegram",
+                None,
+                AccountStatus::Connected,
+                Source::Telegram.capabilities(),
+                None,
+            )
+            .await
+            .expect("telegram");
+
+        // Rows written before `private_reply` existed lack that key; the
+        // WhatsApp row also carries an explicit false on a default-true field.
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(
+                r#"{"text":true,"media":true,"attachments":true,"reactions":true,"replies":false,"threads":false,"edits":true,"deletes":true,"native_polls":true,"local_polls":true,"read_receipts":true,"typing":true,"presence":true,"voice":true,"stickers":true,"mentions":true}"#,
+            )
+            .bind(whatsapp.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update whatsapp");
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(r#"{"threads":false,"read_receipts":false,"presence":false}"#)
+            .bind(telegram.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update telegram");
+
+        let loaded = db
+            .get_bridge_account(user.id, whatsapp.id)
+            .await
+            .expect("get whatsapp")
+            .expect("whatsapp row");
+        assert!(loaded.capabilities.private_reply);
+        assert!(!loaded.capabilities.replies);
+        let loaded_telegram = db
+            .get_bridge_account(user.id, telegram.id)
+            .await
+            .expect("get telegram")
+            .expect("telegram row");
+        assert!(!loaded_telegram.capabilities.private_reply);
+        assert!(!loaded_telegram.capabilities.read_receipts);
+    }
+
+    #[tokio::test]
     async fn creates_and_finds_users() {
         let (_dir, db) = database().await;
         let user = db

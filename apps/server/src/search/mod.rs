@@ -146,6 +146,7 @@ pub struct UserSearchIndex {
 /// A write that arrived while the index was still building.
 enum SearchMutation {
     Upsert(SearchDocument),
+    Remove(Uuid),
     Deleted(Uuid, bool),
     Starred(Uuid, bool),
 }
@@ -248,6 +249,7 @@ impl UserSearchIndex {
     async fn apply_mutation(&self, mutation: SearchMutation) -> Result<(), AppError> {
         match mutation {
             SearchMutation::Upsert(document) => self.upsert(&document).await,
+            SearchMutation::Remove(id) => self.remove(id).await,
             SearchMutation::Deleted(id, deleted) => self.set_deleted(id, deleted).await,
             SearchMutation::Starred(id, starred) => self.set_starred(id, starred).await,
         }
@@ -300,6 +302,14 @@ impl UserSearchIndex {
         );
         query = bind_document(query, document);
         query.execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn remove(&self, message_id: Uuid) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM search_docs WHERE rowid = ?")
+            .bind(rowid_for(message_id))
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -711,6 +721,14 @@ impl SearchIndexRegistry {
     pub async fn upsert_message(&self, user_id: Uuid, document: SearchDocument) {
         if let Some(index) = self.index_for(user_id).await {
             index.mutate(SearchMutation::Upsert(document)).await;
+        }
+    }
+
+    /// Drop a message from the index when it must no longer be searchable,
+    /// e.g. a message merged to view-once, whose plaintext used to be indexed.
+    pub async fn remove_message(&self, user_id: Uuid, message_id: Uuid) {
+        if let Some(index) = self.index_for(user_id).await {
+            index.mutate(SearchMutation::Remove(message_id)).await;
         }
     }
 

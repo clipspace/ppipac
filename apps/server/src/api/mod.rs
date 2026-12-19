@@ -2234,10 +2234,10 @@ struct OpenDirectFromMessageInput {
     message_id: Uuid,
 }
 
-/// Normalize a WhatsApp person JID for a direct chat peer.
+/// Normalize a `WhatsApp` person JID for a direct chat peer.
 ///
 /// Group and channel ids are never a person, a device suffix (`:12`) is
-/// dropped, and only the domains WhatsApp actually addresses for one-to-one
+/// dropped, and only the domains `WhatsApp` actually addresses for one-to-one
 /// chats are accepted. Legacy `@c.us` maps to the phone JID domain.
 fn normalize_whatsapp_person_jid(value: &str) -> Option<String> {
     let trimmed = value.trim();
@@ -2254,6 +2254,20 @@ fn normalize_whatsapp_person_jid(value: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("{user}@{domain}"))
+}
+
+/// Accept a bare phone number too: legacy `WhatsApp` accounts store the self
+/// id as digits only, without a JID domain.
+fn normalize_whatsapp_account_jid(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if let Some(jid) = normalize_whatsapp_person_jid(trimmed) {
+        return Some(jid);
+    }
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    if digits.is_empty() || digits.len() > 32 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("{digits}@s.whatsapp.net"))
 }
 
 /// Human-readable phone fallback for a phone-form JID (never for a LID).
@@ -2274,6 +2288,7 @@ async fn find_existing_direct_chat(
     candidates: &[String],
     source: Source,
     account_id: Option<Uuid>,
+    include_legacy_null: bool,
 ) -> Result<Option<Chat>, AppError> {
     for candidate in candidates {
         if let Some(chat) = storage
@@ -2283,7 +2298,55 @@ async fn find_existing_direct_chat(
             return Ok(Some(chat));
         }
     }
+    // A legacy group has no account owner; when one connected account adopts
+    // it, an older direct row for the same peer may still be NULL-scoped.
+    // Reuse that row instead of creating a duplicate DM.
+    if include_legacy_null && account_id.is_some() {
+        for candidate in candidates {
+            if let Some(chat) = storage
+                .find_direct_chat_by_remote_id_scoped(candidate, source, None)
+                .await?
+            {
+                return Ok(Some(chat));
+            }
+        }
+    }
     Ok(None)
+}
+
+/// Resolve one `WhatsApp` peer into its canonical phone JID (when known) and
+/// every spelling it is known by: the JID itself, its canonical target, and
+/// any LID aliases pointing at either side.
+async fn whatsapp_identity_group(
+    storage: &UserStorage,
+    jid: &str,
+    account_id: Option<Uuid>,
+) -> Result<(Option<String>, Vec<String>), AppError> {
+    let canonical = storage.canonical_remote_id(jid, account_id).await?;
+    let mut ids = Vec::new();
+    if let Some(canonical) = canonical.as_deref() {
+        ids.push(canonical.to_owned());
+    }
+    if !ids.iter().any(|id| id == jid) {
+        ids.push(jid.to_owned());
+    }
+    let mut alias_bases = vec![jid.to_owned()];
+    if let Some(canonical) = canonical.clone() {
+        if canonical != jid {
+            alias_bases.push(canonical);
+        }
+    }
+    for base in alias_bases {
+        for alias in storage
+            .aliased_remote_ids_for_canonical(&base, account_id)
+            .await?
+        {
+            if !ids.iter().any(|id| id == &alias) {
+                ids.push(alias);
+            }
+        }
+    }
+    Ok((canonical, ids))
 }
 
 async fn direct_chat_title_for_peer(
@@ -2318,17 +2381,27 @@ async fn direct_chat_title_for_peer(
         .or(push_name)
         .map(str::to_owned)
         .or(phone)
-        .unwrap_or_else(|| remote_id.to_owned()))
+        .unwrap_or_else(|| {
+            let user = remote_id.split(['@', ':']).next().unwrap_or("").trim();
+            if user.is_empty() {
+                "Unknown contact".to_owned()
+            } else {
+                user.to_owned()
+            }
+        }))
 }
 
 /// Open or reuse a 1:1 direct chat with the sender of a group message.
 ///
 /// Only sources advertising `private_reply` can resolve a peer identity into a
-/// working direct chat (currently WhatsApp). The message and chat are loaded
+/// working direct chat (currently `WhatsApp`). The message and chat are loaded
 /// from the caller's own vault, the sender JID is normalized and resolved
 /// through LID/PN aliases in both directions, and an existing direct chat is
 /// returned instead of creating a duplicate. A new row is stored with the same
 /// source/account ownership as the group and broadcast as `chat.updated`.
+///
+/// Known limitation: a DM whose stored remote id is still LID-only is not
+/// resolved to its phone JID before sending through the bridge.
 #[allow(clippy::too_many_lines)]
 async fn open_direct_chat_from_message(
     State(state): State<Arc<AppState>>,
@@ -2363,8 +2436,7 @@ async fn open_direct_chat_from_message(
             "this message has no other member to start a private chat with",
         ));
     }
-    let (source, account, capabilities) =
-        chat_capabilities(&state, session.user.id, &chat).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
     if !capabilities.private_reply || source != Source::Whatsapp {
         return Err(AppError::unsupported_capability(
             "this source cannot open a private chat from a group message",
@@ -2376,59 +2448,49 @@ async fn open_direct_chat_from_message(
             "this sender has no WhatsApp id that can start a direct chat",
         )
     })?;
-    if account
+    // Legacy groups carry no account owner. When `chat_capabilities` adopted
+    // the only connected WhatsApp account, scope alias lookups and new direct
+    // rows to it, matching bridge-created DMs; otherwise a legacy row may
+    // already exist NULL-scoped and is reused below.
+    let account_id = chat
+        .account_id
+        .or(account.as_ref().map(|account| account.id));
+    let include_legacy_null = chat.account_id.is_none();
+    let (_, sender_ids) = whatsapp_identity_group(&storage, &sender, account_id).await?;
+    if let Some(self_jid) = account
         .as_ref()
         .and_then(|account| account.remote_account_id.as_deref())
-        .and_then(normalize_whatsapp_person_jid)
-        .as_deref()
-        == Some(sender.as_str())
+        .and_then(normalize_whatsapp_account_jid)
     {
-        return Err(AppError::bad_request_code(
-            "cannot_open_direct",
-            "you cannot open a private chat with yourself",
-        ));
-    }
-
-    let account_id = chat.account_id;
-    let canonical = storage.canonical_remote_id(&sender, account_id).await?;
-    let mut candidates: Vec<String> = Vec::new();
-    if let Some(canonical) = canonical.as_deref() {
-        candidates.push(canonical.to_owned());
-    }
-    if !candidates.iter().any(|id| id == &sender) {
-        candidates.push(sender.clone());
-    }
-    let mut alias_bases = vec![sender.clone()];
-    if let Some(canonical) = canonical.clone() {
-        if canonical != sender {
-            alias_bases.push(canonical);
-        }
-    }
-    for base in alias_bases {
-        for alias in storage
-            .aliased_remote_ids_for_canonical(&base, account_id)
-            .await?
+        let (_, self_ids) = whatsapp_identity_group(&storage, &self_jid, account_id).await?;
+        if self_ids
+            .iter()
+            .any(|self_id| sender_ids.iter().any(|sender_id| sender_id == self_id))
         {
-            if !candidates.iter().any(|id| id == &alias) {
-                candidates.push(alias);
-            }
+            return Err(AppError::bad_request_code(
+                "cannot_open_direct",
+                "you cannot open a private chat with yourself",
+            ));
         }
     }
 
-    let direct_chat = if let Some(existing) =
-        find_existing_direct_chat(&storage, &candidates, source, account_id).await?
-    {
-        existing
-    } else {
-        let remote_id = canonical.clone().unwrap_or_else(|| sender.clone());
-        // Keep the LID spelling resolvable when the peer is stored under the
-        // phone JID, matching bridge-created direct chats.
-        if let Err(error) = storage
-            .upsert_chat_alias(&sender, &remote_id, account_id)
-            .await
+    let mut resolved = None;
+    for attempt in 0..2 {
+        let (canonical, candidates) =
+            whatsapp_identity_group(&storage, &sender, account_id).await?;
+        if let Some(existing) = find_existing_direct_chat(
+            &storage,
+            &candidates,
+            source,
+            account_id,
+            include_legacy_null,
+        )
+        .await?
         {
-            tracing::debug!(code = error.code(), "could not record a direct chat alias");
+            resolved = Some(existing);
+            break;
         }
+        let remote_id = canonical.unwrap_or_else(|| sender.clone());
         let title = direct_chat_title_for_peer(
             &storage,
             chat.id,
@@ -2450,20 +2512,26 @@ async fn open_direct_chat_from_message(
             })
             .await;
         match created {
-            Ok(chat) => chat,
-            Err(error) if error.code() == "conflict" => {
-                // A concurrent request created the same direct chat first.
-                find_existing_direct_chat(&storage, &candidates, source, account_id)
-                    .await?
-                    .ok_or(error)?
+            Ok(chat) => {
+                resolved = Some(chat);
+                break;
+            }
+            Err(error) if error.code() == "conflict" && attempt == 0 => {
+                // An alias may have been learned between resolution and
+                // create; re-resolve once so the retry reuses that chat.
             }
             Err(error) => return Err(error),
         }
-    };
+    }
+    let direct_chat =
+        resolved.ok_or_else(|| AppError::conflict("chat remote id is already in use"))?;
     if let Err(error) =
         broadcast_chat_update(&state, &storage, session.user.id, direct_chat.clone()).await
     {
-        tracing::debug!(code = error.code(), "could not broadcast a private reply chat");
+        tracing::debug!(
+            code = error.code(),
+            "could not broadcast a private reply chat"
+        );
     }
     Ok(Json(
         chat_dto(&state, session.user.id, &storage, direct_chat).await?,
@@ -5659,6 +5727,10 @@ pub(crate) async fn index_message(
     };
     if let Some(document) = SearchDocument::from_message(message, &chat.title, chat.kind) {
         state.search.upsert_message(user_id, document).await;
+    } else {
+        // A message that became unindexable (view-once) must lose any earlier
+        // plaintext row instead of lingering in FTS until a rebuild.
+        state.search.remove_message(user_id, message.id).await;
     }
 }
 
@@ -16463,6 +16535,7 @@ mod tests {
         assert!(sends[1].get("mentions").is_none(), "{sends:?}");
     }
 
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn private_reply_opens_or_reuses_a_direct_chat_with_a_group_sender() {
         let (bridge_url, captured) = mock_bridge_capturing_send().await;
@@ -16578,7 +16651,10 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-        assert_eq!(error["error"]["message"], "reply_to must belong to the same chat");
+        assert_eq!(
+            error["error"]["message"],
+            "reply_to must belong to the same chat"
+        );
         assert_eq!(captured.lock().expect("capture lock").len(), 1);
     }
 
@@ -16885,14 +16961,8 @@ mod tests {
         assert_eq!(body["error"]["code"], "cannot_open_direct");
 
         // Unsupported source (Telegram does not advertise private_reply).
-        let telegram = seed_group_chat(
-            &storage,
-            "Telegram team",
-            "-100123",
-            Source::Telegram,
-            None,
-        )
-        .await;
+        let telegram =
+            seed_group_chat(&storage, "Telegram team", "-100123", Source::Telegram, None).await;
         let telegram_message = seed_group_message(
             &storage,
             telegram.id,
@@ -16955,6 +17025,448 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], "unsupported_capability");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn private_reply_scopes_to_the_adopted_account_and_reuses_bridge_dms() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "scoped-reply").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        // A legacy group has no account owner; the single connected WhatsApp
+        // account is adopted by chat_capabilities.
+        let group = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-scoped@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                name: Some("Anna".to_owned()),
+                phone_number: Some("+420123".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        storage
+            .upsert_chat_alias("987654@lid", "420123@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("alias");
+        let message = seed_group_message(
+            &storage,
+            group.id,
+            "wa-scoped-1",
+            Some("987654@lid"),
+            None,
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/from-message",
+                &json!({"message_id": message.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        assert_eq!(chat["title"], "Anna");
+        assert_eq!(chat["account_id"], account.id.to_string());
+        assert!(storage
+            .get_chat_by_remote_id_scoped("420123@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("lookup")
+            .is_some());
+        assert!(storage
+            .get_chat_by_remote_id_scoped("420123@s.whatsapp.net", None)
+            .await
+            .expect("lookup")
+            .is_none());
+
+        // An existing bridge-created DM under the account scope is reused even
+        // when the group sender is only known by its LID spelling.
+        let existing = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420555@s.whatsapp.net".to_owned()),
+                title: "Existing".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("existing dm");
+        storage
+            .upsert_chat_alias("5555@lid", "420555@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("alias");
+        let second = seed_group_message(
+            &storage,
+            group.id,
+            "wa-scoped-2",
+            Some("5555@lid"),
+            Some("Bob"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, reused) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/from-message",
+                &json!({"message_id": second.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reused}");
+        assert_eq!(reused["id"], existing.id.to_string());
+    }
+
+    #[tokio::test]
+    async fn private_reply_reuses_a_null_scoped_legacy_dm_when_adopting_an_account() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "legacy-adopt").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let group = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-legacy-adopt@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let legacy_dm = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420321@s.whatsapp.net".to_owned()),
+                title: "Legacy DM".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("legacy dm");
+        let message = seed_group_message(
+            &storage,
+            group.id,
+            "wa-legacy-adopt-1",
+            Some("420321@s.whatsapp.net"),
+            Some("Carol"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/from-message",
+                &json!({"message_id": message.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        assert_eq!(chat["id"], legacy_dm.id.to_string());
+        assert!(storage
+            .get_chat_by_remote_id_scoped("420321@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("lookup")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn private_reply_rejects_self_sender_in_bare_phone_and_alias_spellings() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "self-reply").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        // Legacy WhatsApp stores the self id as bare digits.
+        let bare = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let bare_group = seed_group_chat(
+            &storage,
+            "Bare",
+            "120363-self-bare@g.us",
+            Source::Whatsapp,
+            Some(bare.id),
+        )
+        .await;
+        let bare_message = seed_group_message(
+            &storage,
+            bare_group.id,
+            "wa-self-bare",
+            Some("420999@s.whatsapp.net"),
+            Some("Me"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(bare.id),
+        )
+        .await;
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/from-message",
+                &json!({"message_id": bare_message.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "cannot_open_direct");
+        assert!(error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("yourself")));
+
+        // The sender may be spelled by the LID alias of the account's PN.
+        let aliased = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420888@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        storage
+            .upsert_chat_alias("666@lid", "420888@s.whatsapp.net", Some(aliased.id))
+            .await
+            .expect("alias");
+        let alias_group = seed_group_chat(
+            &storage,
+            "Alias",
+            "120363-self-alias@g.us",
+            Source::Whatsapp,
+            Some(aliased.id),
+        )
+        .await;
+        let alias_message = seed_group_message(
+            &storage,
+            alias_group.id,
+            "wa-self-alias",
+            Some("666@lid"),
+            Some("Me"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(aliased.id),
+        )
+        .await;
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/from-message",
+                &json!({"message_id": alias_message.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "cannot_open_direct");
+        assert!(error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("yourself")));
+    }
+
+    #[tokio::test]
+    async fn private_reply_uses_numeric_lid_user_part_in_title_fallback() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "lid-title").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let group = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-lid-title@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let message = seed_group_message(
+            &storage,
+            group.id,
+            "wa-lid-title",
+            Some("123456@lid"),
+            None,
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/from-message",
+                &json!({"message_id": message.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        assert_eq!(chat["title"], "123456");
+    }
+
+    #[tokio::test]
+    async fn same_chat_reply_to_is_accepted_and_forwarded() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "same-chat-reply").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let incoming = seed_group_message(
+            &storage,
+            chat.id,
+            "wa-reply-in",
+            Some("420123@s.whatsapp.net"),
+            Some("Anna"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "answer", "reply_to": incoming.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["reply_to_remote_id"], "wa-reply-in");
+    }
+
+    #[tokio::test]
+    async fn merge_to_view_once_removes_the_fts_row() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "once-merge-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let lid = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("123@lid".to_owned()),
+                title: "Peer".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("lid");
+        let pn = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Peer".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("pn");
+        let new_secret = |chat_id, view_once| NewMessage {
+            id: None,
+            chat_id,
+            remote_id: Some("wa-secret-shared".to_owned()),
+            sender_id: Some("420123@s.whatsapp.net".to_owned()),
+            sender_name: Some("Anna".to_owned()),
+            sender_avatar: None,
+            direction: Direction::Incoming,
+            kind: MessageKind::Text,
+            text: Some("ephemeral budget secret".to_owned()),
+            media_id: None,
+            timestamp: now(),
+            view_once,
+            reply_to: None,
+            status: DeliveryStatus::Delivered,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        let canonical = storage
+            .insert_message(new_secret(pn.id, false))
+            .await
+            .expect("canonical");
+        storage
+            .insert_message(new_secret(lid.id, true))
+            .await
+            .expect("alias");
+        let index = server
+            .state
+            .search
+            .ensure(user.id, Arc::clone(&storage))
+            .await
+            .expect("index");
+        let filters = crate::search::SearchFilters::default();
+        let hits = index
+            .search("budget", &filters, 10, 0, true)
+            .await
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+        let merged = storage
+            .get_message(canonical.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert!(merged.view_once);
+        index_message(&server.state, user.id, &storage, &merged).await;
+        let hits = index
+            .search("budget", &filters, 10, 0, true)
+            .await
+            .expect("search");
+        assert!(
+            hits.is_empty(),
+            "view-once merge must remove the old plaintext row"
+        );
     }
 
     #[tokio::test]
@@ -17352,6 +17864,29 @@ mod tests {
                 source,
                 source.label(),
                 None,
+                crate::models::AccountStatus::Connected,
+                capabilities,
+                None,
+            )
+            .await
+            .expect("account")
+    }
+
+    async fn make_account_with_remote_id(
+        server: &TestServer,
+        user_id: Uuid,
+        source: Source,
+        remote_account_id: &str,
+        capabilities: Capabilities,
+    ) -> crate::models::BridgeAccount {
+        server
+            .state
+            .db
+            .create_bridge_account(
+                user_id,
+                source,
+                source.label(),
+                Some(remote_account_id),
                 crate::models::AccountStatus::Connected,
                 capabilities,
                 None,

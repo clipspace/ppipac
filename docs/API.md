@@ -358,9 +358,11 @@ deleted or outgoing messages, direct/channel chats (400), unresolvable senders
 (`409 unsupported_capability`). The sender JID is normalized (device suffix
 dropped, legacy `@c.us` mapped to `@s.whatsapp.net`) and matched against
 existing direct chats through LID/PN aliases in both directions; when none
-exists a direct chat is created with the contact/participant name, push name or
-phone fallback as its title, and `chat.updated` is broadcast. Repeated calls
-return the same chat. The response is the chat DTO.
+exists a direct chat is created with the contact/participant name, push name,
+phone or numeric user-part fallback as its title, and `chat.updated` is
+broadcast. Repeated calls return the same chat. The response is the chat DTO.
+Known limitation: a DM whose stored remote id is still LID-only is not resolved
+to its phone JID before sending through the bridge.
 
 Cross-chat quoting is not reliable on WhatsApp: a DM cannot quote a group
 message by id, so sending into the opened chat must use plain text (optionally

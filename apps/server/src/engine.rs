@@ -525,6 +525,8 @@ impl RuleEngine {
         // searchable without waiting for a lock/unlock rebuild.
         if let Some(document) = SearchDocument::from_message(&copy, &target.title, target.kind) {
             services.search.upsert_message(user.id, document).await;
+        } else {
+            services.search.remove_message(user.id, copy.id).await;
         }
 
         let media_payload = message.media.as_ref().map(|media| BridgeMedia {
