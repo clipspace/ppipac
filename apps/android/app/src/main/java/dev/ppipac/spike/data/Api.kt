@@ -121,6 +121,7 @@ class Api {
                     lastMediaKind = last?.media?.kind,
                     lastHasPoll = last?.poll != null,
                     lastStatus = last?.status,
+                    lastMessageText = last?.text,
                 ) to last,
             )
         }

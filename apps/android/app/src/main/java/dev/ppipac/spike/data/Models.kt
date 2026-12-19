@@ -37,6 +37,16 @@ data class Chat(
     val lastStatus: String? = null,
     /** Where the chat originated (`Chat.source` in the contract). */
     val source: String = "whatsapp",
+    /** Server product state the inbox filters read (`Chat` in the contract). */
+    val archived: Boolean = false,
+    val pinned: Boolean = false,
+    val snoozedUntil: String? = null,
+    val accountId: String? = null,
+    /**
+     * The newest message's raw text: the inbox search haystack includes it in
+     * addition to the stored preview, as `index.tsx` does.
+     */
+    val lastMessageText: String? = null,
 )
 
 /**
@@ -268,6 +278,10 @@ internal fun JSONObject.toChat(): Chat = Chat(
     lastMessageId = null,
     lastDirection = null,
     source = optString("source", "whatsapp"),
+    archived = optBoolean("archived", false),
+    pinned = optBoolean("pinned", false),
+    snoozedUntil = optStringOrNull("snoozed_until"),
+    accountId = optStringOrNull("account_id"),
 )
 
 /** One member row; an entry without an id is dropped rather than guessed at. */

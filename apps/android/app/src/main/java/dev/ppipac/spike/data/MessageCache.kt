@@ -62,14 +62,18 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 6
+    const val VERSION = 7
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
     private const val CHAT = "c"
     private const val MESSAGE = "m"
-    /** Ten chat fields plus the four preview-mark facts (v3). */
-    private const val CHAT_FIELDS = 14
+    /**
+     * The row, the four preview-mark facts (v3), and the inbox filter/search
+     * fields (v7): archived, pinned, snoozed_until, account_id, source and the
+     * newest message's text.
+     */
+    private const val CHAT_FIELDS = 20
     /**
      * Eleven message fields, the attachment ref the bubble draws, the
      * missing-attachment reason/size pair (v4), and the poll JSON the card
@@ -313,6 +317,12 @@ object MessageCache {
             appendField(chat.lastMediaKind.orEmpty())
             appendField(chat.lastHasPoll.toString())
             appendField(chat.lastStatus.orEmpty())
+            appendField(chat.archived.toString())
+            appendField(chat.pinned.toString())
+            appendField(chat.snoozedUntil.orEmpty())
+            appendField(chat.accountId.orEmpty())
+            appendField(chat.source)
+            appendField(chat.lastMessageText.orEmpty())
             append('\n')
         }
         cache.messages.forEach { (chatId, messages) ->
@@ -377,6 +387,12 @@ object MessageCache {
             lastMediaKind = unescape(fields[11]).ifEmpty { null },
             lastHasPoll = fields[12] == "true",
             lastStatus = unescape(fields[13]).ifEmpty { null },
+            archived = fields[14] == "true",
+            pinned = fields[15] == "true",
+            snoozedUntil = unescape(fields[16]).ifEmpty { null },
+            accountId = unescape(fields[17]).ifEmpty { null },
+            source = unescape(fields[18]).ifEmpty { "whatsapp" },
+            lastMessageText = unescape(fields[19]).ifEmpty { null },
         )
     }
 

@@ -9,8 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +25,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,8 +43,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,21 +57,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.ppipac.spike.data.Chat
+import dev.ppipac.spike.data.INBOX_CLEAR_FILTERS
+import dev.ppipac.spike.data.InboxFilter
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.colorForKey
+import dev.ppipac.spike.data.inboxEmptyCopy
+import dev.ppipac.spike.data.inboxFilterLabel
+import dev.ppipac.spike.data.inboxSnoozedTotal
 import dev.ppipac.spike.data.inboxTime
+import dev.ppipac.spike.data.inboxUnreadTotal
 import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.offlineEmptyCopy
 import dev.ppipac.spike.data.planMarkAllRead
@@ -74,6 +90,8 @@ import dev.ppipac.spike.data.rowPreviewText
 import dev.ppipac.spike.data.rowUnread
 import dev.ppipac.spike.data.truncate
 import dev.ppipac.spike.data.unreadDotSize
+import dev.ppipac.spike.data.visibleInboxChats
+import kotlinx.coroutines.delay
 
 /** Screen 2: the inbox, one row per chat, newest activity first. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,43 +110,37 @@ fun InboxScreen(
     val insets by rememberInsets()
     var fabOpen by remember { mutableStateOf(false) }
     var confirmMarkAll by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(InboxFilter.All) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    // A snooze expires on the device clock; re-render so a due chat returns.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val unreadTotal = remember(state.chats, nowMs) { inboxUnreadTotal(state.chats, nowMs) }
+    val snoozedTotal = remember(state.chats, nowMs) { inboxSnoozedTotal(state.chats, nowMs) }
+    val visible = remember(state.chats, query, filter, nowMs) {
+        visibleInboxChats(state.chats, query, filter, nowMs = nowMs)
+    }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = Ppipac.ground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column(
-                        modifier = Modifier.pointerInput(Unit) {
-                            detectTapGestures(onLongPress = { onToggleHud() })
-                        },
-                    ) {
-                        Text("ppipac", style = MaterialTheme.typography.headlineSmall, color = Ppipac.text)
-                        Text(
-                            text = if (state.demo) "fixture data · no server" else when (state.connection) {
-                                Realtime.State.Open -> "live"
-                                Realtime.State.Connecting -> "connecting…"
-                                Realtime.State.Closed -> "offline · retrying"
-                                Realtime.State.Idle -> ""
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.connection == Realtime.State.Open) Ppipac.success else Ppipac.muted,
-                        )
-                    }
-                },
-                actions = {
-                    ConnectionDot(state.connection)
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Ppipac.ground,
-                    titleContentColor = Ppipac.text,
-                ),
-            )
-        },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
+                InboxHeader(
+                    query = query,
+                    onQueryChange = { query = it },
+                    filter = filter,
+                    onFilterChange = { filter = it },
+                    unreadTotal = unreadTotal,
+                    snoozedTotal = snoozedTotal,
+                    onToggleHud = onToggleHud,
+                )
                 if (state.offline) {
                     OfflineBanner(
                         snapshot = state.connectivity,
@@ -151,22 +163,33 @@ fun InboxScreen(
                 Box(Modifier.weight(1f)) {
                     when {
                         state.chats.isNotEmpty() -> {
-                            // One driver for the first paint, as the inbox screen's
-                            // shared value: a row mounted later sees 1 and stays still.
-                            val entrance = remember { Animatable(0f) }
-                            LaunchedEffect(Unit) {
-                                if (entrance.value == 0f) entrance.animateTo(1f, tween(260))
-                            }
-                            LazyColumn(Modifier.fillMaxSize()) {
-                                itemsIndexed(state.chats, key = { _, chat -> chat.id }) { index, chat ->
-                                    ChatRow(
-                                        chat = chat,
-                                        entrance = entrance.value,
-                                        entranceIndex = index,
-                                        showDivider = index < state.chats.lastIndex,
-                                        onClick = { onOpenChat(chat) },
-                                    )
+                            if (visible.isNotEmpty()) {
+                                // One driver for the first paint, as the inbox screen's
+                                // shared value: a row mounted later sees 1 and stays still.
+                                val entrance = remember { Animatable(0f) }
+                                LaunchedEffect(Unit) {
+                                    if (entrance.value == 0f) entrance.animateTo(1f, tween(260))
                                 }
+                                LazyColumn(Modifier.fillMaxSize()) {
+                                    itemsIndexed(visible, key = { _, chat -> chat.id }) { index, chat ->
+                                        ChatRow(
+                                            chat = chat,
+                                            entrance = entrance.value,
+                                            entranceIndex = index,
+                                            showDivider = index < visible.lastIndex,
+                                            onClick = { onOpenChat(chat) },
+                                        )
+                                    }
+                                }
+                            } else {
+                                FilteredEmpty(
+                                    filter = filter,
+                                    query = query,
+                                    onClearFilters = {
+                                        query = ""
+                                        filter = InboxFilter.All
+                                    },
+                                )
                             }
                         }
                         state.loadingChats -> LoadingBlock("Loading chats…")
@@ -212,6 +235,246 @@ fun InboxScreen(
             titleContentColor = Ppipac.text,
             textContentColor = Ppipac.mutedStrong,
         )
+    }
+}
+
+/**
+ * The ppipac inbox header from `index.tsx` (`header.kind` is `search` in the
+ * default variant): the search pill, then the horizontally scrolling filter
+ * chips with the unread and snoozed totals. Long-pressing the pill keeps the
+ * spike's inset HUD reachable.
+ */
+@Composable
+private fun InboxHeader(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    filter: InboxFilter,
+    onFilterChange: (InboxFilter) -> Unit,
+    unreadTotal: Int,
+    snoozedTotal: Int,
+    onToggleHud: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Ppipac.ground)
+            .statusBarsPadding()
+            .padding(top = 6.dp, bottom = 4.dp),
+    ) {
+        SearchPill(
+            value = query,
+            onValueChange = onQueryChange,
+            onToggleHud = onToggleHud,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 10.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            InboxFilter.entries.forEach { value ->
+                val active = filter == value
+                val badge = when (value) {
+                    InboxFilter.Unread -> unreadTotal
+                    InboxFilter.Snoozed -> snoozedTotal
+                    else -> 0
+                }
+                FilterChip(
+                    label = inboxFilterLabel(value),
+                    active = active,
+                    badge = badge,
+                    onClick = { onFilterChange(value) },
+                )
+            }
+        }
+    }
+}
+
+/** `components/ui/search-field.tsx`: the pill above the inbox list. */
+@Composable
+private fun SearchPill(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onToggleHud: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(24.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .background(Ppipac.sunk, shape)
+            .border(0.5.dp, Ppipac.rule, shape)
+            .pointerInput(Unit) {
+                detectTapGestures(onLongPress = { onToggleHud() })
+            }
+            .padding(start = 14.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.width(26.dp).height(32.dp), contentAlignment = Alignment.Center) {
+            SearchGlyph()
+        }
+        Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = "Search conversations",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                    color = Ppipac.muted,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    color = Ppipac.text,
+                ),
+                cursorBrush = SolidColor(Ppipac.accent),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    capitalization = KeyboardCapitalization.None,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (value.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable(onClick = { onValueChange("") })
+                    .semantics { contentDescription = "Clear search" },
+                contentAlignment = Alignment.Center,
+            ) {
+                CloseGlyph()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchGlyph() {
+    Canvas(Modifier.size(18.dp)) {
+        val ink = Ppipac.muted
+        val stroke = size.width * 0.09f
+        drawCircle(ink, radius = size.width * 0.29f, center = Offset(size.width * 0.43f, size.height * 0.43f), style = Stroke(stroke))
+        drawLine(
+            ink,
+            Offset(size.width * 0.64f, size.height * 0.64f),
+            Offset(size.width * 0.87f, size.height * 0.87f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun CloseGlyph() {
+    Canvas(Modifier.size(16.dp)) {
+        val ink = Ppipac.muted
+        val stroke = size.width * 0.1f
+        drawLine(ink, Offset(size.width * 0.2f, size.height * 0.2f), Offset(size.width * 0.8f, size.height * 0.8f), stroke, StrokeCap.Round)
+        drawLine(ink, Offset(size.width * 0.8f, size.height * 0.2f), Offset(size.width * 0.2f, size.height * 0.8f), stroke, StrokeCap.Round)
+    }
+}
+
+/** The inbox filter chip: 36 dp tall, 14 dp side padding, pill radius, 14/18 label. */
+@Composable
+private fun FilterChip(
+    label: String,
+    active: Boolean,
+    badge: Int,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val fill = if (active) Ppipac.accent else Ppipac.sunk
+    val ink = if (active) Ppipac.ground else Ppipac.muted
+    val badgeInk = if (active) Ppipac.ground else Ppipac.accent
+    Row(
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .background(fill, shape)
+            .selectable(selected = active, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
+            color = ink,
+        )
+        if (badge > 0) {
+            Text(
+                text = badge.toString(),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 15.4.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = badgeInk,
+            )
+        }
+    }
+}
+
+/**
+ * When the list has rows but the filter/search hides all of them: the per-filter
+ * EmptyState copy from `en.ts` and the reset action.
+ */
+@Composable
+private fun FilteredEmpty(
+    filter: InboxFilter,
+    query: String,
+    onClearFilters: () -> Unit,
+) {
+    val copy = inboxEmptyCopy(filter, query)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier
+                .padding(bottom = 2.dp)
+                .size(width = 26.dp, height = 2.dp)
+                .background(Ppipac.accent, RoundedCornerShape(1.dp)),
+        )
+        Text(
+            text = copy.title,
+            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp, lineHeight = 32.sp),
+            color = Ppipac.text,
+        )
+        Text(
+            text = copy.body,
+            style = MaterialTheme.typography.bodyLarge,
+            color = Ppipac.muted,
+            modifier = Modifier.width(330.dp),
+        )
+        Box(
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .heightIn(min = 50.dp)
+                .border(1.dp, Ppipac.edge, RoundedCornerShape(12.dp))
+                .clickable(onClick = onClearFilters)
+                .padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = INBOX_CLEAR_FILTERS,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = Ppipac.text,
+            )
+        }
     }
 }
 
@@ -402,29 +665,6 @@ private fun FabChecksGlyph() {
         drawPath(first, Ppipac.text, style = Stroke(width = stroke, cap = StrokeCap.Round))
         drawPath(second, Ppipac.text, style = Stroke(width = stroke, cap = StrokeCap.Round))
     }
-}
-
-@Composable
-private fun ConnectionDot(state: Realtime.State) {
-    val transition = rememberInfiniteTransition(label = "dot")
-    val pulse by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse",
-    )
-    val color = when (state) {
-        Realtime.State.Open -> Ppipac.success
-        Realtime.State.Connecting -> Ppipac.accent
-        else -> Ppipac.edge
-    }
-    Box(
-        Modifier
-            .padding(end = 20.dp)
-            .size(8.dp)
-            .alpha(if (state == Realtime.State.Connecting) pulse else 1f)
-            .background(color, CircleShape),
-    )
 }
 
 /**
