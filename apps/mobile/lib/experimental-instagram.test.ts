@@ -389,6 +389,17 @@ describe("cursor and pagination helpers", () => {
     expect(
       mergeInstagramPage([{ id: "1" }], [{ id: "2" }], "same", "same").nextCursor,
     ).toBeNull();
+
+    // An empty page with a fresh cursor keeps the cursor; it is a gap, not an
+    // all-duplicate page.
+    const empty = mergeInstagramPage(
+      [{ id: "1" }],
+      [],
+      "cursor-1",
+      "cursor-2",
+    );
+    expect(empty.added).toBe(0);
+    expect(empty.nextCursor).toBe("cursor-2");
   });
 
   it("stops auto-loading when every incoming id is a duplicate", () => {
@@ -462,9 +473,31 @@ describe("experimental gating", () => {
       },
     });
     const personal = account({ id: "personal", mode: "user" });
+    const taggedUserGraphCaps = account({
+      id: "tagged-user",
+      mode: "user",
+      capabilities: {
+        ...account().capabilities,
+        local_polls: true,
+        replies: true,
+        typing: true,
+      },
+    });
+    const staleConnecting = account({
+      id: "stale-connecting",
+      status: "connecting",
+      capabilities: {
+        ...account().capabilities,
+        local_polls: true,
+        replies: true,
+        typing: true,
+      },
+    });
     expect(isPersonalInstagramAccount(graph)).toBe(false);
     expect(isPersonalInstagramAccount(graphLegacy)).toBe(false);
     expect(isPersonalInstagramAccount(personal)).toBe(true);
+    expect(isPersonalInstagramAccount(taggedUserGraphCaps)).toBe(true);
+    expect(isPersonalInstagramAccount(staleConnecting)).toBe(true);
     expect(pickInstagramAccount([graph, graphLegacy])).toBeNull();
     expect(pickInstagramAccount([graph, personal])?.id).toBe("personal");
 
@@ -476,6 +509,12 @@ describe("experimental gating", () => {
     const both = instagramFeatureGate(true, [graph, personal]);
     expect(both.enabled).toBe(true);
     expect(both.account?.id).toBe("personal");
+
+    // With the toggle off, explain the toggle even if only a Graph account
+    // is linked; the missing-account copy waits until the feature is on.
+    const off = instagramFeatureGate(false, [graph]);
+    expect(off.enabled).toBe(false);
+    expect(off.reason).toBe("toggle-off");
   });
 });
 

@@ -298,8 +298,13 @@ export function mergeInstagramPage<T extends { id: string }>(
   const items = appendUniqueById(existing, incoming);
   const added = items.length - existing.length;
   const next = normalizeCursor(returnedCursor);
+  const current = normalizeCursor(cursor);
+  // An empty page with a fresh cursor is not a duplicate page: leave the
+  // cursor so a manual/continued load can walk past the gap. A non-empty page
+  // whose ids were all present, a repeated cursor, or a null cursor ends it.
+  const progressed = incoming.length === 0 || added > 0;
   const nextCursor =
-    added > 0 && next !== null && next !== cursor ? next : null;
+    progressed && next !== null && next !== current ? next : null;
   return { items, added, nextCursor };
 }
 
@@ -320,11 +325,18 @@ export function isPersonalInstagramAccount(account: BridgeAccount): boolean {
   if (!isLinkedInstagramAccount(account)) return false;
   if (account.mode === "user") return true;
   if (account.mode === "bot") return false;
-  return (
+  const userShape =
     !account.capabilities.local_polls &&
     !account.capabilities.replies &&
-    !account.capabilities.typing
-  );
+    !account.capabilities.typing;
+  if (userShape) return true;
+  // The capability fallback is ambiguous while a personal account is still
+  // connecting/errored before the bridge reports its user-session shape. Only
+  // reject the Graph-shaped capability set once the account is actually
+  // connected (or explicitly tagged bot above), so a stale personal account
+  // is not falsely blocked; the 409 error copy still covers a Graph account
+  // that slips through.
+  return account.status !== "connected";
 }
 
 /** Prefer a connected personal Instagram account, otherwise the first one. */
@@ -362,12 +374,12 @@ export function instagramFeatureGate(
   const account = pickInstagramAccount(accounts);
   const anyLinked = accounts.some(isLinkedInstagramAccount);
   const enabled = toggleOn && account !== null;
-  const reason: InstagramGateReason = !account
-    ? anyLinked
-      ? "personal-session-required"
-      : "no-account"
-    : !toggleOn
-      ? "toggle-off"
+  const reason: InstagramGateReason = !toggleOn
+    ? "toggle-off"
+    : !account
+      ? anyLinked
+        ? "personal-session-required"
+        : "no-account"
       : "enabled";
   return { enabled, toggleOn, account, reason };
 }
