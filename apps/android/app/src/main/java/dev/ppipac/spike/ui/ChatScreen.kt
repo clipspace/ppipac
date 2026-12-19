@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -107,6 +108,7 @@ import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollVoteAffordance
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.UploadPhase
+import dev.ppipac.spike.data.albumCellSize
 import dev.ppipac.spike.data.ballotToSend
 import dev.ppipac.spike.data.canClosePoll
 import dev.ppipac.spike.data.canVoteInPoll
@@ -114,6 +116,7 @@ import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
 import dev.ppipac.spike.data.emojiOnlyBackground
+import dev.ppipac.spike.data.findAlbums
 import dev.ppipac.spike.data.formatBytes
 import dev.ppipac.spike.data.formatDuration
 import dev.ppipac.spike.data.formatFullTimestamp
@@ -126,7 +129,6 @@ import dev.ppipac.spike.data.mediaPreview
 import dev.ppipac.spike.data.mediaUnavailableText
 import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.nextPollBallot
-import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.pollCountLabel
 import dev.ppipac.spike.data.pollFooter
 import dev.ppipac.spike.data.pollHint
@@ -137,6 +139,7 @@ import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteFailure
 import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.sameBallot
+import dev.ppipac.spike.data.sameConversationGroup
 import dev.ppipac.spike.data.latestSeenByMessageId
 import dev.ppipac.spike.data.seenByForMessage
 import dev.ppipac.spike.data.selectedPollOptions
@@ -478,6 +481,18 @@ private sealed interface Row {
         val sender: String?,
     ) : Row
 
+    /**
+     * Consecutive photos/clips from one sender in one group window, oldest
+     * first (`AlbumRow` in `message-row.tsx`). The newest photo owns the time
+     * and ticks, the oldest the sender label.
+     */
+    data class Album(
+        val key: String,
+        val messages: List<Message>,
+        val lastOfGroup: Boolean,
+        val sender: String?,
+    ) : Row
+
     /** A message that WhatsApp has not delivered yet: a wait, not a bubble. */
     data class Missing(val message: Message) : Row
 
@@ -490,17 +505,8 @@ private sealed interface Row {
  * author is the resolved label, not the stored id — rows written by the older
  * bridge share the group JID, and the id alone would merge every member.
  */
-private fun sameGroup(older: Message, newer: Message, chatTitle: String, direct: Boolean): Boolean {
-    if (older.direction != newer.direction) return false
-    if (senderKey(older, chatTitle, direct) != senderKey(newer, chatTitle, direct)) return false
-    if (dayKey(older.timestamp) != dayKey(newer.timestamp)) return false
-    // A tombstone always stands alone (`lib/conversation.ts` sameGroup): its
-    // deleted copy needs its own chrome and must not merge into a live run.
-    if (older.deleted || newer.deleted) return false
-    val a = parseInstant(older.timestamp)?.toEpochMilli() ?: 0L
-    val b = parseInstant(newer.timestamp)?.toEpochMilli() ?: 0L
-    return kotlin.math.abs(a - b) <= 5 * 60_000L
-}
+private fun sameGroup(older: Message, newer: Message, chatTitle: String, direct: Boolean): Boolean =
+    sameConversationGroup(older, newer) { message -> senderKey(message, chatTitle, direct) }
 
 /**
  * Chronological input, newest-first rows for a `reverseLayout` list: index 0
@@ -514,8 +520,12 @@ private fun buildRows(
     direct: Boolean,
 ): List<Row> {
     val rows = ArrayList<Row>(messages.size + 4)
+    val key: (Message) -> String = { message -> senderKey(message, chatTitle, direct) }
+    val albums = findAlbums(messages, key).associateBy { it.first }
     var lastDay: String? = null
-    messages.forEachIndexed { index, message ->
+    var index = 0
+    while (index < messages.size) {
+        val message = messages[index]
         val day = dayKey(message.timestamp)
         if (day != lastDay) {
             rows += Row.Day(day, dayLabel(message.timestamp))
@@ -526,7 +536,26 @@ private fun buildRows(
         // misrepresent someone as having said it.
         if (message.media == null && isWhatsAppPlaceholder(message.text)) {
             rows += Row.Missing(message)
-            return@forEachIndexed
+            index += 1
+            continue
+        }
+        val album = albums[index]
+        if (album != null) {
+            val run = messages.subList(album.first, album.last + 1)
+            val oldest = run.first()
+            val newest = run.last()
+            val older = messages.getOrNull(album.first - 1)
+            val newer = messages.getOrNull(album.last + 1)
+            val lastOfGroup = newer == null || !sameGroup(newest, newer, chatTitle, direct)
+            val firstOfGroup = older == null || !sameGroup(older, oldest, chatTitle, direct)
+            val sender = if (!direct && oldest.direction == "incoming" && firstOfGroup) {
+                senderLabel(oldest, chatTitle, direct)
+            } else {
+                null
+            }
+            rows += Row.Album("album-${oldest.id}", run.toList(), lastOfGroup, sender)
+            index = album.last + 1
+            continue
         }
         // `showMeta` marks the oldest row of a block (sender name), `lastOfGroup`
         // its newest (time, ticks, tail).
@@ -540,6 +569,7 @@ private fun buildRows(
             null
         }
         rows += Row.Msg(message, lastOfGroup, sender)
+        index += 1
     }
     rows.reverse()
     if (hasOlder) rows += Row.Older
@@ -589,12 +619,20 @@ private fun MessageList(
             when (row) {
                 is Row.Day -> "day-${row.key}"
                 is Row.Msg -> row.message.id
+                is Row.Album -> row.key
                 is Row.Missing -> row.message.id
                 Row.Older -> "older"
             }
         }) { row ->
             when (row) {
                 is Row.Day -> DaySeparator(row.label)
+                is Row.Album -> AlbumRow(
+                    row = row,
+                    downloadingMedia = downloadingMedia,
+                    downloadProgress = downloadProgress,
+                    direct = direct,
+                    onOpenMedia = onOpenMedia,
+                )
                 is Row.Msg -> MessageEntrance(animate = row.message.id in entranceIds) {
                     Bubble(
                         message = row.message,
@@ -708,6 +746,105 @@ private fun MissingRow(message: Message) {
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
         HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+    }
+}
+
+/**
+ * One grid bubble for a sender's consecutive photos/clips (`AlbumRow` in
+ * `message-row.tsx`). The bubble draws the media box inset by 4 dp, a 2 dp
+ * grid gap, one fixed tile height for a mixed album, the sender label on the
+ * oldest photo and the time/ticks of the newest below the grid. The port has
+ * no image loader yet (row 38), so each cell still draws the attachment card;
+ * the grid geometry and the time/tick corner are the row's spec.
+ */
+@Composable
+private fun AlbumRow(
+    row: Row.Album,
+    downloadingMedia: String?,
+    downloadProgress: Float,
+    direct: Boolean,
+    onOpenMedia: (Message) -> Unit,
+) {
+    val messages = row.messages
+    val oldest = messages.first()
+    val newest = messages.last()
+    val outgoing = oldest.direction == "outgoing"
+    val gutter = if (!direct && !outgoing) 36 else 0
+    val cell = albumCellSize(LocalConfiguration.current.screenWidthDp, 82, gutter)
+    val shape = if (!row.lastOfGroup) bubbleCorner else if (outgoing) {
+        RoundedCornerShape(
+            topStart = Ppipac.bubbleRadius,
+            topEnd = Ppipac.bubbleRadius,
+            bottomEnd = Ppipac.bubbleTail,
+            bottomStart = Ppipac.bubbleRadius,
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = Ppipac.bubbleRadius,
+            topEnd = Ppipac.bubbleRadius,
+            bottomEnd = Ppipac.bubbleRadius,
+            bottomStart = Ppipac.bubbleTail,
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
+    ) {
+        Column(horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
+            if (row.sender != null) {
+                val senderInk = senderColor(oldest.senderId, SenderScheme.Dark, Ppipac.accentHex)
+                Text(
+                    text = row.sender,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(android.graphics.Color.parseColor(senderInk)),
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 11.dp, bottom = 2.dp),
+                )
+            }
+            Surface(
+                color = if (outgoing) Ppipac.bubbleOut else Ppipac.bubbleIn,
+                shape = shape,
+            ) {
+                Column(Modifier.padding(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        messages.chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                pair.forEach { item ->
+                                    Box(
+                                        Modifier
+                                            .size(cell.width.dp, cell.height.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    ) {
+                                        MediaCard(
+                                            message = item,
+                                            downloading = downloadingMedia == item.media?.id,
+                                            progress = if (downloadingMedia == item.media?.id) {
+                                                downloadProgress
+                                            } else {
+                                                0f
+                                            },
+                                            onOpen = { onOpenMedia(item) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = messageTime(newest.timestamp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ppipac.mutedStrong,
+                        )
+                        RowTokens(newest)
+                    }
+                }
+            }
+        }
     }
 }
 
