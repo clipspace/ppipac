@@ -1,5 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1214
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import { access, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { WAMessageKey } from "baileys";
@@ -52,9 +54,141 @@ export interface PersistedPollState {
 }
 
 export const POLL_STATE_VERSION = 1;
+/** On-disk envelope version; version 1 files were plaintext and are migrated. */
+export const POLL_STATE_FILE_VERSION = 2;
+const POLL_STATE_ENVELOPE_FORMAT = "ppipac-poll-state";
+const POLL_STATE_KEY_SALT = Buffer.from("ppipac-poll-state:hkdf-salt:v2", "utf8");
+const POLL_STATE_KEY_INFO = Buffer.from(
+  "ppipac-poll-state:aes-256-gcm:v2",
+  "utf8",
+);
+const POLL_STATE_AAD = Buffer.from("ppipac-poll-state:v2", "utf8");
+const POLL_STATE_NONCE_BYTES = 12;
+const POLL_STATE_TAG_BYTES = 16;
+
+interface EncryptedPollStateEnvelope {
+  version: number;
+  format: string;
+  cipher: "aes-256-gcm";
+  kdf: "hkdf-sha256";
+  nonce: string;
+  tag: string;
+  ciphertext: string;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errnoCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function privateKeyBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) {
+    return value.byteLength > 0 ? new Uint8Array(value) : null;
+  }
+  if (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((entry) => typeof entry === "number")
+  ) {
+    return new Uint8Array(value as number[]);
+  }
+  if (isRecord(value)) {
+    if (value["private"] !== undefined) return privateKeyBytes(value["private"]);
+    if (value["type"] === "Buffer") {
+      if (Array.isArray(value["data"])) return privateKeyBytes(value["data"]);
+      if (typeof value["data"] === "string" && value["data"] !== "") {
+        return privateKeyBytes(value["data"]);
+      }
+    }
+  }
+  if (typeof value === "string" && value !== "") {
+    const bytes = Buffer.from(value, "base64");
+    return bytes.length > 0 ? new Uint8Array(bytes) : null;
+  }
+  return null;
+}
+
+/**
+ * Derive the sidecar encryption key from the account's stable WhatsApp identity
+ * keys. The bridge already receives these credentials for the active session,
+ * so no new server secret is needed; a different account/pairing derives a
+ * different key, and a wrong key is treated like a corrupt file.
+ */
+export function derivePollStateKey(creds: unknown): Uint8Array | null {
+  if (!isRecord(creds)) return null;
+  const material =
+    privateKeyBytes(creds["signedIdentityKey"]) ??
+    privateKeyBytes(creds["noiseKey"]);
+  if (material === null) return null;
+  const derived = hkdfSync(
+    "sha256",
+    material,
+    POLL_STATE_KEY_SALT,
+    POLL_STATE_KEY_INFO,
+    32,
+  );
+  material.fill(0);
+  return new Uint8Array(derived);
+}
+
+function encryptPollStatePayload(
+  plaintext: string,
+  key: Uint8Array,
+): EncryptedPollStateEnvelope {
+  const nonce = randomBytes(POLL_STATE_NONCE_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(POLL_STATE_AAD);
+  const ciphertext = Buffer.concat([
+    cipher.update(plaintext, "utf8"),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return {
+    version: POLL_STATE_FILE_VERSION,
+    format: POLL_STATE_ENVELOPE_FORMAT,
+    cipher: "aes-256-gcm",
+    kdf: "hkdf-sha256",
+    nonce: nonce.toString("base64"),
+    tag: tag.toString("base64"),
+    ciphertext: ciphertext.toString("base64"),
+  };
+}
+
+function decryptPollStatePayload(
+  envelope: Record<string, unknown>,
+  key: Uint8Array,
+): string {
+  if (
+    envelope["version"] !== POLL_STATE_FILE_VERSION ||
+    envelope["format"] !== POLL_STATE_ENVELOPE_FORMAT ||
+    envelope["cipher"] !== "aes-256-gcm" ||
+    envelope["kdf"] !== "hkdf-sha256" ||
+    typeof envelope["nonce"] !== "string" ||
+    typeof envelope["tag"] !== "string" ||
+    typeof envelope["ciphertext"] !== "string"
+  ) {
+    throw new Error("unsupported poll state envelope");
+  }
+  const nonce = Buffer.from(envelope["nonce"], "base64");
+  const tag = Buffer.from(envelope["tag"], "base64");
+  const ciphertext = Buffer.from(envelope["ciphertext"], "base64");
+  if (
+    nonce.length !== POLL_STATE_NONCE_BYTES ||
+    tag.length !== POLL_STATE_TAG_BYTES
+  ) {
+    throw new Error("malformed poll state envelope");
+  }
+  const decipher = createDecipheriv("aes-256-gcm", key, nonce);
+  decipher.setAAD(POLL_STATE_AAD);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([
+    decipher.update(ciphertext),
+    decipher.final(),
+  ]).toString("utf8");
 }
 
 export function serializePollState(state: PollSessionState): PersistedPollState {
@@ -210,21 +344,75 @@ export function pollStateFilePath(
 
 /**
  * Debounced, atomic poll-state file store. Poll secrets are bearer-like material
- * for ballots, so the file is created `0600` and written through a temp file.
+ * for ballots, so the file is encrypted with AES-256-GCM (key derived from the
+ * account credentials), created `0600` and written through a temp file.
  */
 export class PollStateFileStore {
+  private warnedUnavailable = false;
+
   constructor(
     private readonly path: string,
     private readonly logger: LoggerLike,
-  ) {}
+    private readonly key: Uint8Array,
+  ) {
+    if (key.length !== 32) {
+      throw new Error("poll state encryption key must be 32 bytes");
+    }
+  }
+
+  private async ensureDirectory(): Promise<void> {
+    const directory = dirname(this.path);
+    await mkdir(directory, { recursive: true });
+    await access(directory, constants.W_OK);
+    this.warnedUnavailable = false;
+  }
+
+  private logUnavailable(error: unknown): void {
+    if (this.warnedUnavailable) return;
+    this.warnedUnavailable = true;
+    this.logger.warn(
+      {
+        path: this.path,
+        directory: dirname(this.path),
+        code: errnoCode(error) ?? "unknown",
+      },
+      "poll state directory is not writable; poll state stays in memory only until it becomes writable",
+    );
+  }
+
+  private parsePolls(
+    polls: Record<string, unknown>,
+    states: Map<string, PollSessionState>,
+  ): Map<string, PollSessionState> {
+    for (const [messageId, value] of Object.entries(polls)) {
+      try {
+        const state = parsePersistedPollState(messageId, value);
+        if (state === null) {
+          this.logger.debug({ messageId }, "discarding unreadable poll state record");
+          continue;
+        }
+        states.set(messageId, state);
+      } catch {
+        this.logger.debug({ messageId }, "discarding unreadable poll state record");
+      }
+    }
+    return states;
+  }
 
   async load(): Promise<Map<string, PollSessionState>> {
     const states = new Map<string, PollSessionState>();
+    try {
+      await this.ensureDirectory();
+    } catch (error) {
+      // Keep going: an existing readable file can still be loaded, and polls
+      // keep working in memory. The next save retries the directory.
+      this.logUnavailable(error);
+    }
     let raw: string;
     try {
       raw = await readFile(this.path, "utf8");
     } catch (error) {
-      const code = (error as { code?: unknown }).code;
+      const code = errnoCode(error);
       if (code !== "ENOENT") {
         this.logger.warn(
           { path: this.path, error: String((error as Error).message ?? error) },
@@ -241,24 +429,53 @@ export class PollStateFileStore {
       await this.quarantineCorruptFile();
       return states;
     }
-    if (!isRecord(parsed) || parsed["version"] !== POLL_STATE_VERSION) {
-      await this.quarantineCorruptFile();
+    if (
+      isRecord(parsed) &&
+      parsed["version"] === POLL_STATE_FILE_VERSION
+    ) {
+      let decrypted: unknown;
+      try {
+        decrypted = JSON.parse(
+          decryptPollStatePayload(parsed, this.key),
+        ) as unknown;
+      } catch {
+        this.logger.warn(
+          { path: this.path },
+          "poll state file cannot be decrypted (wrong key or corrupt); quarantining it",
+        );
+        await this.quarantineCorruptFile();
+        return states;
+      }
+      if (
+        !isRecord(decrypted) ||
+        decrypted["version"] !== POLL_STATE_VERSION ||
+        !isRecord(decrypted["polls"])
+      ) {
+        await this.quarantineCorruptFile();
+        return states;
+      }
+      return this.parsePolls(decrypted["polls"], states);
+    }
+    if (
+      isRecord(parsed) &&
+      parsed["version"] === POLL_STATE_VERSION &&
+      isRecord(parsed["polls"])
+    ) {
+      // Plaintext file from before encryption was added: load it, then rewrite
+      // it as an encrypted envelope.
+      this.parsePolls(parsed["polls"], states);
+      try {
+        await this.save(states);
+        this.logger.info(
+          { path: this.path },
+          "migrated poll state file to encrypted format",
+        );
+      } catch {
+        // Save already logged the reason; state stays available in memory.
+      }
       return states;
     }
-    const polls = parsed["polls"];
-    if (!isRecord(polls)) return states;
-    for (const [messageId, value] of Object.entries(polls)) {
-      try {
-        const state = parsePersistedPollState(messageId, value);
-        if (state === null) {
-          this.logger.debug({ messageId }, "discarding unreadable poll state record");
-          continue;
-        }
-        states.set(messageId, state);
-      } catch {
-        this.logger.debug({ messageId }, "discarding unreadable poll state record");
-      }
-    }
+    await this.quarantineCorruptFile();
     return states;
   }
 
@@ -284,7 +501,7 @@ export class PollStateFileStore {
     for (const [messageId, state] of states) {
       polls[messageId] = serializePollState(state);
     }
-    const payload = JSON.stringify({
+    const snapshot = JSON.stringify({
       version: POLL_STATE_VERSION,
       updatedAt: new Date().toISOString(),
       polls,
@@ -292,9 +509,19 @@ export class PollStateFileStore {
     const run = async (): Promise<void> => {
       const sequence = ++this.saveSequence;
       const tmp = `${this.path}.${process.pid}.${sequence}.tmp`;
-      await mkdir(dirname(this.path), { recursive: true });
-      await writeFile(tmp, `${payload}\n`, { encoding: "utf8", mode: 0o600 });
-      await rename(tmp, this.path);
+      try {
+        await this.ensureDirectory();
+        const envelope = encryptPollStatePayload(snapshot, this.key);
+        await writeFile(tmp, `${JSON.stringify(envelope)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+        await rename(tmp, this.path);
+        this.warnedUnavailable = false;
+      } catch (error) {
+        this.logUnavailable(error);
+        throw error;
+      }
     };
     const next = this.saveQueue.then(run, run);
     this.saveQueue = next.catch(() => {});

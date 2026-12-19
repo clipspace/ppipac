@@ -23,6 +23,9 @@ COPY --from=builder /repo/node_modules ./node_modules
 COPY --from=builder /repo/services/whatsapp-bridge/package.json ./package.json
 COPY --from=builder /repo/services/whatsapp-bridge/dist ./dist
 
+# Writable mountpoint for durable sidecar state (poll secrets, backfill cursor).
+RUN mkdir -p /app/.run && chown node:node /app/.run && chmod 0700 /app/.run
+
 USER node
 EXPOSE 3001
 CMD ["node", "dist/index.js"]

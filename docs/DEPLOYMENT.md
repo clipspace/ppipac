@@ -53,6 +53,7 @@ Copy `deploy/.env.example` to `deploy/.env` (mode `0600`) and set at least:
 | `NTFY_URL` / `NTFY_TOPIC` | optional push relay; leave both unset to disable |
 | `DOWNLOAD_HISTORY_MEDIA` | `1` archives images/videos/documents from history sync; `0` stores empty bubbles with no file |
 | `MEDIA_BACKFILL_ON_START` | `1` runs one bounded backfill at connect; the same pass is `POST /sessions/<user>/media/backfill` |
+| `POLL_STATE_DIR` | directory for encrypted per-user poll-state sidecars; default `.run` for `run.sh`/systemd, while Compose mounts `ppipac-bridge-state` at `/app/.run` |
 
 A real account should keep `DOWNLOAD_HISTORY_MEDIA=1`. When it is `0` the
 bridge logs a warning at startup and counts every skipped file, and repeated
@@ -153,6 +154,12 @@ same-origin `/api/*` by default.
 
 - Back up the SQLite database, the media directory and `deploy/.env`; treat
   the database as sensitive even when the vault is encrypted.
+- Poll decryption secrets and ballots live in per-user sidecars under
+  `POLL_STATE_DIR` (default `.run`, Compose volume `ppipac-bridge-state` at
+  `/app/.run`). They are encrypted at rest with a key derived from the
+  account's WhatsApp credentials and written `0600`; keep the directory
+  writable and include it in backups. If it cannot be written the bridge logs a
+  clear warning and keeps polls in memory only.
 - A locked vault keeps message bodies encrypted; deleted messages and
   view-once media are retained for the owner until purged.
 - Test a restore on a second host before you need it.

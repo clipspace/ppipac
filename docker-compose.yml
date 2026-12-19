@@ -50,6 +50,11 @@ services:
       LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
       # Direct server address for internal events/creds. Never the public URL.
       PUBLIC_URL: http://server:8080
+      # Durable encrypted poll-state sidecars; must live on the named volume
+      # below because /app is root-owned in the image.
+      POLL_STATE_DIR: /app/.run
+    volumes:
+      - ppipac-bridge-state:/app/.run
     expose:
       - "3001"
     healthcheck:
@@ -144,3 +149,4 @@ services:
 
 volumes:
   ppipac-data:
+  ppipac-bridge-state:

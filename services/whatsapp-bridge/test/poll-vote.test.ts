@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,13 +63,14 @@ const server: ServerClient = {
 function makeSession(
   serverOverride: ServerClient = server,
   configOverrides: Partial<BridgeConfig> = {},
+  loggerOverride: LoggerLike = logger,
 ) {
   const events: EventEnvelope[] = [];
   const context: SessionContext = {
     userId: USER_ID,
     internalBaseUrl: "http://127.0.0.1:9/internal",
     config: testConfig(configOverrides),
-    logger,
+    logger: loggerOverride,
     server: serverOverride,
     callbacks: {
       onQr: () => {},
@@ -1116,6 +1117,61 @@ describe("native poll voting", () => {
       await internals.flushPollStateFile();
       expect(internals.pollFileDirty).toBe(false);
       expect(existsSync(path)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("starts with an unwritable poll state dir, logs clearly and still votes in memory", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-unwritable-"));
+    try {
+      const blocker = join(dir, "not-a-dir");
+      await writeFile(blocker, "x");
+      const warnings: string[] = [];
+      const capturing: LoggerLike = {
+        debug: () => {},
+        info: () => {},
+        warn: (_context, message) => {
+          warnings.push(message ?? "");
+        },
+        error: () => {},
+        child: () => capturing,
+      };
+      const { session } = makeSession(
+        server,
+        {
+          pollStateDir: join(blocker, "polls"),
+          credentialSaveDebounceMs: 0,
+        },
+        capturing,
+      );
+      const internals = session as unknown as SessionInternals;
+      await internals.ensureAuthState();
+      expect(
+        warnings.some(
+          (message) =>
+            message.includes("not writable") &&
+            message.includes("stays in memory only"),
+        ),
+      ).toBe(true);
+
+      const { state, sock } = seedPoll(session);
+      internals.persistPoll(state);
+      await internals.flushPollStateFile();
+      expect(internals.pollFileDirty).toBe(true);
+      expect(internals.pollFileTimer).not.toBeNull();
+
+      await session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-2"],
+      });
+      expect(sock.calls).toHaveLength(1);
+      expect(internals.polls.has(POLL_ID)).toBe(true);
+      if (internals.pollFileTimer !== null) {
+        clearTimeout(internals.pollFileTimer);
+        internals.pollFileTimer = null;
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

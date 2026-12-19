@@ -117,6 +117,7 @@ import {
   pairingRequestFailure,
 } from "./pairing.js";
 import {
+  derivePollStateKey,
   pollStateFilePath,
   mergePollStates,
   PollStateFileStore,
@@ -366,8 +367,10 @@ class BaileysSession implements WhatsAppSession {
   private readonly messageCache = new Map<string, WAMessage>();
   private readonly polls = new Map<string, PollSessionState>();
   private pollFileStore: PollStateFileStore | null = null;
+  private pollStateKey: Uint8Array | null = null;
   private pollFileTimer: ReturnType<typeof setTimeout> | null = null;
   private pollFileDirty = false;
+  private pollFileRetryDelayMs = 0;
   /** Ballots that arrived before their poll creation message was known. */
   private readonly pendingPollBallots = new Map<string, PendingPollBallot[]>();
   /** Poll ids we already asked WhatsApp to resend from history. */
@@ -613,6 +616,8 @@ class BaileysSession implements WhatsAppSession {
       }
     }
     await this.pollStateStore()?.clear();
+    this.pollFileStore = null;
+    this.pollStateKey = null;
     this.setStatus({ state: "disconnected", last_error: null });
   }
 
@@ -1088,6 +1093,8 @@ class BaileysSession implements WhatsAppSession {
     // permanently "logged out". An unregistered device cannot have a usable
     // identity, so drop it while loading.
     const repaired = clearUnregisteredIdentity(parsed.creds);
+    this.pollStateKey = derivePollStateKey(parsed.creds);
+    this.pollFileStore = null;
     this.keyStore = new MemoryKeyStore(parsed.keys, () => this.scheduleSave());
     this.loadPersistedPolls();
     await this.loadPersistedPollFile();
@@ -1339,6 +1346,7 @@ class BaileysSession implements WhatsAppSession {
     }
     this.dirty = false;
     this.pollFileDirty = false;
+    const pollStore = this.pollStateStore();
     this.authState = null;
     this.keyStore = null;
     // A revoked/removed device starts over as a different identity: poll
@@ -1357,7 +1365,9 @@ class BaileysSession implements WhatsAppSession {
         "failed to delete WhatsApp credentials",
       );
     }
-    await this.pollStateStore()?.clear();
+    await pollStore?.clear();
+    this.pollFileStore = null;
+    this.pollStateKey = null;
   }
 
   private clearPairingTimer(): void {
@@ -2213,7 +2223,14 @@ class BaileysSession implements WhatsAppSession {
       this.context.userId,
     );
     if (path === null) return null;
-    this.pollFileStore = new PollStateFileStore(path, this.logger);
+    const key =
+      this.pollStateKey ??
+      (this.authState !== null
+        ? derivePollStateKey(this.authState.creds)
+        : null);
+    if (key === null) return null;
+    this.pollStateKey = key;
+    this.pollFileStore = new PollStateFileStore(path, this.logger, key);
     return this.pollFileStore;
   }
 
@@ -2244,13 +2261,21 @@ class BaileysSession implements WhatsAppSession {
     this.pollFileDirty = false;
     try {
       await store.save(this.polls);
+      this.pollFileRetryDelayMs = 0;
     } catch (error) {
       this.pollFileDirty = true;
+      const base = Math.max(1_000, this.context.config.credentialSaveDebounceMs);
+      const delay = Math.min(
+        60_000,
+        this.pollFileRetryDelayMs === 0 ? base : this.pollFileRetryDelayMs * 2,
+      );
+      this.pollFileRetryDelayMs = delay;
       this.logger.warn(
-        { error: safeErrorMessage(error) },
+        { error: safeErrorMessage(error), retryInMs: delay },
         "failed to persist poll state",
       );
       // Retry like credentials do: losing poll secrets is not recoverable.
+      // Back off so an unwritable directory cannot flood the log every second.
       if (
         !this.disposed &&
         this.pollFileTimer === null &&
@@ -2259,7 +2284,7 @@ class BaileysSession implements WhatsAppSession {
         this.pollFileTimer = setTimeout(() => {
           this.pollFileTimer = null;
           void this.flushPollStateFile();
-        }, Math.max(1_000, this.context.config.credentialSaveDebounceMs));
+        }, delay);
         this.pollFileTimer.unref?.();
       }
     }

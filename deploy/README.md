@@ -11,6 +11,9 @@ use Docker Compose or a systemd unit.
   web, then starts them with `nohup`. PIDs and logs live in `../.run/`; data
   lives in `../data/`.
 - `.env.example` — copy to `.env` and set a real `BRIDGE_TOKEN` and your domain.
+  `POLL_STATE_DIR` defaults to `.run` (writable `../.run` for this layout);
+  Docker Compose mounts a volume at `/app/.run` instead. Poll-state sidecars
+  are encrypted at rest with a key derived from the WhatsApp credentials.
 - `Caddyfile.example` — the site block to add to an existing Caddy. The web is
   served from the Next.js port; `/api/*` goes to the Rust server; `/internal/*`
   is blocked from the internet.
