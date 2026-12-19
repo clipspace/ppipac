@@ -69,7 +69,8 @@ private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 private const val PREVIEW_CACHE_DIR = "notifications"
 private const val PREVIEW_MIME = "image/jpeg"
 private const val PREVIEW_JPEG_QUALITY = 84
-private const val MAX_PREVIEW_FILES = 64
+private const val MAX_PREVIEW_FILES = 128
+private const val PREVIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000L
 private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
 /**
@@ -136,6 +137,9 @@ private data class ThreadLine(
   val avatar: String,
   val text: String,
 )
+
+/** A cached notification preview: the FileProvider URI and its backing file. */
+private data class NotificationPreview(val uri: Uri, val file: File)
 
 /** A conversation's recent messages, newest last. */
 private data class Thread(
@@ -285,7 +289,7 @@ class MessageNotificationService : FirebaseMessagingService() {
     // Write the already <=512px bitmap into our private cache and hand
     // SystemUI a read-only FileProvider URI. View-once media never has a
     // `picture` URL at all (server omits it and the signed route rejects it).
-    val previewUri = if (
+    val preview = if (
       thread != null &&
       picture != null &&
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
@@ -294,6 +298,7 @@ class MessageNotificationService : FirebaseMessagingService() {
     } else {
       null
     }
+    val previewUri = preview?.uri
 
     val builder = NotificationCompat.Builder(this, ensureChannel(this))
       .setSmallIcon(applicationInfo.icon)
@@ -408,6 +413,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       NotificationManagerCompat.from(this).notify(tag, CHILD_ID, builder.build())
     } catch (error: SecurityException) {
       // The permission was revoked; nothing to show and nothing to crash.
+      preview?.let { discardPreview(this, it) }
       Log.w(TAG, "could not post the banner", error)
       return
     }
@@ -520,8 +526,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       connection.setRequestProperty("Accept", "image/*")
       try {
         if (connection.responseCode !in 200..299) return null
-        val bytes = connection.inputStream.use { it.readBytes() }
-        if (bytes.size > MAX_IMAGE_BYTES) return null
+        val bytes = connection.inputStream.use { readBounded(it, MAX_IMAGE_BYTES) } ?: return null
         decode(bytes)
       } finally {
         connection.disconnect()
@@ -544,6 +549,21 @@ class MessageNotificationService : FirebaseMessagingService() {
   }
 }
 
+/** Read at most [limit] bytes; anything larger is rejected before buffering. */
+private fun readBounded(stream: java.io.InputStream, limit: Int): ByteArray? {
+  val out = java.io.ByteArrayOutputStream()
+  val buffer = ByteArray(16 * 1024)
+  var total = 0
+  while (true) {
+    val read = stream.read(buffer)
+    if (read < 0) break
+    total += read
+    if (total > limit) return null
+    out.write(buffer, 0, read)
+  }
+  return out.toByteArray()
+}
+
 /** The fallback line for BigPictureStyle: sender prefix only when it differs. */
 private fun summaryLine(conversationTitle: String, line: ThreadLine): String {
   val name = senderRowName(line.sender, conversationTitle)
@@ -560,46 +580,89 @@ private fun summaryLine(conversationTitle: String, line: ThreadLine): String {
  * path="notifications/">`). Nothing outside our package can reach it except
  * SystemUI through the explicit read-only grant added below.
  */
-private fun notificationPreviewUri(context: Context, bitmap: Bitmap): Uri? {
+private fun notificationPreviewUri(context: Context, bitmap: Bitmap): NotificationPreview? {
+  var file: File? = null
   return try {
     val dir = File(context.cacheDir, PREVIEW_CACHE_DIR)
     if (!dir.exists() && !dir.mkdirs()) return null
-    prunePreviewCache(dir, keep = MAX_PREVIEW_FILES - 1)
-    val file = File(dir, "preview-${System.currentTimeMillis()}-${System.nanoTime()}.jpg")
-    val written = FileOutputStream(file).use { out ->
+    prunePreviewCache(context, dir, keep = MAX_PREVIEW_FILES - 1)
+    val target = File(dir, "preview-${System.currentTimeMillis()}-${System.nanoTime()}.jpg")
+    file = target
+    val written = FileOutputStream(target).use { out ->
       bitmap.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
     }
     if (!written) {
-      file.delete()
+      target.delete()
       return null
     }
     val uri = FileProvider.getUriForFile(
       context,
       "${context.packageName}.notificationmedia",
-      file,
+      target,
     )
     // FileProvider with exported=false is enough on AOSP, but MIUI/HyperOS and
     // some One UI builds only paint the message image when SystemUI holds an
-    // explicit read grant. Read-only and SystemUI only.
-    try {
+    // explicit read grant. Read-only and SystemUI only. If the grant fails
+    // (an exotic ROM with a renamed SystemUI), drop the file so the caller
+    // uses the BigPictureStyle fallback instead of a broken URI.
+    val granted = try {
       context.grantUriPermission(SYSTEM_UI_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      true
     } catch (error: Exception) {
       Log.w(TAG, "could not grant the preview to SystemUI", error)
+      false
     }
-    uri
+    if (!granted) {
+      target.delete()
+      return null
+    }
+    NotificationPreview(uri, target)
   } catch (error: Exception) {
+    file?.delete()
     Log.w(TAG, "could not cache the notification preview", error)
     null
   }
 }
 
 /** Keep the preview cache bounded; only our own generated JPEGs are touched. */
-private fun prunePreviewCache(dir: File, keep: Int) {
+private fun prunePreviewCache(context: Context, dir: File, keep: Int) {
+  val now = System.currentTimeMillis()
   val files = dir.listFiles()
     ?.filter { it.isFile && it.name.startsWith("preview-") && it.name.endsWith(".jpg") }
     ?.sortedByDescending { it.lastModified() }
     ?: return
-  files.drop(keep.coerceAtLeast(0)).forEach { it.delete() }
+  files.forEachIndexed { index, file ->
+    if (index >= keep.coerceAtLeast(0) || now - file.lastModified() > PREVIEW_TTL_MS) {
+      discardPreviewFile(context, file)
+    }
+  }
+}
+
+/** Delete one expired/pruned preview and revoke its SystemUI read grant. */
+private fun discardPreviewFile(context: Context, file: File) {
+  val uri = try {
+    FileProvider.getUriForFile(context, "${context.packageName}.notificationmedia", file)
+  } catch (error: Exception) {
+    null
+  }
+  file.delete()
+  if (uri != null) {
+    try {
+      context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    } catch (error: Exception) {
+      Log.w(TAG, "could not revoke a preview grant", error)
+    }
+  }
+}
+
+/** Remove a preview that was never posted, including its read grant. */
+private fun discardPreview(context: Context, preview: NotificationPreview) {
+  preview.file.delete()
+  try {
+    context.revokeUriPermission(preview.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  } catch (error: Exception) {
+    Log.w(TAG, "could not revoke a preview grant", error)
+  }
 }
 
 /* ------------------------------------------------------------ avatar art */
