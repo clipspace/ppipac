@@ -28,4 +28,20 @@ describe("Gen Z single-emoji memes", () => {
       caption: "burning love",
     });
   });
+
+  it("normalizes skin tones and FE0E text selectors for lookup", () => {
+    expect(bareEmoji("💅🏽")).toBe("💅");
+    expect(bareEmoji("❤︎")).toBe("❤");
+    expect(emojiMeme("💅🏽")).toEqual({ glyph: "💅🏽", caption: "slay" });
+    expect(emojiMeme("😭🏽")).toEqual({
+      glyph: "😭🏽",
+      caption: "crying rn",
+    });
+    expect(emojiMeme("💀︎")).toEqual({ glyph: "💀︎", caption: "I'm dead" });
+    expect(emojiMeme("❤️‍🔥🏽")).toEqual({
+      glyph: "❤️‍🔥🏽",
+      caption: "burning love",
+    });
+    expect(emojiMeme("👍🏽")).toBeNull();
+  });
 });

@@ -57,8 +57,30 @@ const EMOJI_RANGES: ReadonlyArray<readonly [number, number]> = [
 
 const ZWJ = 0x200d;
 const KEYCAP = 0x20e3;
-const VARIATION_SELECTORS = new Set([0xfe0e, 0xfe0f]);
+const VS15 = 0xfe0e;
+const VS16 = 0xfe0f;
+const VARIATION_SELECTORS = new Set([VS15, VS16]);
 const KEYCAP_BASES = new Set(["#", "*", ..."0123456789"]);
+
+/**
+ * BMP emoji codepoints whose default presentation is already emoji, so people
+ * type them without a trailing VS16 (☕, ⚡, ✅…). Every other BMP symbol
+ * (©, ®, ™, ☺, ❤, arrows, geometric shapes) defaults to text and is only an
+ * emoji when followed by VS16; a VS15 forces text presentation either way.
+ */
+const DEFAULT_EMOJI_BMP = new Set<number>([
+  0x231a, 0x231b,
+  0x23e9, 0x23ea, 0x23eb, 0x23ec, 0x23f0, 0x23f3,
+  0x25fd, 0x25fe,
+  0x2614, 0x2615,
+  0x2648, 0x2649, 0x264a, 0x264b, 0x264c, 0x264d, 0x264e, 0x264f,
+  0x2650, 0x2651, 0x2652, 0x2653,
+  0x267f, 0x2693, 0x26a1, 0x26aa, 0x26ab, 0x26bd, 0x26be,
+  0x26c4, 0x26c5, 0x26ce, 0x26d4, 0x26ea, 0x26f2, 0x26f3, 0x26f5,
+  0x26fa, 0x26fd, 0x2705, 0x270a, 0x270b, 0x2728, 0x274c, 0x274e,
+  0x2753, 0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27b0,
+  0x27bf, 0x2b1b, 0x2b1c, 0x2b50, 0x2b55,
+]);
 
 function isRegionalIndicator(codePoint: number): boolean {
   return codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
@@ -150,16 +172,18 @@ function parseEmoji(text: string | null | undefined): EmojiParseResult {
     }
 
     if (isRegionalIndicator(cp)) {
-      // Two regional indicators make one flag; a third starts the next.
+      // Flags are pairs. A lone regional indicator is an ordinary letter
+      // symbol (🇨), not an emoji message.
+      const nextCp =
+        i + 1 < chars.length ? codePointOfChar(chars[i + 1]!) : 0;
+      if (!isRegionalIndicator(nextCp)) {
+        emojiOnly = false;
+        i++;
+        continue;
+      }
       count++;
       sawEmoji = true;
-      i++;
-      if (
-        i < chars.length &&
-        isRegionalIndicator(codePointOfChar(chars[i]!))
-      ) {
-        i++;
-      }
+      i += 2;
       while (
         i < chars.length &&
         isClusterModifier(codePointOfChar(chars[i]!))
@@ -170,21 +194,43 @@ function parseEmoji(text: string | null | undefined): EmojiParseResult {
     }
 
     if (isEmojiBase(cp)) {
+      const following =
+        i + 1 < chars.length ? codePointOfChar(chars[i + 1]!) : 0;
+      if (cp <= 0xffff) {
+        // An explicit VS15 (text presentation) keeps the symbol as text.
+        if (following === VS15) {
+          emojiOnly = false;
+          i += 2;
+          continue;
+        }
+        // Other BMP symbols need VS16 unless they are default-emoji.
+        if (!DEFAULT_EMOJI_BMP.has(cp) && following !== VS16) {
+          emojiOnly = false;
+          i++;
+          continue;
+        }
+      }
       count++;
       sawEmoji = true;
       i++;
       while (i < chars.length) {
         const nextCp = codePointOfChar(chars[i]!);
         if (nextCp === ZWJ) {
-          i++;
-          // A ZWJ joins the following base (or modifier) into this cluster.
-          if (
-            i < chars.length &&
-            (isEmojiBase(codePointOfChar(chars[i]!)) ||
-              isClusterModifier(codePointOfChar(chars[i]!)))
-          ) {
-            i++;
+          const after =
+            i + 1 < chars.length ? codePointOfChar(chars[i + 1]!) : 0;
+          const joins =
+            after !== 0 &&
+            after !== ZWJ &&
+            (isEmojiBase(after) ||
+              isRegionalIndicator(after) ||
+              isClusterModifier(after));
+          if (!joins) {
+            // A dangling ZWJ is malformed; keep the message out of the jumbo
+            // emoji path rather than rendering a broken cluster.
+            emojiOnly = false;
+            break;
           }
+          i += 2;
           continue;
         }
         if (isClusterModifier(nextCp)) {

@@ -120,6 +120,67 @@ describe("emoji classification", () => {
   it("keeps the boolean helper in sync", () => {
     expect(isEmojiOnlyText("💀")).toBe(true);
     expect(isEmojiOnlyText("💀 text")).toBe(false);
+    expect(isEmojiOnlyText("©")).toBe(false);
+  });
+
+  it("requires VS16 for ambiguous BMP symbols", () => {
+    // Text-default symbols stay text without the emoji selector.
+    for (const text of ["©", "®", "™", "☺", "❤", "☀", "⚠"]) {
+      const result = classifyEmoji(text);
+      expect(result.kind, text).toBe("none");
+      expect(result.emojiOnly, text).toBe(false);
+      expect(result.tier, text).toBeNull();
+      expect(result.count, text).toBe(0);
+      expect(isEmojiOnlyText(text), text).toBe(false);
+    }
+    // With VS16 they are normal emoji-only messages.
+    for (const text of ["©️", "®️", "™️", "☺️", "❤️", "☀️", "⚠️"]) {
+      const result = classifyEmoji(text);
+      expect(result.kind, text).toBe("emoji-only");
+      expect(result.count, text).toBe(1);
+      expect(result.tier, text).toBe("single");
+    }
+    // Default-emoji BMP symbols still work without a selector.
+    for (const text of ["☕", "⚡", "✅", "❌", "⌚"]) {
+      expect(classifyEmoji(text).kind, text).toBe("emoji-only");
+    }
+  });
+
+  it("rejects malformed clusters: VS15, standalone skin tone, lone flag, dangling ZWJ", () => {
+    // FE0E asks for text presentation.
+    expect(classifyEmoji("❤︎")).toMatchObject({
+      kind: "none",
+      emojiOnly: false,
+      tier: null,
+    });
+    expect(classifyEmoji("☕︎")).toMatchObject({
+      kind: "none",
+      emojiOnly: false,
+      tier: null,
+    });
+    // A skin-tone modifier with no base is not an emoji message.
+    for (const text of ["🏽", "🏻", "🏿"]) {
+      expect(classifyEmoji(text), text).toMatchObject({
+        kind: "none",
+        emojiOnly: false,
+        count: 0,
+        tier: null,
+      });
+    }
+    // A single regional indicator is a letter symbol, not a flag.
+    expect(classifyEmoji("🇨")).toMatchObject({
+      kind: "none",
+      emojiOnly: false,
+      count: 0,
+      tier: null,
+    });
+    // A trailing ZWJ with nothing to join is malformed.
+    expect(classifyEmoji("😀\u200d")).toMatchObject({
+      kind: "none",
+      emojiOnly: false,
+      tier: null,
+    });
+    expect(isEmojiOnlyText("😀\u200d")).toBe(false);
   });
 });
 

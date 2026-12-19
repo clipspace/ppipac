@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   I18nManager,
   Linking,
@@ -27,11 +27,12 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
-import { emojiOnlyBackground } from "@/lib/appearance-choices";
 import { classifyEmoji, EMOJI_SIZE, type EmojiSizeTier } from "@/lib/emoji-size";
 import { emojiMeme as lookupEmojiMeme, type EmojiMeme } from "@/lib/emoji-memes";
-import { useGenZSingleEmojiMemes } from "@/lib/gen-z";
+import { useGenZState } from "@/lib/gen-z";
+import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
+import { useVideoInViewport } from "@/components/video-visibility";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
@@ -41,6 +42,7 @@ import {
   MESSAGE_ROW_INSET,
   metaReserve,
   nextTimeRowDecision,
+  replyQuoteLayout,
   timePlacementFor,
   type BubbleTimePlacement,
   type CachedBubbleMeasure,
@@ -351,14 +353,17 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
 
 /**
  * Playful UI-thread pop for a single emoji: bounce in on arrival, then a
- * gentle idle pulse. Only shared values are read in the animated style; every
- * timing constant is a literal or passed from the JS call (see 13cfb5a).
- * Reduced motion keeps the static large glyph.
+ * gentle idle pulse. Only mounted by the single-emoji components, so 2+ emoji
+ * rows never start a repeat animation. Only shared values are read in the
+ * animated style; every timing constant is a literal or passed from the JS
+ * call (see 13cfb5a). Reduced motion and off-screen rows stay static; leaving
+ * reduced motion or scrolling back into view restarts the pulse.
  */
 function useEmojiPopStyle(
   messageId: string,
   pop: boolean,
   reduced: boolean,
+  visible: boolean,
   restRotate = 0,
 ) {
   const scale = useSharedValue(1);
@@ -366,15 +371,21 @@ function useEmojiPopStyle(
   const playedId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (reduced) {
+    if (!visible || reduced) {
       cancelAnimation(scale);
       cancelAnimation(rotate);
       scale.value = 1;
       rotate.value = restRotate;
+      // Clear the played marker so toggling reduced motion off (or scrolling
+      // back into view) starts the gentle pulse again.
+      playedId.current = null;
       return;
     }
-    if (playedId.current === messageId) return;
-    playedId.current = messageId;
+    // A fresh entrance can arrive on a row that already showed its idle pulse:
+    // key by pop mode so the bounce replaces the pulse instead of being skipped.
+    const playKey = pop ? `${messageId}:pop` : messageId;
+    if (playedId.current === playKey) return;
+    playedId.current = playKey;
     if (pop) {
       scale.value = 0.35;
       rotate.value = restRotate - 0.12;
@@ -413,11 +424,54 @@ function useEmojiPopStyle(
         true,
       );
     }
-  }, [messageId, pop, reduced, restRotate, rotate, scale]);
+    return () => {
+      cancelAnimation(scale);
+      cancelAnimation(rotate);
+    };
+  }, [messageId, pop, reduced, restRotate, rotate, scale, visible]);
 
   return useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }, { rotate: `${rotate.value}rad` }],
   }));
+}
+
+function SingleEmojiGlyph({
+  text,
+  messageId,
+  pop,
+  reduced,
+  visible,
+  color,
+  alignEnd,
+}: {
+  text: string;
+  messageId: string;
+  pop: boolean;
+  reduced: boolean;
+  visible: boolean;
+  color: string;
+  alignEnd: boolean;
+}) {
+  const size = EMOJI_SIZE.single;
+  const popStyle = useEmojiPopStyle(messageId, pop, reduced, visible);
+  return (
+    <View style={[styles.jumboEmoji, alignEnd ? styles.jumboEnd : null]}>
+      <Animated.View style={popStyle}>
+        <AppText
+          variant="reading"
+          color={color}
+          maxFontSizeMultiplier={1}
+          style={{
+            fontSize: size.fontSize,
+            lineHeight: size.lineHeight,
+            textAlign: alignEnd ? "right" : "left",
+          }}
+        >
+          {text.trim()}
+        </AppText>
+      </Animated.View>
+    </View>
+  );
 }
 
 function JumboEmoji({
@@ -426,6 +480,7 @@ function JumboEmoji({
   messageId,
   pop,
   reduced,
+  visible,
   color,
   alignEnd,
 }: {
@@ -434,47 +489,39 @@ function JumboEmoji({
   messageId: string;
   pop: boolean;
   reduced: boolean;
+  visible: boolean;
   color: string;
   alignEnd: boolean;
 }) {
-  const size = EMOJI_SIZE[tier];
-  const display = text.trim();
-  const popStyle = useEmojiPopStyle(
-    messageId,
-    tier === "single" && pop,
-    reduced,
-  );
   if (tier === "single") {
     return (
-      <View style={[styles.jumboEmoji, alignEnd ? styles.jumboEnd : null]}>
-        <Animated.View style={popStyle}>
-          <AppText
-            variant="reading"
-            color={color}
-            style={{
-              fontSize: size.fontSize,
-              lineHeight: size.lineHeight,
-              textAlign: alignEnd ? "right" : "left",
-            }}
-          >
-            {display}
-          </AppText>
-        </Animated.View>
-      </View>
+      <SingleEmojiGlyph
+        text={text}
+        messageId={messageId}
+        pop={pop}
+        reduced={reduced}
+        visible={visible}
+        color={color}
+        alignEnd={alignEnd}
+      />
     );
   }
+  const size = EMOJI_SIZE[tier];
   return (
     <View style={[styles.jumboEmoji, alignEnd ? styles.jumboEnd : null]}>
+      {/* Decorative tier glyphs must stay on the 24/40 pt rail, not scale
+          with the system font multiplier to twice the intended size. */}
       <AppText
         variant="reading"
         color={color}
+        maxFontSizeMultiplier={1}
         style={{
           fontSize: size.fontSize,
           lineHeight: size.lineHeight,
           textAlign: alignEnd ? "right" : "left",
         }}
       >
-        {display}
+        {text.trim()}
       </AppText>
     </View>
   );
@@ -486,22 +533,33 @@ function GenZEmojiMemeSticker({
   messageId,
   pop,
   reduced,
+  visible,
+  color,
 }: {
   meme: EmojiMeme;
   messageId: string;
   pop: boolean;
   reduced: boolean;
+  visible: boolean;
+  color: string;
 }) {
-  const popStyle = useEmojiPopStyle(messageId, pop, reduced, -0.07);
+  const popStyle = useEmojiPopStyle(messageId, pop, reduced, visible, -0.07);
   return (
     <View style={styles.memeWrap}>
       <Animated.View style={[styles.memeGlyphWrap, popStyle]}>
-        <AppText style={styles.memeGlyph}>{meme.glyph}</AppText>
+        <AppText
+          color={color}
+          maxFontSizeMultiplier={1}
+          style={styles.memeGlyph}
+        >
+          {meme.glyph}
+        </AppText>
       </Animated.View>
       <View style={styles.memeCaption}>
         <AppText
           variant="micro"
           color={bubbleTokens.chipText}
+          maxFontSizeMultiplier={1.3}
           style={styles.memeCaptionText}
         >
           {meme.caption}
@@ -547,7 +605,8 @@ export const MessageRow = memo(function MessageRow({
   const { width: screenWidth } = useWindowDimensions();
   /** Appearance extras are live: a toggle repaints without a bundle reload. */
   const emojiOnlyEnabled = useEmojiOnlyBackground();
-  const genZSingleEmojiMemes = useGenZSingleEmojiMemes();
+  const { state: genZState, loaded: genZLoaded } = useGenZState();
+  const inViewport = useVideoInViewport(message.id);
   const wallpaper = useChatWallpaper(message.chat_id);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
@@ -757,20 +816,30 @@ export const MessageRow = memo(function MessageRow({
    * glyph size and, with the appearance toggle on (the default), no bubble
    * behind them. A quote keeps its bubble so the quoted block stays legible.
    */
-  const emojiInfo = classifyEmoji(message.text);
-  const jumboEmoji =
+  const emojiInfo = useMemo(() => classifyEmoji(message.text), [message.text]);
+  const jumboTier =
     emojiInfo.kind === "emoji-only" &&
     !hasMedia &&
     !showPoll &&
-    !message.deleted;
-  const bareEmoji =
-    jumboEmoji &&
-    !message.reply_to &&
-    !emojiOnlyBackground(message.text, emojiOnlyEnabled);
+    !message.deleted
+      ? emojiInfo.tier
+      : null;
+  const jumboEmoji = jumboTier !== null;
+  // The background switch only controls the bubble paint; the emoji-only
+  // parse already happened above, so the row does not re-parse the text.
+  const bareEmoji = jumboEmoji && !message.reply_to && emojiOnlyEnabled;
+  /**
+   * Gen Z memes follow the Gen Z store preference (mode + single-emoji memes),
+   * not the bubble-background switch. They also render inside the bubble for
+   * a replied single emoji, where the quote still needs its own bubble. Wait
+   * for the kv read so cold start cannot paint plain jumbo and then swap.
+   */
+  const genZMemesActive = genZLoaded && singleEmojiMemesActive(genZState);
   const emojiMeme =
-    bareEmoji && emojiInfo.tier === "single" && genZSingleEmojiMemes
+    jumboTier === "single" && genZMemesActive
       ? lookupEmojiMeme(message.text)
       : null;
+  const emojiAwaitingGenZ = jumboTier === "single" && !genZLoaded;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   const missingMedia =
@@ -828,6 +897,20 @@ export const MessageRow = memo(function MessageRow({
         ? chatTitle
         : senderLabel(replyMessage, senderContext)
     : "Earlier message";
+  const replySnippet = message.reply_to
+    ? replyMessage
+      ? replyMessage.text
+        ? mentionSnippet(replyMessage.text, mentionNames)
+        : messageSnippet(replyMessage)
+      : "This reply points to a message outside the loaded history."
+    : "";
+  const quoteLayout = message.reply_to
+    ? replyQuoteLayout({
+        author: replyAuthor,
+        snippet: replySnippet,
+        quotedHasMedia: Boolean(replyMessage?.media),
+      })
+    : null;
 
   // A group names each sender; a 1:1 chat never repeats a name. A group title
   // is never an author, so a row the bridge could not attribute reads as an
@@ -1160,23 +1243,26 @@ export const MessageRow = memo(function MessageRow({
                 pressed ? styles.replyQuotePressed : null,
               ]}
             >
-              <AppText
-                variant="micro"
-                // Inside our own bubble the sender colour is unreadable on the
-                // accent fill, so the quote's name uses the bubble's own ink.
-                color={outgoing ? ink : colors.accent}
-                style={styles.replyAuthor}
-                numberOfLines={1}
-              >
-                {replyAuthor}
-              </AppText>
-              <AppText variant="micro" numberOfLines={2}>
-                {replyMessage
-                  ? replyMessage.text
-                    ? mentionSnippet(replyMessage.text, mentionNames)
-                    : messageSnippet(replyMessage)
-                  : "This reply points to a message outside the loaded history."}
-              </AppText>
+              {quoteLayout?.showAuthor ? (
+                <AppText
+                  variant="micro"
+                  // Inside our own bubble the sender colour is unreadable on the
+                  // accent fill, so the quote's name uses the bubble's own ink.
+                  color={outgoing ? ink : colors.accent}
+                  style={styles.replyAuthor}
+                  numberOfLines={quoteLayout.authorNumberOfLines}
+                >
+                  {replyAuthor}
+                </AppText>
+              ) : null}
+              {quoteLayout?.showSnippet ? (
+                <AppText
+                  variant="micro"
+                  numberOfLines={quoteLayout.snippetNumberOfLines}
+                >
+                  {replySnippet}
+                </AppText>
+              ) : null}
             </Pressable>
           ) : null}
 
@@ -1241,21 +1327,39 @@ export const MessageRow = memo(function MessageRow({
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               Sending attachment…
             </AppText>
+          ) : message.text && !showPoll && emojiAwaitingGenZ ? (
+            // Gen Z preference read is in flight: reserve the single-emoji box
+            // without painting a plain jumbo glyph that would swap to a meme.
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={[
+                styles.jumboEmoji,
+                outgoing ? styles.jumboEnd : null,
+                {
+                  width: EMOJI_SIZE.single.fontSize,
+                  height: EMOJI_SIZE.single.lineHeight,
+                },
+              ]}
+            />
           ) : message.text && !showPoll && emojiMeme ? (
             <GenZEmojiMemeSticker
               meme={emojiMeme}
               messageId={message.id}
               pop={animateEntrance}
               reduced={reduced}
+              visible={inViewport}
+              color={bareEmoji ? colors.text : ink}
             />
-          ) : message.text && !showPoll && jumboEmoji ? (
+          ) : message.text && !showPoll && jumboTier ? (
             <JumboEmoji
               text={message.text}
-              tier={emojiInfo.tier ?? "many"}
+              tier={jumboTier}
               messageId={message.id}
               pop={bareEmoji && animateEntrance}
               reduced={reduced}
-              color={ink}
+              visible={inViewport}
+              color={bareEmoji ? colors.text : ink}
               alignEnd={outgoing}
             />
           ) : message.text && !showPoll ? (
@@ -1732,7 +1836,6 @@ const styles = StyleSheet.create({
   bubbleWithReactions: { paddingBottom: 16 },
   bubbleMedia: { padding: 4, overflow: "hidden" },
   // Emoji-only: the fill is gone and the jumbo glyph sits on the wall itself.
-  bubbleEmoji: { backgroundColor: "transparent" },
   bubbleEmojiBare: {
     backgroundColor: "transparent",
     paddingHorizontal: 0,
@@ -1746,7 +1849,12 @@ const styles = StyleSheet.create({
   jumboEnd: { alignItems: "flex-end" },
   memeWrap: { alignItems: "center", gap: 2, paddingVertical: 2, paddingHorizontal: 4 },
   memeGlyphWrap: { alignItems: "center", justifyContent: "center" },
-  memeGlyph: { fontSize: 76, lineHeight: 86, textAlign: "center" },
+  // Sticker glyph is a touch larger than the plain single-emoji tier.
+  memeGlyph: {
+    fontSize: EMOJI_SIZE.single.fontSize + 12,
+    lineHeight: EMOJI_SIZE.single.lineHeight + 8,
+    textAlign: "center",
+  },
   memeCaption: {
     borderRadius: 999,
     paddingHorizontal: 10,
@@ -1842,10 +1950,13 @@ const styles = StyleSheet.create({
     paddingLeft: 8,
     gap: 1,
     marginBottom: 2,
-    // Measure the content: a percentage maxWidth on the shrink-wrapped bubble
-    // resolved against the row's width and stretched a short reply ("tufff")
-    // under a media quote into a huge empty bubble. The quote simply stretches
-    // to the bubble's own content width, and the author is capped to one line.
+    // The real fix: the quote used to carry maxWidth: "92%", which Yoga
+    // resolved against the row width (not the shrink-wrapped bubble) and
+    // stretched a short reply ("tufff") under a media quote into a huge empty
+    // bubble. There is no percentage cap now; the one-line author cap and
+    // two-line snippet cap come from replyQuoteLayout in bubble-meta.ts.
+    // flexShrink/minWidth only let a long quote wrap inside the measured
+    // bubble width; they were not the cause of the stretch.
     flexShrink: 1,
     minWidth: 0,
   },

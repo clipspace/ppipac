@@ -10,6 +10,7 @@ import {
   metaFitsOnLastLine,
   metaReserve,
   nextTimeRowDecision,
+  replyQuoteLayout,
   timePlacementFor,
   type CachedBubbleMeasure,
 } from "./bubble-meta";
@@ -369,5 +370,56 @@ describe("time placement", () => {
     expect(timePlacementFor({ ...fit, timeInside: false, timeJoinsLine: true })).toBe(
       "stacked",
     );
+  });
+});
+
+describe("reply quote layout", () => {
+  it("keeps a short reply under a media quote content-sized", () => {
+    const layout = replyQuoteLayout({
+      author: "Damian Losos",
+      snippet: "Photo",
+      quotedHasMedia: true,
+    });
+    expect(layout).toEqual({
+      maxWidthPercent: null,
+      contentSized: true,
+      showAuthor: true,
+      authorNumberOfLines: 1,
+      showSnippet: true,
+      snippetNumberOfLines: 2,
+    });
+  });
+
+  it("caps a very long quote to one author line and two snippet lines", () => {
+    const layout = replyQuoteLayout({
+      author: "A really extremely long display name that would never fit on one line",
+      snippet:
+        "A very long quoted paragraph that keeps going and going well past the width of the bubble",
+    });
+    expect(layout.maxWidthPercent).toBeNull();
+    expect(layout.contentSized).toBe(true);
+    expect(layout.authorNumberOfLines).toBe(1);
+    expect(layout.snippetNumberOfLines).toBe(2);
+  });
+
+  it("omits an empty or whitespace author without blanking the snippet", () => {
+    for (const author of ["", "   ", null, undefined]) {
+      const layout = replyQuoteLayout({ author, snippet: "tufff" });
+      expect(layout.showAuthor).toBe(false);
+      expect(layout.authorNumberOfLines).toBe(0);
+      expect(layout.showSnippet).toBe(true);
+      expect(layout.snippetNumberOfLines).toBe(2);
+    }
+  });
+
+  it("falls back to a media label when the quoted snippet is empty", () => {
+    const media = replyQuoteLayout({
+      author: "Damian Losos",
+      snippet: "   ",
+      quotedHasMedia: true,
+    });
+    expect(media.showSnippet).toBe(true);
+    const empty = replyQuoteLayout({ author: "Damian Losos", snippet: "" });
+    expect(empty.showSnippet).toBe(false);
   });
 });

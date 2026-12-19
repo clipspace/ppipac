@@ -53,9 +53,15 @@ const CAPTIONS: Readonly<Record<string, string>> = Object.freeze({
   "😂": "lmao",
 });
 
-/** Strip a trailing variation selector so `❤` and `❤️` map alike. */
+/** Strip variation selectors (VS15/VS16) and skin-tone modifiers. */
 export function bareEmoji(emoji: string): string {
-  return emoji.trim().replace(/\ufe0f/g, "");
+  return Array.from(emoji.trim())
+    .filter((char) => {
+      const cp = char.codePointAt(0) ?? 0;
+      if (cp === 0xfe0e || cp === 0xfe0f) return false;
+      return cp < 0x1f3fb || cp > 0x1f3ff;
+    })
+    .join("");
 }
 
 /** Captions keyed without variation selectors, for a tolerant lookup. */
