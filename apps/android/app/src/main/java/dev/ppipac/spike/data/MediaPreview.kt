@@ -28,6 +28,20 @@ data class MediaPreviewInput(
     val thumbnailAvailable: Boolean,
 )
 
+/**
+ * `previewThumbnailAvailable()` from `lib/media-preview.ts`: the server only
+ * derives thumbnails for photos and video posters, so an ordinary sticker's own
+ * webp is its preview (view-once stays strict).
+ */
+fun previewThumbnailAvailable(
+    kind: String,
+    thumbnailAvailable: Boolean,
+    viewOnce: Boolean,
+): Boolean {
+    if (thumbnailAvailable) return true
+    return kind == "sticker" && !viewOnce
+}
+
 fun mediaPreview(input: MediaPreviewInput): MediaPreview {
     if (!input.viewOnce) {
         return if (input.thumbnailAvailable) MediaPreview.Normal else MediaPreview.Placeholder

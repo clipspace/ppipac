@@ -4,6 +4,7 @@ import dev.ppipac.spike.data.MediaPreview
 import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.mediaPreview
 import dev.ppipac.spike.data.needsReveal
+import dev.ppipac.spike.data.previewThumbnailAvailable
 import dev.ppipac.spike.data.shouldBlurPreview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +76,17 @@ class MediaPreviewTest {
             MediaPreview.Normal,
             mediaPreview(input(viewOnce = true, viewed = true, revealed = true, keepViewOnce = false)),
         )
+    }
+
+    @Test
+    fun aStickerUsesItsOwnWebpAsThePreviewUnlessItIsViewOnce() {
+        // The server never derives a JPEG thumbnail for a sticker.
+        assertTrue(previewThumbnailAvailable("sticker", thumbnailAvailable = false, viewOnce = false))
+        assertFalse(previewThumbnailAvailable("sticker", thumbnailAvailable = false, viewOnce = true))
+        // A real thumbnail always counts, even for view-once (the preview
+        // itself stays hidden until the tap).
+        assertTrue(previewThumbnailAvailable("image", thumbnailAvailable = true, viewOnce = true))
+        assertFalse(previewThumbnailAvailable("image", thumbnailAvailable = false, viewOnce = false))
     }
 
     @Test

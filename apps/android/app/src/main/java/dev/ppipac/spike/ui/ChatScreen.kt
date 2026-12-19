@@ -6,7 +6,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,7 +103,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.ppipac.spike.data.GROUP_GUTTER
 import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
+import dev.ppipac.spike.data.MEDIA_BUBBLE_PADDING
 import dev.ppipac.spike.data.MediaPreview
 import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.MediaUnavailableText
@@ -124,8 +130,12 @@ import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.isOfflineNotice
 import dev.ppipac.spike.data.ringFraction
 import dev.ppipac.spike.data.isWhatsAppPlaceholder
+import dev.ppipac.spike.data.mediaBoxSize
+import dev.ppipac.spike.data.mediaBoxWidth
 import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.mediaPreview
+import dev.ppipac.spike.data.previewThumbnailAvailable
+import dev.ppipac.spike.data.videoLoadingLabel
 import dev.ppipac.spike.data.mediaUnavailableText
 import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.nextPollBallot
@@ -769,8 +779,9 @@ private fun AlbumRow(
     val oldest = messages.first()
     val newest = messages.last()
     val outgoing = oldest.direction == "outgoing"
-    val gutter = if (!direct && !outgoing) 36 else 0
-    val cell = albumCellSize(LocalConfiguration.current.screenWidthDp, 82, gutter)
+    val gutter = if (!direct && !outgoing) GROUP_GUTTER else 0
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+    val cell = albumCellSize(screenWidth, 82, gutter)
     val shape = if (!row.lastOfGroup) bubbleCorner else if (outgoing) {
         RoundedCornerShape(
             topStart = Ppipac.bubbleRadius,
@@ -817,6 +828,10 @@ private fun AlbumRow(
                                     ) {
                                         MediaCard(
                                             message = item,
+                                            screenWidth = screenWidth,
+                                            gutter = gutter,
+                                            cellWidth = cell.width,
+                                            fixedHeight = cell.height,
                                             downloading = downloadingMedia == item.media?.id,
                                             progress = if (downloadingMedia == item.media?.id) {
                                                 downloadProgress
@@ -922,6 +937,18 @@ private fun Bubble(
     val bareEmoji = message.media == null &&
         !message.deleted &&
         !emojiOnlyBackground(message.text, enabled = true)
+    // `bareSticker` in message-row.tsx: a sticker sits directly on the chat
+    // background with no bubble padding or fill when it has no caption.
+    val bareSticker = message.kind == "sticker" &&
+        message.media != null &&
+        message.text.isNullOrEmpty()
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+    val gutter = if (!direct && !outgoing) GROUP_GUTTER else 0
+    val mediaMaxWidth = if (message.media != null) {
+        (mediaBoxWidth(screenWidth, 82, gutter) + MEDIA_BUBBLE_PADDING * 2).dp
+    } else {
+        296.dp
+    }
     // The time can only hug the text when the text is the last thing in the
     // bubble: media, a missing attachment, a tombstone or a failed row needs
     // the row below it.
@@ -1006,20 +1033,32 @@ private fun Bubble(
     ) {
         Surface(
             color = when {
-                bareEmoji -> Color.Transparent
+                bareEmoji || bareSticker -> Color.Transparent
                 outgoing -> Ppipac.bubbleOut
                 else -> Ppipac.bubbleIn
             },
             shape = shape,
             // A poll takes the bubble column (82 % of the row, capped at the
             // bubble max) instead of hugging its content, as message-row.tsx.
+            // A media bubble takes the fitted media box plus its 4 dp padding.
             modifier = if (showPoll) {
                 Modifier.fillMaxWidth(0.82f).widthIn(max = 296.dp)
             } else {
-                Modifier.widthIn(max = 296.dp)
+                Modifier.widthIn(max = mediaMaxWidth)
             },
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+            val mediaBubble = message.media != null && !bareSticker
+            val horizontalPadding = when {
+                bareSticker -> 0.dp
+                mediaBubble -> 4.dp
+                else -> 12.dp
+            }
+            val verticalPadding = when {
+                bareSticker -> 0.dp
+                mediaBubble -> 4.dp
+                else -> 7.dp
+            }
+            Column(Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
                 if (sender != null) {
                     // `senderColor(message.sender_id, scheme, senderNameColor)`:
                     // one stable colour per group author; a 1:1 keeps the
@@ -1035,6 +1074,8 @@ private fun Bubble(
                 if (message.media != null) {
                     MediaCard(
                         message = message,
+                        screenWidth = screenWidth,
+                        gutter = gutter,
                         downloading = downloadingMedia == message.media.id,
                         progress = if (downloadingMedia == message.media.id) downloadProgress else 0f,
                         onOpen = {
@@ -1157,16 +1198,22 @@ private fun Bubble(
 }
 
 /**
- * The attachment card from `media-view.tsx`. The spike has no image loader yet
- * (row 38), so a photo draws the same file frame as a document; the view-once
- * policy already gates what the tap is allowed to do.
+ * The media surface from `media-view.tsx`. An image/video sticker preview
+ * fits `mediaBoxSize()` in the bubble and breathes the kind mark on the bubble
+ * fill while the port has no image loader yet (row 38); a missing thumbnail,
+ * a document or audio keeps the attachment card, and the view-once policy
+ * gates what the tap is allowed to do.
  */
 @Composable
 private fun MediaCard(
     message: Message,
+    screenWidth: Int,
+    gutter: Int,
     downloading: Boolean,
     progress: Float,
     onOpen: () -> Unit,
+    cellWidth: Int? = null,
+    fixedHeight: Int? = null,
 ) {
     val media = message.media ?: return
     val preview = mediaPreview(
@@ -1176,7 +1223,11 @@ private fun MediaCard(
             opened = false,
             revealed = false,
             keepViewOnce = KEEP_VIEW_ONCE_DEFAULT,
-            thumbnailAvailable = media.thumbnailAvailable,
+            thumbnailAvailable = previewThumbnailAvailable(
+                media.kind,
+                media.thumbnailAvailable,
+                message.viewOnce,
+            ),
         ),
     )
     if (preview == MediaPreview.Consumed) {
@@ -1192,6 +1243,11 @@ private fun MediaCard(
     }
     val label = mediaKindLabel(media.kind)
     val unopened = message.viewOnce && message.viewedAt == null
+    val thumbSource = media.kind == "image" || media.kind == "sticker" || media.kind == "video"
+    val isSticker = media.kind == "sticker"
+    val useThumb = media.thumbnailAvailable && preview == MediaPreview.Normal
+    val canPreview = thumbSource &&
+        (useThumb || (isSticker && preview == MediaPreview.Normal))
     val cardDescription = if (unopened) {
         "View-once ${label.lowercase()}. Tap to view once."
     } else {
@@ -1201,6 +1257,32 @@ private fun MediaCard(
         append(label)
         append(" · ").append(formatBytes(media.sizeBytes))
         media.durationMs?.let { append(" · ").append(formatDuration(it)) }
+    }
+
+    if (!unopened && canPreview) {
+        val box = mediaBoxSize(screenWidth, 82, gutter, media, cellWidth, fixedHeight)
+        val bubbleFill = if (message.direction == "outgoing") Ppipac.bubbleOut else Ppipac.raised
+        val boxShape = if (isSticker) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp)
+        Box(
+            modifier = Modifier
+                .size(box.width.dp, box.height.dp)
+                .clip(boxShape)
+                .background(if (isSticker) Color.Transparent else bubbleFill)
+                .clickable(enabled = !downloading, onClick = onOpen)
+                .semantics {
+                    contentDescription = "$label, ${media.fileName ?: label}, " +
+                        formatBytes(media.sizeBytes)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            // The placeholder while the thumbnail would be loading: the
+            // bubble's own fill and the kind mark breathing 12→18 % opacity.
+            MediaLoadingMark(media.kind)
+            if (media.kind == "video" && downloading) {
+                VideoDownloadOverlay(progress)
+            }
+        }
+        return
     }
 
     Column(
@@ -1271,6 +1353,66 @@ private fun MediaCard(
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
+                color = Ppipac.accent,
+                trackColor = Ppipac.tintSoft,
+            )
+        }
+    }
+}
+
+/**
+ * `MediaLoading` in `media-view.tsx`: the kind mark at 30 dp breathing between
+ * 12 % and 18 % opacity. Material's core icon set has no media glyphs, so the
+ * label's initial stands in for the kind icon, as on the missing-media card.
+ */
+@Composable
+private fun MediaLoadingMark(kind: String) {
+    val transition = rememberInfiniteTransition(label = "mediaLoading")
+    val pulse = transition.animateFloat(
+        initialValue = 0.12f,
+        targetValue = 0.18f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulse",
+    )
+    Text(
+        text = mediaKindLabel(kind).take(1),
+        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 30.sp),
+        color = Ppipac.text.copy(alpha = pulse.value),
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+/** The clip download overlay in `media-view.tsx`, over the poster box. */
+@Composable
+private fun VideoDownloadOverlay(progress: Float) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x7A000000)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = Ppipac.text,
+                strokeWidth = 2.dp,
+            )
+            Text(
+                text = videoLoadingLabel(progress),
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.text,
+            )
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .widthIn(max = 180.dp)
+                    .height(3.dp),
                 color = Ppipac.accent,
                 trackColor = Ppipac.tintSoft,
             )

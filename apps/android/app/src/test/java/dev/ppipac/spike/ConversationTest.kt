@@ -6,8 +6,13 @@ import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.albumCellSize
 import dev.ppipac.spike.data.albumEligible
 import dev.ppipac.spike.data.findAlbums
+import dev.ppipac.spike.data.fitMediaBox
+import dev.ppipac.spike.data.mediaBoxSize
 import dev.ppipac.spike.data.mediaBoxWidth
+import dev.ppipac.spike.data.mediaFitRatio
 import dev.ppipac.spike.data.sameAlbum
+import dev.ppipac.spike.data.stickerBox
+import dev.ppipac.spike.data.videoFitRatio
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -142,4 +147,89 @@ class ConversationTest {
 
     private data class AlbumCellExpect(val width: Int, val height: Int)
     private fun dev.ppipac.spike.data.AlbumCell.toExpect() = AlbumCellExpect(width, height)
+
+    private data class BoxExpect(val width: Int, val height: Int)
+    private fun dev.ppipac.spike.data.MediaBox.toExpect() = BoxExpect(width, height)
+
+    private fun withSize(
+        id: String = "m",
+        kind: String = "image",
+        width: Int? = 800,
+        height: Int? = 600,
+    ) = media.copy(id = id, kind = kind, width = width, height = height)
+
+    @Test
+    fun aPhotoFitsInsideItsBoxWithoutCropping() {
+        // Wide photo: the height shrinks to the box width / ratio.
+        assertEquals(BoxExpect(300, 150), fitMediaBox(300, 2f).toExpect())
+        // Tall screenshot: the height caps at 340 and the width shrinks so
+        // nothing is cropped.
+        assertEquals(BoxExpect(102, 340), fitMediaBox(300, 0.3f).toExpect())
+        // Square at a wide box: height caps at 340 and width shrinks with it.
+        assertEquals(BoxExpect(340, 340), fitMediaBox(400, 1f).toExpect())
+        // A very wide ratio keeps the minimum height.
+        assertEquals(BoxExpect(300, 120), fitMediaBox(300, 4f).toExpect())
+        // Missing/invalid input answers the safe defaults.
+        assertEquals(BoxExpect(0, 120), fitMediaBox(0, 2f).toExpect())
+        assertEquals(BoxExpect(300, 300), fitMediaBox(300, 0f).toExpect())
+        assertEquals(BoxExpect(300, 300), fitMediaBox(300, Float.NaN).toExpect())
+    }
+
+    @Test
+    fun videoRatioComesFromItsMetadataOrFallsBackToSquare() {
+        assertEquals(16f / 9f, videoFitRatio(1920, 1080), 0.0001f)
+        assertEquals(1f, videoFitRatio(null, 1080), 0f)
+        assertEquals(1f, videoFitRatio(0, 1080), 0f)
+        assertEquals(1.5f, mediaFitRatio(withSize(kind = "image", width = 300, height = 200)), 0.0001f)
+        assertEquals(2f, mediaFitRatio(withSize(kind = "video", width = 800, height = 400)), 0.0001f)
+        assertEquals(1f, mediaFitRatio(withSize(kind = "image", width = null, height = 400)), 0f)
+        assertEquals(1f, mediaFitRatio(withSize(kind = "image", width = 300, height = 0)), 0f)
+    }
+
+    @Test
+    fun aStickerKeepsItsAspectWithALongEdgeCap() {
+        // 400 dp screen: min(148, round(136)) = 136.
+        assertEquals(BoxExpect(136, 136), stickerBox(400, 800, 800).toExpect())
+        assertEquals(BoxExpect(136, 68), stickerBox(400, 800, 400).toExpect())
+        assertEquals(BoxExpect(68, 136), stickerBox(400, 400, 800).toExpect())
+        // A wide screen caps the sticker at 148 and an extreme ratio floors
+        // the short side at 48.
+        assertEquals(BoxExpect(148, 148), stickerBox(600, 500, 500).toExpect())
+        assertEquals(BoxExpect(148, 48), stickerBox(600, 1000, 100).toExpect())
+        assertEquals(BoxExpect(48, 148), stickerBox(600, 100, 1000).toExpect())
+        // Missing dimensions are a square.
+        assertEquals(BoxExpect(136, 136), stickerBox(400, null, null).toExpect())
+    }
+
+    @Test
+    fun theBubbleMediaBoxUsesTheGutterRatioAndAlbumTile() {
+        // 400 dp, no gutter: 300 dp box, 4:3 photo fits to 300×225.
+        assertEquals(
+            BoxExpect(300, 225),
+            mediaBoxSize(400, 82, 0, withSize(width = 800, height = 600)).toExpect(),
+        )
+        // Group incoming: 36 dp gutter gives a 270 dp box; 4:3 fits to
+        // 270×203.
+        assertEquals(
+            BoxExpect(270, 203),
+            mediaBoxSize(400, 82, 36, withSize(width = 800, height = 600)).toExpect(),
+        )
+        // An album cell keeps the grid's uniform tile.
+        assertEquals(
+            BoxExpect(134, 107),
+            mediaBoxSize(
+                400,
+                82,
+                36,
+                withSize(width = 800, height = 600),
+                cellWidth = 134,
+                fixedHeight = 107,
+            ).toExpect(),
+        )
+        // A sticker ignores the photo column and uses its own capped box.
+        assertEquals(
+            BoxExpect(136, 68),
+            mediaBoxSize(400, 82, 0, withSize(kind = "sticker", width = 800, height = 400)).toExpect(),
+        )
+    }
 }
