@@ -63,6 +63,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError, isUnsupported } from "@/lib/api";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { ownReactionEmoji, sameReactionEmoji } from "@/lib/reaction-emoji";
 import { isClipPalChat } from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
 import {
@@ -1656,9 +1657,11 @@ export default function ConversationScreen() {
         setError(offlineCopy("react"));
         return;
       }
-      const mine = message.reactions.some(
-        (reaction) => reaction.sender_id === auth.user?.id && reaction.emoji === emoji,
-      );
+      // Compare variants the way the stored chip does, and remove the exact
+      // string the server stored so a legacy `❤` isn't re-added as `❤️`.
+      const storedOwn = ownReactionEmoji(message.reactions, auth.user.id);
+      const mine = sameReactionEmoji(storedOwn, emoji);
+      const removeEmoji = storedOwn ?? emoji;
       const optimistic = toggleReaction(message.reactions, emoji, auth.user.id);
       patchInCache({ ...message, reactions: optimistic });
       // The chip is a small visual change; announce it for screen readers.
@@ -1667,7 +1670,7 @@ export default function ConversationScreen() {
       );
       try {
         const saved = mine
-          ? await api.unreact(message.id, emoji)
+          ? await api.unreact(message.id, removeEmoji)
           : await api.react(message.id, emoji);
         if (Array.isArray(saved.reactions)) patchInCache(saved);
       } catch (cause) {

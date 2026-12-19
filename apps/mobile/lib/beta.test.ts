@@ -679,6 +679,80 @@ describe("threads and reactions", () => {
     expect(groupReactions(both, "u1")[0]?.mine).toBe(true);
   });
 
+  it("removes a stored variant when toggled with its canonical or toned form", () => {
+    const storedNoVs = [
+      { emoji: "❤", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    expect(toggleReaction(storedNoVs, "❤️", "u1")).toEqual([]);
+
+    const storedCanonical = [
+      { emoji: "❤️", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    expect(toggleReaction(storedCanonical, "❤", "u1")).toEqual([]);
+
+    const storedToned = [
+      { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    expect(toggleReaction(storedToned, "💅", "u1")).toEqual([]);
+    expect(toggleReaction(storedToned, "🔥", "u1")).toEqual([
+      { emoji: "🔥", sender_id: "u1", timestamp: expect.any(String) },
+    ]);
+  });
+
+  it("adds canonical and toned reactions when they are new or replacing another", () => {
+    const mine = [
+      { emoji: "❤", sender_id: "u2", timestamp: "2026-12-01T10:00:00.000Z" },
+    ];
+    const added = toggleReaction(mine, "❤️", "u1", "2026-12-01T10:01:00.000Z");
+    expect(added).toContainEqual({
+      emoji: "❤️",
+      sender_id: "u1",
+      timestamp: "2026-12-01T10:01:00.000Z",
+    });
+
+    const replacing = toggleReaction(
+      added,
+      "💅🏽",
+      "u1",
+      "2026-12-01T10:02:00.000Z",
+    );
+    expect(replacing).toEqual([
+      mine[0],
+      { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:02:00.000Z" },
+    ]);
+  });
+
+  it("groups legacy emoji variants into one chip with the right readers", () => {
+    const groups = groupReactions(
+      [
+        { emoji: "❤", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+        { emoji: "❤️", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
+        { emoji: "❤", sender_id: "u3", timestamp: "2026-12-01T10:02:00.000Z" },
+      ],
+      "u1",
+      { u1: "Ada", u2: "Bob", u3: "Cy" },
+    );
+    expect(groups).toEqual([
+      { emoji: "❤", count: 3, mine: true, names: ["Ada", "Bob", "Cy"] },
+    ]);
+  });
+
+  it("groups skin-tone variants with the untoned emoji", () => {
+    const groups = groupReactions(
+      [
+        { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+        { emoji: "💅", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
+        { emoji: "🔥", sender_id: "u3", timestamp: "2026-12-01T10:02:00.000Z" },
+      ],
+      "u2",
+      { u2: "Bob" },
+    );
+    expect(groups).toEqual([
+      { emoji: "💅🏽", count: 2, mine: true, names: ["Bob"] },
+      { emoji: "🔥", count: 1, mine: false, names: [] },
+    ]);
+  });
+
   it("replaces a user's reaction and collapses stale duplicates", () => {
     const thumbs = toggleReaction([], "👍", "u1");
     const fire = toggleReaction(thumbs, "🔥", "u1");

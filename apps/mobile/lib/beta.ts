@@ -10,7 +10,8 @@
 import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
-import { sameReactionEmoji } from "./reaction-emoji";
+import { bareEmoji } from "./emoji-catalog";
+import { ownReactionEmoji, sameReactionEmoji } from "./reaction-emoji";
 import type {
   AccountLoginCaptcha,
   AccountLoginVerifyRequest,
@@ -1677,8 +1678,8 @@ export function toggleReaction(
   userId: string,
   at = new Date().toISOString(),
 ): Reaction[] {
-  const mine = reactions.find((reaction) => reaction.sender_id === userId);
-  if (mine && sameReactionEmoji(mine.emoji, emoji)) {
+  const own = ownReactionEmoji(reactions, userId);
+  if (own && sameReactionEmoji(own, emoji)) {
     return reactions.filter((reaction) => reaction.sender_id !== userId);
   }
   return [
@@ -1710,7 +1711,11 @@ export function groupReactions(
   }
   const groups = new Map<string, ReactionGroup>();
   for (const reaction of latest.values()) {
-    const group = groups.get(reaction.emoji) ?? {
+    // Legacy rows may store `❤` while another sender's row has `❤️` (or a
+    // skin-tone variant); keep equivalent forms in one chip and use the first
+    // stored string as its representative display glyph.
+    const key = bareEmoji(reaction.emoji);
+    const group = groups.get(key) ?? {
       emoji: reaction.emoji,
       count: 0,
       mine: false,
@@ -1720,7 +1725,7 @@ export function groupReactions(
     if (userId && reaction.sender_id === userId) group.mine = true;
     const name = names[reaction.sender_id];
     if (name && group.names.length < 4) group.names.push(name);
-    groups.set(reaction.emoji, group);
+    groups.set(key, group);
   }
   return [...groups.values()];
 }

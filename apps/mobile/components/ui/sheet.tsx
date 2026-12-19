@@ -35,6 +35,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { motion } from "@/lib/motion";
 import { tapLight } from "@/lib/haptics";
 import {
+  effectiveHandleOnlyDrag,
   resolveOpenIndex,
   resolveSnapRelease,
   rubberBand,
@@ -100,7 +101,8 @@ export function Sheet({
    * Attach drag-to-dismiss only to the grip and header instead of the whole
    * panel. Use this when the content hosts its own vertical scroller over a
    * virtualized grid: the panel pan can then never steal the grid's drags,
-   * while the grip/header still dismisses the sheet.
+   * while the grip/header still dismisses the sheet. Without a header the
+   * grip alone is too thin a target, so the full-sheet pan stays attached.
    */
   dragFromHandleOnly?: boolean;
 }) {
@@ -293,6 +295,7 @@ export function Sheet({
    * fast finger cannot drag a panel that is still arriving.
    */
   const draggable = dismissible && (!expandable || (settled && contentReady));
+  const handleOnly = effectiveHandleOnlyDrag(dragFromHandleOnly, Boolean(header));
 
   /**
    * Wraps the ScrollView so the pan above can declare it simultaneous with
@@ -315,7 +318,7 @@ export function Sheet({
           dragActive.value = false;
           // `event.y` is relative to the panel, matching the ScrollView layout,
           // unless the detector wraps only the grip/header (handle-only mode).
-          startedInScroll.value = dragFromHandleOnly
+          startedInScroll.value = handleOnly
             ? false
             : event.y >= scrollTop.value &&
               event.y <= scrollTop.value + scrollHeight.value;
@@ -394,10 +397,10 @@ export function Sheet({
       drag,
       dragActive,
       dragAnchor,
-      dragFromHandleOnly,
       dragStart,
       draggable,
       expandable,
+      handleOnly,
       maxSnapHeight,
       offset,
       panelHeight,
@@ -446,7 +449,7 @@ export function Sheet({
       accessibilityViewIsModal
       accessibilityLabel="Sheet"
     >
-      {dragFromHandleOnly ? (
+      {handleOnly ? (
         <GestureDetector gesture={pan}>
           <View>
             {dragArea}
@@ -538,7 +541,7 @@ export function Sheet({
           ) : (
             <View style={styles.backdropPress} pointerEvents="auto" />
           )}
-          {dragFromHandleOnly ? (
+          {handleOnly ? (
             panel
           ) : (
             <GestureDetector gesture={pan}>{panel}</GestureDetector>

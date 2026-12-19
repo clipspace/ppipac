@@ -17,7 +17,7 @@ import {
   EMOJI_GRID_MIN_CELL,
   gridMetrics,
 } from "@/lib/emoji-grid";
-import type { EmojiEntry } from "@/lib/emoji-catalog";
+import { emojiEntry, type EmojiEntry } from "@/lib/emoji-catalog";
 import {
   groupedEmojiGridItems,
   hasEmojiQuery,
@@ -135,6 +135,7 @@ export function ReactionGallery({
   const listRef = useRef<FlashListRef<EmojiGridItem>>(null);
 
   const own = ownReactionEmoji(reactions, userId);
+  const ownEntry = own ? emojiEntry(own) : null;
   const restricted = isRestrictedReactionSource(source);
   const entries = useMemo(() => reactionCatalogEntries(source), [source]);
   const activeQuery = hasEmojiQuery(query);
@@ -247,7 +248,7 @@ export function ReactionGallery({
           onPress={() => onPick(own)}
           disabled={busy}
           accessibilityRole="button"
-          accessibilityLabel={`Remove reaction ${own}`}
+          accessibilityLabel={`Remove reaction ${ownEntry?.name ?? own}`}
           style={({ pressed }) => [
             styles.remove,
             pressed ? { backgroundColor: colors.wash } : null,
