@@ -14,7 +14,7 @@
  * playable.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -22,29 +22,14 @@ import {
   Pressable,
   StyleSheet,
   View,
-  type LayoutChangeEvent,
 } from "react-native";
 import { Image } from "expo-image";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import {
-  runOnJS,
-  useReducedMotion,
-  useSharedValue,
-  withSpring,
-  withTiming,
-  type SharedValue,
-} from "react-native-reanimated";
+import { type SharedValue } from "react-native-reanimated";
 import { useEvent, useEventListener } from "expo";
 import { useIsFocused } from "expo-router";
 
-import { afterGesture } from "@/lib/close-guard";
-import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
-import {
-  viewerSwipeDirection,
-  viewerSwipeOffset,
-  type ViewerDirection,
-} from "@/lib/media-viewer-queue";
+import { type ViewerDirection } from "@/lib/media-viewer-queue";
 import {
   clampPlaybackTime,
   createPlaybackArbiter,
@@ -54,10 +39,10 @@ import {
   scrubTimeAt,
   shouldLoopClip,
 } from "@/lib/video-playback";
-import { dismissProgressFor, shouldDismissPhoto } from "@/lib/swipe-dismiss";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
+import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 
 type VideoModule = typeof import("expo-video");
 
@@ -120,17 +105,30 @@ export interface FullscreenVideoProps {
 export function FullscreenVideo(props: FullscreenVideoProps) {
   if (!videoModule) {
     return (
-      <View style={styles.fallback}>
-        <Icon name="video" size={24} color={colors.text} />
-        <AppText variant="body" color={colors.text}>
-          This build has no video player.
-        </AppText>
-        {props.onOpenExternal ? (
-          <TextButton color={colors.text} onPress={props.onOpenExternal}>
-            Open in player
-          </TextButton>
-        ) : null}
-      </View>
+      <ViewerSwipeSurface
+        active={props.active}
+        dismissOffset={props.dismissOffset}
+        dismissProgress={props.dismissProgress}
+        swipeOffset={props.swipeOffset}
+        swipeEnabled={props.swipeEnabled}
+        swipeHasPrevious={props.swipeHasPrevious}
+        swipeHasNext={props.swipeHasNext}
+        onSwipe={props.onSwipe}
+        onDismiss={props.onDismiss}
+        onTap={props.onToggleChrome}
+      >
+        <View style={styles.fallback}>
+          <Icon name="video" size={24} color={colors.text} />
+          <AppText variant="body" color={colors.text}>
+            This build has no video player.
+          </AppText>
+          {props.onOpenExternal ? (
+            <TextButton color={colors.text} onPress={props.onOpenExternal}>
+              Open in player
+            </TextButton>
+          ) : null}
+        </View>
+      </ViewerSwipeSurface>
     );
   }
   return <FullscreenVideoBody module={videoModule} {...props} />;
@@ -283,281 +281,61 @@ function FullscreenVideoBody({
     player.currentTime = next;
   }
 
-  /*
-   * Swipe-down-to-dismiss uses the photo viewer's own threshold/backdrop math
-   * (`lib/swipe-dismiss.ts`) and writes the same shared values the parent's
-   * backdrop, frame and chrome animations follow. All worklet constants stay
-   * literals so nothing module-scoped is captured on the UI runtime.
-   */
-  const reduced = useReducedMotion();
-  const reducedSV = useSharedValue(reduced);
-  useEffect(() => {
-    reducedSV.value = reduced;
-  }, [reduced, reducedSV]);
-
-  const fallbackOffset = useSharedValue(0);
-  const fallbackProgress = useSharedValue(0);
-  const offsetSV = dismissOffset ?? fallbackOffset;
-  const progressSV = dismissProgress ?? fallbackProgress;
-  const fallbackSwipe = useSharedValue(0);
-  const swipeXSV = swipeOffset ?? fallbackSwipe;
-  const swipeEnabledSV = useSharedValue(swipeEnabled);
-  const swipePrevSV = useSharedValue(swipeHasPrevious);
-  const swipeNextSV = useSharedValue(swipeHasNext);
-  const dragAxis = useSharedValue(0);
-  const lastDismiss = useSharedValue(0);
-  const dismissing = useSharedValue(false);
-  const widthSV = useSharedValue(0);
-  const heightSV = useSharedValue(0);
-
-  useEffect(() => {
-    swipeEnabledSV.value = swipeEnabled;
-    swipePrevSV.value = swipeHasPrevious;
-    swipeNextSV.value = swipeHasNext;
-  }, [
-    swipeEnabled,
-    swipeHasPrevious,
-    swipeHasNext,
-    swipeEnabledSV,
-    swipePrevSV,
-    swipeNextSV,
-  ]);
-
-  const aliveRef = useRef(true);
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-    };
-  }, []);
-
-  const onToggleChromeRef = useRef(onToggleChrome);
-  const onDismissRef = useRef(onDismiss);
-  const onSwipeRef = useRef(onSwipe);
   const onPauseForDismissRef = useRef<() => void>(() => {});
-  onToggleChromeRef.current = onToggleChrome;
-  onDismissRef.current = onDismiss;
-  onSwipeRef.current = onSwipe;
   onPauseForDismissRef.current = () => {
     player.pause();
     playback.requestPause(id);
   };
-
-  const notifyToggleChrome = useCallback(() => {
-    afterGesture(() => {
-      if (aliveRef.current) onToggleChromeRef.current?.();
-    });
-  }, []);
-
-  const notifyDismiss = useCallback(() => {
-    afterGesture(() => {
-      if (aliveRef.current) onDismissRef.current?.();
-    });
-  }, []);
-
-  const notifySwipe = useCallback((direction: ViewerDirection) => {
-    afterGesture(() => {
-      if (aliveRef.current) onSwipeRef.current?.(direction);
-    });
-  }, []);
-
   const pauseForDismiss = useCallback(() => {
     onPauseForDismissRef.current?.();
   }, []);
 
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { width, height } = event.nativeEvent.layout;
-      widthSV.value = width;
-      heightSV.value = height;
-    },
-    [heightSV, widthSV],
-  );
-
-  useResetOpenState(dismissing, lastDismiss, offsetSV, progressSV, active);
-
-  const gesture = useMemo(() => {
-    const tap = Gesture.Tap().onEnd((_event, success) => {
-      "worklet";
-      if (!success) return;
-      runOnJS(notifyToggleChrome)();
-    });
-
-    const drag = Gesture.Pan()
-      .maxPointers(1)
-      .minDistance(8)
-      .onStart(() => {
-        "worklet";
-        if (dismissing.value) return;
-        lastDismiss.value = 0;
-        dragAxis.value = 0;
-      })
-      .onUpdate((event) => {
-        "worklet";
-        if (dismissing.value) return;
-        const dx = event.translationX;
-        const dy = event.translationY;
-        if (dragAxis.value === 0) {
-          const ax = Math.abs(dx);
-          const ay = Math.abs(dy);
-          if (ax >= 8 || ay >= 8) dragAxis.value = ax > ay ? 1 : 2;
-        }
-        if (dragAxis.value === 1) {
-          const hasTarget =
-            dx < 0 ? swipeNextSV.value : dx > 0 ? swipePrevSV.value : false;
-          swipeXSV.value =
-            swipeEnabledSV.value && !reducedSV.value
-              ? viewerSwipeOffset(dx, hasTarget, widthSV.value)
-              : 0;
-          lastDismiss.value = 0;
-          return;
-        }
-        let offset = dy > 0 ? dy : 0;
-        // A mostly horizontal drag is not a dismiss.
-        if (Math.abs(dx) > Math.abs(dy)) offset = 0;
-        lastDismiss.value = offset;
-        if (reducedSV.value) return;
-        offsetSV.value = offset;
-        progressSV.value = dismissProgressFor(offset);
-      })
-      .onEnd((event) => {
-        "worklet";
-        if (dismissing.value) return;
-        if (dragAxis.value === 1) {
-          lastDismiss.value = 0;
-          const direction = viewerSwipeDirection(
-            event.translationX,
-            event.velocityX,
-          );
-          const hasTarget =
-            direction === "next"
-              ? swipeNextSV.value
-              : direction === "previous"
-                ? swipePrevSV.value
-                : false;
-          if (direction && hasTarget && swipeEnabledSV.value) {
-            if (reducedSV.value) {
-              swipeXSV.value = 0;
-              runOnJS(notifySwipe)(direction);
-              return;
-            }
-            const width = widthSV.value;
-            const exitX = direction === "next" ? -width : width;
-            swipeXSV.value = withTiming(
-              exitX,
-              { duration: 250, easing: motion.easing.out },
-              (finished) => {
-                "worklet";
-                if (finished) runOnJS(notifySwipe)(direction);
-              },
-            );
-            return;
-          }
-          if (swipeXSV.value !== 0) {
-            swipeXSV.value = reducedSV.value
-              ? 0
-              : withTiming(0, { duration: 180, easing: motion.easing.out });
-          }
-          return;
-        }
-        const offset = lastDismiss.value;
-        const dismiss = shouldDismissPhoto(offset, event.velocityY);
-        lastDismiss.value = 0;
-        if (reducedSV.value) {
-          // Reduced motion: no follow, no fly-out; dismiss in place.
-          if (dismiss) {
-            runOnJS(pauseForDismiss)();
-            runOnJS(notifyDismiss)();
-          }
-          return;
-        }
-        if (dismiss) {
-          dismissing.value = true;
-          runOnJS(pauseForDismiss)();
-          const height = heightSV.value;
-          // Far enough that even the smaller frame is fully off screen.
-          const exit = height > 0 ? height * 2.5 : 900;
-          offsetSV.value = withTiming(exit, { duration: 200 }, (finished) => {
-            "worklet";
-            if (finished) runOnJS(notifyDismiss)();
-          });
-          progressSV.value = withTiming(1, { duration: 200 });
-          return;
-        }
-        if (offset > 0) {
-          offsetSV.value = withSpring(0, {
-            damping: 22,
-            stiffness: 300,
-            mass: 0.8,
-          });
-          progressSV.value = withTiming(0, { duration: 160 });
-        }
-      })
-      .onFinalize((_event, success) => {
-        "worklet";
-        // A cancelled pan never reached onEnd: put the viewer back at rest.
-        lastDismiss.value = 0;
-        dragAxis.value = 0;
-        const swipeAtRest = swipeXSV.value === 0;
-        if (!success && !swipeAtRest && !reducedSV.value) {
-          swipeXSV.value = withTiming(0, {
-            duration: 180,
-            easing: motion.easing.out,
-          });
-        } else if (!success && !swipeAtRest) {
-          swipeXSV.value = 0;
-        }
-        if (success || dismissing.value || reducedSV.value) return;
-        if (offsetSV.value !== 0) {
-          offsetSV.value = withSpring(0, {
-            damping: 22,
-            stiffness: 300,
-            mass: 0.8,
-          });
-          progressSV.value = withTiming(0, { duration: 160 });
-        }
-      });
-
-    return Gesture.Simultaneous(drag, tap);
-  }, [
-    dismissing,
-    lastDismiss,
-    dragAxis,
-    heightSV,
-    widthSV,
-    offsetSV,
-    progressSV,
-    reducedSV,
-    swipeXSV,
-    swipeEnabledSV,
-    swipePrevSV,
-    swipeNextSV,
-    notifyToggleChrome,
-    notifyDismiss,
-    notifySwipe,
-    pauseForDismiss,
-  ]);
+  // A committed horizontal swipe means this slide is leaving: stop playback
+  // right away instead of letting it run through the fly-out animation.
+  const handleSwipeCommit = useCallback(() => {
+    onPauseForDismissRef.current?.();
+  }, []);
 
   const failed = status === "error";
   const loading =
     !failed && (status === "loading" || (isPlaying && !firstFrame));
   const shownTime = scrubSeconds ?? currentTime;
-  const controlsShown = !failed && (chromeVisible || !isPlaying);
+  // While the clip loads there is nothing to scrub or pause yet; keep the
+  // controls out of the way so a swipe starting near the bottom still pages.
+  const controlsShown = !failed && !loading && (chromeVisible || !isPlaying);
 
   return (
     <View style={styles.root}>
-      {!failed ? (
-        <GestureDetector gesture={gesture}>
-          <View style={styles.fill} onLayout={handleLayout}>
-            {poster && !firstFrame ? (
-              <Image
-                source={poster}
-                style={StyleSheet.absoluteFill}
-                contentFit="contain"
-                transition={120}
-                accessibilityIgnoresInvertColors
-              />
-            ) : null}
+      {/*
+        The swipe surface wraps the poster/failed frame too: horizontal paging
+        and swipe-down must work while the clip is still loading or has
+        failed, not only once the native view is ready.
+      */}
+      <ViewerSwipeSurface
+        active={active}
+        dismissOffset={dismissOffset}
+        dismissProgress={dismissProgress}
+        swipeOffset={swipeOffset}
+        swipeEnabled={swipeEnabled}
+        swipeHasPrevious={swipeHasPrevious}
+        swipeHasNext={swipeHasNext}
+        onSwipe={onSwipe}
+        onSwipeCommit={handleSwipeCommit}
+        onDismiss={onDismiss}
+        onDismissStart={pauseForDismiss}
+        onTap={onToggleChrome}
+      >
+        {poster && (failed || !firstFrame) ? (
+          <Image
+            source={poster}
+            style={StyleSheet.absoluteFill}
+            contentFit="contain"
+            transition={120}
+            accessibilityIgnoresInvertColors
+          />
+        ) : null}
+        {!failed ? (
+          <>
             <module.VideoView
               player={player}
               style={StyleSheet.absoluteFill}
@@ -568,7 +346,7 @@ function FullscreenVideoBody({
             />
             {/* Let touches land on the RN view so the tap/swipe gesture always
                 sees them, rather than being swallowed by the native surface. */}
-            <View style={StyleSheet.absoluteFill} />
+            <View collapsable={false} style={StyleSheet.absoluteFill} />
             {!isPlaying ? (
               <View style={styles.playOverlay} pointerEvents="none">
                 <View style={styles.playBadge}>
@@ -576,21 +354,9 @@ function FullscreenVideoBody({
                 </View>
               </View>
             ) : null}
-          </View>
-        </GestureDetector>
-      ) : (
-        <View style={styles.fill} onLayout={handleLayout}>
-          {poster ? (
-            <Image
-              source={poster}
-              style={StyleSheet.absoluteFill}
-              contentFit="contain"
-              transition={120}
-              accessibilityIgnoresInvertColors
-            />
-          ) : null}
-        </View>
-      )}
+          </>
+        ) : null}
+      </ViewerSwipeSurface>
 
       {loading ? (
         <View style={styles.loading} pointerEvents="none">
@@ -599,11 +365,13 @@ function FullscreenVideoBody({
       ) : null}
 
       {failed ? (
-        <View style={styles.failure}>
-          <Icon name="video" size={24} color={colors.text} />
-          <AppText variant="micro" color={colors.text} numberOfLines={3}>
-            {error?.message ?? "This video could not be played."}
-          </AppText>
+        <View style={styles.failure} pointerEvents="box-none">
+          <View style={styles.failureBody} pointerEvents="none">
+            <Icon name="video" size={24} color={colors.text} />
+            <AppText variant="micro" color={colors.text} numberOfLines={3}>
+              {error?.message ?? "This video could not be played."}
+            </AppText>
+          </View>
           {onOpenExternal ? (
             <TextButton color={colors.text} onPress={onOpenExternal}>
               Open in player
@@ -615,6 +383,7 @@ function FullscreenVideoBody({
       {controlsShown ? (
         <View
           style={[styles.controls, { bottom: controlsBottom }]}
+          pointerEvents="box-none"
           accessibilityLabel="Video controls"
         >
           <Pressable
@@ -666,26 +435,6 @@ function FullscreenVideoBody({
       ) : null}
     </View>
   );
-}
-
-/**
- * A new open starts at rest, even if the previous viewer closed mid-swipe.
- * Kept as a tiny hook so the reset rules stay in one place.
- */
-function useResetOpenState(
-  dismissing: SharedValue<boolean>,
-  lastDismiss: SharedValue<number>,
-  offset: SharedValue<number>,
-  progress: SharedValue<number>,
-  active: boolean,
-) {
-  useEffect(() => {
-    if (!active) return;
-    dismissing.value = false;
-    lastDismiss.value = 0;
-    offset.value = 0;
-    progress.value = 0;
-  }, [active, dismissing, lastDismiss, offset, progress]);
 }
 
 function VideoScrubber({
@@ -795,7 +544,6 @@ function VideoScrubber({
 
 const styles = StyleSheet.create({
   root: { flex: 1, alignSelf: "stretch", backgroundColor: colors.sunk },
-  fill: { flex: 1 },
   fallback: {
     flex: 1,
     alignItems: "center",
@@ -823,6 +571,10 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 24,
     backgroundColor: "rgba(0,0,0,0.48)",
+  },
+  failureBody: {
+    alignItems: "center",
+    gap: 8,
   },
   playOverlay: {
     position: "absolute",

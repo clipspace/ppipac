@@ -189,6 +189,33 @@ export async function fetchMediaObjectUrl(
   return URL.createObjectURL(blob);
 }
 
+interface PendingMediaDownload {
+  promise: Promise<string>;
+  listeners: Set<(fraction: number) => void>;
+  progress: number;
+}
+
+/**
+ * Downloads already landing in the cache, keyed by target + auth options. A
+ * viewer that swipes away mid-download and straight back joins the same task
+ * instead of writing the same cache file twice.
+ */
+const pendingMediaDownloads = new Map<string, PendingMediaDownload>();
+
+async function joinPendingDownload(
+  entry: PendingMediaDownload,
+  onProgress?: (fraction: number) => void,
+): Promise<string> {
+  if (!onProgress) return entry.promise;
+  onProgress(entry.progress);
+  entry.listeners.add(onProgress);
+  try {
+    return await entry.promise;
+  } finally {
+    entry.listeners.delete(onProgress);
+  }
+}
+
 /**
  * Download to the cache directory so another app can open it. Used for
  * documents, audio and video, where an inline player is not guaranteed.
@@ -215,41 +242,66 @@ export async function downloadMedia(
     .replace(/[^a-zA-Z0-9._-]/g, "_")
     .slice(-80);
   const target = `${directory}${media.id}-${safeName}`;
+  const key = `${target}|${options.open ? "open" : ""}|${options.reveal ? "reveal" : ""}`;
+  const existing = pendingMediaDownloads.get(key);
+  if (existing) return joinPendingDownload(existing, options.onProgress);
+
   const info = await FileSystem.getInfoAsync(target);
   if (info.exists) {
     options.onProgress?.(1);
     return target;
   }
 
-  const resumable = FileSystem.createDownloadResumable(
-    api.mediaUri(media.id, options),
-    target,
-    { headers: api.mediaHeaders() },
-    (progress) => {
-      if (progress.totalBytesExpectedToWrite > 0) {
-        options.onProgress?.(
-          Math.min(
-            1,
-            progress.totalBytesWritten / progress.totalBytesExpectedToWrite,
-          ),
-        );
-      }
-    },
-  );
+  const again = pendingMediaDownloads.get(key);
+  if (again) return joinPendingDownload(again, options.onProgress);
 
-  const result = await resumable.downloadAsync();
-  if (!result) {
-    throw new Error("The download was interrupted.");
-  }
-  if (result.status !== 200) {
-    throw new Error(
-      result.status === 410
-        ? "This view-once media has already been opened."
-        : "The media could not be downloaded.",
+  const entry: PendingMediaDownload = {
+    promise: Promise.resolve(target),
+    listeners: new Set(options.onProgress ? [options.onProgress] : []),
+    progress: 0,
+  };
+  const emitProgress = (fraction: number) => {
+    entry.progress = fraction;
+    for (const listener of entry.listeners) listener(fraction);
+  };
+  const task = (async () => {
+    const resumable = FileSystem.createDownloadResumable(
+      api.mediaUri(media.id, options),
+      target,
+      { headers: api.mediaHeaders() },
+      (progress) => {
+        if (progress.totalBytesExpectedToWrite > 0) {
+          emitProgress(
+            Math.min(
+              1,
+              progress.totalBytesWritten / progress.totalBytesExpectedToWrite,
+            ),
+          );
+        }
+      },
     );
-  }
-  options.onProgress?.(1);
-  return result.uri;
+
+    const result = await resumable.downloadAsync();
+    if (!result) {
+      throw new Error("The download was interrupted.");
+    }
+    if (result.status !== 200) {
+      throw new Error(
+        result.status === 410
+          ? "This view-once media has already been opened."
+          : "The media could not be downloaded.",
+      );
+    }
+    emitProgress(1);
+    return result.uri;
+  })();
+  entry.promise = task.finally(() => {
+    if (pendingMediaDownloads.get(key) === entry) {
+      pendingMediaDownloads.delete(key);
+    }
+  });
+  pendingMediaDownloads.set(key, entry);
+  return joinPendingDownload(entry, options.onProgress);
 }
 
 /**

@@ -71,6 +71,7 @@ import { Icon, type IconName } from "./ui/icons";
 import { PhotoAction } from "./ui/photo-action";
 import { ProgressBar } from "./ui/progress-bar";
 import { ZoomableImage } from "./ui/zoomable-image";
+import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 import { FullscreenVideo, inlineVideoAvailable } from "./video-player";
 import { VoiceNote } from "./voice-note";
 
@@ -216,6 +217,15 @@ function ViewerMediaSurface({
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
   const onPhotoLoadRef = useRef(onPhotoLoad);
   onPhotoLoadRef.current = onPhotoLoad;
+  /**
+   * Set as soon as a swipe commits, before the fly-out animation ends. An
+   * in-flight download must not finish into an autoplaying player after the
+   * user has already moved on.
+   */
+  const leavingRef = useRef(false);
+  const markLeaving = useCallback(() => {
+    leavingRef.current = true;
+  }, []);
 
   // The parent already downloaded the video whose bubble was tapped; a
   // neighbour video downloads only once it becomes the current slide.
@@ -257,22 +267,24 @@ function ViewerMediaSurface({
 
   useEffect(() => {
     if (!isVideo || !isCurrent || !active || videoUri) return;
+    leavingRef.current = false;
     let alive = true;
+    const stillWanted = () => alive && !leavingRef.current;
     setVideoProgress(0);
     setError(null);
     void downloadMedia(media, {
       reveal: revealArchived,
       onProgress: (fraction) => {
-        if (alive) setVideoProgress(fraction);
+        if (stillWanted()) setVideoProgress(fraction);
       },
     })
       .then((uri) => {
-        if (!alive) return;
+        if (!stillWanted()) return;
         setVideoUri(uri);
         setError(null);
       })
       .catch((cause: unknown) => {
-        if (alive) {
+        if (stillWanted()) {
           setError(
             cause instanceof Error
               ? cause.message
@@ -281,7 +293,7 @@ function ViewerMediaSurface({
         }
       })
       .finally(() => {
-        if (alive) setVideoProgress(null);
+        if (stillWanted()) setVideoProgress(null);
       });
     return () => {
       alive = false;
@@ -313,7 +325,21 @@ function ViewerMediaSurface({
     }
     if (!videoUri) {
       return (
-        <View style={styles.viewerSurface}>
+        <ViewerSwipeSurface
+          active={active && isCurrent}
+          dismissOffset={dismissY}
+          dismissProgress={dismissProgress}
+          swipeOffset={swipeX}
+          swipeEnabled={isCurrent && swipeEnabled}
+          swipeHasPrevious={swipeHasPrevious}
+          swipeHasNext={swipeHasNext}
+          onSwipe={isCurrent ? onSwipe : undefined}
+          onSwipeCommit={isCurrent ? markLeaving : undefined}
+          onDismiss={isCurrent ? onDismiss : undefined}
+          onDismissStart={isCurrent ? markLeaving : undefined}
+          onTap={isCurrent ? onToggleChrome : undefined}
+          style={styles.viewerSurface}
+        >
           {poster ? (
             <Image
               source={poster}
@@ -337,7 +363,7 @@ function ViewerMediaSurface({
               </AppText>
             </View>
           ) : null}
-        </View>
+        </ViewerSwipeSurface>
       );
     }
     return (
