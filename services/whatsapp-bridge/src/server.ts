@@ -564,11 +564,24 @@ function parseVoteRequest(body: unknown): VoteRequest {
     }
     optionTexts = rawTexts as string[];
   }
+  const pollTimestamp = record["poll_timestamp_ms"];
+  if (
+    pollTimestamp !== undefined &&
+    pollTimestamp !== null &&
+    (typeof pollTimestamp !== "number" ||
+      !Number.isFinite(pollTimestamp) ||
+      pollTimestamp <= 0)
+  ) {
+    throw new BadRequestError("poll_timestamp_ms must be a positive number");
+  }
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: requireString(record, "message_remote_id", 256),
     option_ids: optionIds,
     ...(optionTexts.length > 0 ? { option_texts: optionTexts } : {}),
+    ...(typeof pollTimestamp === "number"
+      ? { poll_timestamp_ms: pollTimestamp }
+      : {}),
     poll_id: optionalString(record, "poll_id", 128),
   };
 }

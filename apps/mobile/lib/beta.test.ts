@@ -334,6 +334,55 @@ describe("normalisation", () => {
     expect(mergePollUpdate(current, unnamed).voters?.[0]?.name).toBe("Ada");
   });
 
+  it("never lets a partial nonzero update regress counts or drop known voters", () => {
+    const current = poll({
+      native: true,
+      voters: [
+        { id: "u1", name: "Ada", options: ["a"] },
+        { id: "u2", options: ["b"] },
+      ],
+      totals: [
+        { option_id: "a", count: 5 },
+        { option_id: "b", count: 4 },
+      ],
+    });
+    const partial = poll({
+      native: true,
+      counts_partial: true,
+      voters: [{ id: "u3", options: ["a"] }, { id: "u1", options: ["b"] }],
+      totals: [
+        { option_id: "a", count: 2 },
+        { option_id: "b", count: 1 },
+      ],
+    });
+    const merged = mergePollUpdate(current, partial);
+    expect(merged.totals.map((total) => total.count)).toEqual([5, 4]);
+    expect(merged.counts_partial).toBe(true);
+    expect(merged.voters?.map((voter) => voter.id)).toEqual(["u1", "u2", "u3"]);
+    expect(merged.voters?.find((voter) => voter.id === "u1")).toEqual({
+      id: "u1",
+      name: "Ada",
+      options: ["b"],
+    });
+
+    // A complete snapshot may still lower the tally and remove a voter.
+    const complete = poll({
+      native: true,
+      voters: [{ id: "u1", options: ["a"] }],
+      totals: [
+        { option_id: "a", count: 1 },
+        { option_id: "b", count: 0 },
+      ],
+    });
+    const lowered = mergePollUpdate(current, complete);
+    expect(lowered.totals.map((total) => total.count)).toEqual([1, 0]);
+    expect(lowered.voters?.map((voter) => voter.id)).toEqual(["u1"]);
+    expect(lowered.counts_partial).toBe(false);
+
+    // Hidden-voter polls still never expose names.
+    expect(mergePollUpdate(current, { ...partial, anonymous: true }).voters).toEqual([]);
+  });
+
   it("falls back to the source when a chat has no source", () => {
     expect(normalizeChat({ id: "c1", title: "Old" })?.source).toBe("local");
   });

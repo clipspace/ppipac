@@ -1,6 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -160,10 +161,16 @@ interface PollStateForTest {
 interface SessionInternals {
   sock: FakeSocket | null;
   polls: Map<string, PollStateForTest>;
+  pendingPollBallots: Map<string, unknown[]>;
   keyStore: { readState(name: string): unknown } | null;
+  pollFileDirty: boolean;
+  pollFileTimer: ReturnType<typeof setTimeout> | null;
   persistPoll(state: PollStateForTest): void;
   ensureAuthState(): Promise<unknown>;
   flushCreds(): Promise<void>;
+  flushPollStateFile(): Promise<void>;
+  markPollTalliesPartial(): void;
+  wipeCreds(): Promise<void>;
   handleHistory(history: {
     chats: never[];
     contacts: never[];
@@ -986,6 +993,269 @@ describe("native poll voting", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("logout clears the persisted poll file and pending ballots", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-logout-"));
+    try {
+      const { session } = makeSession(server, {
+        pollStateDir: dir,
+        credentialSaveDebounceMs: 0,
+      });
+      const internals = session as unknown as SessionInternals;
+      await internals.ensureAuthState();
+      const { state } = seedPoll(session);
+      internals.persistPoll(state);
+      internals.pendingPollBallots.set(POLL_ID, [{ kind: "hashes" }]);
+      await internals.flushPollStateFile();
+      const path = join(dir, `polls-${USER_ID}.json`);
+      expect(existsSync(path)).toBe(true);
+
+      await session.logout();
+
+      expect(existsSync(path)).toBe(false);
+      expect(internals.polls.size).toBe(0);
+      expect(internals.pendingPollBallots.size).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("wipeCreds clears poll secrets, ballots and the persisted state file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-wipe-"));
+    try {
+      const { session } = makeSession(server, {
+        pollStateDir: dir,
+        credentialSaveDebounceMs: 0,
+      });
+      const internals = session as unknown as SessionInternals;
+      await internals.ensureAuthState();
+      const { state } = seedPoll(session);
+      internals.persistPoll(state);
+      internals.pendingPollBallots.set(POLL_ID, [{ kind: "hashes" }]);
+      await internals.flushPollStateFile();
+      const path = join(dir, `polls-${USER_ID}.json`);
+      expect(existsSync(path)).toBe(true);
+
+      await internals.wipeCreds();
+
+      expect(existsSync(path)).toBe(false);
+      expect(internals.polls.size).toBe(0);
+      expect(internals.pendingPollBallots.size).toBe(0);
+      expect(internals.pollFileDirty).toBe(false);
+      expect(internals.keyStore).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("persists the partial tally flag across a restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-partial-"));
+    try {
+      let stored: unknown = null;
+      const persistentServer: ServerClient = {
+        ...server,
+        getCreds: async () => stored,
+        saveCreds: async (_baseUrl, _userId, creds) => {
+          stored = creds;
+        },
+      };
+      const first = makeSession(persistentServer, {
+        pollStateDir: dir,
+        credentialSaveDebounceMs: 0,
+      });
+      const firstInternals = first.session as unknown as SessionInternals;
+      await firstInternals.ensureAuthState();
+      const { state } = seedPoll(first.session);
+      firstInternals.persistPoll(state);
+      await firstInternals.flushCreds();
+      await firstInternals.flushPollStateFile();
+
+      firstInternals.markPollTalliesPartial();
+      expect(state.partial).toBe(true);
+      expect(state.poll.counts_partial).toBe(true);
+      await firstInternals.flushCreds();
+      await firstInternals.flushPollStateFile();
+
+      // Drop the opaque credentials bucket so only the sidecar file can
+      // restore the state after the simulated restart.
+      const credsRecord = stored as { keys?: Record<string, unknown> };
+      expect(credsRecord.keys?.["ppipac:poll-state"]).toBeDefined();
+      delete credsRecord.keys?.["ppipac:poll-state"];
+
+      const second = makeSession(persistentServer, { pollStateDir: dir });
+      const secondInternals = second.session as unknown as SessionInternals;
+      await secondInternals.ensureAuthState();
+      const restored = secondInternals.polls.get(POLL_ID);
+      expect(restored?.partial).toBe(true);
+      expect(restored?.poll.counts_partial).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps poll state dirty and retries after a failed file save", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-retry-"));
+    try {
+      const { session } = makeSession(server, {
+        pollStateDir: dir,
+        credentialSaveDebounceMs: 0,
+      });
+      const internals = session as unknown as SessionInternals;
+      await internals.ensureAuthState();
+      const { state } = seedPoll(session);
+      const path = join(dir, `polls-${USER_ID}.json`);
+      // A directory at the destination makes the atomic rename fail.
+      await mkdir(path);
+      internals.persistPoll(state);
+      await internals.flushPollStateFile();
+      expect(internals.pollFileDirty).toBe(true);
+      expect(internals.pollFileTimer).not.toBeNull();
+
+      await rm(path, { recursive: true, force: true });
+      await internals.flushPollStateFile();
+      expect(internals.pollFileDirty).toBe(false);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("anchors history recovery for an unknown poll vote at the poll timestamp", async () => {
+    const { session } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const timestamp = 1_700_000_000_000;
+
+    await expect(
+      session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-1"],
+        poll_timestamp_ms: timestamp,
+      }),
+    ).rejects.toMatchObject({ code: "poll_too_old" });
+
+    expect(sock.resendRequests).toHaveLength(1);
+    expect(sock.resendRequests[0]).toMatchObject({
+      id: POLL_ID,
+      remoteJid: GROUP,
+    });
+    expect(sock.historyRequests).toHaveLength(1);
+    expect(sock.historyRequests[0]?.timestampMs).toBe(timestamp);
+    expect(sock.historyRequests[0]?.key).toMatchObject({
+      id: POLL_ID,
+      remoteJid: GROUP,
+    });
+  });
+
+  it("falls back to a cached message anchor then now for unknown poll history", async () => {
+    const { session } = makeSession();
+    const internals = session as unknown as SessionInternals & {
+      messageCache: Map<string, WAMessage>;
+    };
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const cachedKey: WAMessageKey = {
+      remoteJid: GROUP,
+      fromMe: false,
+      id: POLL_ID,
+      participant: CREATOR,
+    };
+    internals.messageCache.set(POLL_ID, {
+      key: cachedKey,
+      message: { conversation: "not a poll" },
+      messageTimestamp: 1_700_000_000,
+    });
+
+    await expect(
+      session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-1"],
+      }),
+    ).rejects.toMatchObject({ code: "poll_too_old" });
+
+    expect(sock.historyRequests).toHaveLength(1);
+    expect(sock.historyRequests[0]?.key).toEqual(cachedKey);
+    expect(sock.historyRequests[0]?.timestampMs).toBe(1_700_000_000_000);
+
+    const fallback = makeSession();
+    const fallbackInternals = fallback.session as unknown as SessionInternals;
+    const fallbackSock = fakeSocket();
+    fallbackInternals.sock = fallbackSock;
+    const before = Date.now();
+    await expect(
+      fallback.session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-1"],
+      }),
+    ).rejects.toMatchObject({ code: "poll_too_old" });
+    const after = Date.now();
+    expect(fallbackSock.historyRequests).toHaveLength(1);
+    expect(fallbackSock.historyRequests[0]?.timestampMs).toBeGreaterThanOrEqual(
+      before,
+    );
+    expect(fallbackSock.historyRequests[0]?.timestampMs).toBeLessThanOrEqual(
+      after,
+    );
+  });
+
+  it("includes remoteJidAlt in the history key for an alternate-addressed chat", async () => {
+    const { session } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const secret = new Uint8Array(
+      createHash("sha256").update("alt-jid").digest(),
+    );
+    const voter = "15550002222@s.whatsapp.net";
+    const primary = "120363000000000001@lid";
+    const alternate = "15550001111@s.whatsapp.net";
+    const ballot = encryptPollBallot({
+      optionTexts: ["Sushi"],
+      pollMessageId: POLL_ID,
+      pollCreatorJid: CREATOR,
+      voterJid: voter,
+      messageSecret: secret,
+    });
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [
+        {
+          key: {
+            remoteJid: primary,
+            remoteJidAlt: alternate,
+            fromMe: false,
+            id: "wa-alt-vote",
+            participant: voter,
+          },
+          message: {
+            pollUpdateMessage: {
+              pollCreationMessageKey: {
+                remoteJid: primary,
+                remoteJidAlt: alternate,
+                fromMe: false,
+                id: POLL_ID,
+                participant: CREATOR,
+              },
+              vote: { encPayload: ballot.encPayload, encIv: ballot.encIv },
+            },
+          },
+          messageTimestamp: 1_700_000_200,
+        },
+      ],
+    });
+
+    expect(sock.resendRequests).toHaveLength(1);
+    expect(sock.resendRequests[0]).toMatchObject({
+      id: POLL_ID,
+      remoteJid: primary,
+      remoteJidAlt: alternate,
+    });
   });
 
   it("recovers a missing poll secret from the message cache or auth store", async () => {

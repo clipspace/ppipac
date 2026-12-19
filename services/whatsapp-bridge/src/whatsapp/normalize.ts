@@ -407,6 +407,7 @@ export interface ExtractedPollUpdate {
   pollKey: {
     id: string;
     remoteJid?: string | undefined;
+    remoteJidAlt?: string | undefined;
     fromMe?: boolean | undefined;
     participant?: string | undefined;
     participantAlt?: string | undefined;
@@ -436,6 +437,9 @@ export function extractPollUpdate(content: unknown): ExtractedPollUpdate | null 
           id: pollMessageId,
           ...(pickString(key["remoteJid"]) !== undefined
             ? { remoteJid: pickString(key["remoteJid"]) }
+            : {}),
+          ...(pickString(key["remoteJidAlt"]) !== undefined
+            ? { remoteJidAlt: pickString(key["remoteJidAlt"]) }
             : {}),
           ...(typeof key["fromMe"] === "boolean" ? { fromMe: key["fromMe"] } : {}),
           ...(pickString(key["participant"]) !== undefined

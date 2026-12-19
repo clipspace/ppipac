@@ -796,16 +796,28 @@ class BaileysSession implements WhatsAppSession {
     if (state === undefined) {
       // The poll cache is bounded (and a poll from before persistence has no
       // state file). Try the same on-demand history path as an incoming vote
-      // before refusing, so a later attempt can succeed once WhatsApp shares
-      // the creation message.
+      // before refusing, anchoring at the poll message's timestamp/key when the
+      // server or cache knows it so the first attempt reaches the old poll
+      // instead of only the newest messages around `now`.
+      const cached = this.messageCache.get(request.message_remote_id);
+      const pollKey = cached?.key ?? {
+        id: request.message_remote_id,
+        remoteJid: request.remote_id,
+        fromMe: false,
+      };
+      const anchorTimestampMs =
+        typeof request.poll_timestamp_ms === "number" &&
+        Number.isFinite(request.poll_timestamp_ms) &&
+        request.poll_timestamp_ms > 0
+          ? request.poll_timestamp_ms
+          : cached !== undefined
+            ? timestampToMs(cached.messageTimestamp)
+            : Date.now();
       await this.requestPollHistory(
         request.message_remote_id,
-        {
-          id: request.message_remote_id,
-          remoteJid: request.remote_id,
-          fromMe: false,
-        },
-        Date.now(),
+        pollKey,
+        anchorTimestampMs,
+        cached?.key ?? pollKey,
       );
       throw new PollTooOldError();
     }
@@ -1321,9 +1333,19 @@ class BaileysSession implements WhatsAppSession {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    if (this.pollFileTimer !== null) {
+      clearTimeout(this.pollFileTimer);
+      this.pollFileTimer = null;
+    }
     this.dirty = false;
+    this.pollFileDirty = false;
     this.authState = null;
     this.keyStore = null;
+    // A revoked/removed device starts over as a different identity: poll
+    // secrets and ballots from the old session must not survive a re-pair.
+    this.polls.clear();
+    this.pendingPollBallots.clear();
+    this.pollHistoryRequests.clear();
     try {
       await this.context.server.deleteCreds(
         this.context.internalBaseUrl,
@@ -1335,6 +1357,7 @@ class BaileysSession implements WhatsAppSession {
         "failed to delete WhatsApp credentials",
       );
     }
+    await this.pollStateStore()?.clear();
   }
 
   private clearPairingTimer(): void {
@@ -1830,6 +1853,8 @@ class BaileysSession implements WhatsAppSession {
     const pollHistoryKey = update.pollKey;
     const remoteJid = pollHistoryKey?.remoteJid ?? message.key.remoteJid ?? undefined;
     if (remoteJid === undefined || remoteJid === "") return null;
+    const remoteJidAlt =
+      pollHistoryKey?.remoteJidAlt ?? message.key.remoteJidAlt ?? undefined;
     return {
       id: update.pollMessageId,
       remoteJid,
@@ -1839,6 +1864,9 @@ class BaileysSession implements WhatsAppSession {
         : {}),
       ...(pollHistoryKey?.participantAlt !== undefined
         ? { participantAlt: pollHistoryKey.participantAlt }
+        : {}),
+      ...(remoteJidAlt !== undefined && remoteJidAlt !== ""
+        ? { remoteJidAlt }
         : {}),
     };
   }
@@ -2248,6 +2276,9 @@ class BaileysSession implements WhatsAppSession {
       if (state.partial) continue;
       state.partial = true;
       state.poll = withCountsPartial(state.poll, true);
+      // Persist like any other mutation so a restart cannot restore a stale
+      // confident tally from the sidecar file or credentials bucket.
+      this.persistPoll(state);
     }
   }
 

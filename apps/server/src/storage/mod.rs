@@ -801,6 +801,11 @@ pub struct UserStorage {
     pool: SqlitePool,
     media_dir: PathBuf,
     paths: UserPaths,
+    /// Per-message locks that serialize poll read-modify-write updates.
+    /// Votes, bridge updates and replayed poll echoes all rewrite the same
+    /// `messages.poll_json`; without a lock two concurrent readers can each
+    /// merge into their stale snapshot and the later write loses the other.
+    poll_locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for UserStorage {
@@ -838,6 +843,7 @@ impl UserStorage {
             pool,
             media_dir: paths.media_dir(),
             paths,
+            poll_locks: Mutex::new(HashMap::new()),
         };
         // Rewrite legacy Instagram `[type message]` placeholders before the
         // account is handed out. The helper decrypts and re-encrypts rows with
@@ -2553,6 +2559,23 @@ impl UserStorage {
         Ok(message.poll)
     }
 
+    /// Serialize read-modify-write updates to one poll message.
+    ///
+    /// Concurrent bridge events and local votes each load the poll, merge into
+    /// it and write it back; holding this guard across that sequence keeps a
+    /// later update from overwriting another with a stale snapshot. Different
+    /// polls still update in parallel.
+    pub async fn lock_poll(&self, message_id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .poll_locks
+            .lock()
+            .await
+            .entry(message_id)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone();
+        lock.lock_owned().await
+    }
+
     /// Persist a poll state (already recomputed by the caller for local votes).
     pub async fn set_poll(&self, id: Uuid, poll: &Poll) -> Result<Message, AppError> {
         let mut poll = poll.clone();
@@ -2616,6 +2639,7 @@ impl UserStorage {
         voter_name: Option<&str>,
         native_vote_supported: bool,
     ) -> Result<(Message, Poll), AppError> {
+        let _poll_guard = self.lock_poll(message_id).await;
         let message = self
             .get_message(message_id)
             .await?
@@ -2649,6 +2673,7 @@ impl UserStorage {
 
     /// Close a poll. Idempotent: closing an already-closed poll returns it.
     pub async fn close_poll(&self, message_id: Uuid) -> Result<(Message, Poll), AppError> {
+        let _poll_guard = self.lock_poll(message_id).await;
         let message = self
             .get_message(message_id)
             .await?
