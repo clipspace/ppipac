@@ -133,6 +133,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(account_login_qr_start).get(account_login_qr_status),
         )
         .route("/accounts/{id}/logout", post(logout_account))
+        .route(
+            "/accounts/{id}/instagram/feed",
+            get(instagram_feed),
+        )
+        .route(
+            "/accounts/{id}/instagram/reels",
+            get(instagram_reels),
+        )
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route("/chats/read", post(mark_all_chats_read))
@@ -3080,6 +3088,157 @@ async fn get_account(
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
     Ok(Json(account))
+}
+
+/* Instagram read-only browsing                                           */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Deserialize)]
+struct InstagramBrowseQuery {
+    cursor: Option<String>,
+}
+
+const MAX_INSTAGRAM_CURSOR_LENGTH: usize = 1_024;
+
+fn instagram_browse_cursor(cursor: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    if cursor.trim().is_empty() {
+        return Ok(None);
+    }
+    if cursor.len() > MAX_INSTAGRAM_CURSOR_LENGTH {
+        return Err(AppError::bad_request("cursor is too long"));
+    }
+    Ok(Some(cursor.to_owned()))
+}
+
+async fn instagram_browse_account(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+) -> Result<BridgeAccount, AppError> {
+    let account = state
+        .db
+        .get_bridge_account(user_id, account_id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    if account.source != Source::Instagram {
+        return Err(AppError::unsupported_capability(
+            "Instagram browsing requires an Instagram account",
+        ));
+    }
+    Ok(account)
+}
+
+/// Keep the bridge's honest browse error while matching the app's 401/502
+/// envelopes for a gone session and an unavailable Instagram endpoint.
+fn instagram_browse_error(error: crate::bridge::BridgeError) -> AppError {
+    use crate::bridge::BridgeError;
+    match error {
+        BridgeError::Status { status: 401 } => AppError::unauthorized(
+            "Instagram session expired. Sign in again to browse.",
+        ),
+        BridgeError::Status { status: 404 } => AppError::bad_gateway(
+            "Instagram browsing is unavailable on this bridge.",
+        ),
+        BridgeError::Status { status: 429 } => AppError::too_many_requests(
+            "Instagram is rate limiting requests; try again shortly.",
+        ),
+        BridgeError::Status { .. } => {
+            tracing::warn!("Instagram bridge request failed");
+            AppError::bad_gateway("Instagram is unavailable right now.")
+        }
+        BridgeError::Rejected {
+            status: 401,
+            message,
+            ..
+        } => AppError::unauthorized(
+            message.unwrap_or_else(|| {
+                "Instagram session expired. Sign in again to browse.".to_owned()
+            }),
+        ),
+        BridgeError::Rejected {
+            status: 409,
+            code,
+            message,
+        } => {
+            if code.as_deref() == Some("unsupported_capability") {
+                AppError::unsupported_capability(message.unwrap_or_else(|| {
+                    "Instagram browsing requires a personal Instagram session.".to_owned()
+                }))
+            } else {
+                AppError::conflict(message.unwrap_or_else(|| {
+                    "Instagram browsing is not available for this account.".to_owned()
+                }))
+            }
+        }
+        BridgeError::Rejected {
+            status: 400,
+            message,
+            ..
+        } => AppError::bad_request(
+            message.unwrap_or_else(|| "invalid Instagram browsing request".to_owned()),
+        ),
+        BridgeError::Rejected {
+            status: 429,
+            message,
+            ..
+        } => AppError::too_many_requests(
+            message.unwrap_or_else(|| {
+                "Instagram is rate limiting requests; try again shortly.".to_owned()
+            }),
+        ),
+        BridgeError::Rejected {
+            status: 404,
+            message,
+            ..
+        } => AppError::bad_gateway(message.unwrap_or_else(|| {
+            "Instagram browsing is unavailable on this bridge.".to_owned()
+        })),
+        BridgeError::Rejected { message, .. } => {
+            tracing::warn!(kind = "rejected", "Instagram bridge request failed");
+            AppError::bad_gateway(
+                message.unwrap_or_else(|| "Instagram is unavailable right now.".to_owned()),
+            )
+        }
+        BridgeError::Config(_) | BridgeError::Transport(_) => {
+            tracing::warn!("Instagram bridge request failed");
+            AppError::bad_gateway("Instagram bridge is unavailable")
+        }
+    }
+}
+
+async fn instagram_feed(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramBrowseQuery>,
+) -> Result<Json<crate::bridge::InstagramFeedPage>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let cursor = instagram_browse_cursor(query.cursor.as_deref())?;
+    let page = state
+        .bridge_for(Source::Instagram)
+        .instagram_feed_account(id, cursor.as_deref())
+        .await
+        .map_err(instagram_browse_error)?;
+    Ok(Json(page))
+}
+
+async fn instagram_reels(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramBrowseQuery>,
+) -> Result<Json<crate::bridge::InstagramReelsPage>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let cursor = instagram_browse_cursor(query.cursor.as_deref())?;
+    let page = state
+        .bridge_for(Source::Instagram)
+        .instagram_reels_account(id, cursor.as_deref())
+        .await
+        .map_err(instagram_browse_error)?;
+    Ok(Json(page))
 }
 
 /// The sign-in mode requested by an account's credentials. Missing means `bot`
@@ -23947,5 +24106,250 @@ mod tests {
         let chats = body["chats"].as_array().expect("chats");
         assert_eq!(chats.len(), 1, "{body}");
         assert_eq!(chats[0]["id"].as_str(), Some(pn.id.to_string().as_str()));
+    }
+
+    #[tokio::test]
+    async fn instagram_browse_routes_proxy_bridge_and_map_errors() {
+        let captured: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let feed_sink = Arc::clone(&captured);
+        let feed_route = Router::new().route(
+            "/accounts/{account}/instagram/feed",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let sink = Arc::clone(&feed_sink);
+                async move {
+                    let cursor = query.get("cursor").cloned();
+                    sink.lock()
+                        .expect("capture")
+                        .push(("/instagram/feed".to_owned(), cursor.clone()));
+                    if cursor.as_deref() == Some("expired") {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({
+                                "error": {
+                                    "code": "unauthorized",
+                                    "message": "Instagram signed this session out. Sign in again to reconnect.",
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "items": [{
+                            "id": "1001_42",
+                            "kind": "photo",
+                            "caption": "hello",
+                            "author": {
+                                "pk": "42",
+                                "username": "alice",
+                                "full_name": "Alice",
+                                "avatar_url": null,
+                            },
+                            "taken_at": 1_700_000_000,
+                            "like_count": 12,
+                            "comment_count": null,
+                            "media": [{
+                                "id": "1001_42",
+                                "kind": "photo",
+                                "url": "https://cdn.example/photo.jpg",
+                                "width": 1080,
+                                "height": 1080,
+                                "video_url": null,
+                                "duration_ms": null,
+                            }],
+                        }],
+                        "next_cursor": "feed-next",
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let reels_sink = Arc::clone(&captured);
+        let reels_route = Router::new().route(
+            "/accounts/{account}/instagram/reels",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let sink = Arc::clone(&reels_sink);
+                async move {
+                    let cursor = query.get("cursor").cloned();
+                    sink.lock()
+                        .expect("capture")
+                        .push(("/instagram/reels".to_owned(), cursor.clone()));
+                    if cursor.as_deref() == Some("unavailable") {
+                        return (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({
+                                "error": {
+                                    "code": "bridge_unavailable",
+                                    "message": "Instagram reels are unavailable right now.",
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "items": [{
+                            "id": "5001_42",
+                            "caption": null,
+                            "author": {
+                                "pk": "42",
+                                "username": "alice",
+                                "full_name": "Alice",
+                                "avatar_url": "https://cdn.example/avatar.jpg",
+                            },
+                            "taken_at": 1_700_001_000,
+                            "play_count": 100,
+                            "like_count": 7,
+                            "video_url": "https://cdn.example/reel.mp4",
+                            "thumbnail_url": null,
+                            "width": 1080,
+                            "height": 1920,
+                            "duration_ms": 15_200,
+                        }],
+                        "next_cursor": null,
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let bridge = feed_route.merge(reels_route);
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "browser").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let reels_account = account.id;
+        let other = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+
+        let unauth = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/accounts/{}/instagram/feed", account.id))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _body) = server.json(unauth).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/feed", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["id"], "1001_42");
+        assert_eq!(body["items"][0]["author"]["pk"], "42");
+        assert_eq!(body["next_cursor"], "feed-next");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/accounts/{}/instagram/feed?cursor=feed-next",
+                    account.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/accounts/{reels_account}/instagram/reels?cursor=reels-next"
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["video_url"], "https://cdn.example/reel.mp4");
+        assert!(body["next_cursor"].is_null());
+
+        assert_eq!(
+            captured.lock().expect("capture").as_slice(),
+            [
+                ("/instagram/feed".to_owned(), None),
+                ("/instagram/feed".to_owned(), Some("feed-next".to_owned())),
+                (
+                    "/instagram/reels".to_owned(),
+                    Some("reels-next".to_owned())
+                ),
+            ]
+        );
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/accounts/{}/instagram/feed?cursor=expired",
+                    account.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"]["code"], "unauthorized");
+        assert_eq!(
+            body["error"]["message"],
+            "Instagram signed this session out. Sign in again to reconnect."
+        );
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/accounts/{}/instagram/reels?cursor=unavailable",
+                    account.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert_eq!(
+            body["error"]["message"],
+            "Instagram reels are unavailable right now."
+        );
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/feed", other.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/accounts/00000000-0000-4000-8000-000000000099/instagram/feed",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+
+        let too_long = format!(
+            "/api/v1/accounts/{}/instagram/feed?cursor={}",
+            account.id,
+            "x".repeat(MAX_INSTAGRAM_CURSOR_LENGTH + 1)
+        );
+        let (status, body) = server.json(get_request(&too_long, &token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["message"], "cursor is too long");
     }
 }

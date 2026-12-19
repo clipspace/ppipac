@@ -169,6 +169,67 @@ pub struct AccountLoginQrStartResult {
     pub detail: String,
 }
 
+/// Read-only Instagram feed/reels contract shared with the mobile client.
+/// These routes only proxy browsing; no state is written to Instagram.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramAuthor {
+    /// Instagram user pk as a decimal string.
+    pub pk: String,
+    pub username: String,
+    pub full_name: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramFeedMedia {
+    pub id: String,
+    pub kind: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub video_url: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramFeedItem {
+    pub id: String,
+    pub kind: String,
+    pub caption: Option<String>,
+    pub author: InstagramAuthor,
+    pub taken_at: i64,
+    pub like_count: Option<u64>,
+    pub comment_count: Option<u64>,
+    pub media: Vec<InstagramFeedMedia>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramFeedPage {
+    pub items: Vec<InstagramFeedItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramReelItem {
+    pub id: String,
+    pub caption: Option<String>,
+    pub author: InstagramAuthor,
+    pub taken_at: i64,
+    pub play_count: Option<u64>,
+    pub like_count: Option<u64>,
+    pub video_url: String,
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramReelsPage {
+    pub items: Vec<InstagramReelItem>,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountSendRequest {
     pub remote_id: String,
@@ -715,6 +776,30 @@ impl BridgeClient {
         self.get(&self.account_path(account_id, "status")).await
     }
 
+    pub async fn instagram_feed_account(
+        &self,
+        account_id: Uuid,
+        cursor: Option<&str>,
+    ) -> Result<InstagramFeedPage, BridgeError> {
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/feed"),
+            cursor.map(|cursor| vec![("cursor", cursor)]),
+        )
+        .await
+    }
+
+    pub async fn instagram_reels_account(
+        &self,
+        account_id: Uuid,
+        cursor: Option<&str>,
+    ) -> Result<InstagramReelsPage, BridgeError> {
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/reels"),
+            cursor.map(|cursor| vec![("cursor", cursor)]),
+        )
+        .await
+    }
+
     pub async fn send_account(
         &self,
         account_id: Uuid,
@@ -977,7 +1062,22 @@ impl BridgeClient {
     where
         R: DeserializeOwned,
     {
-        let response = self.http.get(url).send().await?;
+        self.get_with_query(url, None).await
+    }
+
+    async fn get_with_query<R>(
+        &self,
+        url: &str,
+        query: Option<Vec<(&str, &str)>>,
+    ) -> Result<R, BridgeError>
+    where
+        R: DeserializeOwned,
+    {
+        let mut request = self.http.get(url);
+        if let Some(query) = query {
+            request = request.query(&query);
+        }
+        let response = request.send().await?;
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }

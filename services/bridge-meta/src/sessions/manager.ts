@@ -2,7 +2,13 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { MetaConfig } from "../config.js";
 import { timingSafeStringEqual } from "../auth.js";
-import { BadRequestError, NotFoundError, safeErrorMessage } from "../errors.js";
+import {
+  BadRequestError,
+  NotFoundError,
+  UnauthorizedError,
+  UnsupportedCapabilityError,
+  safeErrorMessage,
+} from "../errors.js";
 import {
   EventDispatcher,
   createEventEnvelope,
@@ -14,6 +20,8 @@ import type {
   Capabilities,
   DeleteRequest,
   EditRequest,
+  InstagramFeedPage,
+  InstagramReelsPage,
   LeaveRequest,
   MetaCredentials,
   MetaSource,
@@ -340,6 +348,51 @@ export class MetaSessionManager {
     remoteId: string,
   ): Promise<string | null> {
     return this.requireEntry(accountId).session.profilePicture(remoteId);
+  }
+
+  async instagramFeed(
+    accountId: string,
+    cursor: string | null,
+  ): Promise<InstagramFeedPage> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramFeed!(cursor);
+  }
+
+  async instagramReels(
+    accountId: string,
+    cursor: string | null,
+  ): Promise<InstagramReelsPage> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramReels!(cursor);
+  }
+
+  private requireBrowseEntry(accountId: string): SessionEntry & {
+    session: MetaSession & {
+      instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
+      instagramReels: NonNullable<MetaSession["instagramReels"]>;
+    };
+  } {
+    const entry = this.sessions.get(accountId);
+    if (entry === undefined) {
+      throw new UnauthorizedError(
+        "Instagram account is not connected. Sign in again to browse.",
+      );
+    }
+    if (
+      entry.source !== "instagram" ||
+      typeof entry.session.instagramFeed !== "function" ||
+      typeof entry.session.instagramReels !== "function"
+    ) {
+      throw new UnsupportedCapabilityError(
+        "Instagram browsing requires a personal Instagram session.",
+      );
+    }
+    return entry as SessionEntry & {
+      session: MetaSession & {
+        instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
+        instagramReels: NonNullable<MetaSession["instagramReels"]>;
+      };
+    };
   }
 
   /**

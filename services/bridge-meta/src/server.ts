@@ -334,6 +334,24 @@ export function buildServer(
   app.get<{
     Params: AccountParams;
     Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/feed", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const cursor = browseCursor(request.query["cursor"]);
+    return manager.instagramFeed(accountId, cursor);
+  });
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/reels", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const cursor = browseCursor(request.query["cursor"]);
+    return manager.instagramReels(accountId, cursor);
+  });
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
   }>("/accounts/:accountId/profile-picture", async (request) => {
     const accountId = requireUuid(request.params.accountId, "accountId");
     const remoteId = firstString(request.query["remote_id"]);
@@ -456,3 +474,18 @@ export function buildServer(
 }
 
 export type BridgeRequest = FastifyRequest<{ Params: AccountParams }>;
+
+const MAX_BROWSE_CURSOR_LENGTH = 1_024;
+
+/**
+ * Cursors are opaque Instagram `max_id` values; only the length is checked so
+ * the bridge never forwards an unbounded query string to Instagram.
+ */
+function browseCursor(value: string | string[] | undefined): string | null {
+  const raw = firstString(value);
+  if (raw === undefined || raw.trim() === "") return null;
+  if (raw.length > MAX_BROWSE_CURSOR_LENGTH) {
+    throw new BadRequestError("cursor is too long");
+  }
+  return raw;
+}

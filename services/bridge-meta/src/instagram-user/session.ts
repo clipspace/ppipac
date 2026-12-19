@@ -7,12 +7,15 @@ import {
   IgLoginRequiredError,
   IgLoginTwoFactorRequiredError,
   IgResponseError,
+  IgUserHasLoggedOutError,
 } from "instagram-private-api";
 
 import type { MetaConfig } from "../config.js";
 import {
   BadRequestError,
+  BridgeError,
   BridgeUnavailableError,
+  UnauthorizedError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
@@ -34,6 +37,8 @@ import type {
   ChatKind,
   DeleteRequest,
   EditRequest,
+  InstagramFeedPage,
+  InstagramReelsPage,
   LeaveRequest,
   MediaKind,
   MetaCredentials,
@@ -56,6 +61,11 @@ import {
   instagramSelfUser,
 } from "./client.js";
 import { webSessionAuthorization } from "./web-session.js";
+import {
+  fetchInstagramFeed,
+  fetchInstagramReels,
+  InstagramReelsUnavailableError,
+} from "./browse.js";
 
 type Json = Record<string, unknown>;
 
@@ -1371,6 +1381,95 @@ export class InstagramUserSession implements MetaSession {
         raw_metadata: metadata,
       },
       makeEventId(this.accountId, "message", `${thread.id}:${message.remote_id}`),
+    );
+  }
+
+  async instagramFeed(cursor: string | null): Promise<InstagramFeedPage> {
+    const ig = this.requireBrowseReady();
+    try {
+      return await fetchInstagramFeed(ig, cursor);
+    } catch (error) {
+      throw this.browseError(error, "feed");
+    }
+  }
+
+  async instagramReels(cursor: string | null): Promise<InstagramReelsPage> {
+    const ig = this.requireBrowseReady();
+    try {
+      return await fetchInstagramReels(ig, cursor, (error) =>
+        this.isFatalBrowseError(error),
+      );
+    } catch (error) {
+      throw this.browseError(error, "reels");
+    }
+  }
+
+  private requireBrowseReady(): InstagramClient {
+    if (!this.running || !this.connected || this.ig === null) {
+      throw new UnauthorizedError(
+        this.statusValue.last_error ??
+          "Instagram account is not connected. Sign in again to browse.",
+      );
+    }
+    return this.ig;
+  }
+
+  private isBrowseAuthFailure(error: unknown): boolean {
+    return isAuthFailure(error) || error instanceof IgUserHasLoggedOutError;
+  }
+
+  private isFatalBrowseError(error: unknown): boolean {
+    if (
+      this.isBrowseAuthFailure(error) ||
+      error instanceof IgCheckpointError ||
+      error instanceof IgActionSpamError
+    ) {
+      return true;
+    }
+    const response = asRecord(asRecord(error)?.["response"]);
+    return asNumber(response?.["statusCode"]) === 429;
+  }
+
+  private browseError(error: unknown, kind: "feed" | "reels"): Error {
+    if (error instanceof BridgeError) return error;
+    if (this.isBrowseAuthFailure(error) || error instanceof IgCheckpointError) {
+      const message =
+        error instanceof IgCheckpointError
+          ? "Instagram wants a security check. Approve the login in the Instagram app, then reconnect."
+          : "Instagram signed this session out. Sign in again to reconnect.";
+      if (this.running || this.connected) {
+        this.connected = false;
+        this.running = false;
+        this.setStatus("error", this.selfId, this.displayName, message);
+      }
+      return new UnauthorizedError(message);
+    }
+    const response = asRecord(asRecord(error)?.["response"]);
+    if (
+      error instanceof IgActionSpamError ||
+      asNumber(response?.["statusCode"]) === 429
+    ) {
+      return new BridgeUnavailableError(
+        "Instagram is rate limiting requests; try again shortly.",
+        429,
+      );
+    }
+    this.logger.warn(
+      {
+        accountId: this.accountId,
+        kind,
+        error:
+          error instanceof InstagramReelsUnavailableError
+            ? safeErrorMessage(error.cause)
+            : safeErrorMessage(error),
+      },
+      "Instagram browse request failed",
+    );
+    return new BridgeUnavailableError(
+      kind === "feed"
+        ? "Instagram feed is unavailable right now."
+        : "Instagram reels are unavailable right now.",
+      502,
     );
   }
 
