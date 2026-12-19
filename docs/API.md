@@ -415,8 +415,9 @@ session token. The first account is always the owner.
 - `public_url` must be an absolute `http` or `https` URL with a host. It must
   not contain credentials, a query, or a fragment; trailing slashes are trimmed
   before it is stored. It is the address people use for display and links.
-- `max_users` is optional: omitted, `null`, or `0` means unlimited; a positive
-  integer sets an optional cap (no upper ceiling beyond `u32`).
+- `max_users` is optional: omitted or `null` keeps the seeded `MAX_USERS` value
+  (default `0`, unlimited); `0` sets unlimited; a positive integer (up to
+  `u32::MAX`) sets an optional cap.
 - Setup can run only once. A second call returns `409` with
   `error.code = "already_setup"`.
 
@@ -429,8 +430,8 @@ Authorization: Bearer pp_…
 { "max_users": 3 }
 ```
 
-Both fields are optional; omitted fields keep their value. Use `"max_users": 0`
-to remove the cap (unlimited). Non-owners get `403`. The response is the same
+Both fields are optional; omitted fields (or `null`) keep their value. Use
+`"max_users": 0` to remove the cap (unlimited). Non-owners get `403`. The response is the same
 shape as `GET /api/v1/instance`.
 
 ### Registration limit

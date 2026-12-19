@@ -64,8 +64,8 @@ export interface InstanceResponse {
 /** Owner-only instance settings update. Omitted fields keep their value. */
 export interface InstancePatch {
   public_url?: string;
-  /** Account cap; `0` lifts the cap (unlimited). */
-  max_users?: number;
+  /** Account cap; `0` lifts the cap (unlimited); omitted/null keeps the current value. */
+  max_users?: number | null;
 }
 
 /**
@@ -249,8 +249,11 @@ export interface UsernameCheckResponse {
 interface SetupRequestBase {
   /** Public web origin, absolute http(s), no trailing slash. */
   public_url: string;
-  /** Optional account cap; omitted or `0` means unlimited. */
-  max_users?: number;
+  /**
+   * Optional account cap; omitted/null keeps the seeded value (default `0`,
+   * unlimited); `0` sets unlimited; a positive value sets a cap.
+   */
+  max_users?: number | null;
   username: string;
   password: string;
 }

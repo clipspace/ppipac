@@ -11750,6 +11750,24 @@ mod tests {
         assert_eq!(body["user_count"], 1);
         assert_eq!(body["registration_open"], true);
 
+        // Invalid max_users values are rejected by deserialization and leave
+        // the current unlimited setting untouched.
+        for invalid in [json!(-1), json!(4_294_967_296_u64), json!("many")] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::PATCH,
+                    "/api/v1/instance",
+                    &json!({"max_users": invalid}),
+                    Some(&owner_token),
+                ))
+                .await;
+            assert!(status.is_client_error(), "{status}: {body}");
+            let (_, current) = server
+                .json(get_request("/api/v1/instance", "ignored"))
+                .await;
+            assert_eq!(current["max_users"], 0);
+        }
+
         // Registration keeps working past the old default of one account.
         for index in 0..5 {
             let (_token, user) = register_plain(&server, &format!("member{index}")).await;
@@ -11829,6 +11847,86 @@ mod tests {
 
         let (_token, user) = register_plain(&server, "blocked").await;
         assert_eq!(user.role, UserRole::User);
+    }
+
+    #[tokio::test]
+    async fn setup_keeps_env_seeded_limit_when_omitted_and_zero_clears_it() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 3);
+
+        // Omitting max_users in setup keeps the MAX_USERS seed.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/setup",
+                &json!({
+                    "public_url": "https://chat.example.com",
+                    "username": "owner",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 3);
+        assert_eq!(body["registration_open"], true);
+
+        let _ = register_plain(&server, "member0").await;
+        let _ = register_plain(&server, "member1").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/register",
+                &json!({
+                    "username": "member2",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "registration_closed");
+
+        // `null` behaves like omitted (keeps the seed); an explicit 0 overrides
+        // the env seed to unlimited.
+        for (max_users, expected) in [(Value::Null, 3), (json!(0), 0)] {
+            let server = TestServer::with_config(|config| config.max_users = 3).await;
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/setup",
+                    &json!({
+                        "public_url": "https://chat.example.com",
+                        "max_users": max_users,
+                        "username": "owner",
+                        "password": "correct horse battery",
+                        "storage_mode": "plain"
+                    }),
+                    None,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let (_, instance) = server
+                .json(get_request("/api/v1/instance", "ignored"))
+                .await;
+            assert_eq!(instance["max_users"], expected);
+            if expected == 0 {
+                for index in 0..3 {
+                    let (_token, user) = register_plain(&server, &format!("member{index}")).await;
+                    assert_eq!(user.role, UserRole::User);
+                }
+            }
+        }
     }
 
     #[test]

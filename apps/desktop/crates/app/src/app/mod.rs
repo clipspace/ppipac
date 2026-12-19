@@ -1251,7 +1251,7 @@ impl App {
                             .map_err(|error| error.user_message())?;
                         if !check.registration_open {
                             return Err(
-                                "This server is not taking new accounts. Ask its owner to raise the user limit."
+                                "This server is not taking new accounts. Ask its owner to raise or remove the user limit."
                                     .to_owned(),
                             );
                         }

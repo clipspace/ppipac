@@ -33,7 +33,6 @@ await page.goto(`${WEB}/setup`, { waitUntil: "networkidle" });
 await page.locator("#setup-username").waitFor({ timeout: 30_000 });
 await page.screenshot({ path: `${SHOTS}/setup-1280.png`, fullPage: true });
 await page.fill("#setup-public-url", WEB);
-await page.fill("#setup-max-users", "1");
 await page.fill("#setup-username", username);
 await page.fill("#setup-password", password);
 await page.fill("#setup-password-confirm", password);
@@ -66,7 +65,10 @@ const userId = apiSession.user.id;
 
 const instance = await fetch(`${API}/instance`).then((response) => response.json());
 assert(instance.setup_complete === true, "instance is marked as set up");
-assert(instance.max_users === 1 && instance.user_count === 1, "user limit is 1 with one owner");
+assert(
+  instance.max_users === 0 && instance.user_count === 1 && instance.registration_open === true,
+  "a fresh instance defaults to unlimited users",
+);
 
 const start = await fetch(`${API}/whatsapp/session`, {
   method: "POST",
@@ -134,7 +136,7 @@ await page.screenshot({ path: `${SHOTS}/workspace-768.png`, fullPage: true });
 await page.setViewportSize({ width: 360, height: 780 });
 await page.screenshot({ path: `${SHOTS}/workspace-360.png`, fullPage: true });
 
-// Owner-only instance settings: raise the limit, then close registration again.
+// Owner-only instance settings: set an explicit cap, then close registration.
 await page.setViewportSize({ width: 1280, height: 900 });
 await page.goto(`${WEB}/app/settings`, { waitUntil: "networkidle" });
 await page.getByText("Instance").first().waitFor({ timeout: 15_000 });
@@ -170,7 +172,10 @@ if (new URL(page.url()).pathname === "/unlock") {
 // Registration is closed at the user limit: clear the session and try to register.
 await page.evaluate(() => sessionStorage.clear());
 await page.goto(`${WEB}/register`, { waitUntil: "networkidle" });
-await page.getByText("Registration is closed. Ask the owner to raise the user limit.").first().waitFor({
+await page
+  .getByText("Existing accounts can still sign in. The owner can raise or remove the limit from Settings.")
+  .first()
+  .waitFor({
   timeout: 15_000,
 });
 assert(true, "registration is closed at the user limit");

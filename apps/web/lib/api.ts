@@ -443,7 +443,7 @@ export const api = {
     return request<Health>("/health", { auth: false, quiet: true });
   },
 
-  /** Public: whether this server has an owner yet, and its user limit. */
+  /** Public: whether this server has an owner yet, its user count, and optional account cap (0 = unlimited). */
   instance(signal?: AbortSignal): Promise<InstanceResponse> {
     return request<InstanceResponse>("/instance", {
       auth: false,
@@ -462,7 +462,7 @@ export const api = {
     });
   },
 
-  /** Owner only. Raising the limit reopens registration. */
+  /** Owner only. Raising the limit or setting it to 0 (unlimited) reopens registration. */
   updateInstance(body: InstancePatch): Promise<InstanceResponse> {
     return request<InstanceResponse>("/instance", { method: "PATCH", body });
   },

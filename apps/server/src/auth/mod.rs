@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use url::Url;
 use uuid::Uuid;
 
-use crate::config::{Config, DEFAULT_MAX_USERS};
+use crate::config::Config;
 use crate::crypto::{self, UserKey};
 use crate::db::Database;
 use crate::error::AppError;
@@ -529,7 +529,8 @@ impl AuthService {
         validate_password(&input.password)?;
         refuse_reserved_username(&input.username)?;
         let public_url = validate_public_url(&input.public_url)?;
-        let max_users = input.max_users.unwrap_or(DEFAULT_MAX_USERS);
+        // Omitting the limit keeps the value seeded from MAX_USERS (0 = unlimited).
+        let max_users = input.max_users.unwrap_or(stored.max_users);
         validate_max_users(max_users)?;
 
         let response = self

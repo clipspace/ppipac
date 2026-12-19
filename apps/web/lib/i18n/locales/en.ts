@@ -60,6 +60,7 @@ export const en = {
     "This server has no accounts yet. Create the owner account to finish setting it up.",
   "auth.publicDomain": "Public domain",
   "auth.maxUsers": "Max users",
+  "auth.maxUsersPlaceholder": "Unlimited",
   "auth.ownerAccount": "Owner account",
   "auth.setupCheckFailed":
     "The server could not be reached to check whether it is already set up. You can still try.",

@@ -14,6 +14,7 @@ import { Field, inputClass } from "@/components/ui/field";
 import { isApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import {
+  canSubmitSetup,
   normalizePublicUrl,
   parseMaxUsers,
   setupErrorMessage,
@@ -64,6 +65,11 @@ export default function SetupPage() {
   return (
     <SetupForm
       checkFailed={instanceStatus === "error"}
+      initialMaxUsers={
+        typeof instance?.max_users === "number" && instance.max_users > 0
+          ? String(instance.max_users)
+          : ""
+      }
       onRefresh={refresh}
       onInstance={(next) =>
         replace({ ...next, version: instance?.version ?? "" })
@@ -74,10 +80,12 @@ export default function SetupPage() {
 
 function SetupForm({
   checkFailed,
+  initialMaxUsers,
   onRefresh,
   onInstance,
 }: {
   checkFailed: boolean;
+  initialMaxUsers: string;
   onRefresh: () => Promise<unknown>;
   onInstance: (next: InstanceResponse) => void;
 }) {
@@ -85,7 +93,7 @@ function SetupForm({
   const { t } = useI18n();
   const router = useRouter();
   const [publicUrl, setPublicUrl] = useState("");
-  const [maxUsers, setMaxUsers] = useState("");
+  const [maxUsers, setMaxUsers] = useState(initialMaxUsers);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
@@ -230,7 +238,7 @@ function SetupForm({
               inputMode="numeric"
               min={0}
               step={1}
-              placeholder="Unlimited"
+              placeholder={t("auth.maxUsersPlaceholder")}
               value={maxUsers}
               onChange={(event) => setMaxUsers(event.target.value)}
               className={inputClass}
@@ -354,12 +362,14 @@ function SetupForm({
           variant="primary"
           className="w-full"
           disabled={
-            pending ||
-            !publicUrl.trim() ||
-            !maxUsers.trim() ||
-            !username.trim() ||
-            !password ||
-            !passwordConfirm
+            !canSubmitSetup({
+              pending,
+              publicUrl,
+              maxUsers,
+              username,
+              password,
+              passwordConfirm,
+            })
           }
         >
           {pending
