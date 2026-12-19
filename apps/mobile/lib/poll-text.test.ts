@@ -141,6 +141,27 @@ describe("poll copy", () => {
     expect(pollFooter(local, pollTally(local))).toBe("0 votes");
   });
 
+  it("renders the real 5 and 6 tally from the bridge, with a partial marker", () => {
+    const nga = poll({
+      question: "Nga",
+      options: [
+        { id: "opt-1", text: "Dopoledne" },
+        { id: "opt-2", text: "Odpoledne" },
+      ],
+      native: true,
+      counts_partial: true,
+      totals: [
+        { option_id: "opt-1", count: 5 },
+        { option_id: "opt-2", count: 6 },
+      ],
+    });
+    const tally = pollTally(nga);
+    expect(tally.known).toBe(true);
+    expect(tally.counts.map((total) => total.count)).toEqual([5, 6]);
+    expect(pollCountLabel(5, tally)).toBe("5");
+    expect(pollFooter(nga, tally)).toBe("11 votes · partial");
+  });
+
   it("keeps the network tally when this account also voted", () => {
     // The bridge counted 5 and 3; the local ballot is one more view of the
     // same poll, not a replacement for those totals.

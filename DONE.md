@@ -6,6 +6,24 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.27: feedback e-mail, seen-by on real read, view-once, share search, viewer swipe, poll votes, APK 56 (2026-12-19)
+
+Mobile **1407 across 109 files**, `tsc --noEmit` clean, web **214 across 20** (typecheck clean), client-core **35 across 4**, server **336 passed + 1 ignored**, chat bridge **119 across 10**, Meta bridge **93 across 8**, WhatsApp bridge **189 across 19**, scripts `node --test` **31** on `beta` at the release commit `909ce80`. `runtimeVersion` stays `0.6.0`; `versionCode` is `56` because `MessageNotificationService.kt` changed (native). The runtime 0.6.0 OTA manifest is `615a0cfc-715e-53d1-a166-617edc73c06a` (49 files = 1 bundle + 48 assets, `expoClient.version` 0.6.27; all 49 verified locally and over HTTPS; manifest 200 with `content-encoding: gzip`; old 0.5.0/0.4.20 manifests still 200). APK 56: 42,519,543 bytes, sha256 `89b686c49a8ffc37bfaabdeed97d9b38500b26bc88a46355c1e00528bb64abb4`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`.
+
+- **Feedback by e-mail.** Settings has a Feedback section that opens the phone's mail app addressed to the author with device/build context (`5e8a2ab`).
+- **Haptics label.** The haptics toggle group in Settings is labelled "Haptics" instead of "Feedback" (`5e8a2ab`).
+- **Seen-by only on a real read.** The reader list appears only after an actual read receipt, not on delivery (`b2dbde1`).
+- **View-once photos end to end.** Sending, opening once, "Already viewed" placeholder, server routes and the bridge flow are fixed (`639aa19`).
+- **Share-screen search.** A search field filters conversations in the Android share screen (`4217b19`).
+- **Chat viewer swipe.** Swipe between photos and videos in the chat viewer without closing it (`3581c3e`).
+- **Poll votes and notifications.** WhatsApp poll ballots hash with the full option digest so real tallies merge correctly, and the Kotlin notification says "sent a poll" (`f779eae`). Native change → install APK 56.
+- **Release.** Preflight confirmed 0.6.27 / 56 free; GitHub release `mobile-v0.6.27-beta` published with APK + `.sha256`, `latest.json` (0.6.27 / 56 / required false) verified 200 public, and `main` fast-forwarded to `beta`. Server/bridge deploy was already done before this batch; nothing was restarted.
+
+Honest limits:
+
+- **The new UI flows need a device.** Feedback mailto, seen-by timing, view-once end to end, share search, viewer swipe and the "sent a poll" notification are unit- and server-tested only; nobody has run them on a phone yet.
+- **The old 0.6.0 manifest is replaced.** There is no separate 0.6.26 manifest; the 0.6.0 runtime manifest now serves 0.6.27, while 0.5.0, 0.4.20 and 0.7.0 manifests still answer 200.
+
 ### Beta batch: settings search, clip pal coder, Gen Z mode/voice, reaction gallery, send animation, Instagram avatars (2026-12-18)
 
 Full matrix on `beta` at `40549f7`: mobile **1359 across 105 files**, `tsc --noEmit` clean; web **214 across 20**, typecheck clean; client-core **35 across 4**; server **331 passed + 1 ignored** (including 8 `prefs` tests, one for `messaging.gen_z_mode`); chat bridge **118 across 10**; Meta bridge **93 across 8**; WhatsApp bridge **182 across 19**; scripts `node --test` **31** (`clip-pal-coder`, `clip-pal-model`, `clip-pal-genz`). All green.
@@ -19,7 +37,7 @@ Full matrix on `beta` at `40549f7`: mobile **1359 across 105 files**, `tsc --noE
 - **Instagram avatars.** Meta bridge fetches profile pictures, stores them via the server (`messages.sender_avatar` migration), and mobile renders them in chat list, header and sender rows and in the signed notification avatar (`services/bridge-meta`, `apps/server`, `apps/mobile/lib/avatars.ts`, `40549f7`).
 - **Deploy runner.** `deploy/run.sh` now builds and launches the release server (`target/release/ppipac-server`), matching `deploy/systemd/ppipac-stack.sh`; before this it built the debug binary while the systemd stack expected release (`e60e6cc`).
 
-Release status: no version bump, APK or OTA was published in this batch; OTA/APK publishing and the stack restart are left to the orchestrator. Server (`messages.sender_avatar` migration) and Meta bridge changes need a rebuild/restart, and restarting the server locks the vault until the phone unlocks it.
+Release status in this batch: no version bump, APK or OTA was published with the batch commit itself; it shipped together with 0.6.27 above (`909ce80`). Server (`messages.sender_avatar` migration) and Meta bridge changes needed a rebuild/restart, and restarting the server locks the vault until the phone unlocks it.
 
 Device verification still open: Instagram avatars after restart and unlock; reaction gallery; Gen Z mode prompt, toggle, palette and clip pal voice; smooth send animation; settings search; first real clip pal coder job from a phone DM.
 
