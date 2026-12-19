@@ -239,6 +239,90 @@ class PollTest {
     }
 
     @Test
+    fun aPartialNonzeroUpdateNeverRegressesCountsOrDropsTheBallot() {
+        val current = poll(
+            native = true,
+            votes = listOf(vote("o1", "me")),
+            totals = listOf(PollTotal("o1", 5), PollTotal("o2", 4)),
+        )
+        val partial = poll(
+            native = true,
+            countsPartial = true,
+            totals = listOf(PollTotal("o1", 2), PollTotal("o2", 1)),
+        )
+        val merged = mergePollUpdate(current, partial)
+        assertEquals(listOf(5, 4), merged.totals.map { it.count })
+        assertTrue(merged.countsPartial)
+        assertEquals(listOf("o1"), merged.votes.map { it.optionId })
+    }
+
+    @Test
+    fun aPartialUpdateUnionsOptionsAndKeepsMissingCounts() {
+        val current = poll(
+            native = true,
+            totals = listOf(PollTotal("o1", 5), PollTotal("o2", 4)),
+        )
+        val partial = poll(
+            native = true,
+            options = listOf(PollOption("o1", "Pizza"), PollOption("o3", "Tacos")),
+            countsPartial = true,
+            totals = listOf(PollTotal("o1", 2), PollTotal("o3", 3)),
+        )
+        val merged = mergePollUpdate(current, partial)
+        assertEquals(listOf("o1", "o2", "o3"), merged.options.map { it.id })
+        assertEquals(listOf(5, 4, 3), merged.totals.map { it.count })
+        assertTrue(merged.countsPartial)
+    }
+
+    @Test
+    fun aCompleteSnapshotWithoutEveryTallyRowIsTreatedAsPartial() {
+        val current = poll(
+            native = true,
+            totals = listOf(PollTotal("o1", 5), PollTotal("o2", 4)),
+        )
+        val sparse = poll(
+            native = true,
+            totals = listOf(PollTotal("o1", 2)),
+        )
+        val merged = mergePollUpdate(current, sparse)
+        assertEquals(listOf(5, 4), merged.totals.map { it.count })
+        assertTrue(merged.countsPartial)
+    }
+
+    @Test
+    fun aCompleteSnapshotMayLowerCountsAndBecomesAuthoritative() {
+        val current = poll(
+            native = true,
+            votes = listOf(vote("o1", "me")),
+            totals = listOf(PollTotal("o1", 5), PollTotal("o2", 4)),
+        )
+        val complete = poll(
+            native = true,
+            totals = listOf(PollTotal("o1", 1), PollTotal("o2", 0)),
+        )
+        val merged = mergePollUpdate(current, complete)
+        assertEquals(listOf(1, 0), merged.totals.map { it.count })
+        assertFalse(merged.countsPartial)
+        assertEquals(listOf("o1"), merged.votes.map { it.optionId })
+    }
+
+    @Test
+    fun anonymitySticksAcrossMerges() {
+        val hidden = poll(
+            native = true,
+            anonymous = true,
+            totals = listOf(PollTotal("o1", 1), PollTotal("o2", 0)),
+        )
+        val visible = poll(
+            native = true,
+            anonymous = false,
+            totals = listOf(PollTotal("o1", 1), PollTotal("o2", 0)),
+        )
+        assertTrue(mergePollUpdate(hidden, visible).anonymous)
+        assertTrue(mergePollUpdate(visible, hidden).anonymous)
+    }
+
+    @Test
     fun namedVotersAreHiddenOnAnAnonymousPoll() {
         val votes = listOf(vote("o1", "a", "Anna"), vote("o1", "b"))
         assertEquals(listOf("Anna"), votersForOption(poll(votes = votes), "o1").map { it.voterName })

@@ -89,4 +89,69 @@ object RealtimeEvents {
             parseInstant(it.timestamp)?.toEpochMilli() ?: 0L
         }
     }
+
+    /**
+     * A whole message arriving through `message.updated` or `poll.updated`:
+     * when the stored message and the incoming one both carry a poll, fold the
+     * incoming poll into the stored one so the local ballot and the known
+     * counts survive. Otherwise the incoming message stands as sent.
+     */
+    fun mergeMessagePoll(incoming: Message, existing: Message?): Message {
+        val current = existing?.poll
+        val next = incoming.poll
+        return if (next != null && current != null) {
+            incoming.copy(poll = mergePollUpdate(current, next))
+        } else {
+            incoming
+        }
+    }
+
+    /** Fold a bare `poll.updated` poll into the stored poll, if one exists. */
+    fun mergeStoredPoll(current: Poll?, incoming: Poll): Poll =
+        if (current != null) mergePollUpdate(current, incoming) else incoming
+
+    /** Patch one message's poll in a loaded log, keeping every other field. */
+    fun patchLoadedPoll(messages: List<Message>, messageId: String, poll: Poll): List<Message> {
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return messages
+        return messages.mapIndexed { i, message ->
+            if (i == index) message.copy(poll = poll) else message
+        }
+    }
+
+    /**
+     * The inbox row whose last message is [message] gets the message's fresh
+     * facts and snippet, as `poll.updated` does when the event carries the
+     * whole message. Other rows are untouched.
+     */
+    fun applyPollMessageToChats(chats: List<Chat>, message: Message): List<Chat> =
+        chats.map { chat ->
+            if (chat.lastMessageId != message.id) {
+                chat
+            } else {
+                chat.copy(
+                    preview = previewOf(message) ?: chat.preview,
+                    lastDirection = message.direction,
+                    lastKind = message.kind,
+                    lastMediaKind = message.media?.kind,
+                    lastHasPoll = message.poll != null,
+                    lastStatus = message.status,
+                    lastMessageText = message.text,
+                )
+            }
+        }
+
+    /**
+     * The inbox row whose last message is [messageId] gets the bare poll's
+     * question as its preview and the poll mark, as `poll.updated` does when
+     * the event carries only `message_id` and `poll`.
+     */
+    fun applyPollToChats(chats: List<Chat>, messageId: String, poll: Poll): List<Chat> =
+        chats.map { chat ->
+            if (chat.lastMessageId != messageId) {
+                chat
+            } else {
+                chat.copy(preview = "Poll: ${poll.question}", lastHasPoll = true)
+            }
+        }
 }

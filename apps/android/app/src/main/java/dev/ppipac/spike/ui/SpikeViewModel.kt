@@ -47,7 +47,6 @@ import dev.ppipac.spike.data.decideUnlockKey
 import dev.ppipac.spike.data.isAlreadyViewedError
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.kindForMime
-import dev.ppipac.spike.data.mergePollUpdate
 import dev.ppipac.spike.data.messageBodies
 import dev.ppipac.spike.data.needsReveal
 import dev.ppipac.spike.data.toMessageReadNotices
@@ -1156,7 +1155,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             "message.updated" -> {
                 val message = parseEventMessage(data) ?: return
                 if (isLogLoaded(message.chatId)) {
-                    applyToLoadedLog(message)
+                    val existing = loadedMessage(message.chatId, message.id)
+                    applyToLoadedLog(RealtimeEvents.mergeMessagePoll(message, existing))
                     rememberWorkspace()
                 }
             }
@@ -1200,24 +1200,33 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         null
                     }
                 }
-                if (incoming != null) {
-                    ingest(incoming)
+                if (incoming != null && incoming.id.isNotEmpty()) {
+                    if (isLogLoaded(incoming.chatId)) {
+                        val existing = loadedMessage(incoming.chatId, incoming.id)
+                        val merged = RealtimeEvents.mergeMessagePoll(incoming, existing)
+                        applyToLoadedLog(merged)
+                        state = state.copy(
+                            chats = RealtimeEvents.applyPollMessageToChats(state.chats, merged),
+                        )
+                    } else {
+                        state = state.copy(
+                            chats = RealtimeEvents.applyPollMessageToChats(state.chats, incoming),
+                        )
+                    }
+                    rememberWorkspace()
                     return
                 }
                 val messageId = event.optString("message_id")
+                val chatId = event.optString("chat_id")
                 val poll = event.optJSONObject("poll")?.toPoll() ?: return
-                if (messageId.isEmpty()) return
+                if (messageId.isEmpty() || chatId.isEmpty()) return
                 // The network's update is anonymous but carries every option's
-                // total: merge it so the local ballot and "your vote" survive.
+                // total: merge it so the local ballot and known counts survive.
+                val stored = loadedMessage(chatId, messageId)?.poll
+                val mergedPoll = RealtimeEvents.mergeStoredPoll(stored, poll)
+                patchPollInLoadedLog(chatId, messageId, mergedPoll)
                 state = state.copy(
-                    messages = state.messages.map {
-                        if (it.id != messageId) it
-                        else it.copy(poll = it.poll?.let { old -> mergePollUpdate(old, poll) } ?: poll)
-                    },
-                    chats = state.chats.map { chat ->
-                        if (chat.lastMessageId != messageId) chat
-                        else chat.copy(preview = "Poll: ${poll.question}", lastHasPoll = true)
-                    },
+                    chats = RealtimeEvents.applyPollToChats(state.chats, messageId, mergedPoll),
                 )
                 rememberWorkspace()
             }
@@ -1321,6 +1330,31 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         return cache?.messages?.containsKey(chatId) == true
     }
 
+    /** The stored copy of one message in the open log or a cached page. */
+    private fun loadedMessage(chatId: String, messageId: String): Message? {
+        val route = state.route as? Route.Chat
+        if (route?.id == chatId && !state.loadingMessages) {
+            return state.messages.firstOrNull { it.id == messageId }
+        }
+        return cache?.messages?.get(chatId)?.firstOrNull { it.id == messageId }
+    }
+
+    /** Patch one loaded/cached message's poll without touching other fields. */
+    private fun patchPollInLoadedLog(chatId: String, messageId: String, poll: Poll) {
+        val route = state.route as? Route.Chat
+        if (route?.id == chatId && !state.loadingMessages) {
+            val next = RealtimeEvents.patchLoadedPoll(state.messages, messageId, poll)
+            if (next != state.messages) state = state.copy(messages = next)
+            return
+        }
+        val workspace = cache ?: return
+        val page = workspace.messages[chatId] ?: return
+        val next = RealtimeEvents.patchLoadedPoll(page, messageId, poll)
+        if (next != page) {
+            cache = workspace.copy(messages = workspace.messages + (chatId to next))
+        }
+    }
+
     private fun applyToLoadedLog(message: Message) {
         val route = state.route as? Route.Chat
         if (route?.id == message.chatId && !state.loadingMessages) {
@@ -1367,23 +1401,6 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             // The hint is best effort; REST stays the fallback.
         }
         refreshOpenChat()
-    }
-
-    private fun ingest(message: Message) {
-        val known = state.messages.any { it.id == message.id }
-        if (!known) {
-            if ((state.route as? Route.Chat)?.id == message.chatId) {
-                state = state.copy(messages = state.messages + message)
-            }
-        } else {
-            state = state.copy(
-                messages = state.messages.map {
-                    if (it.id == message.id) message.copy(pending = it.pending) else it
-                },
-            )
-        }
-        patchChatPreview(message)
-        rememberWorkspace()
     }
 
     private fun patchChatPreview(message: Message) {

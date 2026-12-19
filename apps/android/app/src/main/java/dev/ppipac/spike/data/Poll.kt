@@ -78,13 +78,55 @@ fun pollVoteCount(poll: Poll): Int {
 }
 
 /**
- * Fold a `poll_update` into the poll on screen. The update is anonymous and
- * carries every option's total but never this instance's ballot: the incoming
- * body wins and the local ballot is kept.
+ * Fold a `poll_update` into the poll on screen, from `mergePollUpdate()` in
+ * `lib/beta.ts`.
+ *
+ * A native update is authoritative only when it is a complete snapshot (not
+ * `counts_partial` and carrying a tally row for every option); a complete
+ * snapshot may lower counts or drop voters. A partial or sparse update is
+ * merged monotonically: per-option counts never decrease, options are unioned,
+ * and the result stays marked `counts_partial`. This instance's own ballot is
+ * never in the network update, so [Poll.votes] is always kept. Network voter
+ * identities (`Poll.voters` in RN) are not modelled in the port yet.
  */
 fun mergePollUpdate(current: Poll, incoming: Poll): Poll {
     if (!current.native || !incoming.native) return incoming
-    return incoming.copy(votes = current.votes)
+    val optionIds = LinkedHashSet<String>()
+    current.options.forEach { optionIds.add(it.id) }
+    incoming.options.forEach { optionIds.add(it.id) }
+    fun incomingCountFor(optionId: String): Int? =
+        incoming.totals.firstOrNull { it.optionId == optionId }?.count
+    val completeSnapshot =
+        !incoming.countsPartial &&
+            incoming.totals.isNotEmpty() &&
+            incoming.options.isNotEmpty() &&
+            optionIds.isNotEmpty() &&
+            optionIds.all { incomingCountFor(it) != null }
+
+    val options = current.options.map { it.copy() }.toMutableList()
+    incoming.options.forEach { option ->
+        if (options.none { it.id == option.id }) options.add(option.copy())
+    }
+    val incomingById = incoming.totals.associate { it.optionId to it.count }
+    val totals = options.map { option ->
+        val currentCount = current.totals.firstOrNull { it.optionId == option.id }?.count ?: 0
+        val incomingCount = incomingById[option.id]
+        val count = if (completeSnapshot) {
+            incomingCount ?: currentCount
+        } else if (incomingCount == null) {
+            currentCount
+        } else {
+            max(currentCount, incomingCount)
+        }
+        PollTotal(option.id, count)
+    }
+    return incoming.copy(
+        options = options,
+        anonymous = current.anonymous || incoming.anonymous,
+        totals = totals,
+        votes = current.votes,
+        countsPartial = !completeSnapshot,
+    )
 }
 
 fun pollPercent(count: Int, total: Int): Int {
