@@ -6,13 +6,22 @@ import {
   type ReactNode,
 } from "react";
 import { AppState, StyleSheet, View } from "react-native";
-import { usePathname, useRouter } from "expo-router";
+import {
+  useNavigationContainerRef,
+  usePathname,
+  useRouter,
+} from "expo-router";
 
 import { BootScreen } from "@/components/boot-screen";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { Screen } from "@/components/ui/screen";
-import { redirectAlreadyAt, redirectMessage } from "@/lib/auth-route";
+import {
+  focusedPathFromRouteChain,
+  focusedRouteChain,
+  redirectMessage,
+  shouldIssueAuthRedirect,
+} from "@/lib/auth-route";
 import { reloadBundle } from "@/lib/palettes";
 import { colors, space } from "@/lib/theme";
 
@@ -84,14 +93,29 @@ export class AppErrorBoundary extends Component<
 export function AuthRedirect({ href }: { href: string }) {
   const router = useRouter();
   const pathname = usePathname();
+  const navigationRef = useNavigationContainerRef();
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
 
   useEffect(() => {
+    const livePathname = () => {
+      try {
+        if (!navigationRef.isReady()) return pathnameRef.current;
+        // Read the focused route from the container at event time: a hidden
+        // layout underneath /share may be frozen, leaving its render props and
+        // refs stale when the app resumes.
+        const chain = focusedRouteChain(navigationRef.getRootState());
+        const live = focusedPathFromRouteChain(chain);
+        if (live) return live;
+      } catch {
+        // Fall back to the last rendered pathname while the router boots.
+      }
+      return pathnameRef.current;
+    };
     const go = () => {
-      // The system biometric prompt returns focus with AppState "active"; if
-      // the redirect already landed, re-issuing it would churn the route.
-      if (redirectAlreadyAt(pathnameRef.current, href)) return;
+      // Never clobber /share or a deeper workspace screen from a stale
+      // redirect (for example a hidden (auth) group resuming in the background).
+      if (!shouldIssueAuthRedirect(livePathname(), href)) return;
       try {
         router.replace(href);
       } catch {
@@ -103,7 +127,7 @@ export function AuthRedirect({ href }: { href: string }) {
       if (next === "active") go();
     });
     return () => subscription.remove();
-  }, [href, router]);
+  }, [href, navigationRef, router]);
 
   return <BootScreen message={redirectMessage(href)} />;
 }

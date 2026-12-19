@@ -11,7 +11,7 @@
 import type { MediaKind } from "@ppipac/contracts";
 import type { ShareIntent, ShareIntentFile } from "expo-share-intent";
 
-import type { AuthStatus } from "./auth-route";
+import { isSharePathname, type AuthStatus } from "./auth-route";
 import type { UploadAsset } from "./types";
 
 /** One entry as `expo-sharing`'s Android receiver returns it. */
@@ -332,8 +332,7 @@ export type ShareIntentRouteAction =
 
 /** Whether the router pathname is already the share screen. */
 export function isShareRoute(pathname: string): boolean {
-  const clean = pathname.split(/[?#]/)[0]?.replace(/\/+$/, "") ?? "";
-  return clean === "/share";
+  return isSharePathname(pathname);
 }
 
 export function decideShareIntentRoute(input: {

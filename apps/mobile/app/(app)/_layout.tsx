@@ -1,4 +1,4 @@
-import { Stack } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 import { View } from "react-native";
 
 import { AppDock } from "@/components/app-dock";
@@ -8,16 +8,23 @@ import { AuthRedirect } from "@/components/error-boundary";
 import { InAppNotice } from "@/components/in-app-notice";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
-import { decideAuthRoute } from "@/lib/auth-route";
+import { decideAuthRoute, isSharePathname } from "@/lib/auth-route";
 import { shouldShowOnboarding } from "@/lib/onboarding";
+import { useShareIntentValue } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 
 export default function WorkspaceLayout() {
   const { status } = useAuth();
+  const { hasShareIntent } = useShareIntentValue();
+  const pathname = usePathname();
+  const pendingShare = status === "unlocked" && hasShareIntent;
 
-  const decision = decideAuthRoute(status, "app");
+  const decision = decideAuthRoute(status, "app", pathname, { pendingShare });
   if (decision.kind === "boot") {
     return <BootScreen message="Opening the workspace…" />;
+  }
+  if (decision.kind === "pending-share") {
+    return <BootScreen message="Opening your share…" />;
   }
   if (decision.kind === "redirect") {
     return <AuthRedirect href={decision.href} />;
@@ -26,8 +33,16 @@ export default function WorkspaceLayout() {
    * First run, before the inbox: one design screen. The flag lives on this
    * device, so a second login never sees it and a fresh install sees it once.
    * `lib/onboarding.ts` spells out the four cases; Skip writes the flag.
+   * While a share is pending (or /share is on top), let ShareIntentGate open
+   * the share screen instead of racing an onboarding redirect.
    */
-  if (shouldShowOnboarding()) return <AuthRedirect href="/(auth)/welcome" />;
+  if (
+    !pendingShare &&
+    !isSharePathname(pathname) &&
+    shouldShowOnboarding()
+  ) {
+    return <AuthRedirect href="/(auth)/welcome" />;
+  }
 
   return (
     <AvatarViewerProvider>

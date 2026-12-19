@@ -5,13 +5,20 @@ import {
   DEFAULT_EMOJI_PALETTE,
   GEN_Z_EMOJI_PALETTE,
 } from "./emoji-palette";
+import { EMOJI_CATALOG } from "./emoji-catalog";
+import { GEN_Z_EMOJI_CHARS } from "./gen-z-emoji";
 import {
+  MESSENGER_REACTION_EMOJIS,
   canReactToMessage,
+  isRestrictedReactionSource,
   ownReactionEmoji,
   quickReactionsFor,
+  reactionCatalogEntries,
   reactionChoice,
   reactionEmojiGroups,
   reactionEmojisFor,
+  sameReactionEmoji,
+  searchReactionEmoji,
 } from "./reaction-emoji";
 
 function reaction(emoji: string, sender_id: string, timestamp: string) {
@@ -19,21 +26,37 @@ function reaction(emoji: string, sender_id: string, timestamp: string) {
 }
 
 describe("reaction emoji gallery data", () => {
-  it("uses the default palette when Gen Z mode is off", () => {
+  it("uses the default quick palette when Gen Z mode is off", () => {
     expect(quickReactionsFor("whatsapp")).toBe(DEFAULT_EMOJI_PALETTE.quick);
     expect(quickReactionsFor("instagram", false)).toBe(DEFAULT_EMOJI_PALETTE.quick);
-    expect(reactionEmojisFor("whatsapp")).toEqual(DEFAULT_EMOJI_PALETTE.grid);
-    expect(reactionEmojiGroups("whatsapp", false)[0]?.label).toBe("Reactions");
   });
 
-  it("uses the Gen Z palette when Gen Z mode is on", () => {
+  it("uses the Gen Z quick palette and grid when Gen Z mode is on", () => {
     expect(quickReactionsFor("whatsapp", true)).toBe(GEN_Z_EMOJI_PALETTE.quick);
     expect(quickReactionsFor("instagram", true)).toBe(GEN_Z_EMOJI_PALETTE.quick);
-    expect(reactionEmojisFor("instagram", true)).toEqual(GEN_Z_EMOJI_PALETTE.grid);
-    expect(reactionEmojiGroups("whatsapp", true)[0]?.label).toBe(
-      "Gen Z reactions",
-    );
-    expect(reactionEmojisFor("whatsapp", true)).toHaveLength(36);
+    expect(GEN_Z_EMOJI_PALETTE.grid).toEqual(GEN_Z_EMOJI_CHARS);
+    expect(GEN_Z_EMOJI_PALETTE.grid).toContain("✌️");
+  });
+
+  it("always puts the full Gen Z section first, then the rest of the catalog", () => {
+    for (const genZ of [false, true]) {
+      const groups = reactionEmojiGroups("whatsapp", genZ);
+      expect(groups[0]?.id).toBe("gen-z");
+      expect(groups[0]?.label).toBe("Gen Z");
+      expect(groups[0]?.emoji).toEqual([...GEN_Z_EMOJI_CHARS]);
+      expect(groups.length).toBeGreaterThan(5);
+      expect(reactionEmojisFor("instagram", genZ)).toEqual(
+        EMOJI_CATALOG.map((entry) => entry.char),
+      );
+      const flat = reactionEmojiGroups("whatsapp", genZ).flatMap(
+        (group) => group.emoji,
+      );
+      expect(flat).toHaveLength(EMOJI_CATALOG.length);
+      expect(new Set(flat).size).toBe(flat.length);
+      for (const group of groups) {
+        expect(group.entries.map((entry) => entry.char)).toEqual([...group.emoji]);
+      }
+    }
   });
 
   it("keeps every palette emoji unique, trimmed and starting with quick", () => {
@@ -55,18 +78,45 @@ describe("reaction emoji gallery data", () => {
 
   it("restricts Messenger to its mapped reactions in both palettes", () => {
     const supported = ["👍", "❤️", "😂", "😮", "😢", "😡", "👎"];
+    expect(MESSENGER_REACTION_EMOJIS).toEqual(supported);
     for (const genZ of [false, true]) {
       const groups = reactionEmojiGroups("facebook", genZ);
       expect(groups).toHaveLength(1);
+      expect(groups[0]?.label).toBe("Messenger reactions");
       expect(groups[0]?.emoji).toEqual(supported);
+      expect(groups[0]?.entries.map((entry) => entry.char)).toEqual(supported);
       const quick = quickReactionsFor("facebook", genZ);
       expect(quick).toHaveLength(6);
       for (const emoji of quick) expect(supported).toContain(emoji);
       for (const emoji of reactionEmojisFor("facebook", genZ)) {
         expect(supported).toContain(emoji);
       }
+      expect(reactionCatalogEntries("facebook").map((entry) => entry.char)).toEqual(
+        supported,
+      );
+      expect(isRestrictedReactionSource("facebook")).toBe(true);
     }
     expect(quickReactionsFor("facebook", true)).not.toContain("💀");
+    expect(isRestrictedReactionSource("whatsapp")).toBe(false);
+    expect(isRestrictedReactionSource("instagram")).toBe(false);
+    expect(isRestrictedReactionSource(null)).toBe(false);
+  });
+
+  it("searches only what the source allows", () => {
+    expect(searchReactionEmoji("facebook", "skull")).toEqual([]);
+    expect(searchReactionEmoji("facebook", "thumbs").map((entry) => entry.char)).toEqual([
+      "👍",
+      "👎",
+    ]);
+    expect(searchReactionEmoji("whatsapp", "srdce").map((entry) => entry.char)).toContain(
+      "❤️",
+    );
+    expect(searchReactionEmoji("instagram", "fire").map((entry) => entry.char)).toContain(
+      "🔥",
+    );
+    expect(searchReactionEmoji(null, "lebka").map((entry) => entry.char)).toContain(
+      "💀",
+    );
   });
 });
 
@@ -103,6 +153,13 @@ describe("reaction selection", () => {
       removes: false,
     });
     expect(reactionChoice([], "u1", "👍").selected).toBe(false);
+  });
+
+  it("compares stored reactions tolerantly across variation selectors", () => {
+    expect(sameReactionEmoji("❤", "❤️")).toBe(true);
+    expect(sameReactionEmoji("💅🏽", "💅")).toBe(true);
+    expect(sameReactionEmoji("🔥", "💧")).toBe(false);
+    expect(sameReactionEmoji(null, "❤️")).toBe(false);
   });
 });
 

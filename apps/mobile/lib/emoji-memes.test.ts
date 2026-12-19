@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { bareEmoji, emojiMeme, GEN_Z_MEME_EMOJI } from "./emoji-memes";
+import { GEN_Z_EMOJI_CHARS } from "./gen-z-emoji";
 
 describe("Gen Z single-emoji memes", () => {
   it("maps the Gen Z starter set to captions", () => {
@@ -11,6 +12,8 @@ describe("Gen Z single-emoji memes", () => {
       expect(meme?.caption.length, emoji).toBeGreaterThan(0);
     }
     expect(GEN_Z_MEME_EMOJI).toContain("💀");
+    // Palette, Gen Z section and memes stay in sync with one curated list.
+    expect(new Set(GEN_Z_MEME_EMOJI)).toEqual(new Set(GEN_Z_EMOJI_CHARS));
   });
 
   it("returns null for unknown, text or empty input", () => {

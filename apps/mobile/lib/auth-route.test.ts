@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   decideAuthRoute,
+  focusedPathFromRouteChain,
+  focusedRouteChain,
+  isSharePathname,
   redirectAlreadyAt,
   redirectMessage,
+  shouldIssueAuthRedirect,
   type AuthStatus,
 } from "./auth-route";
 
@@ -159,5 +163,167 @@ describe("auth routing", () => {
     expect(redirectAlreadyAt("/", "/(app)")).toBe(false);
     expect(redirectAlreadyAt("/", "/")).toBe(false);
     expect(redirectAlreadyAt("/settings", "/(app)")).toBe(false);
+  });
+});
+
+describe("pending share precedence", () => {
+  it("lets ShareIntentGate own /share instead of redirecting to app or welcome", () => {
+    for (const pathname of [
+      "/(auth)/login",
+      "/(auth)/unlock",
+      "/(auth)/register",
+      "/(auth)/welcome",
+      "",
+    ]) {
+      expect(
+        decideAuthRoute("unlocked", "auth", pathname, { pendingShare: true }),
+      ).toEqual({ kind: "pending-share" });
+    }
+    expect(
+      decideAuthRoute("unlocked", "entry", "/", { pendingShare: true }),
+    ).toEqual({ kind: "pending-share" });
+    expect(
+      decideAuthRoute("unlocked", "entry", "", { pendingShare: true }),
+    ).toEqual({ kind: "pending-share" });
+    // The workspace stays mounted underneath; the gate pushes over it.
+    expect(
+      decideAuthRoute("unlocked", "app", "/", { pendingShare: true }),
+    ).toEqual({ kind: "render" });
+  });
+
+  it("still routes signed-out, locked and offline statuses normally while a share waits", () => {
+    expect(
+      decideAuthRoute("signed_out", "auth", "/(auth)/login", {
+        pendingShare: true,
+      }),
+    ).toEqual({ kind: "render" });
+    expect(
+      decideAuthRoute("locked", "auth", "/(auth)/unlock", {
+        pendingShare: true,
+      }),
+    ).toEqual({ kind: "render" });
+    expect(
+      decideAuthRoute("restore_failed", "entry", "/", { pendingShare: true }),
+    ).toEqual({ kind: "render" });
+  });
+
+  it("keeps the normal login to app redirect when there is no pending share", () => {
+    expect(
+      decideAuthRoute("unlocked", "auth", "/(auth)/login", {
+        pendingShare: false,
+      }),
+    ).toEqual({ kind: "redirect", href: "/(app)" });
+    expect(
+      decideAuthRoute("unlocked", "entry", "/", { pendingShare: false }),
+    ).toEqual({ kind: "redirect", href: "/(app)" });
+    expect(
+      decideAuthRoute("unlocked", "auth", "/(auth)/welcome", {
+        pendingShare: false,
+      }),
+    ).toEqual({ kind: "render" });
+  });
+
+  it("keeps a hidden auth/entry group quiet on /share and workspace routes", () => {
+    expect(decideAuthRoute("unlocked", "auth", "/share")).toEqual({
+      kind: "render",
+    });
+    expect(decideAuthRoute("unlocked", "auth", "/chat/abc")).toEqual({
+      kind: "render",
+    });
+    expect(decideAuthRoute("unlocked", "entry", "/share")).toEqual({
+      kind: "boot",
+    });
+    expect(decideAuthRoute("unlocked", "entry", "/(app)/chat/abc")).toEqual({
+      kind: "boot",
+    });
+  });
+});
+
+describe("auth redirect guard", () => {
+  it("never redirects to app from /share or a deeper workspace screen", () => {
+    expect(shouldIssueAuthRedirect("/share", "/(app)")).toBe(false);
+    expect(shouldIssueAuthRedirect("/share?x=1", "/(app)")).toBe(false);
+    expect(shouldIssueAuthRedirect("/chat/abc", "/(app)")).toBe(false);
+    expect(shouldIssueAuthRedirect("/settings", "/(app)")).toBe(false);
+    expect(shouldIssueAuthRedirect("/(app)/chat/abc", "/(app)")).toBe(false);
+  });
+
+  it("still redirects login/unlock/entry to the app", () => {
+    expect(shouldIssueAuthRedirect("/login", "/(app)")).toBe(true);
+    expect(shouldIssueAuthRedirect("/(auth)/unlock", "/(app)")).toBe(true);
+    expect(shouldIssueAuthRedirect("/register", "/(app)")).toBe(true);
+    expect(shouldIssueAuthRedirect("/", "/(app)")).toBe(true);
+    expect(shouldIssueAuthRedirect("", "/(app)")).toBe(true);
+  });
+
+  it("skips a redirect that already landed at its own target", () => {
+    expect(shouldIssueAuthRedirect("/login", "/(auth)/login")).toBe(false);
+    expect(shouldIssueAuthRedirect("/unlock", "/(auth)/unlock")).toBe(false);
+    expect(shouldIssueAuthRedirect("/welcome", "/(auth)/welcome")).toBe(false);
+  });
+
+  it("does not clobber /share with onboarding or settings redirects", () => {
+    expect(shouldIssueAuthRedirect("/share", "/(auth)/welcome")).toBe(false);
+    expect(shouldIssueAuthRedirect("/share", "/(app)/settings")).toBe(false);
+    // Inline onboarding from the workspace still works.
+    expect(shouldIssueAuthRedirect("/chat/abc", "/(auth)/welcome")).toBe(true);
+    expect(shouldIssueAuthRedirect("/", "/(auth)/welcome")).toBe(true);
+  });
+
+  it("lets auth and offline gates still pull a locked user off /share", () => {
+    expect(shouldIssueAuthRedirect("/share", "/(auth)/login")).toBe(true);
+    expect(shouldIssueAuthRedirect("/share", "/(auth)/unlock")).toBe(true);
+    expect(shouldIssueAuthRedirect("/share", "/setup")).toBe(true);
+    expect(shouldIssueAuthRedirect("/share", "/")).toBe(true);
+  });
+
+  it("reads the live focused route from a frozen nested state", () => {
+    const shareState = {
+      index: 1,
+      routes: [
+        { name: "index" },
+        { name: "share" },
+      ],
+    };
+    expect(focusedRouteChain(shareState)).toEqual(["share"]);
+    expect(focusedPathFromRouteChain(["share"])).toBe("/share");
+    expect(isSharePathname(focusedPathFromRouteChain(["__root", "share"]))).toBe(
+      true,
+    );
+
+    const authState = {
+      routes: [
+        {
+          name: "__root",
+          state: {
+            index: 0,
+            routes: [
+              { name: "(auth)", state: { routes: [{ name: "login" }] } },
+            ],
+          },
+        },
+      ],
+    };
+    expect(focusedRouteChain(authState)).toEqual(["__root", "(auth)", "login"]);
+    expect(focusedPathFromRouteChain(["__root", "(auth)", "login"])).toBe(
+      "/(auth)/login",
+    );
+    expect(
+      shouldIssueAuthRedirect(
+        focusedPathFromRouteChain(["__root", "(auth)", "login"]),
+        "/(app)",
+      ),
+    ).toBe(true);
+    expect(
+      shouldIssueAuthRedirect(
+        focusedPathFromRouteChain(["__root", "share"]),
+        "/(app)",
+      ),
+    ).toBe(false);
+    expect(focusedPathFromRouteChain(["__root", "(app)", "index"])).toBe(
+      "/(app)",
+    );
+    expect(focusedRouteChain(null)).toEqual([]);
+    expect(focusedPathFromRouteChain([])).toBe("");
   });
 });

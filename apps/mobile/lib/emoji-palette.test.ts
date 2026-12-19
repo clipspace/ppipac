@@ -39,7 +39,7 @@ describe("emoji palette", () => {
       "🥀",
       "🤭",
     ]);
-    for (const emoji of ["🫡", "😩", "🫶", "🙄", "✨", "🙏"]) {
+    for (const emoji of ["🫡", "😩", "🫶", "🙄", "✨", "🙏", "✌️", "🫠", "🪩"]) {
       expect(GEN_Z_EMOJI_PALETTE.grid).toContain(emoji);
     }
   });
