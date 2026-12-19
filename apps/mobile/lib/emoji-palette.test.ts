@@ -1,23 +1,26 @@
 import { describe, expect, it } from "vitest";
 
+import { EMOJI_CATALOG } from "./emoji-catalog";
 import {
   DEFAULT_EMOJI_PALETTE,
   GEN_Z_EMOJI_PALETTE,
   emojiPalette,
   type EmojiPalette,
 } from "./emoji-palette";
+import { GEN_Z_QUICK_EMOJI } from "./gen-z-emoji";
 
 function expectValidPalette(palette: EmojiPalette) {
   expect(palette.quick.length).toBe(6);
-  expect(palette.grid.length).toBeGreaterThanOrEqual(24);
-  expect(new Set(palette.grid).size).toBe(palette.grid.length);
+  expect(new Set(palette.quick).size).toBe(palette.quick.length);
   for (const emoji of palette.quick) {
-    expect(palette.grid).toContain(emoji);
+    expect(emoji.trim()).toBe(emoji);
+    expect(emoji).not.toBe("");
+    expect(EMOJI_CATALOG.some((entry) => entry.char === emoji), emoji).toBe(true);
   }
 }
 
 describe("emoji palette", () => {
-  it("defaults to the classic quick reactions and a fuller grid", () => {
+  it("defaults to the classic quick reactions", () => {
     expectValidPalette(DEFAULT_EMOJI_PALETTE);
     expect(DEFAULT_EMOJI_PALETTE.quick).toEqual([
       "👍",
@@ -29,8 +32,9 @@ describe("emoji palette", () => {
     ]);
   });
 
-  it("offers the Gen Z set with the most Gen Z emoji first", () => {
+  it("offers the Gen Z quick row from the shared curated list", () => {
     expectValidPalette(GEN_Z_EMOJI_PALETTE);
+    expect(GEN_Z_EMOJI_PALETTE.quick).toBe(GEN_Z_QUICK_EMOJI);
     expect(GEN_Z_EMOJI_PALETTE.quick).toEqual([
       "💀",
       "😭",
@@ -39,9 +43,6 @@ describe("emoji palette", () => {
       "🥀",
       "🤭",
     ]);
-    for (const emoji of ["🫡", "😩", "🫶", "🙄", "✨", "🙏", "✌️", "🫠", "🪩"]) {
-      expect(GEN_Z_EMOJI_PALETTE.grid).toContain(emoji);
-    }
   });
 
   it("selects the palette from the boolean flag", () => {

@@ -1,8 +1,31 @@
 import { describe, expect, it } from "vitest";
+// @ts-expect-error untyped Unicode data package hoisted by the workspace root
+import emojiPresentationModule from "regenerate-unicode-properties/Binary_Property/Emoji_Presentation.js";
 
 import { EMOJI_CATALOG, bareEmoji, emojiEntry } from "./emoji-catalog";
 import { GEN_Z_EMOJI, GEN_Z_EMOJI_CHARS } from "./gen-z-emoji";
 import { emojiMeme } from "./emoji-memes";
+
+interface CodePointSet {
+  contains(codePoint: number): boolean;
+}
+const presentationModule = emojiPresentationModule as unknown as {
+  characters?: CodePointSet;
+  default?: { characters?: CodePointSet };
+};
+const EMOJI_PRESENTATION =
+  presentationModule.characters ?? presentationModule.default?.characters;
+type GraphemeSegmenter = {
+  segment(input: string): Iterable<{ segment: string }>;
+};
+const SegmenterCtor = (
+  Intl as unknown as {
+    Segmenter?: new (
+      locale?: string,
+      options?: { granularity: "grapheme" },
+    ) => GraphemeSegmenter;
+  }
+).Segmenter;
 
 const EXPECTED_GROUPS = [
   "Gen Z",
@@ -92,5 +115,50 @@ describe("emoji catalog", () => {
     expect(emojiEntry("🎧")?.name).toBe("headphone");
     expect(emojiEntry("❤")?.name).toBe("red heart");
     expect(emojiEntry("not-an-emoji")).toBeNull();
+  });
+
+  it("keeps every entry one grapheme and RGI-qualified (FE0F after Emoji_Presentation=No bases)", () => {
+    expect(EMOJI_PRESENTATION).toBeDefined();
+    expect(SegmenterCtor).toBeDefined();
+    const segmenter = new SegmenterCtor!("en", { granularity: "grapheme" });
+    const problems: string[] = [];
+    for (const entry of EMOJI_CATALOG) {
+      const graphemes = Array.from(
+        segmenter.segment(entry.char),
+        (part) => part.segment,
+      );
+      if (graphemes.length !== 1 || graphemes[0] !== entry.char) {
+        problems.push(`${entry.char}: split into ${graphemes.length} graphemes`);
+      }
+      const codes = Array.from(entry.char, (ch) => ch.codePointAt(0) ?? 0);
+      for (let index = 0; index < codes.length; index++) {
+        const code = codes[index]!;
+        const next = codes[index + 1];
+        if (
+          code === 0xfe0f ||
+          code === 0xfe0e ||
+          code === 0x200d ||
+          code === 0x20e3 ||
+          (code >= 0x1f3fb && code <= 0x1f3ff) ||
+          (code >= 0x1f1e6 && code <= 0x1f1ff) ||
+          (code >= 0xe0020 && code <= 0xe007f)
+        ) {
+          continue;
+        }
+        if (EMOJI_PRESENTATION!.contains(code)) continue;
+        if (next !== 0xfe0f) {
+          problems.push(`${entry.char}: U+${code.toString(16)} needs FE0F`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("restores FE0F on entries that were minimally qualified", () => {
+    for (const char of ["🕳️", "👁️‍🗨️", "🏳️‍🌈", "🏳️‍⚧️"]) {
+      expect(emojiEntry(char)?.char).toBe(char);
+    }
+    expect(emojiEntry("🕳")?.char).toBe("🕳️");
+    expect(emojiEntry("🏳‍🌈")?.char).toBe("🏳️‍🌈");
   });
 });

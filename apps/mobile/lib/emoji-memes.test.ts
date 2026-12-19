@@ -12,8 +12,17 @@ describe("Gen Z single-emoji memes", () => {
       expect(meme?.caption.length, emoji).toBeGreaterThan(0);
     }
     expect(GEN_Z_MEME_EMOJI).toContain("💀");
-    // Palette, Gen Z section and memes stay in sync with one curated list.
-    expect(new Set(GEN_Z_MEME_EMOJI)).toEqual(new Set(GEN_Z_EMOJI_CHARS));
+    // Palette, Gen Z section and memes stay in sync in the same order.
+    expect(GEN_Z_MEME_EMOJI).toEqual([...GEN_Z_EMOJI_CHARS]);
+    // No collisions in the raw glyph or the normalized meme lookup key.
+    expect(new Set(GEN_Z_MEME_EMOJI).size).toBe(GEN_Z_MEME_EMOJI.length);
+    expect(new Set(GEN_Z_MEME_EMOJI.map(bareEmoji)).size).toBe(
+      GEN_Z_MEME_EMOJI.length,
+    );
+    const captions = new Set(
+      GEN_Z_MEME_EMOJI.map((emoji) => emojiMeme(emoji)?.caption ?? ""),
+    );
+    expect(captions.has("")).toBe(false);
   });
 
   it("returns null for unknown, text or empty input", () => {

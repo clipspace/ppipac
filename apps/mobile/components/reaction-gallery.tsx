@@ -1,9 +1,22 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import {
+  Dimensions,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+} from "react-native";
 import Animated, { FadeInDown, useReducedMotion } from "react-native-reanimated";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import type { Reaction } from "@ppipac/contracts";
 
+import {
+  EMOJI_GRID_GAP,
+  EMOJI_GRID_MIN_CELL,
+  gridMetrics,
+} from "@/lib/emoji-grid";
 import type { EmojiEntry } from "@/lib/emoji-catalog";
 import {
   groupedEmojiGridItems,
@@ -29,13 +42,7 @@ import { useKeyboardInset } from "@/lib/use-keyboard";
 import { AppText } from "./ui/app-text";
 import { Button } from "./ui/button";
 import { SearchField } from "./ui/search-field";
-
-const CELL_GAP = 4;
-const MIN_CELL = 44;
-const MAX_COLUMNS = 9;
-const SHEET_GUTTER = 40;
-const MIN_GRID_HEIGHT = 200;
-const MAX_GRID_HEIGHT = 380;
+import { SHEET_CONTENT_PADDING } from "./ui/sheet";
 
 const EmojiCell = memo(function EmojiCell({
   entry,
@@ -66,12 +73,14 @@ const EmojiCell = memo(function EmojiCell({
       }
       style={({ pressed }) => [
         styles.cell,
-        { width: size, height: Math.max(MIN_CELL, size) },
+        { width: size, height: Math.max(EMOJI_GRID_MIN_CELL, size) },
         selected ? styles.cellSelected : null,
         pressed ? { backgroundColor: colors.wash } : null,
       ]}
     >
-      <AppText style={styles.emoji}>{entry.char}</AppText>
+      <Text allowFontScaling={false} style={styles.emoji}>
+        {entry.char}
+      </Text>
     </Pressable>
   );
 });
@@ -100,8 +109,10 @@ const HeaderRow = memo(function HeaderRow({
  * WhatsApp get search across all emoji.
  *
  * Rows are chunked into fixed-width strips and virtualized with FlashList, so
- * ~900 emoji scroll smoothly inside the sheet. The list height follows the
- * window minus the measured keyboard, so the keyboard never covers the grid.
+ * ~900 emoji scroll smoothly inside the sheet. While it is open the sheet drag
+ * moves to the grip/header (`dragFromHandleOnly`), so the panel pan cannot
+ * steal grid drags. Grid height follows the measured window/keyboard without
+ * double-subtracting an adjustResize-shrunk window.
  */
 export function ReactionGallery({
   reactions,
@@ -113,8 +124,6 @@ export function ReactionGallery({
   reactions: readonly Reaction[];
   userId?: string | null;
   source?: ChatSource | null;
-  /** Kept for callers; the Gen Z section is always at the top of the gallery. */
-  genZ?: boolean;
   busy?: boolean;
   onPick: (emoji: string) => void;
 }) {
@@ -122,6 +131,7 @@ export function ReactionGallery({
   const window = useWindowDimensions();
   const keyboardInset = useKeyboardInset();
   const [query, setQuery] = useState("");
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const listRef = useRef<FlashListRef<EmojiGridItem>>(null);
 
   const own = ownReactionEmoji(reactions, userId);
@@ -129,25 +139,23 @@ export function ReactionGallery({
   const entries = useMemo(() => reactionCatalogEntries(source), [source]);
   const activeQuery = hasEmojiQuery(query);
 
-  const contentWidth = Math.max(240, window.width - SHEET_GUTTER);
-  const columns = Math.max(
-    5,
-    Math.min(
-      MAX_COLUMNS,
-      Math.floor((contentWidth + CELL_GAP) / (MIN_CELL + CELL_GAP)),
-    ),
-  );
-  const cellSize = Math.min(
-    52,
-    Math.floor((contentWidth - CELL_GAP * (columns - 1)) / columns),
-  );
-  const gridHeight = Math.max(
-    MIN_GRID_HEIGHT,
-    Math.min(
-      MAX_GRID_HEIGHT,
-      Math.round((window.height - keyboardInset) * 0.42),
-    ),
-  );
+  const contentWidth =
+    measuredWidth ??
+    Math.max(240, window.width - SHEET_CONTENT_PADDING * 2);
+  const { columns, cellSize, gridHeight } = gridMetrics({
+    width: contentWidth,
+    windowHeight: window.height,
+    screenHeight: Dimensions.get("screen").height,
+    keyboardInset,
+  });
+
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    if (!Number.isFinite(next) || next <= 0) return;
+    setMeasuredWidth((previous) =>
+      previous !== null && Math.abs(previous - next) < 0.5 ? previous : next,
+    );
+  }, []);
 
   const results = useMemo(
     () => (activeQuery ? searchEmoji(query, entries) : null),
@@ -231,6 +239,7 @@ export function ReactionGallery({
     <Animated.View
       entering={reduced ? undefined : FadeInDown.duration(motion.duration.quick)}
       accessibilityLabel="Emoji gallery"
+      onLayout={onLayout}
       style={styles.root}
     >
       {own ? (
@@ -247,7 +256,9 @@ export function ReactionGallery({
           <AppText variant="meta" color={colors.ink}>
             Remove reaction
           </AppText>
-          <AppText style={styles.removeEmoji}>{own}</AppText>
+          <Text allowFontScaling={false} style={styles.removeEmoji}>
+            {own}
+          </Text>
         </Pressable>
       ) : null}
 
@@ -309,7 +320,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
   },
-  removeEmoji: { fontSize: 18, lineHeight: 24 },
+  removeEmoji: { fontSize: 18, lineHeight: 24, color: colors.ink },
   listContent: { paddingBottom: 8 },
   groupHeader: {
     flexDirection: "row",
@@ -321,8 +332,8 @@ const styles = StyleSheet.create({
   },
   row: {
     flexDirection: "row",
-    gap: CELL_GAP,
-    marginBottom: CELL_GAP,
+    gap: EMOJI_GRID_GAP,
+    marginBottom: EMOJI_GRID_GAP,
   },
   cell: {
     alignItems: "center",
@@ -336,7 +347,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.wash,
     borderColor: colors.accent,
   },
-  emoji: { fontSize: 23, lineHeight: 30 },
+  emoji: { fontSize: 23, lineHeight: 30, color: colors.ink },
   empty: {
     alignItems: "flex-start",
     gap: 10,

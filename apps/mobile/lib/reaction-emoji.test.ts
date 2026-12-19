@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SOURCE_META } from "./beta";
+import { SOURCE_META, toggleReaction } from "./beta";
 import {
   DEFAULT_EMOJI_PALETTE,
   GEN_Z_EMOJI_PALETTE,
@@ -31,11 +31,10 @@ describe("reaction emoji gallery data", () => {
     expect(quickReactionsFor("instagram", false)).toBe(DEFAULT_EMOJI_PALETTE.quick);
   });
 
-  it("uses the Gen Z quick palette and grid when Gen Z mode is on", () => {
+  it("uses the Gen Z quick palette when Gen Z mode is on", () => {
     expect(quickReactionsFor("whatsapp", true)).toBe(GEN_Z_EMOJI_PALETTE.quick);
     expect(quickReactionsFor("instagram", true)).toBe(GEN_Z_EMOJI_PALETTE.quick);
-    expect(GEN_Z_EMOJI_PALETTE.grid).toEqual(GEN_Z_EMOJI_CHARS);
-    expect(GEN_Z_EMOJI_PALETTE.grid).toContain("✌️");
+    expect(GEN_Z_EMOJI_CHARS).toContain("✌️");
   });
 
   it("always puts the full Gen Z section first, then the rest of the catalog", () => {
@@ -59,19 +58,18 @@ describe("reaction emoji gallery data", () => {
     }
   });
 
-  it("keeps every palette emoji unique, trimmed and starting with quick", () => {
+  it("keeps every quick reaction unique, trimmed and present in the catalog", () => {
     for (const genZ of [false, true]) {
       const palette = genZ ? GEN_Z_EMOJI_PALETTE : DEFAULT_EMOJI_PALETTE;
-      expect(palette.grid.length).toBeGreaterThanOrEqual(30);
-      expect(palette.grid.slice(0, palette.quick.length)).toEqual(
-        palette.quick,
-      );
-      const seen = new Set<string>();
-      for (const emoji of palette.grid) {
+      expect(palette.quick).toHaveLength(6);
+      expect(new Set(palette.quick).size).toBe(palette.quick.length);
+      for (const emoji of palette.quick) {
         expect(emoji.trim(), emoji).toBe(emoji);
         expect(emoji).not.toBe("");
-        expect(seen.has(emoji), `duplicate ${emoji}`).toBe(false);
-        seen.add(emoji);
+        expect(
+          EMOJI_CATALOG.some((entry) => entry.char === emoji),
+          emoji,
+        ).toBe(true);
       }
     }
   });
@@ -104,10 +102,20 @@ describe("reaction emoji gallery data", () => {
 
   it("searches only what the source allows", () => {
     expect(searchReactionEmoji("facebook", "skull")).toEqual([]);
+    expect(searchReactionEmoji("facebook", "pizza")).toEqual([]);
     expect(searchReactionEmoji("facebook", "thumbs").map((entry) => entry.char)).toEqual([
       "👍",
       "👎",
     ]);
+    expect(searchReactionEmoji("facebook", "laugh").map((entry) => entry.char)).toEqual([
+      "😂",
+    ]);
+    expect(searchReactionEmoji("facebook", "❤").map((entry) => entry.char)).toEqual([
+      "❤️",
+    ]);
+    for (const entry of searchReactionEmoji("facebook", "face")) {
+      expect(MESSENGER_REACTION_EMOJIS).toContain(entry.char);
+    }
     expect(searchReactionEmoji("whatsapp", "srdce").map((entry) => entry.char)).toContain(
       "❤️",
     );
@@ -160,6 +168,32 @@ describe("reaction selection", () => {
     expect(sameReactionEmoji("💅🏽", "💅")).toBe(true);
     expect(sameReactionEmoji("🔥", "💧")).toBe(false);
     expect(sameReactionEmoji(null, "❤️")).toBe(false);
+  });
+
+  it("selects quick reactions tolerantly when the stored char lacks VS16 or has a skin tone", () => {
+    const noVs = [reaction("❤", "u1", "2026-01-01T10:00:00Z")];
+    expect(reactionChoice(noVs, "u1", "❤️")).toEqual({
+      emoji: "❤️",
+      selected: true,
+      removes: true,
+    });
+    const toned = [reaction("💅🏽", "u1", "2026-01-01T10:00:00Z")];
+    expect(reactionChoice(toned, "u1", "💅").selected).toBe(true);
+    expect(reactionChoice(noVs, "u1", "🔥").selected).toBe(false);
+    expect(reactionChoice(noVs, "u2", "❤️").selected).toBe(false);
+  });
+
+  it("toggles off a stored reaction when the selected variant differs", () => {
+    const noVs = [reaction("❤", "u1", "2026-01-01T10:00:00Z")];
+    expect(toggleReaction(noVs, "❤️", "u1")).toEqual([]);
+    const toned = [reaction("💅🏽", "u1", "2026-01-01T10:00:00Z")];
+    expect(toggleReaction(toned, "💅", "u1")).toEqual([]);
+    // Choosing a different emoji still replaces the old one.
+    expect(
+      toggleReaction(noVs, "🔥", "u1", "2026-01-01T10:01:00Z"),
+    ).toEqual([
+      { emoji: "🔥", sender_id: "u1", timestamp: "2026-01-01T10:01:00Z" },
+    ]);
   });
 });
 

@@ -10,6 +10,7 @@
 import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
+import { sameReactionEmoji } from "./reaction-emoji";
 import type {
   AccountLoginCaptcha,
   AccountLoginVerifyRequest,
@@ -1677,7 +1678,7 @@ export function toggleReaction(
   at = new Date().toISOString(),
 ): Reaction[] {
   const mine = reactions.find((reaction) => reaction.sender_id === userId);
-  if (mine?.emoji === emoji) {
+  if (mine && sameReactionEmoji(mine.emoji, emoji)) {
     return reactions.filter((reaction) => reaction.sender_id !== userId);
   }
   return [

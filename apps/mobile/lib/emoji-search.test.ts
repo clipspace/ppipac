@@ -47,6 +47,13 @@ describe("emoji search", () => {
     expect(searchEmoji("🍋‍🟩").map((entry) => entry.char)).toContain("🍋‍🟩");
   });
 
+  it("matches skin-tone variants and ZWJ sequences without VS16", () => {
+    expect(searchEmoji("👍🏽").map((entry) => entry.char)).toContain("👍");
+    expect(searchEmoji("❤‍🔥").map((entry) => entry.char)).toContain("❤️‍🔥");
+    expect(searchEmoji("🏳‍🌈").map((entry) => entry.char)).toContain("🏳️‍🌈");
+    expect(searchEmoji("👁‍🗨").map((entry) => entry.char)).toContain("👁️‍🗨️");
+  });
+
   it("ANDs multiple words", () => {
     const chars = searchEmoji("crying face").map((entry) => entry.char);
     expect(chars).toContain("😭");

@@ -12,11 +12,11 @@ import type { Reaction } from "@ppipac/contracts";
 
 import {
   EMOJI_CATALOG,
+  bareEmoji,
   emojiEntry,
   type EmojiEntry,
 } from "./emoji-catalog";
 import { emojiSections, searchEmoji } from "./emoji-search";
-import { bareEmoji } from "./emoji-catalog";
 import { emojiPalette } from "./emoji-palette";
 import type { Capabilities, ChatSource } from "./types";
 
@@ -174,7 +174,7 @@ export function reactionChoice(
   userId: string | null | undefined,
   emoji: string,
 ): ReactionChoice {
-  const selected = ownReactionEmoji(reactions, userId) === emoji;
+  const selected = sameReactionEmoji(ownReactionEmoji(reactions, userId), emoji);
   return { emoji, selected, removes: selected };
 }
 
