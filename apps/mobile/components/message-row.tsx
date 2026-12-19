@@ -444,7 +444,6 @@ function SingleEmojiGlyph({
   messageId,
   pop,
   reduced,
-  visible,
   color,
   alignEnd,
 }: {
@@ -452,11 +451,13 @@ function SingleEmojiGlyph({
   messageId: string;
   pop: boolean;
   reduced: boolean;
-  visible: boolean;
   color: string;
   alignEnd: boolean;
 }) {
   const size = EMOJI_SIZE.single;
+  // Subscribe at the leaf, not in MessageRow: viewability changes must not
+  // re-render every mounted row and link preview.
+  const visible = useVideoInViewport(messageId);
   const popStyle = useEmojiPopStyle(messageId, pop, reduced, visible);
   return (
     <View style={[styles.jumboEmoji, alignEnd ? styles.jumboEnd : null]}>
@@ -484,7 +485,6 @@ function JumboEmoji({
   messageId,
   pop,
   reduced,
-  visible,
   color,
   alignEnd,
 }: {
@@ -493,7 +493,6 @@ function JumboEmoji({
   messageId: string;
   pop: boolean;
   reduced: boolean;
-  visible: boolean;
   color: string;
   alignEnd: boolean;
 }) {
@@ -504,7 +503,6 @@ function JumboEmoji({
         messageId={messageId}
         pop={pop}
         reduced={reduced}
-        visible={visible}
         color={color}
         alignEnd={alignEnd}
       />
@@ -537,16 +535,15 @@ function GenZEmojiMemeSticker({
   messageId,
   pop,
   reduced,
-  visible,
   color,
 }: {
   meme: EmojiMeme;
   messageId: string;
   pop: boolean;
   reduced: boolean;
-  visible: boolean;
   color: string;
 }) {
+  const visible = useVideoInViewport(messageId);
   const popStyle = useEmojiPopStyle(messageId, pop, reduced, visible, -0.07);
   return (
     <View style={styles.memeWrap}>
@@ -611,7 +608,6 @@ export const MessageRow = memo(function MessageRow({
   /** Appearance extras are live: a toggle repaints without a bundle reload. */
   const emojiOnlyEnabled = useEmojiOnlyBackground();
   const { state: genZState, loaded: genZLoaded } = useGenZState();
-  const inViewport = useVideoInViewport(message.id);
   const wallpaper = useChatWallpaper(message.chat_id);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
@@ -849,11 +845,12 @@ export const MessageRow = memo(function MessageRow({
    * for the kv read so cold start cannot paint plain jumbo and then swap.
    */
   const genZMemesActive = genZLoaded && singleEmojiMemesActive(genZState);
-  const emojiMeme =
-    jumboTier === "single" && genZMemesActive
-      ? lookupEmojiMeme(message.text)
-      : null;
-  const emojiAwaitingGenZ = jumboTier === "single" && !genZLoaded;
+  const bundledMeme =
+    jumboTier === "single" ? lookupEmojiMeme(message.text) : null;
+  const emojiMeme = bundledMeme && genZMemesActive ? bundledMeme : null;
+  // Only glyphs with a bundled meme can change treatment after the kv read;
+  // a plain single emoji (🦄) renders immediately instead of reserving a box.
+  const emojiAwaitingGenZ = bundledMeme !== null && !genZLoaded;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   const missingMedia =
@@ -1255,15 +1252,19 @@ export const MessageRow = memo(function MessageRow({
               delayLongPress={350}
               style={({ pressed }) => [
                 styles.replyQuote,
+                outgoing ? styles.replyQuoteOut : styles.replyQuoteIn,
+                quoteLayout?.maxWidthPercent != null
+                  ? { maxWidth: `${quoteLayout.maxWidthPercent}%` }
+                  : null,
                 pressed ? styles.replyQuotePressed : null,
               ]}
             >
               {quoteLayout?.showAuthor ? (
                 <AppText
                   variant="micro"
-                  // Inside our own bubble the sender colour is unreadable on the
-                  // accent fill, so the quote's name uses the bubble's own ink.
-                  color={outgoing ? ink : colors.accent}
+                  // Both sides use the bubble's own body ink so the author and
+                  // snippet stay readable on the quote's tinted shade.
+                  color={ink}
                   style={styles.replyAuthor}
                   numberOfLines={quoteLayout.authorNumberOfLines}
                 >
@@ -1273,6 +1274,7 @@ export const MessageRow = memo(function MessageRow({
               {quoteLayout?.showSnippet ? (
                 <AppText
                   variant="micro"
+                  color={ink}
                   numberOfLines={quoteLayout.snippetNumberOfLines}
                 >
                   {replySnippet}
@@ -1363,7 +1365,6 @@ export const MessageRow = memo(function MessageRow({
               messageId={message.id}
               pop={animateEntrance}
               reduced={reduced}
-              visible={inViewport}
               color={bareEmoji ? colors.text : ink}
             />
           ) : message.text && !showPoll && jumboTier ? (
@@ -1373,7 +1374,6 @@ export const MessageRow = memo(function MessageRow({
               messageId={message.id}
               pop={bareEmoji && animateEntrance}
               reduced={reduced}
-              visible={inViewport}
               color={bareEmoji ? colors.text : ink}
               alignEnd={outgoing}
             />
@@ -1970,7 +1970,10 @@ const styles = StyleSheet.create({
   replyQuote: {
     borderLeftWidth: 2,
     borderLeftColor: colors.accent,
+    borderRadius: 8,
     paddingLeft: 8,
+    paddingRight: 8,
+    paddingVertical: 4,
     gap: 1,
     marginBottom: 2,
     // The real fix: the quote used to carry maxWidth: "92%", which Yoga
@@ -1983,6 +1986,8 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     minWidth: 0,
   },
+  replyQuoteIn: { backgroundColor: bubbleTokens.incomingQuoteColor },
+  replyQuoteOut: { backgroundColor: bubbleTokens.outgoingQuoteColor },
   replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },

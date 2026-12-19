@@ -97,7 +97,6 @@ function isTag(codePoint: number): boolean {
 function isClusterModifier(codePoint: number): boolean {
   return (
     VARIATION_SELECTORS.has(codePoint) ||
-    codePoint === ZWJ ||
     codePoint === KEYCAP ||
     isSkinTone(codePoint) ||
     isTag(codePoint)
@@ -220,10 +219,7 @@ function parseEmoji(text: string | null | undefined): EmojiParseResult {
             i + 1 < chars.length ? codePointOfChar(chars[i + 1]!) : 0;
           const joins =
             after !== 0 &&
-            after !== ZWJ &&
-            (isEmojiBase(after) ||
-              isRegionalIndicator(after) ||
-              isClusterModifier(after));
+            (isEmojiBase(after) || isRegionalIndicator(after));
           if (!joins) {
             // A dangling ZWJ is malformed; keep the message out of the jumbo
             // emoji path rather than rendering a broken cluster.

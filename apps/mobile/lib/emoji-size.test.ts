@@ -181,6 +181,19 @@ describe("emoji classification", () => {
       tier: null,
     });
     expect(isEmojiOnlyText("😀\u200d")).toBe(false);
+    // ZWJ after keycap/flag and before a bare variation selector is malformed.
+    for (const text of [
+      "🇨🇨\u200d",
+      "1️⃣\u200d",
+      "😀\u200d\ufe0f",
+    ]) {
+      expect(classifyEmoji(text), JSON.stringify(text)).toMatchObject({
+        kind: "none",
+        emojiOnly: false,
+        tier: null,
+      });
+      expect(isEmojiOnlyText(text), JSON.stringify(text)).toBe(false);
+    }
   });
 });
 

@@ -382,7 +382,6 @@ describe("reply quote layout", () => {
     });
     expect(layout).toEqual({
       maxWidthPercent: null,
-      contentSized: true,
       showAuthor: true,
       authorNumberOfLines: 1,
       showSnippet: true,
@@ -397,7 +396,6 @@ describe("reply quote layout", () => {
         "A very long quoted paragraph that keeps going and going well past the width of the bubble",
     });
     expect(layout.maxWidthPercent).toBeNull();
-    expect(layout.contentSized).toBe(true);
     expect(layout.authorNumberOfLines).toBe(1);
     expect(layout.snippetNumberOfLines).toBe(2);
   });

@@ -143,11 +143,10 @@ export interface ReplyQuoteLayout {
   /**
    * A percentage maxWidth on the quote resolved against the row width in
    * Yoga, not the shrink-wrapped bubble, so a short reply under a quote was
-   * stretched into a huge empty bubble. The quote is content-sized instead.
+   * stretched into a huge empty bubble. It stays null so the quote is
+   * content-sized; the row still applies this field directly.
    */
-  maxWidthPercent: null;
-  /** The bubble measures its own content; the quote never sets a fixed width. */
-  contentSized: true;
+  maxWidthPercent: number | null;
   showAuthor: boolean;
   /** Long author names are capped to one ellipsized line. */
   authorNumberOfLines: 0 | 1;
@@ -184,7 +183,6 @@ export function replyQuoteLayout({
   const showSnippet = snippetText.length > 0 || quotedHasMedia;
   return {
     maxWidthPercent: null,
-    contentSized: true,
     showAuthor,
     authorNumberOfLines: showAuthor ? 1 : 0,
     showSnippet,
