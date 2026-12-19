@@ -8,7 +8,6 @@ import {
 } from "react";
 import {
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -42,6 +41,7 @@ import {
   snapPixelHeights,
 } from "@/lib/sheet-snap";
 import { colors } from "@/lib/theme";
+import { KeyboardAvoider } from "./keyboard-avoiding";
 
 /** Release thresholds for dismissing a non-snapping sheet by dragging down. */
 const DISMISS_DISTANCE = 96;
@@ -429,14 +429,14 @@ export function Sheet({
             resizes for the IME, so the sheet is lifted by the measured
             keyboard height instead of relying on KeyboardAvoidingView. iOS
             still uses the built-in padding. */}
-        <KeyboardAvoidingView
+        <KeyboardAvoider
           style={[
             styles.keyboard,
             Platform.OS === "android" && keyboardInset > 0
               ? { paddingBottom: keyboardInset }
               : null,
           ]}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior="padding"
           keyboardVerticalOffset={0}
         >
           <Animated.View style={[styles.backdrop, backdropStyle]} pointerEvents="none" />
@@ -504,7 +504,7 @@ export function Sheet({
               ) : null}
             </Animated.View>
           </GestureDetector>
-        </KeyboardAvoidingView>
+        </KeyboardAvoider>
       </GestureHandlerRootView>
     </Modal>
   );

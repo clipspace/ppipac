@@ -9,11 +9,17 @@ import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
+import { pendingShareNotice } from "@/lib/share-intent";
+import { useShareIntentValue } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 
 export default function Entry() {
   const auth = useAuth();
   const router = useRouter();
+  const shareIntent = useShareIntentValue();
+  const shareNotice = shareIntent.hasShareIntent
+    ? pendingShareNotice(auth.status)
+    : null;
 
   const decision = decideAuthRoute(auth.status, "entry");
   if (decision.kind === "boot") {
@@ -49,6 +55,7 @@ export default function Entry() {
         </View>
 
         <View style={styles.actions}>
+          {shareNotice ? <Notice tone="plain">{shareNotice}</Notice> : null}
           <Notice tone="plain">
             Cached chats stay. Messages stay hidden until unlocked.
           </Notice>

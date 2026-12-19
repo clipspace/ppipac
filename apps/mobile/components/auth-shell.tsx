@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import {
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -13,6 +12,7 @@ import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
+import { KeyboardAvoider } from "./ui/keyboard-avoiding";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
 import { Reveal } from "./ui/reveal";
@@ -63,14 +63,14 @@ export function AuthShell({
 
   return (
     <Screen edges={["top", "bottom"]}>
-      <KeyboardAvoidingView
+      <KeyboardAvoider
         style={[
           styles.flex,
           Platform.OS === "android" && keyboardInset > 0
             ? { paddingBottom: keyboardInset }
             : null,
         ]}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
       >
         <ScrollView
           contentContainerStyle={[
@@ -129,7 +129,7 @@ export function AuthShell({
             ) : null}
           </ShellBlock>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </Screen>
   );
 }

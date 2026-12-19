@@ -1,7 +1,6 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useState } from "react";
 import {
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -12,6 +11,7 @@ import { useRouter } from "expo-router";
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
+import { KeyboardAvoider } from "@/components/ui/keyboard-avoiding";
 import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { Rule } from "@/components/ui/rule";
@@ -85,14 +85,14 @@ export default function SetupScreen() {
 
   return (
     <Screen edges={["top", "bottom"]}>
-      <KeyboardAvoidingView
+      <KeyboardAvoider
         style={[
           styles.flex,
           Platform.OS === "android" && keyboardInset > 0
             ? { paddingBottom: keyboardInset }
             : null,
         ]}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
       >
         <ScrollView
           contentContainerStyle={[
@@ -200,7 +200,7 @@ export default function SetupScreen() {
             </AppText>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </Screen>
   );
 }

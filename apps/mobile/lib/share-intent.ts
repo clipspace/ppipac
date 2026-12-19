@@ -11,6 +11,7 @@
 import type { MediaKind } from "@ppipac/contracts";
 import type { ShareIntent, ShareIntentFile } from "expo-share-intent";
 
+import type { AuthStatus } from "./auth-route";
 import type { UploadAsset } from "./types";
 
 /** One entry as `expo-sharing`'s Android receiver returns it. */
@@ -309,4 +310,94 @@ export function stagedGlyph(
   if (kind === "audio") return "audio";
   if (kind === "document") return "document";
   return "image";
+}
+
+/**
+ * Where a pending share should go, given the current auth status and route.
+ *
+ * The payload itself lives in the native share receiver until the share screen
+ * is closed or a chat is picked, so "wait" never clears it: signing in,
+ * unlocking, connecting a server or opening the offline session re-evaluates
+ * this and opens the share screen once the workspace is unlocked.
+ */
+export type ShareIntentRouteAction =
+  | { kind: "idle" }
+  | { kind: "open"; href: "/share" }
+  | {
+      kind: "wait";
+      reason: Exclude<AuthStatus, "unlocked">;
+      /** The surface that resolves the wait before the share can open. */
+      surface: "login" | "unlock" | "setup" | "offline" | "boot";
+    };
+
+/** Whether the router pathname is already the share screen. */
+export function isShareRoute(pathname: string): boolean {
+  const clean = pathname.split(/[?#]/)[0]?.replace(/\/+$/, "") ?? "";
+  return clean === "/share";
+}
+
+export function decideShareIntentRoute(input: {
+  hasShareIntent: boolean;
+  status: AuthStatus;
+  pathname: string;
+}): ShareIntentRouteAction {
+  if (!input.hasShareIntent) return { kind: "idle" };
+  if (input.status === "unlocked") {
+    return isShareRoute(input.pathname)
+      ? { kind: "idle" }
+      : { kind: "open", href: "/share" };
+  }
+  switch (input.status) {
+    case "signed_out":
+      return { kind: "wait", reason: "signed_out", surface: "login" };
+    case "locked":
+      return { kind: "wait", reason: "locked", surface: "unlock" };
+    case "needs_setup":
+      return { kind: "wait", reason: "needs_setup", surface: "setup" };
+    case "restore_failed":
+      return { kind: "wait", reason: "restore_failed", surface: "offline" };
+    case "booting":
+      return { kind: "wait", reason: "booting", surface: "boot" };
+  }
+}
+
+/**
+ * The one-line notice an auth/offline screen shows while a share waits for it.
+ * Returns null once the workspace is unlocked (the share screen is opening).
+ */
+export function pendingShareNotice(status: AuthStatus): string | null {
+  switch (status) {
+    case "signed_out":
+      return "You shared something to ppipac. Sign in to finish sending it.";
+    case "locked":
+      return "You shared something to ppipac. Unlock to finish sending it.";
+    case "restore_failed":
+      return "A shared item is waiting. Continue offline or try again and it will open.";
+    case "needs_setup":
+      return "A shared item is waiting. Choose your server to continue.";
+    default:
+      return null;
+  }
+}
+
+const SYNTHETIC_SHARE_LINK =
+  /^(?:ppipac:\/\/|\/)?expo-sharing\/?(?:[?#].*)?$/i;
+
+/**
+ * Expo Sharing rewrites a share intent into the synthetic
+ * `ppipac://expo-sharing` link so the app opens its default route.
+ *
+ * On a cold start that link must become `/` so Entry applies the normal auth
+ * gate (login, unlock, setup or the offline gate) and ShareIntentGate opens
+ * the pending share once unlocked. When the app is already alive, return null
+ * so expo-router ignores the link entirely instead of navigating away from
+ * the screen the person was on; the share gate handles the new payload.
+ */
+export function redirectShareSystemPath(event: {
+  path: string;
+  initial: boolean;
+}): string | null {
+  const path = event.path.trim();
+  if (!SYNTHETIC_SHARE_LINK.test(path)) return event.path;
+  return event.initial ? "/" : null;
 }

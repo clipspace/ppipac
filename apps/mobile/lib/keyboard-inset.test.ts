@@ -1,7 +1,11 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { keyboardCoveredHeight, SYSTEM_BAR_BAND } from "./keyboard-inset";
+import {
+  keyboardCoveredHeight,
+  SYSTEM_BAR_BAND,
+  usesNativeKeyboardAvoiding,
+} from "./keyboard-inset";
 
 describe("keyboard covered height", () => {
   it("adds the navigation bar back to the event height", () => {
@@ -70,5 +74,13 @@ describe("keyboard covered height", () => {
     expect(
       keyboardCoveredHeight({ height: Number.NaN, screenY: 452, screenHeight: 800 }),
     ).toBe(0);
+  });
+});
+
+describe("native keyboard avoiding", () => {
+  it("only mounts KeyboardAvoidingView on iOS", () => {
+    expect(usesNativeKeyboardAvoiding("ios")).toBe(true);
+    expect(usesNativeKeyboardAvoiding("android")).toBe(false);
+    expect(usesNativeKeyboardAvoiding("web")).toBe(false);
   });
 });
