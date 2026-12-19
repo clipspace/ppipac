@@ -10,6 +10,7 @@ import {
   SettingsSwitchRow,
 } from "@/components/ui/settings-row";
 import {
+  INSTAGRAM_PERSONAL_SESSION_REQUIRED,
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeatureGate,
 } from "@/lib/experimental-instagram";
@@ -29,15 +30,17 @@ export function ExperimentalSection() {
   const openCopy =
     gate.reason === "no-account"
       ? t("settings.experimental.noAccountCopy")
-      : gate.reason === "toggle-off"
-        ? t("settings.experimental.toggleOffCopy")
-        : gate.account?.status === "error"
-          ? t("settings.experimental.reconnectCopy")
-          : gate.account
-            ? t("settings.experimental.connectedAs", {
-                name: gate.account.display_name,
-              })
-            : undefined;
+      : gate.reason === "personal-session-required"
+        ? INSTAGRAM_PERSONAL_SESSION_REQUIRED
+        : gate.reason === "toggle-off"
+          ? t("settings.experimental.toggleOffCopy")
+          : gate.account?.status === "error"
+            ? t("settings.experimental.reconnectCopy")
+            : gate.account
+              ? t("settings.experimental.connectedAs", {
+                  name: gate.account.display_name,
+                })
+              : undefined;
 
   return (
     <View style={styles.body}>
@@ -71,7 +74,7 @@ export function ExperimentalSection() {
         </AppText>
       </View>
 
-      {gate.reason === "no-account" ? (
+      {gate.reason === "no-account" || gate.reason === "personal-session-required" ? (
         <Notice
           tone="offline"
           action={
@@ -80,7 +83,9 @@ export function ExperimentalSection() {
             </TextButton>
           }
         >
-          {t("settings.experimental.noAccountNotice")}
+          {gate.reason === "no-account"
+            ? t("settings.experimental.noAccountNotice")
+            : INSTAGRAM_PERSONAL_SESSION_REQUIRED}
         </Notice>
       ) : null}
 

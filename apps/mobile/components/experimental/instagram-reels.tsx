@@ -38,10 +38,10 @@ import { Notice } from "@/components/ui/notice";
 import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import {
-  appendUniqueById,
   compactInstagramCount,
   instagramFeedError,
   instagramRelativeTime,
+  mergeInstagramPage,
   reelShouldPlay,
 } from "@/lib/experimental-instagram";
 import { initials, truncate } from "@/lib/format";
@@ -618,6 +618,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   const loadingMoreRef = useRef(false);
   const loadMoreBlockedRef = useRef(false);
   const cursorRef = useRef<string | null>(null);
+  const itemsRef = useRef<InstagramReelItem[]>([]);
   const activeIndexRef = useRef(0);
   const pageHeightRef = useRef(0);
   const previousPageHeightRef = useRef(0);
@@ -702,6 +703,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         if (mode === "refresh") {
           listRef.current?.scrollToOffset({ offset: 0, animated: false });
         }
+        itemsRef.current = page.items;
         setItems(page.items);
         setActiveIndex(0);
         activeIndexRef.current = 0;
@@ -746,11 +748,18 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
           controller.signal,
         );
         if (!aliveRef.current || request !== generationRef.current) return;
-        setItems((current) => appendUniqueById(current, page.items));
-        // A cursor that did not advance would loop forever; treat it as the end.
-        const next = page.next_cursor === cursor ? null : page.next_cursor;
-        cursorRef.current = next;
-        setNextCursor(next);
+        // Stop auto-loading on a page with no new ids or a repeated cursor:
+        // walking it would loop forever on end-reached.
+        const merged = mergeInstagramPage(
+          itemsRef.current,
+          page.items,
+          cursor,
+          page.next_cursor,
+        );
+        itemsRef.current = merged.items;
+        setItems(merged.items);
+        cursorRef.current = merged.nextCursor;
+        setNextCursor(merged.nextCursor);
       } catch (cause) {
         if (
           !aliveRef.current ||
@@ -772,6 +781,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   );
 
   useEffect(() => {
+    itemsRef.current = [];
     setItems([]);
     cursorRef.current = null;
     setNextCursor(null);

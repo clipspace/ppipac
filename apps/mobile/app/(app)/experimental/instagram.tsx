@@ -10,7 +10,10 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Segmented } from "@/components/ui/field";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
-import { instagramFeatureGate } from "@/lib/experimental-instagram";
+import {
+  INSTAGRAM_PERSONAL_SESSION_REQUIRED,
+  instagramFeatureGate,
+} from "@/lib/experimental-instagram";
 import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
@@ -57,10 +60,13 @@ export default function ExperimentalInstagramScreen() {
             body={
               gate.reason === "no-account"
                 ? t("experimental.offNoAccountBody")
-                : t("experimental.offToggleBody")
+                : gate.reason === "personal-session-required"
+                  ? INSTAGRAM_PERSONAL_SESSION_REQUIRED
+                  : t("experimental.offToggleBody")
             }
             action={
-              gate.reason === "no-account" ? (
+              gate.reason === "no-account" ||
+              gate.reason === "personal-session-required" ? (
                 <Button onPress={() => router.push("/(app)/accounts")}>
                   {t("experimental.openAccounts")}
                 </Button>

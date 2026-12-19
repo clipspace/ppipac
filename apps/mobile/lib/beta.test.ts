@@ -512,6 +512,23 @@ describe("poll helpers", () => {
     expect(canClosePoll(p, CAPS, false)).toBe(false);
   });
 
+  it("never offers Close on a native poll, even to its author", () => {
+    const p = poll({ native: true });
+    for (const source of ["whatsapp", "telegram", "discord", "slack"] as const) {
+      expect(
+        canClosePoll(p, SOURCE_META[source].capabilities, true),
+        source,
+      ).toBe(false);
+    }
+    // Local ppipac polls still close where local_polls is advertised.
+    expect(
+      canClosePoll(poll(), SOURCE_META.whatsapp.capabilities, true),
+    ).toBe(true);
+    expect(
+      canClosePoll(poll(), { ...CAPS, local_polls: false }, true),
+    ).toBe(false);
+  });
+
   it("keeps only one option for a single-choice poll", () => {
     const p = poll({ multiple: false });
     const voted = applyPollVote(p, ["a", "b"], { id: "u1" });
@@ -728,7 +745,7 @@ describe("threads and reactions", () => {
     expect(groupReactions(both, "u1")[0]?.mine).toBe(true);
   });
 
-  it("removes a stored variant when toggled with its canonical or toned form", () => {
+  it("removes a stored variant when toggled with its variation-selector form", () => {
     const storedNoVs = [
       { emoji: "❤", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
     ];
@@ -738,11 +755,19 @@ describe("threads and reactions", () => {
       { emoji: "❤️", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
     ];
     expect(toggleReaction(storedCanonical, "❤", "u1")).toEqual([]);
+  });
 
+  it("removes the exact stored skin-tone variant and keeps other tones separate", () => {
     const storedToned = [
       { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
     ];
-    expect(toggleReaction(storedToned, "💅", "u1")).toEqual([]);
+    expect(toggleReaction(storedToned, "💅🏽", "u1")).toEqual([]);
+    // Tapping the untoned emoji replaces the tone rather than removing it.
+    expect(
+      toggleReaction(storedToned, "💅", "u1", "2026-12-01T10:02:00.000Z"),
+    ).toEqual([
+      { emoji: "💅", sender_id: "u1", timestamp: "2026-12-01T10:02:00.000Z" },
+    ]);
     expect(toggleReaction(storedToned, "🔥", "u1")).toEqual([
       { emoji: "🔥", sender_id: "u1", timestamp: expect.any(String) },
     ]);
@@ -786,19 +811,31 @@ describe("threads and reactions", () => {
     ]);
   });
 
-  it("groups skin-tone variants with the untoned emoji", () => {
+  it("keeps different skin tones in separate groups with matching counts and names", () => {
     const groups = groupReactions(
       [
-        { emoji: "💅🏽", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
-        { emoji: "💅", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
-        { emoji: "🔥", sender_id: "u3", timestamp: "2026-12-01T10:02:00.000Z" },
+        { emoji: "👍", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+        { emoji: "👍🏽", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
+        { emoji: "👍🏽", sender_id: "u3", timestamp: "2026-12-01T10:02:00.000Z" },
+        { emoji: "🔥", sender_id: "u4", timestamp: "2026-12-01T10:03:00.000Z" },
       ],
       "u2",
-      { u2: "Bob" },
+      { u1: "Ada", u2: "Bob", u3: "Cy" },
     );
     expect(groups).toEqual([
-      { emoji: "💅🏽", count: 2, mine: true, names: ["Bob"] },
+      { emoji: "👍", count: 1, mine: false, names: ["Ada"] },
+      { emoji: "👍🏽", count: 2, mine: true, names: ["Bob", "Cy"] },
       { emoji: "🔥", count: 1, mine: false, names: [] },
+    ]);
+    // Toggling the toned chip removes only that user's stored toned variant.
+    const others = [
+      { emoji: "👍", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+      { emoji: "👍🏽", sender_id: "u2", timestamp: "2026-12-01T10:01:00.000Z" },
+    ];
+    expect(toggleReaction(others, "👍🏽", "u2")).toEqual([others[0]]);
+    expect(toggleReaction(others, "👍", "u2")).toEqual([
+      others[0],
+      { emoji: "👍", sender_id: "u2", timestamp: expect.any(String) },
     ]);
   });
 

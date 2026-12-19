@@ -68,4 +68,23 @@ describe("double-tap detector", () => {
     expect(detector.register(100)).toBe(false);
     expect(detector.register(150)).toBe(true);
   });
+
+  it("stays disarmed after a cancelled/scroll press", () => {
+    const detector = createDoubleTapDetector();
+    // A scroll never calls register (arm on completed onPress); if a previous
+    // press was cancelled, reset leaves no pending tap behind.
+    detector.reset();
+    expect(detector.register(1_000)).toBe(false);
+    // A reset before the next tap cancels the arm (long press, pan, scroll).
+    detector.reset();
+    expect(detector.register(1_100)).toBe(false);
+    expect(detector.register(1_250)).toBe(true);
+  });
+
+  it("expires an armed tap after the window and re-arms on the next tap", () => {
+    const detector = createDoubleTapDetector();
+    expect(detector.register(0)).toBe(false);
+    expect(detector.register(DOUBLE_TAP_MS + 1)).toBe(false);
+    expect(detector.register(DOUBLE_TAP_MS + 100)).toBe(true);
+  });
 });

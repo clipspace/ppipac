@@ -10,8 +10,11 @@
 import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
-import { bareEmoji } from "./emoji-catalog";
-import { ownReactionEmoji, sameReactionEmoji } from "./reaction-emoji";
+import {
+  ownReactionEmoji,
+  reactionEmojiKey,
+  sameReactionEmoji,
+} from "./reaction-emoji";
 import type {
   AccountLoginCaptcha,
   AccountLoginVerifyRequest,
@@ -1578,6 +1581,12 @@ export function canCreateNativePoll(
   return supports(capabilities, "native_polls") && Boolean(account);
 }
 
+/**
+ * Only local ppipac polls can be closed from the app. Native polls are closed
+ * by the network itself (WhatsApp's linked device answers
+ * `409 unsupported_capability`, and the other bridges do not close bot polls),
+ * so the Close action is never offered for them.
+ */
 export function canClosePoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
@@ -1585,9 +1594,8 @@ export function canClosePoll(
   now = Date.now(),
 ): boolean {
   if (!isMine || !pollIsOpen(poll, now)) return false;
-  return poll.native
-    ? supports(capabilities, "native_polls")
-    : supports(capabilities, "local_polls");
+  if (poll.native) return false;
+  return supports(capabilities, "local_polls");
 }
 
 export function applyPollVote(
@@ -1765,10 +1773,11 @@ export function groupReactions(
   }
   const groups = new Map<string, ReactionGroup>();
   for (const reaction of latest.values()) {
-    // Legacy rows may store `❤` while another sender's row has `❤️` (or a
-    // skin-tone variant); keep equivalent forms in one chip and use the first
-    // stored string as its representative display glyph.
-    const key = bareEmoji(reaction.emoji);
+    // Legacy rows may store `❤` while another sender's row has `❤️`; group
+    // those variation-selector forms under one chip (first stored glyph wins).
+    // Different skin tones stay separate so the chip glyph matches its count
+    // and tapping it toggles the exact variant stored for that person.
+    const key = reactionEmojiKey(reaction.emoji);
     const group = groups.get(key) ?? {
       emoji: reaction.emoji,
       count: 0,
