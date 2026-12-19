@@ -107,17 +107,21 @@ interface FakeSocket {
     key: WAMessageKey,
     timestampMs: number,
   ): Promise<string>;
+  resendRequests: WAMessageKey[];
+  requestPlaceholderResend(key: WAMessageKey): Promise<string>;
   calls: RelayCall[];
 }
 
 function fakeSocket(): FakeSocket {
   const calls: RelayCall[] = [];
   const historyRequests: FakeSocket["historyRequests"] = [];
+  const resendRequests: WAMessageKey[] = [];
   return {
     // Baileys normalizes the device suffix away when it derives our JID.
     user: { id: "15551234567:12@s.whatsapp.net" },
     calls,
     historyRequests,
+    resendRequests,
     relayMessage: async (jid, message, options) => {
       calls.push({ jid, message, options });
       return `relay-${calls.length}`;
@@ -126,6 +130,10 @@ function fakeSocket(): FakeSocket {
     fetchMessageHistory: async (count, key, timestampMs) => {
       historyRequests.push({ count, key, timestampMs });
       return `history-${historyRequests.length}`;
+    },
+    requestPlaceholderResend: async (key) => {
+      resendRequests.push(key);
+      return `resend-${resendRequests.length}`;
     },
   };
 }
@@ -1056,11 +1064,17 @@ describe("native poll voting", () => {
       messages: [liveVote(voter, ["Sushi"], secret, secret)],
     });
 
-    expect(sock.historyRequests).toHaveLength(1);
-    expect(sock.historyRequests[0]?.key).toMatchObject({
+    expect(sock.resendRequests).toHaveLength(1);
+    expect(sock.resendRequests[0]).toMatchObject({
       id: POLL_ID,
       remoteJid: GROUP,
     });
+    expect(sock.historyRequests).toHaveLength(1);
+    expect(sock.historyRequests[0]?.key).toMatchObject({
+      id: `wa-live-${voter}`,
+      remoteJid: GROUP,
+    });
+    expect(sock.historyRequests[0]?.count).toBeGreaterThanOrEqual(50);
     expect(internals.polls.has(POLL_ID)).toBe(false);
 
     await internals.handleHistory({
@@ -1083,6 +1097,45 @@ describe("native poll voting", () => {
       { option_id: "opt-1", count: 0 },
       { option_id: "opt-2", count: 1 },
     ]);
+  });
+
+  it("keeps a pending ballot when the recovered poll still lacks its secret", async () => {
+    const { session, events } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    internals.sock = sock;
+    const secret = new Uint8Array(
+      createHash("sha256").update("pending-retry").digest(),
+    );
+    const voter = "15550004444@s.whatsapp.net";
+
+    // The ballot repeats no secret, so it only opens with the poll's secret.
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], secret, null)],
+    });
+    await internals.handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [pollWithoutSecret()],
+    });
+    await waitFor(() =>
+      events.some((event) => event.type === "message"),
+    );
+    expect(events.some((event) => event.type === "poll_update")).toBe(false);
+    expect(internals.polls.get(POLL_ID)?.ballots.size).toBe(0);
+
+    // A later history copy with the secret arrives and the sealed ballot is
+    // replayed instead of being discarded.
+    await internals.handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [historyPoll(secret)],
+    });
+    await waitFor(() =>
+      internals.polls.get(POLL_ID)?.ballots.get(voter) !== undefined,
+    );
+    expect(internals.polls.get(POLL_ID)?.ballots.get(voter)).toEqual(["opt-2"]);
   });
 
   it("evicts the oldest persisted polls to stay under the byte cap", async () => {

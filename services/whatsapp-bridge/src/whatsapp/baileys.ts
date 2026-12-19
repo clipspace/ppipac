@@ -588,6 +588,13 @@ class BaileysSession implements WhatsAppSession {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    if (this.pollFileTimer !== null) {
+      clearTimeout(this.pollFileTimer);
+      this.pollFileTimer = null;
+    }
+    this.pollFileDirty = false;
+    this.polls.clear();
+    this.pendingPollBallots.clear();
     const sock = this.sock;
     this.sock = null;
     if (sock !== null) {
@@ -605,6 +612,7 @@ class BaileysSession implements WhatsAppSession {
         }
       }
     }
+    await this.pollStateStore()?.clear();
     this.setStatus({ state: "disconnected", last_error: null });
   }
 
@@ -1589,6 +1597,7 @@ class BaileysSession implements WhatsAppSession {
         update.pollMessageId,
         this.pollHistoryKey(update, message),
         update.timestampMs ?? timestampToMs(message.messageTimestamp),
+        message.key,
       );
       this.logger.debug(
         { pollMessageId: update.pollMessageId },
@@ -1610,6 +1619,7 @@ class BaileysSession implements WhatsAppSession {
         update.pollMessageId,
         this.pollHistoryKey(update, message),
         update.timestampMs ?? timestampToMs(message.messageTimestamp),
+        message.key,
       );
       this.logger.warn(
         { pollMessageId: update.pollMessageId },
@@ -1733,13 +1743,14 @@ class BaileysSession implements WhatsAppSession {
       // hashes cannot be mapped to option ids. Keep the decoded ballot and
       // ask the phone for the creation message from history.
       for (const update of updates) {
+        if (update.vote === undefined || update.vote === null) continue;
         const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
         if (voter === "") continue;
         this.stashPendingPollBallot(pollMessageId, {
           kind: "hashes",
           voterJid: voter,
           hashes: extractPollVoteHashes({
-            selectedOptions: update.vote?.selectedOptions ?? [],
+            selectedOptions: update.vote.selectedOptions ?? [],
           }),
         });
       }
@@ -1748,6 +1759,7 @@ class BaileysSession implements WhatsAppSession {
           pollMessageId,
           pollKey,
           Number(updates[0]?.senderTimestampMs ?? Date.now()),
+          updates[0]?.pollUpdateMessageKey ?? null,
         );
       }
       this.logger.debug(
@@ -1758,13 +1770,14 @@ class BaileysSession implements WhatsAppSession {
     }
 
     for (const update of updates) {
+      if (update.vote === undefined || update.vote === null) continue;
       const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
       if (voter === "") continue;
       this.applyBallotHashes(
         state,
         voter,
         extractPollVoteHashes({
-          selectedOptions: update.vote?.selectedOptions ?? [],
+          selectedOptions: update.vote.selectedOptions ?? [],
         }),
       );
     }
@@ -1831,13 +1844,16 @@ class BaileysSession implements WhatsAppSession {
   }
 
   /**
-   * Ask the phone for messages around an old poll. Deduplicated per poll id so
-   * a burst of ballots does not spam on-demand history requests.
+   * Ask the phone for an old poll creation message. Placeholder resend targets
+   * the exact poll message; on-demand history is anchored at the newest known
+   * message (the ballot) so the older poll message is inside its window.
+   * Deduplicated per poll id so a burst of ballots does not spam requests.
    */
   private async requestPollHistory(
     pollMessageId: string,
     key: WAMessageKey | null,
     timestampMs: number | null,
+    anchorKey: WAMessageKey | null = null,
   ): Promise<void> {
     const sock = this.sock;
     if (sock === null || key === null) return;
@@ -1852,11 +1868,21 @@ class BaileysSession implements WhatsAppSession {
       const oldest = this.pollHistoryRequests.keys().next();
       if (!oldest.done) this.pollHistoryRequests.delete(oldest.value);
     }
+    if (typeof sock.requestPlaceholderResend === "function") {
+      try {
+        await sock.requestPlaceholderResend(key);
+      } catch (error) {
+        this.logger.debug(
+          { pollMessageId, error: safeErrorMessage(error) },
+          "poll placeholder resend request failed",
+        );
+      }
+    }
     if (typeof sock.fetchMessageHistory !== "function") return;
     try {
       await sock.fetchMessageHistory(
-        5,
-        key,
+        50,
+        anchorKey ?? key,
         timestampMs !== null && Number.isFinite(timestampMs)
           ? timestampMs
           : now,
@@ -1891,12 +1917,20 @@ class BaileysSession implements WhatsAppSession {
     const pending = this.pendingPollBallots.get(state.messageId);
     if (pending === undefined) return;
     this.pendingPollBallots.delete(state.messageId);
+    const failed: PendingPollBallot[] = [];
     for (const ballot of pending) {
       if (ballot.kind === "hashes") {
         this.applyBallotHashes(state, ballot.voterJid, ballot.hashes);
         continue;
       }
-      this.applyEncryptedPollBallot(state, ballot.message, ballot.update);
+      // If the recovered creation message still has no secret, keep the
+      // sealed ballot for a later replay instead of losing the vote.
+      if (!this.applyEncryptedPollBallot(state, ballot.message, ballot.update)) {
+        failed.push(ballot);
+      }
+    }
+    if (failed.length > 0) {
+      this.pendingPollBallots.set(state.messageId, failed.slice(0, 50));
     }
   }
 
@@ -1924,6 +1958,12 @@ class BaileysSession implements WhatsAppSession {
     for (const [id, value] of Object.entries(bucket)) {
       if (!id.endsWith(suffix)) continue;
       if (!isRecord(value)) continue;
+      if (
+        typeof value["expiresAtS"] === "number" &&
+        value["expiresAtS"] <= Date.now() / 1000
+      ) {
+        continue;
+      }
       const secret = decodeStoredSecretValue(value["secret"]);
       if (secret !== null && secret.length === 32) return secret;
     }
@@ -2005,6 +2045,10 @@ class BaileysSession implements WhatsAppSession {
         ? state
         : {
             ...state,
+            poll: {
+              ...withKnownOptionIds(state.poll, existing.poll.options),
+              id: existing.poll.id,
+            },
             encKey: state.encKey ?? existing.encKey,
             partial,
             ballots,
@@ -2178,6 +2222,18 @@ class BaileysSession implements WhatsAppSession {
         { error: safeErrorMessage(error) },
         "failed to persist poll state",
       );
+      // Retry like credentials do: losing poll secrets is not recoverable.
+      if (
+        !this.disposed &&
+        this.pollFileTimer === null &&
+        this.pollStateStore() !== null
+      ) {
+        this.pollFileTimer = setTimeout(() => {
+          this.pollFileTimer = null;
+          void this.flushPollStateFile();
+        }, Math.max(1_000, this.context.config.credentialSaveDebounceMs));
+        this.pollFileTimer.unref?.();
+      }
     }
   }
 
@@ -2889,7 +2945,13 @@ class BaileysSession implements WhatsAppSession {
       const poll =
         known === undefined
           ? extractedPoll
-          : withKnownOptionIds(extractedPoll, known.poll.options);
+          : {
+              ...withKnownOptionIds(extractedPoll, known.poll.options),
+              // Keep the poll's server-facing UUID: a creation message echo
+              // re-derives an id from the WhatsApp message id, which would
+              // make later poll updates look like a different poll.
+              id: known.poll.id,
+            };
       // The secret WhatsApp seals every ballot of this poll with. Capture it
       // here, before any ballot can arrive: without it a vote can never be
       // opened.

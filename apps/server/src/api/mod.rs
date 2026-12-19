@@ -8831,17 +8831,21 @@ async fn handle_poll_event(
     })?;
     // A poll_update must update the poll that is already stored, never replace
     // a native poll with a malformed or unrelated body (which would wipe the
-    // local ballot and totals).
+    // local ballot and totals). The bridge may derive a different poll id from
+    // the WhatsApp message id than the UUID this server created, so resolve by
+    // message_remote_id and keep the stored poll identity.
     let mut poll = match message.poll.as_ref() {
-        Some(stored) if stored.native && event.poll.native && stored.id == event.poll.id => {
-            merge_native_poll(Some(stored), event.poll)
+        Some(stored) if stored.native && event.poll.native => {
+            let mut merged = merge_native_poll(Some(stored), event.poll);
+            merged.id = stored.id;
+            merged
         }
         None if event.poll.native => merge_native_poll(None, event.poll),
         Some(_) => {
             tracing::warn!(
                 kind = "poll_update",
                 message_remote_id = %event.message_remote_id,
-                "poll update does not match the stored poll; ignoring"
+                "poll update does not match a native poll; ignoring"
             );
             return Ok(());
         }
@@ -8877,77 +8881,117 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     // counts into zero.
     let keep_counts = incoming.totals.is_empty()
         || (incoming.counts_partial && !incoming_has_counts && existing_has_counts);
+
+    // Keep the stored option ids (the server's UUIDs) and map the bridge's
+    // option labels onto them; only genuinely new labels are appended.
+    let mut options = existing.options.clone();
+    if options.is_empty() {
+        options = incoming.options.clone();
+    } else {
+        for incoming_option in &incoming.options {
+            if options
+                .iter()
+                .any(|option| option.id == incoming_option.id || option.text == incoming_option.text)
+            {
+                continue;
+            }
+            options.push(incoming_option.clone());
+        }
+    }
+    let remapped_voters =
+        remap_poll_voter_options(incoming.voters.clone(), &incoming.options, &options);
     let voters = merge_poll_voters(
         &existing.voters,
-        incoming.voters.clone(),
+        remapped_voters,
         &incoming,
         keep_counts,
     );
-    let mut merged = Poll {
-        votes: existing.votes.clone(),
-        voters,
-        ..incoming.clone()
-    };
-    // A malformed or partial update must never erase the poll body the client
-    // already renders; keep the known question/options and seed missing totals.
-    if merged.question.trim().is_empty() {
-        merged.question = existing.question.clone();
+
+    // Match incoming totals by option id or (when the bridge uses different
+    // ids) by the option's label.
+    let mut totals = Vec::with_capacity(options.len());
+    for option in &options {
+        let incoming_row = incoming
+            .totals
+            .iter()
+            .find(|total| total.option_id == option.id)
+            .or_else(|| {
+                incoming
+                    .options
+                    .iter()
+                    .find(|incoming_option| incoming_option.text == option.text)
+                    .and_then(|incoming_option| {
+                        incoming
+                            .totals
+                            .iter()
+                            .find(|total| total.option_id == incoming_option.id)
+                    })
+            });
+        let existing_count = existing
+            .totals
+            .iter()
+            .find(|total| total.option_id == option.id)
+            .map_or(0, |total| total.count);
+        let count = if keep_counts {
+            existing_count
+        } else {
+            incoming_row.map_or(existing_count, |total| total.count)
+        };
+        totals.push(PollTotal {
+            option_id: option.id.clone(),
+            count,
+        });
     }
-    if merged.options.is_empty() || merged.options.len() < existing.options.len() {
-        merged.options = existing.options.clone();
+
+    let mut merged = existing.clone();
+    if existing.question.trim().is_empty() && !incoming.question.trim().is_empty() {
+        merged.question = incoming.question.clone();
     }
-    if keep_counts {
-        merged.totals = settle_poll_totals(&merged.options, &existing.totals);
-        merged.counts_partial = incoming.counts_partial || existing.counts_partial;
-    } else {
-        // An incomplete incoming list must not zero options it omitted; rows
-        // that are present (including a real zero after a complete retraction)
-        // stay authoritative.
-        merged.totals = settle_poll_totals_with_fallback(
-            &merged.options,
-            &incoming.totals,
-            &existing.totals,
-        );
-    }
+    merged.options = options;
+    // Local-only fields the bridge's stateless copy cannot know: closed state,
+    // expiry and audience flags must not be reset by an update.
+    merged.multiple = existing.multiple;
+    merged.anonymous = existing.anonymous;
+    merged.expires_at = existing.expires_at.or(incoming.expires_at);
+    merged.closed = existing.closed || incoming.closed;
+    merged.voters = if merged.anonymous { Vec::new() } else { voters };
+    merged.totals = totals;
+    merged.counts_partial = incoming.counts_partial || (keep_counts && existing.counts_partial);
     merged
 }
 
-/// Rebuild one total row per option from `source`, zero-filling missing ids.
-fn settle_poll_totals(options: &[PollOption], source: &[PollTotal]) -> Vec<PollTotal> {
-    options
-        .iter()
-        .map(|option| PollTotal {
-            option_id: option.id.clone(),
-            count: source
-                .iter()
-                .find(|total| total.option_id == option.id)
-                .map_or(0, |total| total.count),
-        })
-        .collect()
-}
-
-/// Like [`settle_poll_totals`], but an option row missing from `incoming`
-/// keeps its stored count instead of becoming zero.
-fn settle_poll_totals_with_fallback(
-    options: &[PollOption],
-    incoming: &[PollTotal],
-    existing: &[PollTotal],
-) -> Vec<PollTotal> {
-    options
-        .iter()
-        .map(|option| PollTotal {
-            option_id: option.id.clone(),
-            count: incoming
-                .iter()
-                .find(|total| total.option_id == option.id)
-                .map(|total| total.count)
-                .or_else(|| {
-                    existing
+/// Translate voter option ids from the bridge's poll body to the stored
+/// option ids using the option label as the stable join key.
+fn remap_poll_voter_options(
+    voters: Vec<PollVoter>,
+    incoming_options: &[PollOption],
+    stored_options: &[PollOption],
+) -> Vec<PollVoter> {
+    voters
+        .into_iter()
+        .map(|mut voter| {
+            let mut options = Vec::with_capacity(voter.options.len());
+            for option_id in voter.options {
+                let mapped = if stored_options.iter().any(|option| option.id == option_id) {
+                    option_id
+                } else {
+                    incoming_options
                         .iter()
-                        .find(|total| total.option_id == option.id)
-                        .map(|total| total.count)
-                })
-                .unwrap_or(0),
+                        .find(|option| option.id == option_id)
+                        .and_then(|incoming_option| {
+                            stored_options
+                                .iter()
+                                .find(|option| option.text == incoming_option.text)
+                                .map(|option| option.id.clone())
+                        })
+                        .unwrap_or(option_id)
+                };
+                if !options.contains(&mapped) {
+                    options.push(mapped);
+                }
+            }
+            voter.options = options;
+            voter
         })
         .collect()
 }
@@ -9612,6 +9656,55 @@ mod tests {
         let merged = merge_native_poll(Some(&existing), subset);
         assert_eq!(merged.totals[0].count, 4);
         assert_eq!(merged.totals[1].count, existing.totals[1].count);
+    }
+
+    #[test]
+    fn native_poll_merge_keeps_stored_ids_and_local_flags() {
+        let anna = "111@s.whatsapp.net";
+        let mut existing = visible_native_poll(vec![voter(anna, &["uuid-a"])]);
+        existing.options[0].id = "uuid-a".to_owned();
+        existing.options[1].id = "uuid-b".to_owned();
+        existing.totals = vec![
+            PollTotal {
+                option_id: "uuid-a".to_owned(),
+                count: 3,
+            },
+            PollTotal {
+                option_id: "uuid-b".to_owned(),
+                count: 2,
+            },
+        ];
+        existing.id = Uuid::new_v4();
+        existing.closed = true;
+
+        // Bridge update uses its own message-derived id and opt-1/opt-2 ids.
+        let mut incoming = visible_native_poll(vec![voter(anna, &["opt-1"])]);
+        incoming.id = Uuid::new_v4();
+        incoming.options[0].id = "opt-1".to_owned();
+        incoming.options[1].id = "opt-2".to_owned();
+        incoming.totals = vec![
+            PollTotal {
+                option_id: "opt-1".to_owned(),
+                count: 5,
+            },
+            PollTotal {
+                option_id: "opt-2".to_owned(),
+                count: 4,
+            },
+        ];
+        incoming.closed = false;
+
+        let merged = merge_native_poll(Some(&existing), incoming);
+        assert_eq!(merged.id, existing.id);
+        assert_eq!(
+            merged.options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+            vec!["uuid-a", "uuid-b"]
+        );
+        assert_eq!(merged.totals[0].count, 5);
+        assert_eq!(merged.totals[1].count, 4);
+        assert_eq!(merged.voters[0].options, vec!["uuid-a".to_owned()]);
+        // Bridge updates hardcode closed:false; a locally closed poll stays closed.
+        assert!(merged.closed);
     }
 
     #[test]

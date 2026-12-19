@@ -103,7 +103,20 @@ export function parsePersistedPollState(
   if (
     !isRecord(poll) ||
     !Array.isArray(poll["options"]) ||
-    poll["options"].length === 0
+    poll["options"].length === 0 ||
+    !poll["options"].every(
+      (option) =>
+        isRecord(option) &&
+        typeof option["id"] === "string" &&
+        option["id"] !== "" &&
+        typeof option["text"] === "string",
+    )
+  ) {
+    return null;
+  }
+  if (
+    typeof poll["question"] !== "string" ||
+    typeof poll["id"] !== "string"
   ) {
     return null;
   }
@@ -133,13 +146,15 @@ export function parsePersistedPollState(
     Number.isFinite(value["updatedAtMs"])
       ? value["updatedAtMs"]
       : 0;
+  const encKey = decodePollSecret(value["encKey"]);
+  if (encKey !== null && encKey.length !== 32) return null;
   return {
     poll: withCountsPartial(pollWithBallots(stored, ballots), partial),
     messageId,
     chatId,
     creatorJid,
     key: key as unknown as WAMessageKey,
-    encKey: decodePollSecret(value["encKey"]),
+    encKey,
     partial,
     createdAtMs,
     ballots,
@@ -159,16 +174,23 @@ export function mergePollStates(
     // The older copy can still be the only one with a secret (for example a
     // poll persisted before `updatedAtMs` existed).
     const encKey = current.encKey ?? incoming.encKey;
-    const merged = { ...current, encKey };
+    const partial = current.partial || incoming.partial;
+    const merged = { ...current, encKey, partial };
     merged.poll = withCountsPartial(
       pollWithBallots(merged.poll, merged.ballots),
-      merged.partial,
+      partial,
     );
     return merged;
   }
   const encKey = incoming.encKey ?? current.encKey;
   const partial = incoming.partial || current.partial;
-  const merged = { ...incoming, encKey, partial };
+  let ballots = incoming.ballots;
+  if (currentAt === incomingAt) {
+    // No clock ordering: union by voter, letting the incoming copy win for
+    // the same voter.
+    ballots = new Map([...current.ballots, ...incoming.ballots]);
+  }
+  const merged = { ...incoming, encKey, partial, ballots };
   merged.poll = withCountsPartial(
     pollWithBallots(merged.poll, merged.ballots),
     partial,
@@ -216,25 +238,48 @@ export class PollStateFileStore {
       parsed = JSON.parse(raw) as unknown;
     } catch {
       this.logger.warn({ path: this.path }, "poll state file is not valid JSON");
+      await this.quarantineCorruptFile();
       return states;
     }
     if (!isRecord(parsed) || parsed["version"] !== POLL_STATE_VERSION) {
+      await this.quarantineCorruptFile();
       return states;
     }
     const polls = parsed["polls"];
     if (!isRecord(polls)) return states;
     for (const [messageId, value] of Object.entries(polls)) {
-      const state = parsePersistedPollState(messageId, value);
-      if (state === null) {
+      try {
+        const state = parsePersistedPollState(messageId, value);
+        if (state === null) {
+          this.logger.debug({ messageId }, "discarding unreadable poll state record");
+          continue;
+        }
+        states.set(messageId, state);
+      } catch {
         this.logger.debug({ messageId }, "discarding unreadable poll state record");
-        continue;
       }
-      states.set(messageId, state);
     }
     return states;
   }
 
-  async save(states: Map<string, PollSessionState>): Promise<void> {
+  /** Keep a corrupt file aside so the next save cannot overwrite the evidence. */
+  private async quarantineCorruptFile(): Promise<void> {
+    try {
+      await rename(this.path, `${this.path}.corrupt-${Date.now()}`);
+    } catch {
+      // Best effort; an unreadable file is replaced on the next successful save.
+    }
+  }
+
+  private saveQueue: Promise<void> = Promise.resolve();
+  private saveSequence = 0;
+
+  /**
+   * Serialize writes and throw on failure so the caller can re-dirty and retry.
+   * Each snapshot uses its own temp file, so an older save can never clobber a
+   * newer one via a shared `.tmp`.
+   */
+  save(states: Map<string, PollSessionState>): Promise<void> {
     const polls: Record<string, PersistedPollState> = {};
     for (const [messageId, state] of states) {
       polls[messageId] = serializePollState(state);
@@ -244,29 +289,30 @@ export class PollStateFileStore {
       updatedAt: new Date().toISOString(),
       polls,
     });
-    const tmp = `${this.path}.tmp`;
-    try {
+    const run = async (): Promise<void> => {
+      const sequence = ++this.saveSequence;
+      const tmp = `${this.path}.${process.pid}.${sequence}.tmp`;
       await mkdir(dirname(this.path), { recursive: true });
       await writeFile(tmp, `${payload}\n`, { encoding: "utf8", mode: 0o600 });
       await rename(tmp, this.path);
-    } catch (error) {
-      this.logger.warn(
-        { path: this.path, error: String((error as Error).message ?? error) },
-        "could not persist poll state",
-      );
-    }
+    };
+    const next = this.saveQueue.then(run, run);
+    this.saveQueue = next.catch(() => {});
+    return next;
   }
 
-  async clear(): Promise<void> {
-    try {
-      await unlink(this.path);
-    } catch (error) {
-      if ((error as { code?: unknown }).code !== "ENOENT") {
-        this.logger.warn(
-          { path: this.path, error: String((error as Error).message ?? error) },
-          "could not clear poll state",
-        );
+  clear(): Promise<void> {
+    const run = async (): Promise<void> => {
+      try {
+        await unlink(this.path);
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENOENT") {
+          throw error;
+        }
       }
-    }
+    };
+    const next = this.saveQueue.then(run, run);
+    this.saveQueue = next.catch(() => {});
+    return next;
   }
 }
