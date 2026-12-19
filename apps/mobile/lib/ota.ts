@@ -4,6 +4,10 @@ import { Platform } from "react-native";
 import { kv } from "./kv";
 import { decideJsUpdate } from "./ota-decision";
 import type { OtaFacts } from "./ota-state";
+import {
+  UpdateFailureError,
+  type UpdateFailureStage,
+} from "./update-install";
 import { canDownloadOnCurrentNetwork } from "./update-network";
 import { refreshUpdateNetwork } from "./update-network-state";
 import {
@@ -185,33 +189,43 @@ export async function downloadJsUpdate(
     const network = await refreshUpdateNetwork();
     if (!canDownloadOnCurrentNetwork(network)) return "wifi-only";
   }
+  let check: Awaited<ReturnType<typeof Updates.checkForUpdateAsync>>;
   try {
-    const check = await Updates.checkForUpdateAsync();
-    const decision = decideJsUpdate({
-      pending: options.isUpdatePending ?? false,
-      available: check.isAvailable,
-    });
-    if (decision === "already-pending") return "downloaded";
-    if (decision === "none") {
-      await rememberCheck(check.reason ?? null, null);
-      return "none";
-    }
-    const updateId = check.manifest?.id;
-    if (updateId) options.onUpdateId?.(updateId);
-    // expo-updates reports no byte progress, so callers only learn that work
-    // starts when a fetch is really needed.
-    options.onDownloadStart?.();
+    check = await Updates.checkForUpdateAsync();
+  } catch (cause) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : "The JavaScript update manifest could not be read.";
+    await rememberCheck(null, message);
+    throw new UpdateFailureError("manifest", message);
+  }
+  const decision = decideJsUpdate({
+    pending: options.isUpdatePending ?? false,
+    available: check.isAvailable,
+  });
+  if (decision === "already-pending") return "downloaded";
+  if (decision === "none") {
+    await rememberCheck(check.reason ?? null, null);
+    return "none";
+  }
+  const updateId = check.manifest?.id;
+  if (updateId) options.onUpdateId?.(updateId);
+  // expo-updates reports no byte progress, so callers only learn that work
+  // starts when a fetch is really needed.
+  options.onDownloadStart?.();
+  try {
     await Updates.fetchUpdateAsync();
-    await rememberCheck(null, null);
-    return "downloaded";
   } catch (cause) {
     const message =
       cause instanceof Error && cause.message
         ? cause.message
         : "The JavaScript update could not be downloaded.";
     await rememberCheck(null, message);
-    throw cause;
+    throw new UpdateFailureError("download", message);
   }
+  await rememberCheck(null, null);
+  return "downloaded";
 }
 
 /** What a manual check found, with the reason instead of a bare "nothing". */
@@ -222,7 +236,7 @@ export type OtaCheckOutcome =
   | { status: "unavailable" }
   /** Not on Wi-Fi and no manual override; nothing was fetched or downloaded. */
   | { status: "wifi-only" }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; stage: UpdateFailureStage };
 
 /**
  * The check behind Settings → "Check for updates". Unlike the launch check it
@@ -237,13 +251,23 @@ export async function manualOtaCheck(
     const network = await refreshUpdateNetwork();
     if (!canDownloadOnCurrentNetwork(network)) return { status: "wifi-only" };
   }
+  let check: Awaited<ReturnType<typeof Updates.checkForUpdateAsync>>;
   try {
-    const check = await Updates.checkForUpdateAsync();
-    if (!check.isAvailable) {
-      const reason = check.reason ?? null;
-      await rememberCheck(reason, null);
-      return { status: "none", reason };
-    }
+    check = await Updates.checkForUpdateAsync();
+  } catch (cause) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : "The JavaScript update manifest could not be read.";
+    await rememberCheck(null, message);
+    return { status: "error", message, stage: "manifest" };
+  }
+  if (!check.isAvailable) {
+    const reason = check.reason ?? null;
+    await rememberCheck(reason, null);
+    return { status: "none", reason };
+  }
+  try {
     const fetched = await Updates.fetchUpdateAsync();
     await rememberCheck(null, null);
     return { status: "downloaded", updateId: fetched.manifest?.id ?? null };
@@ -253,11 +277,19 @@ export async function manualOtaCheck(
         ? cause.message
         : "The JavaScript update could not be downloaded.";
     await rememberCheck(null, message);
-    return { status: "error", message };
+    return { status: "error", message, stage: "download" };
   }
 }
 
 /** Restart into the most recently downloaded bundle. */
 export async function applyJsUpdate(): Promise<void> {
-  await Updates.reloadAsync();
+  try {
+    await Updates.reloadAsync();
+  } catch (cause) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : "Restarting into the downloaded update failed.";
+    throw new UpdateFailureError("apply", message);
+  }
 }

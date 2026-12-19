@@ -13,14 +13,16 @@ export type UpdateScreenPhase =
   | "paused"
   | "done"
   | "error"
+  | "permission"
   | "ready";
 
 const TITLES: Record<UpdateScreenPhase, string> = {
   prompt: "Update available",
   downloading: "Downloading update…",
   paused: "Download paused",
-  done: "Ready to install",
+  done: "Installer opened",
   error: "Update interrupted",
+  permission: "Allow installs",
   ready: "Update ready",
 };
 
@@ -60,6 +62,8 @@ export function UpdateScreen({
   indeterminate = false,
   closeLabel = "Close",
   primary,
+  secondary,
+  link,
   onClose,
   onDismiss,
 }: {
@@ -81,6 +85,10 @@ export function UpdateScreen({
   indeterminate?: boolean;
   closeLabel?: string;
   primary?: { label: string; onPress: () => void } | null;
+  /** A second in-app action, e.g. Retry or Cancel next to the primary one. */
+  secondary?: { label: string; onPress: () => void } | null;
+  /** The last-resort browser link, kept quiet under the real actions. */
+  link?: { label: string; onPress: () => void } | null;
   /** Given only when the update may be left for later. */
   onClose?: (() => void) | null;
   /** Android's back gesture; same rules as `onClose`. */
@@ -219,6 +227,19 @@ export function UpdateScreen({
               </AppText>
             </Pressable>
           ) : null}
+          {secondary ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={secondary.label}
+              onPress={secondary.onPress}
+              style={({ pressed }) => [
+                styles.close,
+                pressed ? { opacity: 0.7 } : null,
+              ]}
+            >
+              <AppText variant="button">{secondary.label}</AppText>
+            </Pressable>
+          ) : null}
           {onClose ? (
             <Pressable
               accessibilityRole="button"
@@ -237,6 +258,21 @@ export function UpdateScreen({
               server again.
             </AppText>
           )}
+          {link ? (
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel={link.label}
+              onPress={link.onPress}
+              style={({ pressed }) => [
+                styles.link,
+                pressed ? { opacity: 0.7 } : null,
+              ]}
+            >
+              <AppText variant="micro" color={colors.accent}>
+                {link.label}
+              </AppText>
+            </Pressable>
+          ) : null}
         </View>
       </View>
     </Modal>
@@ -283,5 +319,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 22,
   },
+  link: { minHeight: 32, alignItems: "center", justifyContent: "center" },
   required: { textAlign: "center", paddingVertical: 12 },
 });

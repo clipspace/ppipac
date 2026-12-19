@@ -38,6 +38,7 @@ import {
   readOtaHistory,
 } from "@/lib/ota";
 import { otaStateLine } from "@/lib/ota-state";
+import { failureFrom, updateFailureLine } from "@/lib/update-install";
 import {
   canDownloadOnCurrentNetwork,
   decideUpdateDownload,
@@ -47,6 +48,7 @@ import {
   UPDATE_WIFI_DECLINED_COPY,
   UPDATE_WIFI_ONLY_COPY,
 } from "@/lib/update-network";
+import { requestApkInstall } from "@/lib/update-request";
 import { refreshUpdateNetwork } from "@/lib/update-network-state";
 import {
   diagnosticsLine,
@@ -277,34 +279,80 @@ export function DeviceSection() {
             {
               label: "Restart now",
               onPress: () => {
-                void applyJsUpdate();
+                void applyJsUpdate().catch((cause: unknown) => {
+                  const failure = failureFrom(
+                    cause,
+                    "apply",
+                    "Restarting into the downloaded update failed.",
+                  );
+                  setUpdateError(updateFailureLine(failure));
+                  requestApkInstall({
+                    ...failure,
+                    serverUrl: auth.serverUrl,
+                  });
+                });
               },
             },
           ],
         });
       } else if (result.status === "error") {
-        const message = `Could not check: ${result.message}`;
+        const failure = { stage: result.stage, reason: result.message };
+        const message = updateFailureLine(failure);
         setUpdateError(message);
-        dialog.show({ title: "Update check failed", message, actions: [] });
+        dialog.show({
+          title: "Update check failed",
+          message,
+          actions: [
+            { label: "Later", cancel: true },
+            {
+              label: "Download & install",
+              onPress: () => {
+                requestApkInstall({
+                  ...failure,
+                  serverUrl: auth.serverUrl,
+                });
+              },
+            },
+          ],
+        });
       } else if (result.status === "unavailable") {
         dialog.show({
           title: "No JavaScript update",
-          message: "This build only changes with a new APK from the download page.",
-          actions: [],
+          message: "This build changes only with a new APK. Download and install it now?",
+          actions: [
+            { label: "Later", cancel: true },
+            {
+              label: "Download & install",
+              onPress: () => {
+                requestApkInstall({
+                  stage: "manifest",
+                  reason: "This build changes only with a new APK.",
+                  serverUrl: auth.serverUrl,
+                  prefixStage: false,
+                });
+              },
+            },
+          ],
         });
       } else if (fresh) {
         // The honest answer this screen used to be missing: no JavaScript is
         // served to a runtime older than the newest APK, so "up to date" was
         // never true.
+        const message = runtimeGapCopy(fresh);
         dialog.show({
           title: "This build is too old",
-          message: runtimeGapCopy(fresh),
+          message,
           actions: [
             { label: "Later", cancel: true },
             {
-              label: "Download page",
+              label: "Download & install",
               onPress: () => {
-                void openDownloads();
+                requestApkInstall({
+                  stage: "manifest",
+                  reason: message,
+                  serverUrl: auth.serverUrl,
+                  prefixStage: false,
+                });
               },
             },
           ],
@@ -318,7 +366,18 @@ export function DeviceSection() {
             {
               label: "Restart now",
               onPress: () => {
-                void applyJsUpdate();
+                void applyJsUpdate().catch((cause: unknown) => {
+                  const failure = failureFrom(
+                    cause,
+                    "apply",
+                    "Restarting into the downloaded update failed.",
+                  );
+                  setUpdateError(updateFailureLine(failure));
+                  requestApkInstall({
+                    ...failure,
+                    serverUrl: auth.serverUrl,
+                  });
+                });
               },
             },
           ],
@@ -330,16 +389,36 @@ export function DeviceSection() {
             "No newer JavaScript for this build. The newest app build could not be read, so a newer build is still possible.",
           actions: [
             { label: "OK", cancel: true },
-            { label: "Download page", onPress: () => void openDownloads() },
+            {
+              label: "Download & install",
+              onPress: () => {
+                requestApkInstall({
+                  stage: "manifest",
+                  reason: "The newest app build could not be read.",
+                  serverUrl: auth.serverUrl,
+                });
+              },
+            },
           ],
         });
       } else if (release.versionCode > build) {
+        const message = `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build.`;
         dialog.show({
           title: "New app build available",
-          message: `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build. Install it from the download page.`,
+          message,
           actions: [
             { label: "Later", cancel: true },
-            { label: "Download page", onPress: () => void openDownloads() },
+            {
+              label: "Download & install",
+              onPress: () => {
+                requestApkInstall({
+                  stage: "manifest",
+                  reason: message,
+                  serverUrl: auth.serverUrl,
+                  prefixStage: false,
+                });
+              },
+            },
           ],
         });
       } else {
@@ -354,10 +433,28 @@ export function DeviceSection() {
       // a generic retry message when the phone is offline or DNS is broken.
       const message =
         cause instanceof Error && cause.message
-          ? `Could not check: ${cause.message}`
-          : "Could not check for an update. Try again.";
+          ? `Manifest failed: ${cause.message}`
+          : "Manifest failed: Could not check for an update. Try again.";
       setUpdateError(message);
-      dialog.show({ title: "Update check failed", message, actions: [] });
+      dialog.show({
+        title: "Update check failed",
+        message,
+        actions: [
+          { label: "Later", cancel: true },
+          {
+            label: "Download & install",
+            onPress: () => {
+              requestApkInstall({
+                stage: "manifest",
+                reason: cause instanceof Error && cause.message
+                  ? cause.message
+                  : "Could not check for an update.",
+                serverUrl: auth.serverUrl,
+              });
+            },
+          },
+        ],
+      });
     } finally {
       setCheckingUpdate(false);
     }

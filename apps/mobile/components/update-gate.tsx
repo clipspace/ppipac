@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, Linking, Platform } from "react-native";
 import * as Updates from "expo-updates";
 
 import { UpdateScreen } from "@/components/update-screen";
@@ -7,8 +7,10 @@ import { useDialog } from "@/components/ui/dialog";
 import {
   checkForMobileUpdate,
   currentAppVersion,
+  currentBuildNumber,
   downloadAndInstall,
-  openPackageInstaller,
+  latestApkRelease,
+  openVerifiedInstaller,
   partialDownload,
   type MobileUpdate,
   type UpdateDownload,
@@ -20,6 +22,7 @@ import {
   applyJsUpdate,
   dismissJsUpdate,
   downloadJsUpdate,
+  hasJsUpdates,
   readDismissedJsUpdateId,
   recordOtaFailure,
 } from "@/lib/ota";
@@ -29,6 +32,21 @@ import { updateNoticeId } from "@/lib/update-notice";
 import { usePreferences } from "@/lib/use-preferences";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
 import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
+import {
+  browserFallbackUrl,
+  chooseUpdatePath,
+  failureFrom,
+  INSTALL_PERMISSION_COPY,
+  INSTALLER_OPENED_COPY,
+  updateFailureLine,
+  type UpdateFailure,
+  type UpdateFailureStage,
+} from "@/lib/update-install";
+import {
+  installPermission,
+  openInstallPermissionSettings,
+} from "@/lib/update-installer";
+import { subscribeApkInstallRequests } from "@/lib/update-request";
 import { ringState } from "@/lib/update-ring";
 import { pausedCopy, type PauseReason } from "@/lib/update-resume";
 import {
@@ -43,7 +61,19 @@ import {
 import { syncUpdateBackgroundTask } from "@/lib/update-task";
 
 /** `prompt` is the voluntary update waiting for Install or Later. */
-type Phase = "prompt" | "downloading" | "paused" | "done" | "error";
+type Phase =
+  | "prompt"
+  | "downloading"
+  | "paused"
+  | "done"
+  | "error"
+  | "permission";
+
+type JsErrorState = {
+  failure: UpdateFailure;
+  /** Server base for the last-resort browser download page, when known. */
+  base: string | null;
+};
 
 /** Give up on a download that has not moved a byte in this long. */
 const STALL_MS = 45_000;
@@ -81,6 +111,12 @@ const RESTARTED_NOTICE =
  * stalled socket pauses it with the bytes kept on disk; the screen then shows
  * real progress and a Resume button, and a foreground or a proven connection
  * resumes it automatically.
+ *
+ * An OTA failure is not silent: the gate reads the same server's
+ * `latest.json` and offers its APK for in-app download and installation,
+ * with the exact failed stage shown. Android's "Install unknown apps"
+ * permission is handled by deep-linking to the app's settings and retrying on
+ * return; the browser download page is only the last resort.
  *
  * The manifest never comes from a third party: only the user's own server is
  * asked, and the APK URL must be absolute http(s) or same-origin. Expo Go and
@@ -126,7 +162,19 @@ export function UpdateGate() {
   const [progress, setProgress] = useState<DownloadProgress>(() =>
     downloadProgress(0, 0),
   );
-  const [error, setError] = useState<string | null>(null);
+  /** The exact stage and short reason the last APK attempt failed at. */
+  const [failure, setFailure] = useState<UpdateFailure | null>(null);
+  /** Set when this APK screen exists because the OTA path could not update. */
+  const [fallback, setFallback] = useState<{
+    failure: UpdateFailure;
+    line: string;
+  } | null>(null);
+  /** OTA failure that could not even read an APK release from latest.json. */
+  const [jsError, setJsError] = useState<JsErrorState | null>(null);
+  /** True after Android's "Restart now" reload refused to apply a bundle. */
+  const [jsApplyFailed, setJsApplyFailed] = useState(false);
+  /** Server base used only for the last-resort browser download page. */
+  const [serverBase, setServerBase] = useState<string | null>(null);
   const [pauseReason, setPauseReason] = useState<PauseReason | null>(null);
   /** A one-line explanation for this attempt (e.g. a forced clean restart). */
   const [notice, setNotice] = useState<string | null>(null);
@@ -154,19 +202,22 @@ export function UpdateGate() {
 
   const downloadRef = useRef<UpdateDownload | null>(null);
   const activeCodeRef = useRef(0);
-  const installedCodeRef = useRef(0);
+  const openedCodeRef = useRef(0);
   const skippedCodeRef = useRef(0);
   /** The build `progress` belongs to, so a resume keeps it and a new build drops it. */
   const progressCodeRef = useRef(0);
   const lastProgressRef = useRef(0);
   /** At most one automatic resume per paused episode; the button always works. */
   const autoResumedRef = useRef(false);
+  /** Last OTA failure line already surfaced, so polls do not re-pop it. */
+  const lastJsFailureRef = useRef<string | null>(null);
   /** The latest phase/update for listeners that outlive a render. */
   const stateRef = useRef<{
     phase: Phase;
     update: MobileUpdate | null;
     reason: PauseReason | null;
-  }>({ phase: "prompt", update: null, reason: null });
+    uri: string | null;
+  }>({ phase: "prompt", update: null, reason: null, uri: null });
 
   const start = useCallback(
     (
@@ -202,7 +253,7 @@ export function UpdateGate() {
         activeCodeRef.current = next.versionCode;
         lastProgressRef.current = Date.now();
         setUpdate(next);
-        setError(null);
+        setFailure(null);
         setNotice(null);
         setPauseReason(null);
         setApkUri(null);
@@ -237,25 +288,37 @@ export function UpdateGate() {
             if (outcome.status === "paused") {
               setProgress(downloadProgress(outcome.written, outcome.total));
               setPauseReason(outcome.reason);
+              setFailure(null);
               setPhase("paused");
               return;
             }
-            installedCodeRef.current = next.versionCode;
+            setFailure(null);
             setApkUri(outcome.uri);
             setProgress((current) =>
               current.measurable
                 ? downloadProgress(current.total, current.total)
                 : current,
             );
+            if (outcome.status === "permission-required") {
+              setPhase("permission");
+              return;
+            }
+            // The installer was opened; that is not an install yet. Keep the
+            // screen honest and let the person finish in Android's installer.
+            openedCodeRef.current = next.versionCode;
             setPhase("done");
           })
           .catch((cause: unknown) => {
             if (downloadRef.current !== download) return;
             downloadRef.current = null;
-            setPhase("error");
-            setError(
-              cause instanceof Error ? cause.message : "The update could not be installed.",
+            setFailure(
+              failureFrom(
+                cause,
+                "download",
+                "The update could not be installed.",
+              ),
             );
+            setPhase("error");
           });
       };
       return run(allowMetered);
@@ -290,10 +353,38 @@ export function UpdateGate() {
     void snooze(current.versionCode);
     setUpdate(null);
     setPhase("prompt");
-    setError(null);
+    setFailure(null);
+    setFallback(null);
     setNotice(null);
     setPauseReason(null);
     setApkUri(null);
+  }, [update]);
+
+  /** Stop an in-progress download; an explicit cancel deletes the partial. */
+  const cancelDownload = useCallback(() => {
+    const current = stateRef.current.update ?? update;
+    const download = downloadRef.current;
+    if (download) {
+      downloadRef.current = null;
+      void download.cancel();
+    }
+    setFailure(null);
+    setPauseReason(null);
+    setApkUri(null);
+    progressCodeRef.current = 0;
+    setProgress(downloadProgress(0, 0));
+    if (!current) return;
+    if (!current.required) {
+      skippedCodeRef.current = current.versionCode;
+      void snooze(current.versionCode);
+      setFallback(null);
+      setNotice(null);
+      setUpdate(null);
+      setPhase("prompt");
+      return;
+    }
+    setNotice("Download canceled.");
+    setPhase("prompt");
   }, [update]);
 
   const check = useCallback(async () => {
@@ -304,6 +395,7 @@ export function UpdateGate() {
     if (!canDownloadOnCurrentNetwork(network)) return;
     const server = getCachedServerUrl() ?? (await loadServerUrl());
     if (!server) return;
+    setServerBase(server.trim().replace(/\/+$/, ""));
     try {
       const next = await checkForMobileUpdate(server);
       if (!next) return;
@@ -317,7 +409,7 @@ export function UpdateGate() {
         ),
         autoUpdateRef.current,
       );
-      if (next.versionCode === installedCodeRef.current) return;
+      if (next.versionCode === openedCodeRef.current) return;
       if (next.versionCode === activeCodeRef.current) return;
       // A partial that survived a restart is shown as paused, with real numbers,
       // instead of pretending the download never happened.
@@ -325,8 +417,9 @@ export function UpdateGate() {
       if (!next.required) {
         if (next.versionCode === skippedCodeRef.current) return;
         if (await snoozed(next.versionCode)) return;
+        setFallback(null);
         setUpdate(next);
-        setError(null);
+        setFailure(null);
         setNotice(null);
         setApkUri(null);
         if (partial) {
@@ -340,12 +433,178 @@ export function UpdateGate() {
         }
         return;
       }
+      setFallback(null);
       void start(next, "auto");
     } catch {
       // A server without an update feed is fine; stay quiet. A failed download
       // is surfaced by the sheet instead.
     }
   }, [start]);
+
+  /** Last-resort browser download page. Never the first choice. */
+  const openBrowserFallback = useCallback(() => {
+    const url = browserFallbackUrl(serverBase);
+    if (!url) {
+      dialog.show({
+        title: "No download page",
+        message: "The server address is not available right now.",
+        actions: [{ label: "OK", cancel: true }],
+      });
+      return;
+    }
+    void Linking.openURL(url).catch(() => {
+      dialog.show({
+        title: "Could not open the browser",
+        message: `Open this address in your browser: ${url}`,
+        actions: [{ label: "OK", cancel: true }],
+      });
+    });
+  }, [dialog, serverBase]);
+
+  const allowInstalls = useCallback(() => {
+    void openInstallPermissionSettings().catch((cause) => {
+      const next = failureFrom(
+        cause,
+        "installer",
+        "Android could not open the install permission settings.",
+      );
+      setFailure(next);
+      setPhase("error");
+    });
+  }, []);
+
+  /**
+   * Open the system installer for a verified APK, or keep the permission
+   * screen when Android still blocks unknown-source installs. Used both by
+   * "Open installer again" and by the automatic retry after returning from
+   * Settings.
+   */
+  const openInstallerNow = useCallback(async (uri: string) => {
+    if (installPermission() === "denied") {
+      setFailure(null);
+      setApkUri(uri);
+      setPhase("permission");
+      return;
+    }
+    try {
+      await openVerifiedInstaller(uri);
+      if (!mountedRef.current) return;
+      setFailure(null);
+      setPhase("done");
+    } catch (cause) {
+      if (!mountedRef.current) return;
+      const next = failureFrom(
+        cause,
+        "installer",
+        "Android could not open the package installer.",
+      );
+      if (/unknown apps|install unknown|permission|not allowed/i.test(next.reason)) {
+        setFailure(null);
+        setApkUri(uri);
+        setPhase("permission");
+      } else {
+        setFailure(next);
+        setPhase("error");
+      }
+    }
+  }, []);
+
+  /**
+   * An OTA check/fetch/apply failed. Never stay silent and never send the
+   * person to a browser first: read `latest.json` and offer its APK for the
+   * in-app download + installer path.
+   */
+  const handleJsFailure = useCallback(
+    async (
+      stage: UpdateFailureStage,
+      reason: string,
+      force = false,
+      prefixStage = true,
+    ) => {
+      if (!mountedRef.current) return;
+      // Never replace an APK download that is already running with a prompt.
+      if (downloadRef.current) return;
+      const next: UpdateFailure = { stage, reason };
+      const line = updateFailureLine(next);
+      if (!force && lastJsFailureRef.current === line) return;
+      lastJsFailureRef.current = line;
+
+      let base: string | null = null;
+      try {
+        const server = getCachedServerUrl() ?? (await loadServerUrl());
+        base = server?.trim().replace(/\/+$/, "") || null;
+      } catch {
+        base = null;
+      }
+      if (base && mountedRef.current) setServerBase(base);
+      if (!base) {
+        if (mountedRef.current) setJsError({ failure: next, base: null });
+        return;
+      }
+
+      let release: MobileUpdate | null = null;
+      try {
+        release = await latestApkRelease(base);
+      } catch (cause) {
+        const feed = failureFrom(
+          cause,
+          "manifest",
+          "The update server could not be reached.",
+        );
+        if (mountedRef.current) {
+          setJsError({
+            failure: {
+              stage: next.stage,
+              reason: `${next.reason}. APK feed: ${feed.reason}`,
+            },
+            base,
+          });
+        }
+        return;
+      }
+
+      const decision = chooseUpdatePath({
+        platform: Platform.OS,
+        otaAvailable: hasJsUpdates(),
+        otaPending: false,
+        otaFailed: true,
+        apk: release,
+        currentCode: currentBuildNumber(),
+        currentVersion: currentAppVersion(),
+      });
+      if (decision.route === "apk") {
+        if (!mountedRef.current) return;
+        // A voluntary fallback keeps the same Later/snooze rules as any
+        // optional update; a required one is never hidden.
+        if (!decision.apk.required) {
+          if (decision.apk.versionCode === skippedCodeRef.current) return;
+          if (await snoozed(decision.apk.versionCode)) return;
+        }
+        setJsError(null);
+        setFallback({
+          failure: next,
+          line: prefixStage ? line : reason.trim() || line,
+        });
+        setFailure(null);
+        setNotice(null);
+        setPauseReason(null);
+        setApkUri(null);
+        setUpdate(decision.apk);
+        setPhase("prompt");
+        return;
+      }
+      if (!mountedRef.current) return;
+      const why =
+        release === null
+          ? "The update feed returned no APK release."
+          : "The newest APK is older than this build.";
+      setJsError({
+        failure: { stage: next.stage, reason: `${next.reason}. ${why}` },
+        base,
+      });
+    },
+    [],
+  );
 
   const pullJsUpdate = useCallback(async () => {
     // Foreground, network and hourly triggers all call this. A check or fetch
@@ -368,17 +627,52 @@ export function UpdateGate() {
           }, 400);
         },
       });
+      if (result === "downloaded" || result === "none") {
+        lastJsFailureRef.current = null;
+        if (mountedRef.current) setJsError(null);
+      }
       if (result === "downloaded" && mountedRef.current) setJsReady(true);
     } catch (cause) {
-      // Surface the reason in logcat (and in Settings on a manual check)
-      // instead of pretending the app is up to date.
+      // Surface the reason in logcat and on screen instead of pretending the
+      // app is up to date; the APK fallback is the actionable path.
       console.warn("ppipac: JavaScript update failed", cause);
+      const next = failureFrom(
+        cause,
+        "manifest",
+        "The JavaScript update could not be downloaded.",
+      );
+      await handleJsFailure(next.stage, next.reason);
     } finally {
       jsPullRef.current = false;
       if (timer !== null) clearTimeout(timer);
       if (mountedRef.current) setJsDownloading(false);
     }
-  }, []);
+  }, [handleJsFailure]);
+
+  /** Retry the whole JS check and APK fallback after an OTA failure. */
+  const retryJsFallback = useCallback(() => {
+    setJsError(null);
+    setJsApplyFailed(false);
+    lastJsFailureRef.current = null;
+    void pullJsUpdate();
+    void check();
+  }, [check, pullJsUpdate]);
+
+  /** Settings can ask the gate to run the APK fallback for a failed check. */
+  useEffect(() => {
+    return subscribeApkInstallRequests((request) => {
+      if (request.serverUrl) {
+        setServerBase(request.serverUrl.trim().replace(/\/+$/, ""));
+      }
+      lastJsFailureRef.current = null;
+      void handleJsFailure(
+        request.stage,
+        request.reason,
+        true,
+        request.prefixStage !== false,
+      );
+    });
+  }, [handleJsFailure]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -400,8 +694,8 @@ export function UpdateGate() {
   }, []);
 
   useEffect(() => {
-    stateRef.current = { phase, update, reason: pauseReason };
-  }, [phase, update, pauseReason]);
+    stateRef.current = { phase, update, reason: pauseReason, uri: apkUri };
+  }, [phase, update, pauseReason, apkUri]);
 
   const jsUpdateId = native.downloadedUpdate?.updateId ?? jsCheckedId ?? null;
   const jsDismissed =
@@ -417,7 +711,7 @@ export function UpdateGate() {
    * waiting for Android to eventually kill the process.
    */
   useEffect(() => {
-    if (!native.isUpdatePending) return;
+    if (!native.isUpdatePending || jsApplyFailed) return;
     const id = native.downloadedUpdate?.updateId ?? jsCheckedId;
     if (dismissedJsLoaded && id !== null && id === dismissedJsId) return;
     setJsReady(true);
@@ -427,6 +721,7 @@ export function UpdateGate() {
     dismissedJsId,
     dismissedJsLoaded,
     jsCheckedId,
+    jsApplyFailed,
   ]);
 
   /**
@@ -495,12 +790,17 @@ export function UpdateGate() {
       if (current.phase === "paused" && current.reason !== "manual") {
         void tryAutoResume();
       }
+      // Returning from "Install unknown apps" settings: retry the installer
+      // automatically when the switch is now on.
+      if (current.phase === "permission" && current.uri) {
+        void openInstallerNow(current.uri);
+      }
     });
     return () => {
       subscription.remove();
       clearInterval(timer);
     };
-  }, [check, pullJsUpdate, tryAutoResume]);
+  }, [check, openInstallerNow, pullJsUpdate, tryAutoResume]);
 
   // A background request anywhere in the app proving the network is back is the
   // cue to continue a download that paused because the connection dropped.
@@ -612,15 +912,66 @@ export function UpdateGate() {
         primary={{
           label: "Restart now",
           onPress: () => {
-            void applyJsUpdate().catch(() => {
-              // Leave a trace for Settings: a reload that refuses is the one
-              // failure that would still look like "nothing happened".
-              void recordOtaFailure("Restarting into the downloaded update failed.");
+            void applyJsUpdate().catch((cause: unknown) => {
+              const next = failureFrom(
+                cause,
+                "apply",
+                "Restarting into the downloaded update failed.",
+              );
+              // Leave a trace for Settings and show the exact failed stage with
+              // the APK fallback instead of looking like nothing happened.
+              void recordOtaFailure(updateFailureLine(next));
+              setJsReady(false);
+              setJsApplyFailed(true);
+              void handleJsFailure(next.stage, next.reason, true);
             });
           },
         }}
         onClose={later}
         onDismiss={later}
+      />
+    );
+  }
+
+  if (!update && jsError) {
+    const retry = retryJsFallback;
+    const close = () => {
+      setJsError(null);
+      setJsApplyFailed(false);
+    };
+    const downloadPage = browserFallbackUrl(jsError.base);
+    return (
+      <UpdateScreen
+        phase="error"
+        version={currentAppVersion()}
+        subtitle="ppipac · update fallback"
+        small="Stopped"
+        message={`${updateFailureLine(jsError.failure)}. ${
+          downloadPage
+            ? "Try again, or open the browser download page only as a last resort."
+            : "Try again when the server is reachable."
+        }`}
+        progress={0}
+        closeLabel="Close"
+        primary={{ label: "Try again", onPress: retry }}
+        link={
+          downloadPage
+            ? {
+                label: "Open download page",
+                onPress: () => {
+                  void Linking.openURL(downloadPage).catch(() => {
+                    dialog.show({
+                      title: "Could not open the browser",
+                      message: `Open this address in your browser: ${downloadPage}`,
+                      actions: [{ label: "OK", cancel: true }],
+                    });
+                  });
+                },
+              }
+            : null
+        }
+        onClose={close}
+        onDismiss={close}
       />
     );
   }
@@ -636,7 +987,9 @@ export function UpdateGate() {
   const small = ring.small;
   const message =
     phase === "prompt"
-      ? `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
+      ? fallback
+        ? `${fallback.line} Download and install the APK directly instead?`
+        : `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
       : phase === "downloading"
         ? (notice ??
           (voluntary
@@ -644,26 +997,46 @@ export function UpdateGate() {
             : "ppipac stays locked until this build is installed."))
         : phase === "paused"
           ? pausedCopy(pauseReason ?? "restart")
-          : phase === "done"
-            ? "The APK is on this device. Finish in Android's installer; ppipac reopens on the new version."
-            : error;
+          : phase === "permission"
+            ? INSTALL_PERMISSION_COPY
+            : phase === "done"
+              ? INSTALLER_OPENED_COPY
+              : failure
+                ? updateFailureLine(failure)
+                : "The update could not be installed.";
   const primary =
     phase === "prompt"
-      ? { label: "Install update", onPress: () => void start(update) }
+      ? {
+          label: "Download & install",
+          onPress: () => void start(update),
+        }
       : phase === "paused"
         ? { label: "Resume", onPress: () => void start(update) }
         : phase === "error"
           ? { label: "Try again", onPress: () => void start(update) }
-          : phase === "done" && apkUri
-            ? {
-                label: "Open installer again",
-                onPress: () => {
-                  void openPackageInstaller(apkUri).catch(() => {
-                    setError("Android could not open the installer. Try again.");
-                  });
-                },
-              }
-            : null;
+          : phase === "permission"
+            ? { label: "Allow installs", onPress: allowInstalls }
+            : phase === "done" && apkUri
+              ? {
+                  label: "Open installer again",
+                  onPress: () => void openInstallerNow(apkUri),
+                }
+              : null;
+  const secondary =
+    phase === "permission" && apkUri
+      ? {
+          label: "Try again",
+          onPress: () => void openInstallerNow(apkUri),
+        }
+      : null;
+  const browserUrl = browserFallbackUrl(serverBase);
+  const link =
+    phase === "error" && browserUrl
+      ? {
+          label: "Open download page",
+          onPress: openBrowserFallback,
+        }
+      : null;
 
   return (
     <UpdateScreen
@@ -677,7 +1050,15 @@ export function UpdateGate() {
       indeterminate={ring.mode === "indeterminate"}
       closeLabel={phase === "downloading" ? "Cancel" : "Later"}
       primary={primary}
-      onClose={voluntary ? dismiss : null}
+      secondary={secondary}
+      link={link}
+      onClose={
+        phase === "downloading"
+          ? cancelDownload
+          : voluntary
+            ? dismiss
+            : null
+      }
       onDismiss={voluntary ? dismiss : undefined}
     />
   );

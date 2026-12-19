@@ -2,12 +2,17 @@ import Constants from "expo-constants";
 import * as Application from "expo-application";
 import { File } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
-import * as IntentLauncher from "expo-intent-launcher";
 import { Platform } from "react-native";
 import { ApiError } from "@ppipac/client-core";
 
 import { reportNetworkContact, reportNetworkFailure } from "./api";
 import { kv } from "./kv";
+import {
+  checksumFailureCopy,
+  UpdateFailureError,
+  verifyApkSha256,
+} from "./update-install";
+import { installPermission, openInstaller } from "./update-installer";
 import {
   parseUpdateManifest,
   resolveApkUrl,
@@ -267,7 +272,16 @@ async function probeRanges(url: string): Promise<RangeSupport> {
 
 /** What a finished (or paused) attempt hands back to the updater screen. */
 export type UpdateOutcome =
-  | { status: "installed"; uri: string }
+  /**
+   * Android's package installer was opened. This is not an install: the person
+   * still has to confirm it in the system installer.
+   */
+  | { status: "installer-opened"; uri: string }
+  /**
+   * The APK downloaded and passed verification, but Android has the per-app
+   * "Install unknown apps" switch off; the UI must deep-link to settings.
+   */
+  | { status: "permission-required"; uri: string }
   /**
    * Background run: the APK is downloaded and verified, and Android's
    * installer is the only step left (it always needs a person).
@@ -365,19 +379,25 @@ export function downloadAndInstall(
     const info = await FileSystem.getInfoAsync(uri);
     if (!info.exists || !info.size || info.size < MIN_APK_BYTES) {
       await clearPartial(target);
-      throw new Error("The downloaded update looks incomplete. Try again.");
+      throw new UpdateFailureError(
+        "download",
+        "The downloaded update looks incomplete. It was deleted; try again.",
+      );
     }
 
     // The manifest carries a SHA-256; verify it before handing the file to
-    // Android's installer. A mismatch means a truncated or swapped download.
-    if (update.sha256) {
-      const digest = await new File(uri).digest("SHA-256");
-      if (digest.toLowerCase() !== update.sha256.trim().toLowerCase()) {
-        await clearPartial(target);
-        throw new Error(
-          "The downloaded update failed verification. Try again.",
-        );
-      }
+    // Android's installer. A mismatch means a truncated or swapped download,
+    // and a missing checksum is refused too instead of installing blind.
+    let digest: string | null = null;
+    try {
+      digest = await new File(uri).digest("SHA-256");
+    } catch {
+      digest = null;
+    }
+    const verdict = verifyApkSha256(update.sha256, digest);
+    if (!verdict.ok) {
+      await clearPartial(target);
+      throw new UpdateFailureError("checksum", checksumFailureCopy(verdict));
     }
 
     if (options.install === false) {
@@ -388,17 +408,50 @@ export function downloadAndInstall(
       return { status: "ready", uri };
     }
 
+    if (installPermission() === "denied") {
+      // Keep the verified APK so the retry after granting the permission does
+      // not download 40 MB again.
+      await rememberPartial(update, info.size, info.size);
+      reportNetworkContact();
+      return { status: "permission-required", uri };
+    }
+
+    try {
+      await openPackageInstaller(uri);
+    } catch (cause) {
+      await rememberPartial(update, info.size, info.size);
+      const reason =
+        cause instanceof UpdateFailureError
+          ? cause.reason
+          : cause instanceof Error && cause.message.trim()
+            ? cause.message.trim()
+            : "Android could not open the package installer.";
+      if (
+        /unknown apps|install unknown|permission|not allowed|REQUEST_INSTALL_PACKAGES/i.test(
+          reason,
+        )
+      ) {
+        // On an older APK without the native permission check this is how the
+        // missing "Install unknown apps" switch shows up; deep-link to it.
+        reportNetworkContact();
+        return { status: "permission-required", uri };
+      }
+      if (cause instanceof UpdateFailureError) throw cause;
+      throw new UpdateFailureError("installer", reason);
+    }
     await forgetPartial();
     reportNetworkContact();
-    await openPackageInstaller(uri);
-    return { status: "installed", uri };
+    return { status: "installer-opened", uri };
   };
 
   const done = (async (): Promise<UpdateOutcome> => {
     let stopNetworkWatch: (() => void) | null = null;
     try {
     if (!isStandaloneAndroid()) {
-      throw new Error("Self-update is available in the Android app only.");
+      throw new UpdateFailureError(
+        "manifest",
+        "Self-update is available in the Android app only.",
+      );
     }
 
     const record = await readPartial();
@@ -521,7 +574,13 @@ export function downloadAndInstall(
         );
         return paused("offline");
       }
-      throw new Error("The update download failed. Try again.");
+      // Any other failure is terminal; do not leave a half-downloaded APK in
+      // the cache for the next attempt to trip over.
+      await clearPartial(target);
+      throw new UpdateFailureError(
+        "download",
+        "The update download failed. Try again.",
+      );
     }
     current = null;
 
@@ -547,7 +606,10 @@ export function downloadAndInstall(
     const status = result.status;
     if (status !== 200 && status !== 206) {
       await clearPartial(target);
-      throw new Error(`The update server answered ${status}. Try again.`);
+      throw new UpdateFailureError(
+        "download",
+        `The update server answered ${status}. The partial download was deleted.`,
+      );
     }
 
     return finish(result.uri);
@@ -575,9 +637,10 @@ export function downloadAndInstall(
           // The download may have just finished; canceling is best effort.
         }
       }
-      // Whatever landed stays resumable: "Later" is not "throw it away".
-      const onDisk = await sizeOf(target);
-      if (onDisk) await rememberPartial(update, onDisk, total);
+      // Cancel is an explicit stop, not a pause: a half-downloaded APK would
+      // only waste cache and confuse the next attempt. Pause/resume paths
+      // (`pause`) keep the bytes; cancel removes both the file and its record.
+      await clearPartial(target);
     },
   };
 }
@@ -604,12 +667,32 @@ export async function partialDownload(
   return { written: size, total: record.total };
 }
 
-/** Hand an already downloaded APK back to Android's package installer. */
+/** Hand an already downloaded APK to Android's package installer. */
 export async function openPackageInstaller(uri: string): Promise<void> {
-  const contentUri = await FileSystem.getContentUriAsync(uri);
-  await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-    data: contentUri,
-    type: "application/vnd.android.package-archive",
-    flags: 1,
-  });
+  if (installPermission() === "denied") {
+    throw new UpdateFailureError(
+      "installer",
+      "Android has not allowed ppipac to install unknown apps.",
+    );
+  }
+  try {
+    await openInstaller(uri);
+  } catch (cause) {
+    if (cause instanceof UpdateFailureError) throw cause;
+    const reason =
+      cause instanceof Error && cause.message.trim()
+        ? cause.message.trim()
+        : "Android could not open the package installer.";
+    throw new UpdateFailureError("installer", reason);
+  }
+}
+
+/**
+ * Open the installer for a verified download and clear its resumable record.
+ * The APK file itself stays in the cache: Android's installer is still reading
+ * it while the person confirms the install.
+ */
+export async function openVerifiedInstaller(uri: string): Promise<void> {
+  await openPackageInstaller(uri);
+  await forgetPartial();
 }
