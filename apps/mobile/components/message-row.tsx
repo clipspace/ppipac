@@ -1435,6 +1435,10 @@ export const MessageRow = memo(function MessageRow({
               url={linkPreviewUrl}
               messageId={message.id}
               maxWidth={previewCardMaxWidth}
+              onLongPress={() => {
+                tapMedium();
+                onActions(message);
+              }}
             />
           ) : null}
 

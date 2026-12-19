@@ -89,6 +89,21 @@ import/restore endpoint yet**, and the UI says so.
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
 | GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (JPEG, ≤512×512) |
 
+### Link previews
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/link-preview?url=` | yes | Server-side OpenGraph/Twitter/title metadata and favicon for an absolute `http(s)` URL (JSON; honest error messages) |
+| GET | `/api/v1/link-preview/image?url=` | yes | Proxy a preview image or favicon through the server (allowlisted `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/x-icon`; `nosniff`; `Cache-Control: private, max-age=1800`) |
+
+Both routes fetch server-side with a strict SSRF guard: only public
+`http(s)` targets, no URL credentials, at most 3 redirects (each hop
+revalidated, including DNS answers), 5 s timeout, 1 MiB HTML / 2 MiB image
+streaming caps, and proxies disabled. Preview images and favicons must be
+requested through the image route with the bearer token so the phone never
+contacts the third-party host directly. Successful results are cached in memory
+for 30 minutes; cache hits are free, misses are rate limited per account.
+
 ### Rules
 
 | Method | Path | Auth | Purpose |
