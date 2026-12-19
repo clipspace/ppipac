@@ -94,8 +94,8 @@ export function keyboardCoveredHeight(input: {
  * Android pads for the IME itself through `useKeyboardInset` (and
  * `chatKeyboardPadding`), so `KeyboardAvoidingView` would only ever mount with
  * `behavior` undefined there. React Native 0.88's class still calls
- * `_setBottom(0)` — an unconditional `setState` — from `componentDidMount`,
- * which during a screen mount right after a share-intent resume chained into
+ * `_setBottom(0)` (a `setState`) from `componentDidMount`, which during a
+ * screen mount right after a share-intent resume chained into
  * "Maximum update depth exceeded" before the login screen could paint. iOS is
  * the one platform that actually uses the component's padding behavior.
  */
