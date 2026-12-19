@@ -106,6 +106,7 @@ import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollVoteAffordance
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.UploadPhase
 import dev.ppipac.spike.data.ballotToSend
 import dev.ppipac.spike.data.canClosePoll
 import dev.ppipac.spike.data.canVoteInPoll
@@ -118,6 +119,7 @@ import dev.ppipac.spike.data.formatDuration
 import dev.ppipac.spike.data.formatFullTimestamp
 import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.isOfflineNotice
+import dev.ppipac.spike.data.ringFraction
 import dev.ppipac.spike.data.isWhatsAppPlaceholder
 import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.mediaPreview
@@ -1717,7 +1719,7 @@ private fun Composer(
                 modifier = Modifier.padding(bottom = 8.dp),
             ) {
                 state.staged.forEach { item ->
-                    StagedChip(item = item, onRemove = { onRemoveStaged(item.media.id) })
+                    StagedChip(item = item, onRemove = { onRemoveStaged(item.key) })
                 }
                 if (state.uploading) {
                     Column {
@@ -1817,7 +1819,7 @@ private fun Composer(
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", modifier = Modifier.size(19.dp))
             }
         }
-        val firstKind = state.staged.firstOrNull()?.media?.kind
+        val firstKind = state.staged.firstOrNull()?.kind
         if (state.staged.isNotEmpty() &&
             viewOnceAllowed &&
             (firstKind == "image" || firstKind == "video" || firstKind == "audio")
@@ -1854,7 +1856,7 @@ private fun Composer(
     }
 }
 
-/** A file that finished uploading, waiting for the send button. */
+/** One staged attachment: uploading ring, failed note, or landed size. */
 @Composable
 private fun StagedChip(item: StagedMedia, onRemove: () -> Unit) {
     Surface(color = Ppipac.raised, shape = RoundedCornerShape(10.dp)) {
@@ -1862,14 +1864,58 @@ private fun StagedChip(item: StagedMedia, onRemove: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         ) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Ppipac.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Ppipac.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when (item.upload.phase) {
+                    UploadPhase.Uploading -> {
+                        LinearProgressIndicator(
+                            progress = { ringFraction(item.upload) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, bottom = 2.dp)
+                                .height(3.dp),
+                            color = Ppipac.accent,
+                            trackColor = Ppipac.tintSoft,
+                        )
+                    }
+                    UploadPhase.Failed -> {
+                        Text(
+                            text = "Upload failed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ppipac.danger,
+                        )
+                    }
+                    UploadPhase.Done -> {
+                        val size = item.media?.sizeBytes ?: item.size ?: 0L
+                        Text(
+                            text = formatBytes(size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ppipac.mutedStrong,
+                        )
+                    }
+                }
+            }
+            if (item.upload.phase == UploadPhase.Failed) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .size(14.dp)
+                        .background(Ppipac.danger, CircleShape),
+                ) {
+                    Text(
+                        text = "!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.ground,
+                    )
+                }
+            }
             IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
                 Icon(
                     Icons.Filled.Close,

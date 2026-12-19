@@ -33,6 +33,10 @@ import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.RealtimeEvents
 import dev.ppipac.spike.data.UnlockKeyDecision
 import dev.ppipac.spike.data.UploadAsset
+import dev.ppipac.spike.data.UPLOAD_START
+import dev.ppipac.spike.data.UploadEvent
+import dev.ppipac.spike.data.UploadState
+import dev.ppipac.spike.data.uploadReducer
 import dev.ppipac.spike.data.VaultCrypto
 import dev.ppipac.spike.data.VaultException
 import dev.ppipac.spike.data.applyOutcome
@@ -76,7 +80,18 @@ sealed interface Route {
     ) : Route
 }
 
-data class StagedMedia(val media: MediaRef, val name: String)
+data class StagedMedia(
+    /** Stable local key: a media id only exists once the upload has landed. */
+    val key: String,
+    /** The uploaded media; null while the upload is still running. */
+    val media: MediaRef?,
+    val name: String,
+    /** From the picker's MIME while uploading, the same kind after landing. */
+    val kind: String,
+    /** The picker's byte count, shown while [media] is absent. */
+    val size: Long? = null,
+    val upload: UploadState = UPLOAD_START,
+)
 
 /** The receipt line under the inbox header, from `index.tsx`. */
 data class MarkAllStatus(val text: String, val success: Boolean)
@@ -105,7 +120,7 @@ data class UiState(
     val hasOlder: Boolean = false,
     val cursor: String? = null,
     val draft: String = "",
-    /** Attachments that finished uploading and wait for the send button. */
+    /** Picked attachments, including uploads still running or failed. */
     val staged: List<StagedMedia> = emptyList(),
     val uploading: Boolean = false,
     val uploadProgress: Int = 0,
@@ -143,7 +158,10 @@ data class UiState(
     val serverCheckPending: Boolean = false,
 ) {
     val offline: Boolean get() = connectivity.state == ConnectivityState.Offline
-    val canSend: Boolean get() = draft.isNotBlank() || staged.isNotEmpty()
+    /** The staged items that hold real media, i.e. what a send can carry. */
+    val stagedReady: List<StagedMedia> get() = staged.filter { it.media != null }
+    val canSend: Boolean
+        get() = !uploading && (draft.isNotBlank() || stagedReady.isNotEmpty())
 }
 
 /**
@@ -164,6 +182,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var catchUpJob: Job? = null
     private val seenEvents = RealtimeEvents.SeenEvents()
     private var pending = 0
+    private var uploadSeq = 0
     /** A locally verified DEK waiting for its server unlock confirmation. */
     private var pendingServerDek: ByteArray? = null
     private var confirmingServerUnlock = false
@@ -611,11 +630,27 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun attachFiles(uris: List<Uri>) = attach(uris, null)
 
-    fun removeStaged(mediaId: String) {
-        val next = state.staged.filterNot { it.media.id == mediaId }
+    fun removeStaged(key: String) {
+        val next = state.staged.filterNot { it.key == key }
         state = state.copy(
             staged = next,
             viewOnce = if (next.isEmpty()) false else state.viewOnce,
+        )
+    }
+
+    /** Feed one event to a staged item through the pure upload reducer. */
+    private fun applyUpload(key: String, event: UploadEvent, media: MediaRef? = null) {
+        state = state.copy(
+            staged = state.staged.map { item ->
+                if (item.key != key) {
+                    item
+                } else {
+                    item.copy(
+                        upload = uploadReducer(item.upload, event),
+                        media = media ?: item.media,
+                    )
+                }
+            },
         )
     }
 
@@ -630,21 +665,47 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(uploading = true, uploadProgress = 0, attachError = null)
         viewModelScope.launch {
             try {
-                for (uri in uris) {
-                    val asset = withContext(Dispatchers.IO) { readAsset(uri, fallbackMime) }
-                        ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
-                    val name = asset.name
+                // Copy every picked file first and put its chip in the strip
+                // before the first upload starts, so each ring is visible for
+                // the whole transfer instead of appearing at the end.
+                val assets = withContext(Dispatchers.IO) {
+                    uris.map { uri ->
+                        readAsset(uri, fallbackMime)
+                            ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
+                    }
+                }
+                val entries = assets.map { asset ->
+                    uploadSeq += 1
+                    val key = "upload-$uploadSeq"
+                    val item = StagedMedia(
+                        key = key,
+                        media = null,
+                        name = asset.name,
+                        kind = kindForMime(asset.type),
+                        size = asset.file.length(),
+                        upload = UPLOAD_START,
+                    )
+                    state = state.copy(staged = state.staged + item)
+                    item to asset
+                }
+                for ((item, asset) in entries) {
                     try {
                         val media = api.uploadMedia(
                             asset,
-                            kindForMime(asset.type),
+                            item.kind,
                             viewOnce = false,
                         ) { percent ->
                             viewModelScope.launch {
+                                applyUpload(item.key, UploadEvent.Progress(percent))
                                 if (state.uploading) state = state.copy(uploadProgress = percent)
                             }
                         }
-                        state = state.copy(staged = state.staged + StagedMedia(media, name))
+                        applyUpload(item.key, UploadEvent.Done, media)
+                    } catch (error: Exception) {
+                        val message = error.message
+                            ?: "The attachment did not upload. It is still attached; try again."
+                        applyUpload(item.key, UploadEvent.Failed(message))
+                        state = state.copy(attachError = message)
                     } finally {
                         withContext(Dispatchers.IO) { asset.file.delete() }
                     }
@@ -840,7 +901,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val route = state.route as? Route.Chat ?: return
         val bodies = messageBodies(
             text = state.draft,
-            staged = state.staged.map { it.media },
+            staged = state.stagedReady.mapNotNull { it.media },
             viewOnce = state.viewOnce,
             viewOnceAllowed = route.source == "whatsapp",
         )
