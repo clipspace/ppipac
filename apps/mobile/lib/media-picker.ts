@@ -249,6 +249,101 @@ export function selectedItems(
 }
 
 /* -------------------------------------------------------------------------- */
+/* Pinned confirm action copy                                                  */
+/* -------------------------------------------------------------------------- */
+
+function normalizeCount(count: number): number {
+  return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+}
+
+export interface SelectionActionCopy {
+  /** Status next to the confirm button at the top of the photo sheet. */
+  status: string;
+  /** Visible confirm button label. */
+  action: string;
+  /** Spoken confirm button label, with the singular handled properly. */
+  accessibilityLabel: string;
+  /** False at zero selected and while an upload is in flight. */
+  canCommit: boolean;
+  /** Whether a clear-selection action makes sense right now. */
+  canClear: boolean;
+}
+
+/**
+ * Copy and enabled-state for the pinned top action bar in `MediaPicker`.
+ *
+ * The bar stays rendered at zero selected so picking the first photo does not
+ * shift the sheet; it only turns the disabled instruction into the pink
+ * "Add photo(s)" action once something is selected.
+ */
+export function selectionActionCopy({
+  count,
+  uploading = false,
+}: {
+  count: number;
+  uploading?: boolean;
+}): SelectionActionCopy {
+  const n = normalizeCount(count);
+  const photos = n === 1 ? "photo" : "photos";
+  const action = n === 1 ? "Add photo" : n > 1 ? `Add ${n} photos` : "Add";
+  if (uploading) {
+    return {
+      status: "Uploading…",
+      action,
+      accessibilityLabel: n > 0 ? `Uploading ${n} ${photos}` : "Uploading photos",
+      canCommit: false,
+      canClear: false,
+    };
+  }
+  if (n === 0) {
+    return {
+      status: "Pick photos to send",
+      action,
+      accessibilityLabel: "Add photos to the message",
+      canCommit: false,
+      canClear: false,
+    };
+  }
+  return {
+    status: `${n} selected`,
+    action,
+    accessibilityLabel: `Add ${n} ${photos} to the message`,
+    canCommit: true,
+    canClear: true,
+  };
+}
+
+export interface PickerSendActionCopy {
+  /** Clamped selection count shown on the header action. */
+  count: number;
+  /** False at zero selected, when the header only offers the album chooser. */
+  canSend: boolean;
+  /** Visible compact label on the top-right pink button. */
+  label: string;
+  /** Spoken label for the send button. */
+  accessibilityLabel: string;
+}
+
+/** Copy and enabled-state for the full-screen gallery's top-right send button. */
+export function pickerSendActionCopy(count: number): PickerSendActionCopy {
+  const n = normalizeCount(count);
+  if (n === 0) {
+    return {
+      count: 0,
+      canSend: false,
+      label: "Send",
+      accessibilityLabel: "Send photos",
+    };
+  }
+  return {
+    count: n,
+    canSend: true,
+    label: `Send ${n}`,
+    accessibilityLabel: `Send ${n} ${n === 1 ? "item" : "items"}`,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /* Albums                                                                      */
 /* -------------------------------------------------------------------------- */
 

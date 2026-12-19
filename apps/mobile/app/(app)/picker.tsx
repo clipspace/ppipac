@@ -4,9 +4,9 @@
  *
  * Structure follows WhatsApp's attachment picker: a full-screen dark surface,
  * `X` on the left, a centred album title that opens the album chooser, a
- * 3-column newest-first grid with numbered selection, a floating control in the
- * bottom-right (album chooser, or the send counter once something is picked)
- * and the drag handle on the right edge for fast timeline scrolling.
+ * 3-column newest-first grid with numbered selection, a pink send pill in the
+ * top-right header once something is picked, and the drag handle on the right
+ * edge for fast timeline scrolling.
  *
  * There is no HD control: the upload path (`uploadAsset` → `api.uploadMedia`)
  * has no quality flag today, and a button that cannot change the file would
@@ -51,6 +51,7 @@ import {
   gridTileSize,
   indexToScrollOffset,
   mergeGalleryPage,
+  pickerSendActionCopy,
   quickScrollLabel,
   resolveAccessState,
   scrollOffsetToIndex,
@@ -65,15 +66,13 @@ import {
   type GallerySelection,
 } from "@/lib/media-picker";
 import { takePickerResult } from "@/lib/media-picker-route";
-import { colors, radius } from "@/lib/theme";
+import { colors, layout, radius, space } from "@/lib/theme";
 import type { UploadAsset } from "@/lib/types";
 
 const COLUMNS = 3;
 /** WhatsApp writes 1–2 dp between tiles; 2 keeps the selection ring legible. */
 const GAP = 2;
 const HEADER_HEIGHT = 58;
-/** Height of the floating control plus its breathing room. */
-const FAB_SPACE = 54 + 18;
 const ALBUM_LIMIT = 48;
 
 export default function DeviceGalleryScreen() {
@@ -401,6 +400,7 @@ export default function DeviceGalleryScreen() {
   }, []);
 
   const selectedCount = selection.length;
+  const sendAction = pickerSendActionCopy(selectedCount);
 
   const renderTile = useCallback(
     ({ item }: { item: GalleryItem }) => {
@@ -497,7 +497,7 @@ export default function DeviceGalleryScreen() {
         extraData={selection}
         contentContainerStyle={{
           paddingTop: headerHeight,
-          paddingBottom: insets.bottom + FAB_SPACE + 24,
+          paddingBottom: insets.bottom + space.xl,
         }}
         onScroll={onScroll}
         scrollEventThrottle={32}
@@ -550,7 +550,29 @@ export default function DeviceGalleryScreen() {
           </AppText>
           <Icon name="chevronDown" size={16} color={colors.text} />
         </Pressable>
-        <View style={styles.headerSide} />
+        <View style={[styles.headerSide, styles.headerSideEnd]}>
+          {access === "granted" && sendAction.canSend ? (
+            <Pressable
+              onPress={send}
+              accessibilityRole="button"
+              accessibilityLabel={sendAction.accessibilityLabel}
+              style={({ pressed }) => [
+                styles.sendButton,
+                pressed ? { opacity: 0.85 } : null,
+              ]}
+            >
+              <Icon name="arrowUp" size={17} color={colors.accentInk} />
+              <AppText
+                variant="button"
+                color={colors.accentInk}
+                numberOfLines={1}
+                style={styles.sendLabel}
+              >
+                {sendAction.label}
+              </AppText>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       {hint && access === "granted" ? (
@@ -632,42 +654,13 @@ export default function DeviceGalleryScreen() {
             position: "absolute",
             right: 0,
             top: headerHeight + 8,
-            bottom: insets.bottom + FAB_SPACE + 16,
+            bottom: insets.bottom + space.lg,
           }}
           itemCount={items.length}
           currentIndex={scrollIndex}
           labelFor={labelForIndex}
           onSeek={seekToIndex}
         />
-      ) : null}
-
-      {access === "granted" ? (
-        <Pressable
-          onPress={selectedCount > 0 ? send : () => setAlbumsOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel={
-            selectedCount > 0
-              ? `Send ${selectedCount} ${selectedCount === 1 ? "item" : "items"}`
-              : "Open the album chooser"
-          }
-          style={({ pressed }) => [
-            styles.fab,
-            { bottom: insets.bottom + 18 },
-            selectedCount > 0 ? styles.fabSend : styles.fabAlbum,
-            pressed ? { opacity: 0.85 } : null,
-          ]}
-        >
-          {selectedCount > 0 ? (
-            <View style={styles.fabContent}>
-              <Icon name="arrowUp" size={19} color={colors.accentInk} />
-              <AppText variant="button" color={colors.accentInk}>
-                {selectedCount}
-              </AppText>
-            </View>
-          ) : (
-            <Icon name="image" size={21} color={colors.text} />
-          )}
-        </Pressable>
       ) : null}
 
       <GalleryAlbumsSheet
@@ -698,7 +691,19 @@ const styles = StyleSheet.create({
     gap: 4,
     backgroundColor: colors.sunk,
   },
-  headerSide: { width: 44, height: 44, justifyContent: "center" },
+  headerSide: { minWidth: layout.touch, height: layout.touch, justifyContent: "center" },
+  headerSideEnd: { alignItems: "flex-end" },
+  sendButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+    minHeight: layout.touch,
+    paddingHorizontal: space.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accent,
+  },
+  sendLabel: { flexShrink: 1 },
   titleButton: {
     flex: 1,
     flexDirection: "row",
@@ -775,20 +780,4 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
   stateActions: { paddingLeft: 28, paddingTop: 4 },
-  fab: {
-    position: "absolute",
-    right: 16,
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  fabAlbum: {
-    backgroundColor: colors.raised,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-  },
-  fabSend: { backgroundColor: colors.accent },
-  fabContent: { flexDirection: "row", alignItems: "center", gap: 3 },
 });
