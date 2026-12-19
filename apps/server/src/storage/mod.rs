@@ -19,7 +19,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,10 +35,11 @@ use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
-    from_ms, now_ms, to_ms, Chat, ChatKind, ChatParticipant, ChatWithLastMessage, Contact,
-    DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
-    MessageRead, NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source,
-    StorageMode, User, Vault,
+    from_ms, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter, ChatMediaItem,
+    ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus,
+    Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage, MessageRead,
+    NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User,
+    Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -1544,6 +1545,200 @@ impl UserStorage {
             has_more,
             next_cursor,
         })
+    }
+
+    /// One page of a chat's Media tab plus whole-chat counts for every filter.
+    ///
+    /// Media attachments are classified from their message/media kind (with a
+    /// MIME fallback), and text messages contribute each unique http(s) URL.
+    /// Hidden tombstones, deleted messages, view-once and ephemeral media are
+    /// excluded so hidden media can never surface through this listing.
+    pub async fn list_chat_media(
+        &self,
+        chat_id: Uuid,
+        filter: ChatMediaFilter,
+        before: Option<&str>,
+        limit: u32,
+    ) -> Result<ChatMediaPage, AppError> {
+        let limit = usize::try_from(limit.clamp(1, 200)).unwrap_or(200);
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.hidden_at IS NULL \
+             AND m.deleted_at IS NULL AND (m.media_id IS NOT NULL OR m.kind = 'text') \
+             ORDER BY m.timestamp DESC, m.id DESC"
+        );
+        let rows = sqlx::query(&query)
+            .bind(chat_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+
+        let mut candidates: Vec<(ChatMediaItem, i64, u32)> = Vec::new();
+        let mut counts = ChatMediaCounts::default();
+        let mut seen_links = HashSet::new();
+        for row in &rows {
+            let message = self.message_from_row(row)?;
+            let timestamp_ms = message.timestamp.timestamp_millis();
+            if let Some(media) = message.media.as_ref() {
+                let hidden_media = media.view_once
+                    || message.view_once
+                    || media.ephemeral
+                    || media.expires_at.is_some();
+                if hidden_media {
+                    continue;
+                }
+                let Some(kind) =
+                    classify_chat_media(message.kind, Some(media.kind), Some(&media.mime_type))
+                else {
+                    continue;
+                };
+                counts.record(kind);
+                candidates.push((
+                    ChatMediaItem {
+                        message_id: message.id,
+                        kind,
+                        sender_id: message.sender_id.clone(),
+                        sender_name: message.sender_name.clone(),
+                        timestamp: message.timestamp,
+                        media_id: Some(media.id),
+                        media_kind: Some(media.kind),
+                        mime_type: Some(media.mime_type.clone()),
+                        file_name: media.file_name.clone(),
+                        size_bytes: Some(media.size_bytes),
+                        duration_ms: media.duration_ms,
+                        thumbnail_available: media.thumbnail_available,
+                        text: message.text.clone(),
+                        url: None,
+                        label: None,
+                    },
+                    timestamp_ms,
+                    0,
+                ));
+                continue;
+            }
+            if message.kind != MessageKind::Text {
+                continue;
+            }
+            let Some(text) = message.text.as_deref() else {
+                continue;
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            for (offset, link) in extract_links(text).into_iter().enumerate() {
+                let sub_index = u32::try_from(offset + 1).unwrap_or(u32::MAX);
+                if !seen_links.insert(link.url.clone()) {
+                    continue;
+                }
+                counts.record(ChatMediaItemKind::Link);
+                candidates.push((
+                    ChatMediaItem {
+                        message_id: message.id,
+                        kind: ChatMediaItemKind::Link,
+                        sender_id: message.sender_id.clone(),
+                        sender_name: message.sender_name.clone(),
+                        timestamp: message.timestamp,
+                        media_id: None,
+                        media_kind: None,
+                        mime_type: None,
+                        file_name: None,
+                        size_bytes: None,
+                        duration_ms: None,
+                        thumbnail_available: false,
+                        text: Some(text.to_owned()),
+                        url: Some(link.url),
+                        label: Some(link.label),
+                    },
+                    timestamp_ms,
+                    sub_index,
+                ));
+            }
+        }
+
+        let cursor = match before.map(str::trim).filter(|value| !value.is_empty()) {
+            None => None,
+            Some(raw) => Some(self.parse_chat_media_cursor(chat_id, raw).await?),
+        };
+        let filtered: Vec<(ChatMediaItem, i64, u32)> = candidates
+            .into_iter()
+            .filter(|(item, timestamp_ms, sub_index)| {
+                if !filter.matches(item.kind) {
+                    return false;
+                }
+                match &cursor {
+                    None => true,
+                    Some(cursor) => {
+                        cursor.is_older(*timestamp_ms, &item.message_id.to_string(), *sub_index)
+                    }
+                }
+            })
+            .collect();
+
+        let has_more = filtered.len() > limit;
+        let next_cursor = if has_more {
+            filtered
+                .get(limit - 1)
+                .map(|(item, timestamp_ms, sub_index)| {
+                    format!("{timestamp_ms}:{}:{sub_index}", item.message_id)
+                })
+        } else {
+            None
+        };
+        let items = filtered
+            .into_iter()
+            .take(limit)
+            .map(|(item, _, _)| item)
+            .collect();
+        Ok(ChatMediaPage {
+            items,
+            has_more,
+            next_cursor,
+            counts,
+        })
+    }
+
+    async fn parse_chat_media_cursor(
+        &self,
+        chat_id: Uuid,
+        raw: &str,
+    ) -> Result<ChatMediaCursor, AppError> {
+        if let Some((timestamp, rest)) = raw.split_once(':') {
+            if let Some((message_id, sub_index)) = rest.split_once(':') {
+                if let (Ok(timestamp_ms), Ok(sub_index)) = (
+                    timestamp.parse::<i64>(),
+                    sub_index.parse::<u32>(),
+                ) {
+                    if Uuid::parse_str(message_id).is_ok() {
+                        return Ok(ChatMediaCursor::Composite {
+                            timestamp_ms,
+                            message_id: message_id.to_ascii_lowercase(),
+                            sub_index,
+                        });
+                    }
+                }
+            }
+        }
+        if let Ok(timestamp_ms) = raw.parse::<i64>() {
+            return Ok(ChatMediaCursor::Timestamp(timestamp_ms));
+        }
+        if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(raw) {
+            return Ok(ChatMediaCursor::Timestamp(timestamp.timestamp_millis()));
+        }
+        if let Ok(id) = Uuid::parse_str(raw) {
+            let row = sqlx::query("SELECT timestamp FROM messages WHERE id = ? AND chat_id = ?")
+                .bind(id.to_string())
+                .bind(chat_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+            let Some(row) = row else {
+                return Err(AppError::bad_request("invalid media cursor"));
+            };
+            let timestamp_ms: i64 = row.try_get("timestamp")?;
+            return Ok(ChatMediaCursor::Composite {
+                timestamp_ms,
+                message_id: id.to_string(),
+                sub_index: u32::MAX,
+            });
+        }
+        Err(AppError::bad_request("invalid media cursor"))
     }
 
     /// Newest message in a chat, with deleted content hidden. Use
@@ -4966,6 +5161,159 @@ fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
     })
 }
 
+/// Cursor for the chat media listing. Pagination follows the same order the
+/// query uses: timestamp descending, then message id descending; multiple
+/// links from one message keep their text order with `sub_index`.
+enum ChatMediaCursor {
+    Timestamp(i64),
+    Composite {
+        timestamp_ms: i64,
+        message_id: String,
+        sub_index: u32,
+    },
+}
+
+impl ChatMediaCursor {
+    /// True when an item sorts strictly after the cursor (i.e. on the next page).
+    fn is_older(&self, timestamp_ms: i64, message_id: &str, sub_index: u32) -> bool {
+        match self {
+            Self::Timestamp(cursor_ms) => timestamp_ms < *cursor_ms,
+            Self::Composite {
+                timestamp_ms: cursor_ms,
+                message_id: cursor_id,
+                sub_index: cursor_sub,
+            } => {
+                timestamp_ms < *cursor_ms
+                    || (timestamp_ms == *cursor_ms
+                        && (message_id < cursor_id.as_str()
+                            || (message_id == cursor_id.as_str() && sub_index > *cursor_sub)))
+            }
+        }
+    }
+}
+
+/// One URL found in message text, with the host label shown in the Media tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedLink {
+    pub url: String,
+    pub label: String,
+}
+
+/// Host of an http(s) URL: no userinfo, port, leading `www.` or trailing dot.
+fn link_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host_port
+        .strip_prefix('[')
+        .and_then(|value| value.split(']').next())
+        .unwrap_or_else(|| host_port.split(':').next().unwrap_or(host_port));
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.strip_prefix("www.").unwrap_or(&host).to_owned()
+}
+
+/// Extract unique http(s) URLs from text in order, trimming trailing
+/// punctuation (and a wrapping `>`) exactly like the mobile helper does.
+pub fn extract_links(text: &str) -> Vec<ExtractedLink> {
+    let lower = text.to_ascii_lowercase();
+    let length = text.len();
+    let mut links = Vec::new();
+    let mut seen = HashSet::new();
+    let mut index = 0usize;
+    while index < length {
+        let rest = &lower[index..];
+        let scheme_len = if rest.starts_with("https://") {
+            8
+        } else if rest.starts_with("http://") {
+            7
+        } else {
+            0
+        };
+        if scheme_len > 0 {
+            let mut end = index;
+            while end < length {
+                let ch = text[end..].chars().next().unwrap_or('\0');
+                if ch.is_whitespace() || ch == '<' {
+                    break;
+                }
+                end += ch.len_utf8();
+            }
+            let mut raw_end = end;
+            while raw_end > index {
+                let last = text[..raw_end].chars().next_back().unwrap_or('\0');
+                if matches!(
+                    last,
+                    '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>'
+                ) {
+                    raw_end -= last.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let url = &text[index..raw_end];
+            let label = link_host(url);
+            if !label.is_empty() && seen.insert(url.to_owned()) {
+                links.push(ExtractedLink {
+                    url: url.to_owned(),
+                    label,
+                });
+            }
+            index = if end > index {
+                end
+            } else {
+                index + ch_len(text, index)
+            };
+            continue;
+        }
+        index += ch_len(text, index);
+    }
+    links
+}
+
+fn ch_len(text: &str, index: usize) -> usize {
+    text[index..]
+        .chars()
+        .next()
+        .map_or(1, |ch| ch.len_utf8().max(1))
+}
+
+/// Map a message and its media row onto the Media tab item kind.
+fn classify_chat_media(
+    message_kind: MessageKind,
+    media_kind: Option<MediaKind>,
+    mime_type: Option<&str>,
+) -> Option<ChatMediaItemKind> {
+    if matches!(message_kind, MessageKind::Sticker)
+        || matches!(media_kind, Some(MediaKind::Sticker))
+    {
+        return Some(ChatMediaItemKind::Sticker);
+    }
+    if matches!(message_kind, MessageKind::Video) || matches!(media_kind, Some(MediaKind::Video)) {
+        return Some(ChatMediaItemKind::Video);
+    }
+    let mime = mime_type.unwrap_or_default().to_ascii_lowercase();
+    if matches!(message_kind, MessageKind::Audio | MessageKind::Voice)
+        || matches!(media_kind, Some(MediaKind::Audio))
+        || mime.starts_with("audio/")
+    {
+        return Some(ChatMediaItemKind::Audio);
+    }
+    if matches!(message_kind, MessageKind::Document)
+        || matches!(media_kind, Some(MediaKind::Document))
+    {
+        return Some(ChatMediaItemKind::File);
+    }
+    if matches!(message_kind, MessageKind::Image)
+        || matches!(media_kind, Some(MediaKind::Image))
+        || mime.starts_with("image/")
+    {
+        return Some(ChatMediaItemKind::Photo);
+    }
+    None
+}
+
 fn hide_deleted_content(message: &mut Message) {
     if message.deleted {
         message.text = None;
@@ -7165,6 +7513,32 @@ mod tests {
             .expect("second");
         assert_eq!(report.merged, 0);
         assert!(report.backup.is_none());
+    }
+
+    #[test]
+    fn extract_links_labels_hosts_trims_punctuation_and_dedupes() {
+        let links = extract_links(
+            "see https://www.Example.com/a/b?q=1). and http://user:pw@news.example.org:8080/x, also HTTPS://example.net/y!",
+        );
+        let pairs: Vec<(&str, &str)> = links
+            .iter()
+            .map(|link| (link.url.as_str(), link.label.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("https://www.Example.com/a/b?q=1", "example.com"),
+                ("http://user:pw@news.example.org:8080/x", "news.example.org"),
+                ("HTTPS://example.net/y", "example.net"),
+            ]
+        );
+
+        let repeated = extract_links("https://example.com/a https://example.com/a <https://b.example/x>");
+        assert_eq!(repeated.len(), 2);
+        assert_eq!(repeated[0].url, "https://example.com/a");
+        assert_eq!(repeated[1].url, "https://b.example/x");
+        assert!(extract_links("no links here @user").is_empty());
+        assert!(extract_links("https://").is_empty());
     }
 
     #[tokio::test]

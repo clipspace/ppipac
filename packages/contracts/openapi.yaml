@@ -954,6 +954,60 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/chats/{id}/media:
+    get:
+      tags: [chats]
+      operationId: listChatMedia
+      summary: Browse a chat's media by kind
+      description: |
+        Lists media attachments, stickers, documents, audio and links extracted
+        from text messages in one chat, newest first. Hidden tombstones,
+        deleted messages, view-once media and ephemeral media never appear.
+        Links are deduplicated per chat and labelled by host. `counts` always
+        covers the whole chat for every filter, independent of `kind` and the
+        current page.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+        - name: kind
+          in: query
+          required: false
+          description: Filter by item kind.
+          schema:
+            type: string
+            enum: [all, photo, video, sticker, link, file, audio]
+            default: all
+        - name: before
+          in: query
+          required: false
+          description: |
+            Opaque cursor from `next_cursor`, a message id, or an RFC 3339 /
+            epoch-millisecond timestamp; returns items older than it.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 60
+      responses:
+        "200":
+          description: Page of chat media items and whole-chat filter counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatMediaPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/chats/{id}/messages:
     get:
       tags: [chats]
@@ -3767,6 +3821,101 @@ components:
         next_offset:
           type: [integer, "null"]
           description: Pass as `offset` for the next page.
+
+    ChatMediaItemKind:
+      type: string
+      enum: [photo, video, sticker, link, file, audio]
+
+    ChatMediaItem:
+      type: object
+      required:
+        - message_id
+        - kind
+        - sender_id
+        - sender_name
+        - timestamp
+        - media_id
+        - media_kind
+        - mime_type
+        - file_name
+        - size_bytes
+        - duration_ms
+        - thumbnail_available
+        - text
+        - url
+        - label
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/ChatMediaItemKind"
+        sender_id:
+          type: string
+        sender_name:
+          type: [string, "null"]
+        timestamp:
+          type: string
+          format: date-time
+        media_id:
+          type: [string, "null"]
+          format: uuid
+        media_kind:
+          oneOf:
+            - $ref: "#/components/schemas/MediaKind"
+            - type: "null"
+        mime_type:
+          type: [string, "null"]
+        file_name:
+          type: [string, "null"]
+        size_bytes:
+          type: [integer, "null"]
+        duration_ms:
+          type: [integer, "null"]
+        thumbnail_available:
+          type: boolean
+        text:
+          type: [string, "null"]
+        url:
+          type: [string, "null"]
+        label:
+          type: [string, "null"]
+          description: Link item host, used as the row label.
+
+    ChatMediaCounts:
+      type: object
+      required: [all, photo, video, sticker, link, file, audio]
+      properties:
+        all:
+          type: integer
+        photo:
+          type: integer
+        video:
+          type: integer
+        sticker:
+          type: integer
+        link:
+          type: integer
+        file:
+          type: integer
+        audio:
+          type: integer
+
+    ChatMediaPage:
+      type: object
+      required: [items, has_more, next_cursor, counts]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatMediaItem"
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, "null"]
+          description: Pass as `before` to fetch the next page.
+        counts:
+          $ref: "#/components/schemas/ChatMediaCounts"
 
     MessagePage:
       type: object

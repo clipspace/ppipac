@@ -1444,6 +1444,19 @@ export default function ConversationScreen() {
   const cancelReply = useCallback(() => setReplyTo(null), []);
   const cancelEdit = useCallback(() => setEditing(null), []);
   const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  /**
+   * The Media tab sits in the chat's own info sheet, so a tap closes the sheet
+   * and reuses the quote-jump path to load the context window, scroll the
+   * message to the middle and tint it. The shared full-screen viewer opens
+   * from the message row once it is on screen.
+   */
+  const openMessageFromMedia = useCallback(
+    (messageId: string) => {
+      setDetailsOpen(false);
+      onQuotePress(messageId);
+    },
+    [onQuotePress],
+  );
   const openPollComposer = useCallback(() => {
     if (canCreatePoll(capabilities)) setPollOpen(true);
   }, [capabilities]);
@@ -2305,6 +2318,7 @@ export default function ConversationScreen() {
         }}
         onMarkRead={sendRead}
         onExport={() => void exportConversation()}
+        onOpenMessage={openMessageFromMedia}
       />
       <SeenBySheet
         message={seenByMessage}

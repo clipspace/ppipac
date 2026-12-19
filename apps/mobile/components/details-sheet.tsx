@@ -40,6 +40,7 @@ import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { useDialog } from "./ui/dialog";
 import { ChatAvatar, SenderAvatar } from "./chat-avatar";
+import { ChatMediaTab } from "./chat-media-tab";
 import { Icon, type IconName } from "./ui/icons";
 import { MemberSheet, memberName, memberRoleLabel } from "./member-sheet";
 import { Notice } from "./ui/notice";
@@ -48,7 +49,7 @@ import { SettingsRow, SettingsSwitchRow, RowList } from "./ui/settings-row";
 import { Sheet } from "./ui/sheet";
 import { Section } from "./settings/section";
 
-type DetailsTab = "members" | "info";
+type DetailsTab = "members" | "info" | "media";
 
 /**
  * Where the details sheet can rest: a compact glance, the familiar tall view,
@@ -146,6 +147,7 @@ export function DetailsSheet({
   onSearch,
   onMarkRead,
   onExport,
+  onOpenMessage,
 }: {
   open: boolean;
   chat: BetaChat | null;
@@ -155,6 +157,8 @@ export function DetailsSheet({
   onSearch?: () => void;
   onMarkRead: () => void;
   onExport?: () => void;
+  /** Open a chat message from the Media tab (jump/scroll to it). */
+  onOpenMessage?: (messageId: string) => void;
 }) {
   const auth = useAuth();
   const realtime = useRealtime();
@@ -273,7 +277,33 @@ export function DetailsSheet({
   const isGroup = chat?.kind === "group";
   const memberCount = participants.length;
   const showMembers = Boolean(isGroup && memberCount > 0);
-  const activeTab: DetailsTab = showMembers ? tab : "info";
+  const tabItems: Array<[DetailsTab, string]> = showMembers
+    ? [
+        ["members", `Members ${memberCount}`],
+        ["info", "Info"],
+        ["media", "Media"],
+      ]
+    : [
+        ["info", "Info"],
+        ["media", "Media"],
+      ];
+  const activeTab: DetailsTab = showMembers
+    ? tab
+    : tab === "media"
+      ? "media"
+      : "info";
+  function openMediaMessage(messageId: string) {
+    if (onOpenMessage) {
+      onOpenMessage(messageId);
+      return;
+    }
+    if (!chat) return;
+    onClose();
+    router.push({
+      pathname: "/(app)/chat/[id]",
+      params: { id: chat.id, message: messageId },
+    });
+  }
   const subtitle = chat
     ? [
         isGroup
@@ -502,44 +532,37 @@ export function DetailsSheet({
           </View>
         ) : null}
 
-        {showMembers ? (
-          <View style={styles.tabs}>
-            {(
-              [
-                ["members", `Members ${memberCount}`],
-                ["info", "Info"],
-              ] as const
-            ).map(([id, label]) => {
-              const active = activeTab === id;
-              return (
-                <Pressable
-                  key={id}
-                  onPress={() => setTab(id)}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                  style={({ pressed }) => [
-                    styles.tab,
-                    pressed ? { opacity: 0.7 } : null,
-                  ]}
+        <View style={styles.tabs}>
+          {tabItems.map(([id, label]) => {
+            const active = activeTab === id;
+            return (
+              <Pressable
+                key={id}
+                onPress={() => setTab(id)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                style={({ pressed }) => [
+                  styles.tab,
+                  pressed ? { opacity: 0.7 } : null,
+                ]}
+              >
+                <AppText
+                  variant="body"
+                  color={active ? colors.text : colors.muted}
+                  style={active ? styles.tabLabelActive : undefined}
                 >
-                  <AppText
-                    variant="body"
-                    color={active ? colors.text : colors.muted}
-                    style={active ? styles.tabLabelActive : undefined}
-                  >
-                    {label}
-                  </AppText>
-                  <View
-                    style={[
-                      styles.tabUnderline,
-                      active ? styles.tabUnderlineActive : null,
-                    ]}
-                  />
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
+                  {label}
+                </AppText>
+                <View
+                  style={[
+                    styles.tabUnderline,
+                    active ? styles.tabUnderlineActive : null,
+                  ]}
+                />
+              </Pressable>
+            );
+          })}
+        </View>
 
         {activeTab === "members" && chat ? (
           <>
@@ -644,6 +667,11 @@ export function DetailsSheet({
               </View>
             ) : null}
           </>
+        ) : activeTab === "media" && chat ? (
+          <ChatMediaTab
+            chatId={chat.id}
+            onOpenMessage={openMediaMessage}
+          />
         ) : (
           <>
             {isAdmin && chat ? (

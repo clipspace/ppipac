@@ -45,11 +45,12 @@ use crate::engine::ActionServices;
 use crate::error::AppError;
 use crate::mentions::{mention_token, replace_at_token, MentionRef};
 use crate::models::{
-    now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
-    ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
-    MediaRef, Message, MessageKind, MessageRead, NewChat, NewContact, NewMedia, NewMessage,
-    NewPoll, Poll, PollOption, PollVoter, Reminder, ScheduledMessage, ScheduledStatus, Source,
-    StorageMode, User, UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
+    now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
+    ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
+    InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
+    NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, PollTotal, PollVoter, Reminder,
+    ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole, Vault,
+    WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -153,6 +154,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/chats/{id}/messages",
             get(list_messages).post(send_message),
         )
+        .route("/chats/{id}/media", get(list_chat_media))
         .route("/chats/{id}/read", post(read_chat))
         .route("/chats/{id}/typing", post(chat_typing))
         .route("/chats/{id}/polls", post(create_chat_poll))
@@ -2374,6 +2376,40 @@ async fn list_messages(
             query.limit.unwrap_or(50),
             parse_optional_flag(query.include_deleted.as_deref()),
             thread_id,
+        )
+        .await?;
+    Ok(Json(page))
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatMediaQuery {
+    kind: Option<String>,
+    before: Option<String>,
+    limit: Option<u32>,
+}
+
+/// `GET /chats/:id/media` — browse one chat's media attachments and links.
+async fn list_chat_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ChatMediaQuery>,
+) -> Result<Json<ChatMediaPage>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = load_chat(&storage, id).await?;
+    // A left group is tombstoned and hidden from every listing; its media
+    // must stay hidden behind the same rule.
+    if chat.left_at.is_some() {
+        return Err(AppError::not_found("chat not found"));
+    }
+    let filter = ChatMediaFilter::parse(query.kind.as_deref().unwrap_or("all"))
+        .ok_or_else(|| AppError::bad_request("kind must be all, photo, video, sticker, link, file, or audio"))?;
+    let page = storage
+        .list_chat_media(
+            chat.id,
+            filter,
+            query.before.as_deref(),
+            query.limit.unwrap_or(60),
         )
         .await?;
     Ok(Json(page))
@@ -10456,6 +10492,66 @@ mod tests {
         seed_message_at(storage, chat_id, remote_id, text, now()).await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn seed_media_message(
+        storage: &UserStorage,
+        chat_id: Uuid,
+        remote_id: &str,
+        kind: MessageKind,
+        media_kind: MediaKind,
+        mime_type: &str,
+        file_name: Option<&str>,
+        timestamp: chrono::DateTime<chrono::Utc>,
+        view_once: bool,
+    ) -> Message {
+        let media = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: media_kind,
+                    mime_type: mime_type.to_owned(),
+                    file_name: file_name.map(str::to_owned),
+                    width: None,
+                    height: None,
+                    duration_ms: matches!(media_kind, MediaKind::Audio | MediaKind::Video)
+                        .then_some(5_000),
+                    view_once,
+                    ephemeral: false,
+                    expires_at: None,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                b"media-bytes",
+            )
+            .await
+            .expect("media");
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id,
+                remote_id: Some(remote_id.to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind,
+                text: None,
+                media_id: Some(media.id),
+                timestamp,
+                view_once,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message")
+    }
+
     async fn seed_message_at(
         storage: &UserStorage,
         chat_id: Uuid,
@@ -17390,6 +17486,310 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["mode"], "index", "{body}");
         assert_eq!(body["messages"][0]["id"], message.id.to_string());
+    }
+
+    #[tokio::test]
+    async fn chat_media_lists_kinds_filters_paginates_and_extracts_links() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "media-tab").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Media", Source::Whatsapp).await;
+        let base = now() - chrono::Duration::seconds(60);
+        let at = |seconds: i64| base + chrono::Duration::seconds(seconds);
+
+        let photo = seed_media_message(
+            &storage,
+            chat.id,
+            "m-photo",
+            MessageKind::Image,
+            MediaKind::Image,
+            "image/jpeg",
+            Some("cat.jpg"),
+            at(1),
+            false,
+        )
+        .await;
+        let _video = seed_media_message(
+            &storage,
+            chat.id,
+            "m-video",
+            MessageKind::Video,
+            MediaKind::Video,
+            "video/mp4",
+            Some("clip.mp4"),
+            at(2),
+            false,
+        )
+        .await;
+        let _sticker = seed_media_message(
+            &storage,
+            chat.id,
+            "m-sticker",
+            MessageKind::Sticker,
+            MediaKind::Sticker,
+            "image/webp",
+            None,
+            at(3),
+            false,
+        )
+        .await;
+        let _document = seed_media_message(
+            &storage,
+            chat.id,
+            "m-file",
+            MessageKind::Document,
+            MediaKind::Document,
+            "application/pdf",
+            Some("notes.pdf"),
+            at(4),
+            false,
+        )
+        .await;
+        let _audio = seed_media_message(
+            &storage,
+            chat.id,
+            "m-audio",
+            MessageKind::Voice,
+            MediaKind::Audio,
+            "audio/ogg",
+            None,
+            at(5),
+            false,
+        )
+        .await;
+        let _link_old = seed_message_at(
+            &storage,
+            chat.id,
+            "m-link-old",
+            "read https://www.example.com/path and https://example.org/x.",
+            at(6),
+        )
+        .await;
+        let _link_new = seed_message_at(
+            &storage,
+            chat.id,
+            "m-link-new",
+            "again https://www.example.com/path plus https://example.com/new",
+            at(7),
+        )
+        .await;
+
+        let deleted = seed_media_message(
+            &storage,
+            chat.id,
+            "m-deleted",
+            MessageKind::Image,
+            MediaKind::Image,
+            "image/jpeg",
+            Some("deleted.jpg"),
+            at(8),
+            false,
+        )
+        .await;
+        let deleted_media = deleted.media.as_ref().expect("deleted media").id;
+        storage
+            .mark_deleted(deleted.id, Some("removed"))
+            .await
+            .expect("delete");
+        let hidden = seed_media_message(
+            &storage,
+            chat.id,
+            "m-hidden",
+            MessageKind::Image,
+            MediaKind::Image,
+            "image/jpeg",
+            Some("hidden.jpg"),
+            at(9),
+            false,
+        )
+        .await;
+        let hidden_media = hidden.media.as_ref().expect("hidden media").id;
+        storage
+            .mark_deleted(hidden.id, None)
+            .await
+            .expect("delete hidden");
+        storage.mark_hidden(hidden.id).await.expect("hide");
+        let once = seed_media_message(
+            &storage,
+            chat.id,
+            "m-once",
+            MessageKind::Image,
+            MediaKind::Image,
+            "image/jpeg",
+            Some("once.jpg"),
+            at(10),
+            true,
+        )
+        .await;
+        let once_media = once.media.as_ref().expect("once media").id;
+
+        let url = format!("/api/v1/chats/{}/media", chat.id);
+        let (status, body) = server.json(get_request(&url, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["counts"]["all"], 8);
+        assert_eq!(body["counts"]["photo"], 1);
+        assert_eq!(body["counts"]["video"], 1);
+        assert_eq!(body["counts"]["sticker"], 1);
+        assert_eq!(body["counts"]["file"], 1);
+        assert_eq!(body["counts"]["audio"], 1);
+        assert_eq!(body["counts"]["link"], 3);
+        assert_eq!(body["has_more"], false);
+        assert!(body["next_cursor"].is_null());
+
+        let items = body["items"].as_array().expect("items");
+        assert_eq!(items.len(), 8, "{body}");
+        // Newest first: the newest link message carries two deduped URLs.
+        assert_eq!(items[0]["kind"], "link");
+        assert_eq!(items[0]["label"], "example.com");
+        assert_eq!(items[0]["url"], "https://www.example.com/path");
+        assert_eq!(
+            items[0]["text"],
+            "again https://www.example.com/path plus https://example.com/new"
+        );
+        assert_eq!(items[1]["url"], "https://example.com/new");
+        assert_eq!(items[2]["url"], "https://example.org/x");
+        assert_eq!(items[2]["label"], "example.org");
+        assert_eq!(items[3]["kind"], "audio");
+        assert_eq!(items[3]["media_kind"], "audio");
+        assert_eq!(items[3]["duration_ms"], 5_000);
+        assert_eq!(items[4]["kind"], "file");
+        assert_eq!(items[4]["file_name"], "notes.pdf");
+        assert_eq!(items[5]["kind"], "sticker");
+        assert_eq!(items[6]["kind"], "video");
+        assert_eq!(items[6]["media_kind"], "video");
+        assert_eq!(items[7]["kind"], "photo");
+        assert_eq!(items[7]["media_id"], photo.media.as_ref().expect("photo").id.to_string());
+        assert_eq!(items[7]["mime_type"], "image/jpeg");
+        assert_eq!(items[7]["sender_id"], "bob");
+        assert_eq!(items[7]["sender_name"], "Bob");
+        assert!(items[7]["timestamp"].as_str().is_some());
+        for item in items {
+            let media_id = item["media_id"].as_str();
+            assert_ne!(media_id, Some(deleted_media.to_string().as_str()));
+            assert_ne!(media_id, Some(hidden_media.to_string().as_str()));
+            assert_ne!(media_id, Some(once_media.to_string().as_str()));
+            assert_ne!(item["file_name"], "once.jpg");
+        }
+
+        // Filtering keeps whole-chat counts.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/media?kind=video", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"].as_array().expect("video items").len(), 1);
+        assert_eq!(body["items"][0]["kind"], "video");
+        assert_eq!(body["items"][0]["media_kind"], "video");
+        assert_eq!(body["counts"]["all"], 8);
+
+        // Link-only pagination walks every unique link exactly once.
+        let seen_links: Vec<String> = {
+            let mut seen = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..10 {
+                let uri = match &cursor {
+                    Some(cursor) => format!(
+                        "/api/v1/chats/{}/media?kind=link&limit=1&before={cursor}",
+                        chat.id
+                    ),
+                    None => format!("/api/v1/chats/{}/media?kind=link&limit=1", chat.id),
+                };
+                let (status, body) = server.json(get_request(&uri, &token)).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let items = body["items"].as_array().expect("link items");
+                assert_eq!(items.len(), 1, "{body}");
+                assert_eq!(items[0]["kind"], "link");
+                seen.push(items[0]["url"].as_str().expect("url").to_owned());
+                if body["has_more"] == true {
+                    cursor = Some(body["next_cursor"].as_str().expect("cursor").to_owned());
+                } else {
+                    assert!(body["next_cursor"].is_null());
+                    break;
+                }
+            }
+            seen
+        };
+        assert_eq!(seen_links.len(), 3);
+        let unique: std::collections::HashSet<&str> =
+            seen_links.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 3);
+
+        // Full paging with a small limit covers every item exactly once.
+        let mut cursor: Option<String> = None;
+        let mut paged: Vec<String> = Vec::new();
+        for _ in 0..10 {
+            let uri = match &cursor {
+                Some(cursor) => format!(
+                    "/api/v1/chats/{}/media?limit=3&before={cursor}",
+                    chat.id
+                ),
+                None => format!("/api/v1/chats/{}/media?limit=3", chat.id),
+            };
+            let (status, body) = server.json(get_request(&uri, &token)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            for item in body["items"].as_array().expect("items") {
+                let key = item["url"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| item["media_id"].as_str().map(str::to_owned))
+                    .expect("item key");
+                paged.push(key);
+            }
+            if body["has_more"] == true {
+                cursor = Some(body["next_cursor"].as_str().expect("cursor").to_owned());
+            } else {
+                break;
+            }
+        }
+        assert_eq!(paged.len(), 8);
+        let unique: std::collections::HashSet<&str> =
+            paged.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 8);
+
+        // `before` accepts a timestamp or a message id as well as our cursor.
+        let before_ms = at(5).timestamp_millis();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/media?before={before_ms}", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"].as_array().expect("older items").len(), 4);
+        // An RFC 3339 timestamp contains colons; it must still win over the
+        // composite cursor parser.
+        let before_iso = at(5).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/media?before={before_iso}", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"].as_array().expect("older iso items").len(), 4);
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/media?before={}", chat.id, photo.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"].as_array().expect("before oldest").len(), 0);
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/media?kind=nope", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // A left chat is tombstoned and its media stays hidden.
+        storage.mark_chat_left(chat.id).await.expect("leave");
+        let (status, body) = server.json(get_request(&url, &token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
 
     #[tokio::test]

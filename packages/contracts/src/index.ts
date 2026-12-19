@@ -1215,6 +1215,74 @@ export interface MessageContext {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Chat media tab                                                            */
+/* ------------------------------------------------------------------------- */
+
+/** The kinds a chat's media tab can filter on. `all` is the unfiltered view. */
+export type ChatMediaItemKind =
+  | "photo"
+  | "video"
+  | "sticker"
+  | "link"
+  | "file"
+  | "audio";
+
+export type ChatMediaFilter = "all" | ChatMediaItemKind;
+
+/**
+ * One row in a chat's media tab: a media attachment (photo, video, sticker,
+ * audio or file) or a URL extracted from a text message. Media items carry the
+ * media metadata needed to render a thumbnail or download the bytes; link
+ * items carry the extracted URL, its host label and the source message text.
+ */
+export interface ChatMediaItem {
+  message_id: string;
+  kind: ChatMediaItemKind;
+  sender_id: string;
+  sender_name: string | null;
+  timestamp: string;
+  media_id: string | null;
+  media_kind: MediaKind | null;
+  mime_type: string | null;
+  file_name: string | null;
+  size_bytes: number | null;
+  duration_ms: number | null;
+  thumbnail_available: boolean;
+  /** Full message text; for links this is the message the URL came from. */
+  text: string | null;
+  /** Link item only: the extracted http(s) URL. */
+  url: string | null;
+  /** Link item only: the URL host, used as the row label. */
+  label: string | null;
+}
+
+/** Whole-chat item counts per filter; independent of the current page. */
+export interface ChatMediaCounts {
+  all: number;
+  photo: number;
+  video: number;
+  sticker: number;
+  link: number;
+  file: number;
+  audio: number;
+}
+
+export interface ChatMediaPage {
+  items: ChatMediaItem[];
+  has_more: boolean;
+  /** Opaque cursor to pass as `before` for the next page. */
+  next_cursor: string | null;
+  counts: ChatMediaCounts;
+}
+
+export interface ChatMediaQuery {
+  kind?: ChatMediaFilter;
+  /** Cursor from a previous page, a message id, or a timestamp. */
+  before?: string;
+  limit?: number;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Media                                                                     */
 /* ------------------------------------------------------------------------- */
 

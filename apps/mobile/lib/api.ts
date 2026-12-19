@@ -13,6 +13,8 @@ import {
 import type {
   AuthResponse,
   Chat,
+  ChatMediaFilter,
+  ChatMediaPage,
   ChatParticipant,
   ChatParticipantsResponse,
   EncryptedVault,
@@ -753,6 +755,27 @@ export const api = {
         }),
       };
     });
+  },
+
+  /**
+   * One page of a chat's Media tab (media attachments, files, audio and
+   * extracted links) plus whole-chat counts for every filter.
+   */
+  chatMedia: (
+    chatId: string,
+    options: { kind?: ChatMediaFilter; before?: string | null; limit?: number } = {},
+  ): Promise<ChatMediaPage> => {
+    const query: Record<string, string | number> = {
+      kind: options.kind ?? "all",
+      limit: options.limit ?? 60,
+    };
+    if (options.before) query.before = options.before;
+    return guarded(() =>
+      requireClient().get<ChatMediaPage>(
+        `${API}/chats/${encodeURIComponent(chatId)}/media`,
+        { query },
+      ),
+    );
   },
 
   /** Full-text search across the authenticated user's messages. */
