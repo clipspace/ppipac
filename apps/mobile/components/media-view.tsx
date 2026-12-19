@@ -229,6 +229,8 @@ function ViewerMediaSurface({
   const gestureActiveSV = useSharedValue(false);
   /** A download that finished during a drag/leave, applied once back at rest. */
   const pendingVideoUriRef = useRef<string | null>(null);
+  /** An error from a download that finished leaving; shown if the leave cancels. */
+  const pendingVideoErrorRef = useRef<string | null>(null);
   const applyTimerRef = useRef<(() => void) | null>(null);
   const isCurrentRef = useRef(isCurrent);
   isCurrentRef.current = isCurrent;
@@ -267,6 +269,13 @@ function ViewerMediaSurface({
 
   const releaseLeaving = useCallback(() => {
     leavingRef.current = false;
+    const pendingError = pendingVideoErrorRef.current;
+    if (pendingError) {
+      pendingVideoErrorRef.current = null;
+      setError(pendingError);
+      setVideoProgress(null);
+      return;
+    }
     schedulePendingVideo();
   }, [schedulePendingVideo]);
 
@@ -351,6 +360,7 @@ function ViewerMediaSurface({
     if (!isVideo || !isCurrent || !active || videoUri) return;
     leavingRef.current = false;
     gestureActiveRef.current = false;
+    pendingVideoErrorRef.current = null;
     const pending = pendingVideoUriRef.current;
     if (pending) {
       pendingVideoUriRef.current = null;
@@ -384,16 +394,19 @@ function ViewerMediaSurface({
         setError(null);
       })
       .catch((cause: unknown) => {
-        if (stillWanted()) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : "The video could not be loaded.",
-          );
+        if (!alive) return;
+        const message =
+          cause instanceof Error
+            ? cause.message
+            : "The video could not be loaded.";
+        if (leavingRef.current) {
+          pendingVideoErrorRef.current = message;
+          return;
         }
+        setError(message);
       })
       .finally(() => {
-        if (stillWanted()) setVideoProgress(null);
+        if (alive) setVideoProgress(null);
       });
     return () => {
       alive = false;
@@ -683,12 +696,16 @@ function MediaViewBody({
         activeIndex,
         direction,
       );
-      if (nextIndex === null) return;
-      const next = items[nextIndex];
-      if (!next) return;
+      const next = nextIndex === null ? undefined : items[nextIndex];
+      if (!next) {
+        // The queue changed mid-swipe; bring the strip back instead of
+        // leaving it parked off-screen with no activeKey change to reset it.
+        if (swipeX.value !== 0) swipeX.value = 0;
+        return;
+      }
       setActiveKey(next.key);
     },
-    [activeIndex, items],
+    [activeIndex, items, swipeX],
   );
 
   /*
