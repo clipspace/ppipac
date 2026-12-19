@@ -139,14 +139,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(account_login_qr_start).get(account_login_qr_status),
         )
         .route("/accounts/{id}/logout", post(logout_account))
-        .route(
-            "/accounts/{id}/instagram/feed",
-            get(instagram_feed),
-        )
-        .route(
-            "/accounts/{id}/instagram/reels",
-            get(instagram_reels),
-        )
+        .route("/accounts/{id}/instagram/feed", get(instagram_feed))
+        .route("/accounts/{id}/instagram/reels", get(instagram_reels))
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route("/chats/read", post(mark_all_chats_read))
@@ -2406,8 +2400,10 @@ async fn list_chat_media(
     if chat.left_at.is_some() {
         return Err(AppError::not_found("chat not found"));
     }
-    let filter = ChatMediaFilter::parse(query.kind.as_deref().unwrap_or("all"))
-        .ok_or_else(|| AppError::bad_request("kind must be all, photo, video, sticker, link, file, or audio"))?;
+    let filter =
+        ChatMediaFilter::parse(query.kind.as_deref().unwrap_or("all")).ok_or_else(|| {
+            AppError::bad_request("kind must be all, photo, video, sticker, link, file, or audio")
+        })?;
     let page = storage
         .list_chat_media(
             chat.id,
@@ -3181,12 +3177,12 @@ fn instagram_browse_error(error: crate::bridge::BridgeError) -> AppError {
             "instagram_session_expired",
             "Instagram session expired. Sign in again to browse.",
         ),
-        BridgeError::Status { status: 404 } => AppError::bad_gateway(
-            "Instagram browsing is unavailable on this bridge.",
-        ),
-        BridgeError::Status { status: 429 } => AppError::too_many_requests(
-            "Instagram is rate limiting requests; try again shortly.",
-        ),
+        BridgeError::Status { status: 404 } => {
+            AppError::bad_gateway("Instagram browsing is unavailable on this bridge.")
+        }
+        BridgeError::Status { status: 429 } => {
+            AppError::too_many_requests("Instagram is rate limiting requests; try again shortly.")
+        }
         BridgeError::Status { .. } => {
             tracing::warn!("Instagram bridge request failed");
             AppError::bad_gateway("Instagram is unavailable right now.")
@@ -3227,18 +3223,17 @@ fn instagram_browse_error(error: crate::bridge::BridgeError) -> AppError {
             status: 429,
             message,
             ..
-        } => AppError::too_many_requests(
-            message.unwrap_or_else(|| {
-                "Instagram is rate limiting requests; try again shortly.".to_owned()
-            }),
-        ),
+        } => AppError::too_many_requests(message.unwrap_or_else(|| {
+            "Instagram is rate limiting requests; try again shortly.".to_owned()
+        })),
         BridgeError::Rejected {
             status: 404,
             message,
             ..
-        } => AppError::bad_gateway(message.unwrap_or_else(|| {
-            "Instagram browsing is unavailable on this bridge.".to_owned()
-        })),
+        } => AppError::bad_gateway(
+            message
+                .unwrap_or_else(|| "Instagram browsing is unavailable on this bridge.".to_owned()),
+        ),
         BridgeError::Rejected { message, .. } => {
             tracing::warn!(kind = "rejected", "Instagram bridge request failed");
             AppError::bad_gateway(
@@ -4847,17 +4842,15 @@ async fn leave_chat(
     }
     let local = crate::local::is_local_chat(&chat);
     if !local {
-        let remote_id = chat.remote_id.as_deref().ok_or_else(|| {
-            AppError::unsupported_capability("this group has no network id")
-        })?;
+        let remote_id = chat
+            .remote_id
+            .as_deref()
+            .ok_or_else(|| AppError::unsupported_capability("this group has no network id"))?;
         let (source, account, _capabilities) =
             chat_capabilities(&state, session.user.id, &chat).await?;
         if source == Source::Whatsapp {
             // WhatsApp's legacy session owns the group admin/leave route.
-            state
-                .bridge
-                .leave_group(session.user.id, remote_id)
-                .await?;
+            state.bridge.leave_group(session.user.id, remote_id).await?;
         } else if let Some(account) = account {
             state
                 .bridge_for(source)
@@ -5059,8 +5052,7 @@ async fn vote_message(
                 .poll
                 .as_ref()
                 .and_then(|poll| poll.options.iter().find(|option| &option.id == option_id))
-                .map(|option| option.text.clone())
-                .unwrap_or_default()
+                .map_or_default(|option| option.text.clone())
         })
         .collect();
 
@@ -7101,7 +7093,8 @@ async fn download_media(
     let message = storage.find_message_by_media_id(id).await?;
     let reveal = parse_optional_flag(query.reveal.as_deref());
     let open = parse_optional_flag(query.open.as_deref());
-    let keep_view_once = preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
+    let keep_view_once =
+        preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
 
     let view_once = media.view_once || message.as_ref().is_some_and(|message| message.view_once);
     let mut consume_view_once = false;
@@ -7173,7 +7166,9 @@ async fn media_thumbnail(
     let view_once = media.view_once || message.as_ref().is_some_and(|message| message.view_once);
     if let (true, Some(message)) = (
         view_once,
-        message.as_ref().filter(|message| message.direction == Direction::Incoming),
+        message
+            .as_ref()
+            .filter(|message| message.direction == Direction::Incoming),
     ) {
         let spent = message.viewed_at.is_some() || media.viewed_at.is_some();
         if !spent && message.revealed_at.is_none() {
@@ -7184,7 +7179,8 @@ async fn media_thumbnail(
             ));
         }
         if spent && message.revealed_at.is_none() {
-            let keep = preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
+            let keep =
+                preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
             if !keep || !storage.media_file_exists(id) {
                 return Err(AppError::gone("view-once media was already viewed"));
             }
@@ -8907,13 +8903,12 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     // option labels onto them; only genuinely new labels are appended.
     let mut options = existing.options.clone();
     if options.is_empty() {
-        options = incoming.options.clone();
+        options.clone_from(&incoming.options);
     } else {
         for incoming_option in &incoming.options {
-            if options
-                .iter()
-                .any(|option| option.id == incoming_option.id || option.text == incoming_option.text)
-            {
+            if options.iter().any(|option| {
+                option.id == incoming_option.id || option.text == incoming_option.text
+            }) {
                 continue;
             }
             options.push(incoming_option.clone());
@@ -8959,10 +8954,7 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
         // identities when a public snapshot reports positive counts but no
         // voters at all: an older bridge sends totals without the ballot map.
         if remapped_voters.is_empty()
-            && incoming_rows
-                .iter()
-                .flatten()
-                .any(|count| *count > 0)
+            && incoming_rows.iter().flatten().any(|count| *count > 0)
             && !existing.voters.is_empty()
         {
             existing.voters.clone()
@@ -8993,7 +8985,7 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
 
     let mut merged = existing.clone();
     if existing.question.trim().is_empty() && !incoming.question.trim().is_empty() {
-        merged.question = incoming.question.clone();
+        merged.question.clone_from(&incoming.question);
     }
     merged.options = options;
     // Local-only fields the bridge's stateless copy cannot know: closed state,
@@ -9071,16 +9063,10 @@ fn merge_poll_voters_complete(
 /// Union voters from a partial update by identity: a known voter who is absent
 /// from the partial list stays known (absence is not a retraction), while the
 /// same person appearing again replaces their selection.
-fn merge_poll_voters_union(
-    existing: &[PollVoter],
-    incoming: Vec<PollVoter>,
-) -> Vec<PollVoter> {
+fn merge_poll_voters_union(existing: &[PollVoter], incoming: Vec<PollVoter>) -> Vec<PollVoter> {
     let mut merged = existing.to_vec();
     for voter in incoming {
-        let incoming_name = voter
-            .name
-            .clone()
-            .filter(|name| !name.trim().is_empty());
+        let incoming_name = voter.name.clone().filter(|name| !name.trim().is_empty());
         if let Some(position) = merged.iter().position(|old| old.id == voter.id) {
             let old_name = merged[position]
                 .name
@@ -9711,7 +9697,7 @@ mod tests {
         retracted.voters.clear();
         let cleared = merge_native_poll(Some(&existing), retracted);
         assert!(cleared.totals.iter().all(|total| total.count == 0));
-        assert!(cleared.voters.is_empty());
+        assert_eq!(cleared.voters, Vec::new());
 
         // A row omitted from an incoming subset keeps its stored count.
         let mut subset = existing.clone();
@@ -9729,7 +9715,8 @@ mod tests {
         let anna = "111@s.whatsapp.net";
         let bob = "222@s.whatsapp.net";
         let carol = "333@s.whatsapp.net";
-        let mut existing = visible_native_poll(vec![voter(anna, &["opt-a"]), voter(bob, &["opt-b"])]);
+        let mut existing =
+            visible_native_poll(vec![voter(anna, &["opt-a"]), voter(bob, &["opt-b"])]);
         existing.voters[0].name = Some("Anna".to_owned());
         existing.totals = vec![
             PollTotal {
@@ -9759,17 +9746,32 @@ mod tests {
         partial.voters = vec![voter(carol, &["opt-a"]), voter(anna, &["opt-b"])];
         let merged = merge_native_poll(Some(&existing), partial);
         assert_eq!(
-            merged.totals.iter().map(|total| total.count).collect::<Vec<_>>(),
+            merged
+                .totals
+                .iter()
+                .map(|total| total.count)
+                .collect::<Vec<_>>(),
             vec![5, 4]
         );
         assert!(merged.counts_partial);
         assert_eq!(merged.voters.len(), 3, "{:?}", merged.voters);
         assert_eq!(
-            merged.voters.iter().find(|entry| entry.id == anna).expect("anna").options,
+            merged
+                .voters
+                .iter()
+                .find(|entry| entry.id == anna)
+                .expect("anna")
+                .options,
             vec!["opt-b".to_owned()]
         );
         assert_eq!(
-            merged.voters.iter().find(|entry| entry.id == anna).expect("anna").name.as_deref(),
+            merged
+                .voters
+                .iter()
+                .find(|entry| entry.id == anna)
+                .expect("anna")
+                .name
+                .as_deref(),
             Some("Anna")
         );
         assert!(merged.voters.iter().any(|entry| entry.id == bob));
@@ -9783,7 +9785,11 @@ mod tests {
         higher.voters.clear();
         let advanced = merge_native_poll(Some(&existing), higher);
         assert_eq!(
-            advanced.totals.iter().map(|total| total.count).collect::<Vec<_>>(),
+            advanced
+                .totals
+                .iter()
+                .map(|total| total.count)
+                .collect::<Vec<_>>(),
             vec![8, 4]
         );
         assert_eq!(advanced.voters, existing.voters);
@@ -9804,13 +9810,18 @@ mod tests {
         complete.voters = vec![voter(anna, &["opt-a"])];
         let lowered = merge_native_poll(Some(&existing), complete);
         assert_eq!(
-            lowered.totals.iter().map(|total| total.count).collect::<Vec<_>>(),
+            lowered
+                .totals
+                .iter()
+                .map(|total| total.count)
+                .collect::<Vec<_>>(),
             vec![1, 0]
         );
         assert_eq!(lowered.voters.len(), 1);
         assert!(!lowered.counts_partial);
     }
 
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn concurrent_poll_updates_are_serialized_without_losing_voters() {
         let server = TestServer::new().await;
@@ -9943,7 +9954,11 @@ mod tests {
             stored.voters.iter().map(|voter| voter.id.clone()).collect();
         assert_eq!(unique.len(), 12);
         assert_eq!(
-            stored.totals.iter().map(|total| total.count).collect::<Vec<_>>(),
+            stored
+                .totals
+                .iter()
+                .map(|total| total.count)
+                .collect::<Vec<_>>(),
             vec![1, 1]
         );
         assert!(stored.counts_partial);
@@ -9988,7 +10003,11 @@ mod tests {
         let merged = merge_native_poll(Some(&existing), incoming);
         assert_eq!(merged.id, existing.id);
         assert_eq!(
-            merged.options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+            merged
+                .options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["uuid-a", "uuid-b"]
         );
         assert_eq!(merged.totals[0].count, 5);
@@ -10481,12 +10500,7 @@ mod tests {
             "/avatar.jpg",
             get(move || {
                 let png = png.clone();
-                async move {
-                    (
-                        [(CONTENT_TYPE, "image/png")],
-                        png,
-                    )
-                }
+                async move { ([(CONTENT_TYPE, "image/png")], png) }
             }),
         );
         let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -10570,10 +10584,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{chats}");
         let chat = &chats["chats"][0];
         assert_eq!(chat["source"], "instagram");
-        assert_eq!(
-            chat["avatar_url"],
-            format!("http://{cdn_addr}/expired.jpg")
-        );
+        assert_eq!(chat["avatar_url"], format!("http://{cdn_addr}/expired.jpg"));
         let chat_id = chat["id"].as_str().expect("chat id").to_owned();
         let (status, page) = server
             .json(get_request(
@@ -10617,7 +10628,12 @@ mod tests {
             hex_encode("7")
         );
         let (status, _, bytes) = server
-            .raw(Request::builder().uri(&uri).body(Body::empty()).expect("request"))
+            .raw(
+                Request::builder()
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(bytes, tiny_png());
@@ -10673,67 +10689,37 @@ mod tests {
 
         // A direct chat is already named after the sender, so the name is not
         // printed twice.
-        let (title, body) = notification_text(
-            "Anna",
-            Some("Anna"),
-            MessageKind::Text,
-            Some("hi"),
-            None,
-        );
+        let (title, body) =
+            notification_text("Anna", Some("Anna"), MessageKind::Text, Some("hi"), None);
         assert_eq!(title, "Anna");
         assert_eq!(body, "hi");
 
         // A local direct room passes an empty title: the sender becomes it.
-        let (title, body) = notification_text(
-            "",
-            Some("Anna"),
-            MessageKind::Text,
-            Some("hi"),
-            None,
-        );
+        let (title, body) =
+            notification_text("", Some("Anna"), MessageKind::Text, Some("hi"), None);
         assert_eq!(title, "Anna");
         assert_eq!(body, "hi");
 
         let image = plain_image();
-        let (title, body) = notification_text(
-            "Team",
-            Some("Anna"),
-            MessageKind::Image,
-            None,
-            Some(&image),
-        );
+        let (title, body) =
+            notification_text("Team", Some("Anna"), MessageKind::Image, None, Some(&image));
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: Photo");
 
         let mut voice = plain_image();
         voice.kind = MediaKind::Audio;
-        let (_, body) = notification_text(
-            "Anna",
-            Some("Anna"),
-            MessageKind::Audio,
-            None,
-            Some(&voice),
-        );
+        let (_, body) =
+            notification_text("Anna", Some("Anna"), MessageKind::Audio, None, Some(&voice));
         assert_eq!(body, "Voice message");
 
         // Polls read like WhatsApp's "sent a poll" in groups and 1:1 chats, and
         // never leak the question or options into the banner.
-        let (title, body) = notification_text(
-            "Team",
-            Some("Kubík"),
-            MessageKind::Poll,
-            Some("Nga"),
-            None,
-        );
+        let (title, body) =
+            notification_text("Team", Some("Kubík"), MessageKind::Poll, Some("Nga"), None);
         assert_eq!(title, "Team");
         assert_eq!(body, "Kubík: sent a poll");
-        let (title, body) = notification_text(
-            "Kubík",
-            Some("Kubík"),
-            MessageKind::Poll,
-            Some("Nga"),
-            None,
-        );
+        let (title, body) =
+            notification_text("Kubík", Some("Kubík"), MessageKind::Poll, Some("Nga"), None);
         assert_eq!(title, "Kubík");
         assert_eq!(body, "Kubík: sent a poll");
         assert_eq!(
@@ -10742,13 +10728,7 @@ mod tests {
         );
 
         // The locked-vault envelope carries neither a chat nor a sender.
-        let (title, body) = notification_text(
-            "",
-            None,
-            MessageKind::Text,
-            None,
-            None,
-        );
+        let (title, body) = notification_text("", None, MessageKind::Text, None, None);
         assert_eq!(title, "ppipac");
         assert_eq!(body, "New message");
     }
@@ -10903,6 +10883,7 @@ mod tests {
     /// A real video upload gets a poster from the ingest pipeline, and that
     /// poster is served through the same session-free signed route as photos.
     /// Without ffmpeg the server honestly reports no thumbnail and no preview.
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn a_video_poster_is_served_without_a_session() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -11311,7 +11292,10 @@ mod tests {
                 "/sessions/{user}/messages/react",
                 post(|| async { StatusCode::OK }),
             )
-            .route("/accounts/{account}/react", post(|| async { StatusCode::OK }))
+            .route(
+                "/accounts/{account}/react",
+                post(|| async { StatusCode::OK }),
+            )
             .route("/sessions/{user}/logout", post(|| async { StatusCode::OK }));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -11510,23 +11494,25 @@ mod tests {
         let sink = Arc::clone(&captured);
         let app = Router::new().route(
             "/accounts/{account}/leave",
-            post(move |Path(account): Path<String>, Json(body): Json<Value>| {
-                let sink = Arc::clone(&sink);
-                let rejection = rejection.clone();
-                async move {
-                    sink.lock()
-                        .expect("capture lock")
-                        .push((format!("/accounts/{account}/leave"), body));
-                    match rejection {
-                        Some((status, message)) => (
-                            status,
-                            Json(json!({"error": {"code": "bad_request", "message": message}})),
-                        )
-                            .into_response(),
-                        None => (StatusCode::OK, Json(json!({"status": "ok"}))).into_response(),
+            post(
+                move |Path(account): Path<String>, Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    let rejection = rejection.clone();
+                    async move {
+                        sink.lock()
+                            .expect("capture lock")
+                            .push((format!("/accounts/{account}/leave"), body));
+                        match rejection {
+                            Some((status, message)) => (
+                                status,
+                                Json(json!({"error": {"code": "bad_request", "message": message}})),
+                            )
+                                .into_response(),
+                            None => (StatusCode::OK, Json(json!({"status": "ok"}))).into_response(),
+                        }
                     }
-                }
-            }),
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -12006,6 +11992,7 @@ mod tests {
         assert_eq!(body["error"]["code"], "already_setup");
     }
 
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn unlimited_registration_by_default_and_owner_can_set_or_remove_a_cap() {
         let server = TestServer::new().await;
@@ -14357,7 +14344,11 @@ mod tests {
             transcription_status: None,
         };
         assert_eq!(
-            notification_content(MessageKind::Image, Some("look at this secret"), Some(&media)),
+            notification_content(
+                MessageKind::Image,
+                Some("look at this secret"),
+                Some(&media)
+            ),
             "Tap to view once"
         );
         assert_eq!(
@@ -14405,7 +14396,10 @@ mod tests {
             source: Source::Whatsapp,
             account_id: None,
         };
-        assert_eq!(message_preview(&message).as_deref(), Some("View-once photo"));
+        assert_eq!(
+            message_preview(&message).as_deref(),
+            Some("View-once photo")
+        );
     }
 
     #[tokio::test]
@@ -14670,7 +14664,8 @@ mod tests {
             .json(upload_request("/api/v1/media", &token, &content, true))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        let media_id = Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let media_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
 
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = seed_chat(&storage, "No archive").await;
@@ -16868,8 +16863,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["state"], "captcha_required", "{body}");
         assert_eq!(
-            body["detail"],
-            "Discord rejected that captcha; try again",
+            body["detail"], "Discord rejected that captcha; try again",
             "{body}"
         );
         assert_eq!(body["captcha"]["sitekey"], "site-key-2", "{body}");
@@ -18252,6 +18246,7 @@ mod tests {
         assert_eq!(body["messages"][0]["id"], message.id.to_string());
     }
 
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn chat_media_lists_kinds_filters_paginates_and_extracts_links() {
         let server = TestServer::new().await;
@@ -18422,7 +18417,10 @@ mod tests {
         assert_eq!(items[6]["kind"], "video");
         assert_eq!(items[6]["media_kind"], "video");
         assert_eq!(items[7]["kind"], "photo");
-        assert_eq!(items[7]["media_id"], photo.media.as_ref().expect("photo").id.to_string());
+        assert_eq!(
+            items[7]["media_id"],
+            photo.media.as_ref().expect("photo").id.to_string()
+        );
         assert_eq!(items[7]["mime_type"], "image/jpeg");
         assert_eq!(items[7]["sender_id"], "bob");
         assert_eq!(items[7]["sender_name"], "Bob");
@@ -18485,10 +18483,7 @@ mod tests {
         let mut paged: Vec<String> = Vec::new();
         for _ in 0..10 {
             let uri = match &cursor {
-                Some(cursor) => format!(
-                    "/api/v1/chats/{}/media?limit=3&before={cursor}",
-                    chat.id
-                ),
+                Some(cursor) => format!("/api/v1/chats/{}/media?limit=3&before={cursor}", chat.id),
                 None => format!("/api/v1/chats/{}/media?limit=3", chat.id),
             };
             let (status, body) = server.json(get_request(&uri, &token)).await;
@@ -18508,8 +18503,7 @@ mod tests {
             }
         }
         assert_eq!(paged.len(), 8);
-        let unique: std::collections::HashSet<&str> =
-            paged.iter().map(String::as_str).collect();
+        let unique: std::collections::HashSet<&str> = paged.iter().map(String::as_str).collect();
         assert_eq!(unique.len(), 8);
 
         // `before` accepts a timestamp or a message id as well as our cursor.
@@ -22988,7 +22982,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
         let (status, body) = server
-            .json(get_request("/api/v1/sync?since=1970-01-01T00:00:00Z", &token))
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z",
+                &token,
+            ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
@@ -23041,7 +23038,10 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let (status, body) = server
-            .json(get_request("/api/v1/sync?since=1970-01-01T00:00:00Z", &token))
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z",
+                &token,
+            ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
@@ -25277,8 +25277,10 @@ mod tests {
         assert_eq!(chats[0]["id"].as_str(), Some(pn.id.to_string().as_str()));
     }
 
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn instagram_browse_routes_proxy_bridge_and_map_errors() {
+        #[allow(clippy::type_complexity)]
         let captured: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let feed_sink = Arc::clone(&captured);
@@ -25441,14 +25443,15 @@ mod tests {
 
         let (status, body) = server
             .json(get_request(
-                &format!(
-                    "/api/v1/accounts/{reels_account}/instagram/reels?cursor=reels-next"
-                ),
+                &format!("/api/v1/accounts/{reels_account}/instagram/reels?cursor=reels-next"),
                 &token,
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["items"][0]["video_url"], "https://cdn.example/reel.mp4");
+        assert_eq!(
+            body["items"][0]["video_url"],
+            "https://cdn.example/reel.mp4"
+        );
         assert!(body["next_cursor"].is_null());
 
         assert_eq!(
@@ -25456,10 +25459,7 @@ mod tests {
             [
                 ("/instagram/feed".to_owned(), None),
                 ("/instagram/feed".to_owned(), Some("feed-next".to_owned())),
-                (
-                    "/instagram/reels".to_owned(),
-                    Some("reels-next".to_owned())
-                ),
+                ("/instagram/reels".to_owned(), Some("reels-next".to_owned())),
             ]
         );
 

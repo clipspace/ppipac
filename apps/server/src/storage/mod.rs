@@ -36,10 +36,10 @@ use crate::error::AppError;
 use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter, ChatMediaItem,
-    ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus,
-    Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage, MessageRead,
-    NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User,
-    Vault,
+    ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
+    DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
+    MessageRead, NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source,
+    StorageMode, User, Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -1077,8 +1077,7 @@ impl UserStorage {
     ) -> Result<Vec<ChatWithLastMessage>, AppError> {
         // Left groups (and hidden local rooms) are tombstoned and never come
         // back through a list, bootstrap or reconnect.
-        let mut sql =
-            format!("SELECT {CHAT_COLUMNS} FROM chats WHERE left_at IS NULL");
+        let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE left_at IS NULL");
         if source.is_some() {
             sql.push_str(" AND source = ?");
         }
@@ -1559,6 +1558,7 @@ impl UserStorage {
     /// MIME fallback), and text messages contribute each unique http(s) URL.
     /// Hidden tombstones, deleted messages, view-once and ephemeral media are
     /// excluded so hidden media can never surface through this listing.
+    #[allow(clippy::too_many_lines)]
     pub async fn list_chat_media(
         &self,
         chat_id: Uuid,
@@ -1589,9 +1589,7 @@ impl UserStorage {
             }
             let timestamp_ms = message.timestamp.timestamp_millis();
             if let Some(media) = message.media.as_ref() {
-                let hidden_media = media.view_once
-                    || media.ephemeral
-                    || media.expires_at.is_some();
+                let hidden_media = media.view_once || media.ephemeral || media.expires_at.is_some();
                 if hidden_media {
                     continue;
                 }
@@ -1712,10 +1710,9 @@ impl UserStorage {
     ) -> Result<ChatMediaCursor, AppError> {
         if let Some((timestamp, rest)) = raw.split_once(':') {
             if let Some((message_id, sub_index)) = rest.split_once(':') {
-                if let (Ok(timestamp_ms), Ok(sub_index)) = (
-                    timestamp.parse::<i64>(),
-                    sub_index.parse::<u32>(),
-                ) {
+                if let (Ok(timestamp_ms), Ok(sub_index)) =
+                    (timestamp.parse::<i64>(), sub_index.parse::<u32>())
+                {
                     if Uuid::parse_str(message_id).is_ok() {
                         return Ok(ChatMediaCursor::Composite {
                             timestamp_ms,
@@ -5272,10 +5269,7 @@ pub fn extract_links(text: &str) -> Vec<ExtractedLink> {
             let mut raw_end = end;
             while raw_end > index {
                 let last = text[..raw_end].chars().next_back().unwrap_or('\0');
-                if matches!(
-                    last,
-                    '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>'
-                ) {
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>') {
                     raw_end -= last.len_utf8();
                 } else {
                     break;
@@ -7562,12 +7556,16 @@ mod tests {
             ]
         );
 
-        let repeated = extract_links("https://example.com/a https://example.com/a <https://b.example/x>");
+        let repeated =
+            extract_links("https://example.com/a https://example.com/a <https://b.example/x>");
         assert_eq!(repeated.len(), 2);
         assert_eq!(repeated[0].url, "https://example.com/a");
         assert_eq!(repeated[1].url, "https://b.example/x");
-        assert!(extract_links("no links here @user").is_empty());
-        assert!(extract_links("https://").is_empty());
+        assert_eq!(
+            extract_links("no links here @user"),
+            Vec::<ExtractedLink>::new()
+        );
+        assert_eq!(extract_links("https://"), Vec::<ExtractedLink>::new());
         assert_eq!(
             extract_links("https://x"),
             vec![ExtractedLink {

@@ -34,7 +34,7 @@ const MAX_REDIRECTS: usize = 3;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 1_048_576;
 const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
-const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const CACHE_TTL: Duration = Duration::from_mins(30);
 const CACHE_CAPACITY: usize = 256;
 const IMAGE_CACHE_CAPACITY: usize = 64;
 const IMAGE_CACHE_TOTAL_BYTES: usize = 24 * 1024 * 1024;
@@ -172,7 +172,7 @@ pub async fn link_preview(
     match global_cache().lock() {
         Ok(mut cache) => cache.insert(key, stored, now),
         Err(poisoned) => poisoned.into_inner().insert(key, stored, now),
-    };
+    }
 
     Ok(Json(preview))
 }
@@ -303,7 +303,7 @@ fn validate_public_url(url: &Url) -> Result<(), PreviewError> {
             }
             if host == "localhost"
                 || host.ends_with(".localhost")
-                || host.ends_with(".local")
+                || host.rsplit('.').next() == Some("local")
                 || host.ends_with(".internal")
                 || host.ends_with(".home.arpa")
                 || !host.contains('.')
@@ -554,8 +554,7 @@ async fn fetch_guarded(start: &Url, kind: FetchKind) -> Result<FetchedBody, Prev
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+            .map_or_default(str::to_ascii_lowercase);
         match kind {
             FetchKind::Html => {
                 if !(content_type.starts_with("text/html")
@@ -939,14 +938,10 @@ fn handle_link(attrs: &[(String, String)], meta: &mut RawMeta) {
     };
     let tokens: Vec<String> = rel
         .split_whitespace()
-        .map(|token| token.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .collect();
     let rank = if tokens.iter().any(|token| token == "icon") {
-        if tokens.iter().any(|token| token == "shortcut") {
-            1u8
-        } else {
-            0u8
-        }
+        u8::from(tokens.iter().any(|token| token == "shortcut"))
     } else if tokens
         .iter()
         .any(|token| token == "apple-touch-icon" || token == "apple-touch-icon-precomposed")
@@ -1035,7 +1030,7 @@ fn parse_attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) 
                 while i < bytes.len() && bytes[i] != quote {
                     i += 1;
                 }
-                value = html[value_start..i].to_owned();
+                html[value_start..i].clone_into(&mut value);
                 if i < bytes.len() {
                     i += 1;
                 }
@@ -1044,7 +1039,7 @@ fn parse_attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) 
                 while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                     i += 1;
                 }
-                value = html[value_start..i].to_owned();
+                html[value_start..i].clone_into(&mut value);
             }
         }
         attrs.push((name, value));
@@ -1154,6 +1149,7 @@ fn decode_entities(input: &str) -> String {
     output
 }
 
+#[allow(clippy::too_many_lines)]
 fn decode_entity(entity: &str) -> Option<String> {
     if let Some(number) = entity.strip_prefix('#') {
         let value = if let Some(hex) = number
@@ -1173,7 +1169,7 @@ fn decode_entity(entity: &str) -> Option<String> {
         "gt" => ">",
         "quot" => "\"",
         "apos" => "'",
-        "nbsp" => " ",
+        "nbsp" | "ensp" | "emsp" | "thinsp" => " ",
         "ndash" => "–",
         "mdash" => "—",
         "hellip" => "…",
@@ -1216,9 +1212,6 @@ fn decode_entity(entity: &str) -> Option<String> {
         "permil" => "‰",
         "dagger" => "†",
         "Dagger" => "‡",
-        "ensp" => " ",
-        "emsp" => " ",
-        "thinsp" => " ",
         "shy" => "",
         "aacute" => "á",
         "Aacute" => "Á",
@@ -1711,18 +1704,15 @@ mod tests {
             "http://2130706433/",
             "http://0x7f000001/",
         ] {
-            match Url::parse(raw) {
-                Ok(parsed) => {
-                    assert!(
-                        matches!(
-                            validate_public_url(&parsed),
-                            Err(PreviewError::BlockedHost | PreviewError::InvalidUrl)
-                        ),
-                        "{raw} must be blocked, got {:?}",
-                        validate_public_url(&parsed)
-                    );
-                }
-                Err(_) => {}
+            if let Ok(parsed) = Url::parse(raw) {
+                assert!(
+                    matches!(
+                        validate_public_url(&parsed),
+                        Err(PreviewError::BlockedHost | PreviewError::InvalidUrl)
+                    ),
+                    "{raw} must be blocked, got {:?}",
+                    validate_public_url(&parsed)
+                );
             }
             assert!(parse_request_url(raw).is_err(), "{raw} must be rejected");
         }

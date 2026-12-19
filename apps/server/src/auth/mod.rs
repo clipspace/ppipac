@@ -545,11 +545,7 @@ impl AuthService {
             )
             .await?;
 
-        match self
-            .db
-            .update_instance(&public_url, max_users, true)
-            .await
-        {
+        match self.db.update_instance(&public_url, max_users, true).await {
             Ok(updated) => {
                 *self.instance.write().await = updated;
                 Ok(response)
@@ -974,6 +970,7 @@ pub fn validate_password(password: &str) -> Result<(), AppError> {
 /// Validate an instance account limit. Every `u32` is valid: `0` means
 /// unlimited and a positive value is an optional cap. Negative, fractional, or
 /// out-of-range values are rejected earlier by deserialization.
+#[allow(clippy::unnecessary_wraps)] // kept fallible for the setup call sites; every u32 is valid
 pub fn validate_max_users(_max_users: u32) -> Result<(), AppError> {
     Ok(())
 }
