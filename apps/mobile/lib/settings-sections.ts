@@ -20,6 +20,7 @@ export type SettingsSectionId =
   | "automation"
   | "backup"
   | "feedback"
+  | "experimental"
   | "device"
   | "danger";
 
@@ -70,6 +71,7 @@ export const SETTINGS_SECTION_DEFINITIONS: readonly SettingsSectionDefinition[] 
   { id: "automation", group: "app", title: "Automation" },
   { id: "backup", group: "app", title: "Backup" },
   { id: "feedback", group: "app", title: "Feedback" },
+  { id: "experimental", group: "advanced", title: "Experimental" },
   { id: "device", group: "advanced", title: "This device" },
   {
     id: "danger",
@@ -90,6 +92,8 @@ export interface SettingsSectionState {
   notificationsMode: "all" | "mentions" | "none" | null;
   incognito: boolean | null;
   scheduler: boolean | null;
+  /** Device-local experimental toggle; absent on callers that do not read it. */
+  experimentalInstagram?: boolean | null;
   version: string;
   build: number;
 }
@@ -168,6 +172,10 @@ function automationValue(state: SettingsSectionState): string {
   return state.scheduler ? "Scheduler on" : "Scheduler off";
 }
 
+function experimentalValue(state: SettingsSectionState): string {
+  return state.experimentalInstagram === true ? "On" : "Off";
+}
+
 /**
  * The export runs when the button is pressed; there is no schedule to name.
  * Say so instead of inventing a cadence the app never runs.
@@ -201,6 +209,8 @@ function valueFor(
       return automationValue(state);
     case "backup":
       return backupValue();
+    case "experimental":
+      return experimentalValue(state);
     case "feedback":
       return "Email the author";
     case "device":

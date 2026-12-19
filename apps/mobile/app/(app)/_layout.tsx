@@ -58,6 +58,7 @@ export default function WorkspaceLayout() {
           />
           <Stack.Screen name="chat/[id]" />
           <Stack.Screen name="settings" />
+          <Stack.Screen name="experimental/instagram" />
           <Stack.Screen name="accounts" />
           <Stack.Screen name="saved" />
           <Stack.Screen name="rules" />

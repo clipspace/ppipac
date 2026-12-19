@@ -1,0 +1,396 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  appendUniqueById,
+  compactInstagramCount,
+  feedMediaAspect,
+  INSTAGRAM_FEED_UNAVAILABLE,
+  INSTAGRAM_OFFLINE,
+  INSTAGRAM_SESSION_EXPIRED,
+  instagramFeatureGate,
+  instagramFeedError,
+  normalizeCursor,
+  normalizeInstagramFeedPage,
+  normalizeInstagramFeedItem,
+  normalizeInstagramReelsPage,
+  pickInstagramAccount,
+  reelShouldPlay,
+} from "./experimental-instagram";
+import type { BridgeAccount } from "./types";
+
+function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
+  return {
+    id: "acc-1",
+    source: "instagram",
+    display_name: "IG",
+    remote_account_id: "1",
+    status: "connected",
+    last_error: null,
+    capabilities: {
+      text: true,
+      media: true,
+      attachments: false,
+      reactions: false,
+      replies: false,
+      threads: false,
+      edits: false,
+      deletes: false,
+      native_polls: false,
+      local_polls: false,
+      read_receipts: false,
+      typing: false,
+      presence: false,
+      voice: false,
+      stickers: false,
+      mentions: false,
+    },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("Instagram feed normalization", () => {
+  it("normalizes a photo page and drops malformed entries", () => {
+    const page = normalizeInstagramFeedPage({
+      items: [
+        {
+          id: "p1",
+          kind: "photo",
+          caption: "  hello  ",
+          author: { pk: 42, username: "@alice", full_name: "" },
+          taken_at: "2026-12-18T10:00:00Z",
+          like_count: 12.9,
+          comment_count: "3",
+          media: [
+            {
+              id: "m1",
+              kind: "photo",
+              url: "https://cdn.example/a.jpg",
+              width: 1080,
+              height: 1350,
+            },
+          ],
+        },
+        { id: "broken" },
+        null,
+      ],
+      next_cursor: "  cursor-2  ",
+    });
+    expect(page.next_cursor).toBe("cursor-2");
+    expect(page.items).toHaveLength(1);
+    const item = page.items[0]!;
+    expect(item.author).toEqual({
+      pk: "42",
+      username: "alice",
+      full_name: "alice",
+      avatar_url: null,
+    });
+    expect(item.like_count).toBe(12);
+    expect(item.comment_count).toBe(3);
+    expect(item.caption).toBe("hello");
+    expect(item.media[0]?.url).toBe("https://cdn.example/a.jpg");
+  });
+
+  it("infers carousel/video kinds and keeps video URLs", () => {
+    const video = normalizeInstagramFeedItem({
+      id: "v1",
+      caption: "clip",
+      author: { username: "bob" },
+      media: [
+        {
+          id: "m1",
+          kind: "video",
+          url: "https://cdn/poster.jpg",
+          video_url: "https://cdn/clip.mp4",
+          duration_ms: 1200.4,
+        },
+      ],
+    });
+    expect(video?.kind).toBe("video");
+    expect(video?.media[0]?.video_url).toBe("https://cdn/clip.mp4");
+    expect(video?.media[0]?.duration_ms).toBe(1200);
+
+    const carousel = normalizeInstagramFeedItem({
+      id: "c1",
+      author: { username: "bob" },
+      media: [
+        { id: "a", url: "https://cdn/a.jpg" },
+        { id: "b", url: "https://cdn/b.jpg" },
+      ],
+    });
+    expect(carousel?.kind).toBe("carousel");
+    expect(carousel?.media).toHaveLength(2);
+  });
+
+  it("skips media-less posts and deduplicates ids", () => {
+    const page = normalizeInstagramFeedPage({
+      items: [
+        { id: "a", media: [{ id: "m", url: "https://cdn/a.jpg" }] },
+        { id: "a", media: [{ id: "m", url: "https://cdn/a.jpg" }] },
+        { id: "b", media: [] },
+      ],
+    });
+    expect(page.items.map((item) => item.id)).toEqual(["a"]);
+    expect(page.next_cursor).toBeNull();
+  });
+
+  it("normalizes reels and requires a playable video URL", () => {
+    const page = normalizeInstagramReelsPage({
+      items: [
+        {
+          id: "r1",
+          caption: "dance",
+          author: { pk: "9", username: "carol", avatar_url: "https://cdn/a.jpg" },
+          taken_at: "2026-12-18T10:00:00Z",
+          play_count: 2500,
+          like_count: 100,
+          video_url: "https://cdn/reel.mp4",
+          thumbnail_url: "https://cdn/thumb.jpg",
+          width: 720,
+          height: 1280,
+          duration_ms: 15000,
+        },
+        { id: "r2", video_url: "" },
+      ],
+      next_cursor: null,
+    });
+    expect(page.items).toHaveLength(1);
+    const reel = page.items[0]!;
+    expect(reel.play_count).toBe(2500);
+    expect(reel.video_url).toBe("https://cdn/reel.mp4");
+    expect(reel.thumbnail_url).toBe("https://cdn/thumb.jpg");
+    expect(reel.width).toBe(720);
+  });
+
+  it("accepts the server's numeric timestamps and nullable optional fields", () => {
+    const feed = normalizeInstagramFeedPage({
+      items: [
+        {
+          id: "srv-feed-1",
+          kind: "photo",
+          caption: null,
+          author: {
+            pk: 7,
+            username: "server_user",
+            full_name: null,
+            avatar_url: null,
+          },
+          taken_at: 1_765_000_000,
+          like_count: null,
+          comment_count: null,
+          media: [
+            {
+              id: "srv-m1",
+              kind: "photo",
+              url: "https://cdn.example/p.jpg",
+              width: 1080,
+              height: 1350,
+              video_url: null,
+              duration_ms: null,
+            },
+          ],
+        },
+      ],
+      next_cursor: null,
+    });
+    expect(feed.items).toHaveLength(1);
+    expect(feed.items[0]?.taken_at).toBe("1765000000");
+    expect(feed.items[0]?.caption).toBe("");
+    expect(feed.items[0]?.like_count).toBe(0);
+    expect(feed.items[0]?.comment_count).toBe(0);
+
+    const reels = normalizeInstagramReelsPage({
+      items: [
+        {
+          id: "srv-reel-1",
+          caption: null,
+          author: { pk: 7, username: "server_user", full_name: null },
+          taken_at: 1_765_000_000,
+          play_count: null,
+          like_count: null,
+          video_url: "https://cdn.example/r.mp4",
+          thumbnail_url: null,
+          width: 720,
+          height: 1280,
+          duration_ms: 0,
+        },
+      ],
+      next_cursor: null,
+    });
+    expect(reels.items).toHaveLength(1);
+    expect(reels.items[0]?.play_count).toBe(0);
+    expect(reels.items[0]?.duration_ms).toBe(0);
+    expect(reels.items[0]?.thumbnail_url).toBeNull();
+  });
+
+  it("survives garbage envelopes instead of throwing", () => {
+    expect(normalizeInstagramFeedPage(null)).toEqual({
+      items: [],
+      next_cursor: null,
+    });
+    expect(normalizeInstagramReelsPage("nope")).toEqual({
+      items: [],
+      next_cursor: null,
+    });
+    expect(normalizeInstagramFeedPage({ items: "nope" }).items).toEqual([]);
+  });
+});
+
+describe("cursor and pagination helpers", () => {
+  it("treats blank and literal-null cursors as the end", () => {
+    expect(normalizeCursor("abc")).toBe("abc");
+    expect(normalizeCursor("   ")).toBeNull();
+    expect(normalizeCursor("null")).toBeNull();
+    expect(normalizeCursor("undefined")).toBeNull();
+    expect(normalizeCursor(null)).toBeNull();
+    expect(normalizeCursor(12)).toBeNull();
+  });
+
+  it("appends new items in order without duplicating ids", () => {
+    const merged = appendUniqueById(
+      [
+        { id: "1", v: "a" },
+        { id: "2", v: "b" },
+      ],
+      [
+        { id: "2", v: "dupe" },
+        { id: "3", v: "c" },
+      ],
+    );
+    expect(merged.map((item) => item.v)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("experimental gating", () => {
+  it("is disabled when the toggle is off even with a linked account", () => {
+    const gate = instagramFeatureGate(false, [account()]);
+    expect(gate.enabled).toBe(false);
+    expect(gate.reason).toBe("toggle-off");
+    expect(gate.account?.id).toBe("acc-1");
+  });
+
+  it("is disabled when no Instagram account is linked", () => {
+    const telegram = account({ id: "tg", source: "telegram" });
+    const gate = instagramFeatureGate(true, [telegram]);
+    expect(gate.enabled).toBe(false);
+    expect(gate.reason).toBe("no-account");
+    expect(gate.account).toBeNull();
+  });
+
+  it("enables only when the toggle is on and an account is linked", () => {
+    const gate = instagramFeatureGate(true, [account()]);
+    expect(gate.enabled).toBe(true);
+    expect(gate.reason).toBe("enabled");
+  });
+
+  it("prefers a connected Instagram account and ignores disconnected ones", () => {
+    const connected = account({ id: "ok", status: "connected" });
+    const errored = account({ id: "bad", status: "error" });
+    const disconnected = account({ id: "off", status: "disconnected" });
+    expect(pickInstagramAccount([errored, connected])?.id).toBe("ok");
+    expect(pickInstagramAccount([disconnected, errored])?.id).toBe("bad");
+    expect(pickInstagramAccount([disconnected])).toBeNull();
+  });
+});
+
+describe("honest error copy", () => {
+  it("maps expired sessions (401) to the reconnect hint", () => {
+    expect(instagramFeedError({ status: 401 })).toBe(
+      INSTAGRAM_SESSION_EXPIRED,
+    );
+    expect(instagramFeedError({ status: 400, code: "login_required" })).toBe(
+      INSTAGRAM_SESSION_EXPIRED,
+    );
+  });
+
+  it("maps missing endpoints (404/405/501) and gateway failures (502) to the not-available hint", () => {
+    expect(instagramFeedError({ status: 404 })).toBe(
+      INSTAGRAM_FEED_UNAVAILABLE,
+    );
+    expect(instagramFeedError({ status: 405 })).toBe(
+      INSTAGRAM_FEED_UNAVAILABLE,
+    );
+    expect(instagramFeedError({ status: 501 })).toBe(
+      INSTAGRAM_FEED_UNAVAILABLE,
+    );
+    expect(instagramFeedError({ status: 502 })).toBe(
+      INSTAGRAM_FEED_UNAVAILABLE,
+    );
+    expect(
+      instagramFeedError({
+        status: 502,
+        code: "bridge_unavailable",
+        message: "Instagram reels are unavailable right now.",
+      }),
+    ).toBe(INSTAGRAM_FEED_UNAVAILABLE);
+  });
+
+  it("tells offline apart from a broken feed", () => {
+    expect(instagramFeedError({ status: 0 })).toBe(INSTAGRAM_OFFLINE);
+    expect(instagramFeedError(new Error("boom"))).not.toBe(
+      INSTAGRAM_FEED_UNAVAILABLE,
+    );
+  });
+
+  it("reports the server's honest Instagram messages", () => {
+    expect(
+      instagramFeedError({
+        status: 401,
+        message: "Instagram session expired. Sign in again to browse.",
+      }),
+    ).toBe(INSTAGRAM_SESSION_EXPIRED);
+    expect(
+      instagramFeedError({
+        status: 502,
+        code: "bridge_unavailable",
+        message: "Instagram feed is unavailable right now.",
+      }),
+    ).toBe(INSTAGRAM_FEED_UNAVAILABLE);
+    expect(instagramFeedError({ status: 404 })).toBe(
+      INSTAGRAM_FEED_UNAVAILABLE,
+    );
+  });
+});
+
+describe("view helpers", () => {
+  it("formats counts compactly", () => {
+    expect(compactInstagramCount(0)).toBe("0");
+    expect(compactInstagramCount(999)).toBe("999");
+    expect(compactInstagramCount(1200)).toBe("1.2K");
+    expect(compactInstagramCount(1_000_000)).toBe("1M");
+  });
+
+  it("clamps feed media aspect ratios", () => {
+    expect(feedMediaAspect(null)).toBe(1);
+    expect(
+      feedMediaAspect({
+        id: "m",
+        kind: "photo",
+        url: "u",
+        width: 100,
+        height: 1000,
+        video_url: null,
+        duration_ms: null,
+      }),
+    ).toBe(0.6);
+    expect(
+      feedMediaAspect({
+        id: "m",
+        kind: "photo",
+        url: "u",
+        width: 4000,
+        height: 1000,
+        video_url: null,
+        duration_ms: null,
+      }),
+    ).toBe(1.91);
+  });
+
+  it("plays a reel only when visible, focused and in the foreground", () => {
+    expect(reelShouldPlay(1, 1, true, true)).toBe(true);
+    expect(reelShouldPlay(1, 2, true, true)).toBe(false);
+    expect(reelShouldPlay(1, 1, false, true)).toBe(false);
+    expect(reelShouldPlay(1, 1, true, false)).toBe(false);
+  });
+});

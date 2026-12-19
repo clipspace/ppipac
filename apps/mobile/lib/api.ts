@@ -74,6 +74,10 @@ import {
   type GroupParticipantAction,
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
+import {
+  normalizeInstagramFeedPage,
+  normalizeInstagramReelsPage,
+} from "./experimental-instagram";
 import { mergePreferences } from "./preferences";
 import type {
   AccountCreate,
@@ -90,6 +94,8 @@ import type {
   BetaMessagePage,
   BridgeAccount,
   ChatSource,
+  InstagramFeedPage,
+  InstagramReelsPage,
   MessageContext,
   Poll,
   PollCreate,
@@ -258,6 +264,23 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
       if (error.status === 401) onUnauthorized?.();
       if (error.status === 423) onLocked?.();
     }
+    throw error;
+  }
+}
+
+/**
+ * Instagram's session errors share HTTP 401 with ppipac's own auth. A dead
+ * Instagram cookie must surface in the experimental screen as "reconnect in
+ * Accounts", not sign the person out of ppipac, so these reads track
+ * connectivity without running the global unauthorized hook.
+ */
+async function guardedInstagram<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    const result = await run();
+    noteContact();
+    return result;
+  } catch (error) {
+    noteFailure(error);
     throw error;
   }
 }
@@ -1425,6 +1448,38 @@ export const api = {
     guarded(() =>
       requireClient().post<WhatsAppStatus>(`${API}/whatsapp/logout`),
     ),
+
+  /* ------------------------------------------------- experimental Instagram */
+
+  /**
+   * Read-only Instagram feed page. The server owns the session cookies and
+   * returns media URLs directly, so the client only normalizes the envelope.
+   */
+  instagramFeed: async (
+    accountId: string,
+    cursor?: string | null,
+  ): Promise<InstagramFeedPage> => {
+    const page = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/feed`,
+        { query: cursor ? { cursor } : undefined },
+      ),
+    );
+    return normalizeInstagramFeedPage(page);
+  },
+
+  instagramReels: async (
+    accountId: string,
+    cursor?: string | null,
+  ): Promise<InstagramReelsPage> => {
+    const page = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/reels`,
+        { query: cursor ? { cursor } : undefined },
+      ),
+    );
+    return normalizeInstagramReelsPage(page);
+  },
 
   /* ----------------------------------------------------------- bootstrap/sync */
 

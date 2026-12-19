@@ -84,6 +84,16 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "jachym",
     "send feedback",
   ],
+  experimental: [
+    "experimental",
+    "labs",
+    "beta",
+    "instagram",
+    "feed",
+    "reels",
+    "media",
+    "browse",
+  ],
   device: [
     "version",
     "build",

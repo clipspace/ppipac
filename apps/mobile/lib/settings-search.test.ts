@@ -77,8 +77,17 @@ describe("settings search", () => {
     }
   });
 
+  it("finds the experimental section by its feature words", () => {
+    for (const query of ["experimental", "instagram", "reels"]) {
+      expect(ids(query)).toEqual(["experimental"]);
+    }
+    // "feed" is a substring of Feedback too, so both appear; the experiment
+    // row is always among them.
+    expect(ids("feed")).toContain("experimental");
+  });
+
   it("matches the section/group name", () => {
-    expect(ids("advanced")).toEqual(["device", "danger"]);
+    expect(ids("advanced")).toEqual(["experimental", "device", "danger"]);
     expect(ids("personal")).toEqual(["account", "chats"]);
   });
 

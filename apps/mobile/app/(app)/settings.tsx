@@ -31,6 +31,7 @@ import {
 } from "@/lib/settings-sections";
 import { colors, fonts } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
 
 /** Icons live here: `lib/settings-sections.ts` stays free of React Native. */
@@ -43,6 +44,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconName> = {
   automation: "clock",
   backup: "download",
   feedback: "send",
+  experimental: "star",
   device: "server",
   danger: "alert",
 };
@@ -58,6 +60,7 @@ export default function SettingsScreen() {
   const { t } = useI18n();
   const router = useRouter();
   const { preferences, unavailable } = useSettingsPreferences();
+  const devicePrefs = useDevicePrefs();
   const [query, setQuery] = useState("");
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
@@ -86,6 +89,7 @@ export default function SettingsScreen() {
     scheduler: unavailable || !preferences
       ? null
       : preferences["messaging.scheduler"] === true,
+    experimentalInstagram: devicePrefs.experimentalInstagramFeed,
     version,
     build,
   };

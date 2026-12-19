@@ -37,7 +37,7 @@ function valueOf(
 }
 
 describe("settings sections", () => {
-  it("lists the ten destinations in a stable order", () => {
+  it("lists the eleven destinations in a stable order", () => {
     expect(sections(state()).map((row) => row.id)).toEqual([
       "account",
       "chats",
@@ -47,6 +47,7 @@ describe("settings sections", () => {
       "automation",
       "backup",
       "feedback",
+      "experimental",
       "device",
       "danger",
     ]);

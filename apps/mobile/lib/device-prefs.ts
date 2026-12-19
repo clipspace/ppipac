@@ -21,6 +21,11 @@ export interface DevicePrefs {
    * zoom working, so a native pinch crash can be isolated without losing zoom.
    */
   pinchZoom: boolean;
+  /**
+   * Experimental: browse Instagram posts and reels inside ppipac. Off by
+   * default. Device-local until the server grows a matching preference key.
+   */
+  experimentalInstagramFeed: boolean;
 }
 
 export const HAPTIC_STRENGTHS: readonly HapticStrength[] = [
@@ -41,6 +46,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   haptics: "medium",
   appIcon: "default",
   pinchZoom: true,
+  experimentalInstagramFeed: false,
 };
 
 export function normalizeHapticStrength(value: unknown): HapticStrength {
@@ -60,6 +66,11 @@ export function normalizePinchZoom(value: unknown): boolean {
   return value === false ? false : DEFAULT_DEVICE_PREFS.pinchZoom;
 }
 
+/** Experimental features stay off unless the stored map explicitly opts in. */
+export function normalizeExperimentalInstagramFeed(value: unknown): boolean {
+  return value === true;
+}
+
 /**
  * Defaults overlaid with whatever the stored JSON still has valid. A missing,
  * corrupt or older value falls back per key instead of dropping the whole map.
@@ -73,5 +84,8 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
     haptics: normalizeHapticStrength(record.haptics),
     appIcon: normalizeAppIconChoice(record.appIcon),
     pinchZoom: normalizePinchZoom(record.pinchZoom),
+    experimentalInstagramFeed: normalizeExperimentalInstagramFeed(
+      record.experimentalInstagramFeed,
+    ),
   };
 }
