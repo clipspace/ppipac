@@ -74,6 +74,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -211,6 +212,45 @@ fun ChatScreen(
     var pinRunning by remember { mutableStateOf(false) }
     /** The content effect must not fire on first composition, only on growth. */
     var contentSeen by remember { mutableStateOf(false) }
+
+    /**
+     * Which genuinely new message ids should play the bubble entrance, as
+     * `chat/[id].tsx` plans it from `lib/message-entrance.ts`: the plan lives
+     * at list level so recycling and scroll mounts never replay it, and the
+     * ids clear once the short entrance has finished.
+     */
+    var entranceChatId by remember { mutableStateOf(route.id) }
+    var entranceState by remember { mutableStateOf(createEntranceState()) }
+    var entranceSource by remember { mutableStateOf<List<Message>?>(null) }
+    var entranceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var entranceRevision by remember { mutableIntStateOf(0) }
+    if (entranceChatId != route.id) {
+        val plan = planMessageEntrance(
+            createEntranceState(),
+            state.messages.map { it.toEntranceMessage() },
+            System.currentTimeMillis(),
+        )
+        entranceChatId = route.id
+        entranceState = plan.state
+        entranceSource = state.messages
+        entranceIds = emptySet()
+        entranceRevision += 1
+    } else if (entranceSource !== state.messages) {
+        val plan = planMessageEntrance(
+            entranceState,
+            state.messages.map { it.toEntranceMessage() },
+            System.currentTimeMillis(),
+        )
+        entranceState = plan.state
+        entranceSource = state.messages
+        entranceIds = plan.animate
+        entranceRevision += 1
+    }
+    LaunchedEffect(entranceIds, entranceRevision) {
+        if (entranceIds.isEmpty()) return@LaunchedEffect
+        delay(MESSAGE_ENTRANCE_CLEAR_MS)
+        entranceIds = emptySet()
+    }
 
     fun holdTailPin(event: TailPinEvent) {
         val until = nextTailPin(pinUntil, event)
@@ -358,6 +398,7 @@ fun ChatScreen(
                             onVotePoll = onVotePoll,
                             onClosePoll = onClosePoll,
                             onOpenSeenBy = { seenByMessage = it },
+                            entranceIds = entranceIds,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -521,6 +562,7 @@ private fun MessageList(
     onVotePoll: suspend (Message, List<String>) -> Unit,
     onClosePoll: suspend (Message) -> Unit,
     onOpenSeenBy: (Message) -> Unit,
+    entranceIds: Set<String>,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(messages, hasOlder, chatTitle, direct) {
@@ -551,7 +593,7 @@ private fun MessageList(
         }) { row ->
             when (row) {
                 is Row.Day -> DaySeparator(row.label)
-                is Row.Msg -> FreshEntrance(row.message.timestamp) {
+                is Row.Msg -> MessageEntrance(animate = row.message.id in entranceIds) {
                     Bubble(
                         message = row.message,
                         lastOfGroup = row.lastOfGroup,
@@ -590,26 +632,33 @@ private fun MessageList(
 }
 
 /**
- * One-shot bubble entrance, `FRESH_BUBBLE_ENTRANCE` in `message-row.tsx`: a
- * fresh row fades up 25 dp over 220 ms. The decision is latched once per
- * mount, exactly as `freshRef` is, so a recycled row cannot replay it.
- * Reduced motion is not read: the port has no reduced-motion source.
+ * Bubble entrance, `MessageRow`'s `animateEntrance` in `message-row.tsx`:
+ * slide up 10 dp, settle from 0.96 to 1 and fade in over 200 ms. The list
+ * marks only a genuinely new id, and the row is keyed by message id, so a
+ * recycled row cannot replay an old message. Reduced motion is not read: the
+ * port has no reduced-motion source.
  */
 @Composable
-private fun FreshEntrance(timestamp: String, content: @Composable () -> Unit) {
-    val fresh = remember { isFresh(timestamp, System.currentTimeMillis()) }
-    if (!fresh) {
-        content()
-        return
-    }
-    val progress = remember { Animatable(0f) }
+private fun MessageEntrance(animate: Boolean, content: @Composable () -> Unit) {
+    val progress = remember { Animatable(if (animate) 0f else 1f) }
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(FRESH_ENTRANCE_MS, easing = FastOutSlowInEasing))
+        if (progress.value < 1f) {
+            progress.animateTo(
+                1f,
+                tween(
+                    MESSAGE_ENTRANCE_MS,
+                    easing = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f),
+                ),
+            )
+        }
     }
     Box(
         Modifier.graphicsLayer {
             alpha = progress.value
-            translationY = (1f - progress.value) * FRESH_ENTRANCE_RISE_DP.dp.toPx()
+            translationY = (1f - progress.value) * MESSAGE_ENTRANCE_RISE_DP.dp.toPx()
+            val scale = messageEntranceScale(progress.value)
+            scaleX = scale
+            scaleY = scale
         },
     ) {
         content()

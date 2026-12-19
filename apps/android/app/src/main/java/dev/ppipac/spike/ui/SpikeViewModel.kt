@@ -871,7 +871,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
             return
         }
-        val localIds = bodies.map { "local-${pending++}" }
+        val localIds = bodies.map { "local:${pending++}" }
         val optimistic = bodies.mapIndexed { index, body ->
             Message(
                 id = localIds[index],
