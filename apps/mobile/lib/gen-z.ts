@@ -1,8 +1,8 @@
 /**
  * Persistent, reactive Gen Z mode store.
  *
- * One kv record (`ppipac.genZMode.v1`) holds `enabled` and `asked`, so a
- * first-login answer is one atomic write. Components subscribe through
+ * One kv record (`ppipac.genZMode.v1`) holds `enabled`, `asked` and
+ * `singleEmojiMemes`, so a first-login answer is one atomic write. Components subscribe through
  * `useSyncExternalStore`, which makes the Settings switch repaint the
  * reaction picker without a bundle reload.
  */
@@ -16,6 +16,8 @@ import {
   GEN_Z_STORE_KEY,
   parseGenZState,
   setGenZEnabled,
+  setGenZSingleEmojiMemes,
+  singleEmojiMemesActive,
   type GenZModeState,
 } from "./gen-z-mode";
 
@@ -96,7 +98,12 @@ export function useGenZMode(): boolean {
   return useGenZState().state.enabled;
 }
 
-async function persist(next: GenZModeState): Promise<void> {
+/** Whether a single emoji should render as a Gen Z meme sticker right now. */
+export function useGenZSingleEmojiMemes(): boolean {
+  return singleEmojiMemesActive(useGenZState().state);
+}
+
+async function persist(next: GenZModeState, sync = true): Promise<void> {
   state = next;
   notify();
   try {
@@ -104,7 +111,7 @@ async function persist(next: GenZModeState): Promise<void> {
   } catch {
     // In-memory still applies for this run; the next launch falls back.
   }
-  await syncPreference(next.enabled);
+  if (sync) await syncPreference(next.enabled);
 }
 
 /** Settings switch. Keeps `asked` so a toggle never re-arms the prompt. */
@@ -113,6 +120,14 @@ export async function setGenZMode(enabled: boolean): Promise<void> {
   const next = setGenZEnabled(currentState(), enabled);
   if (next === currentState()) return;
   await persist(next);
+}
+
+/** Settings switch under the emoji row; device-local, no server sync. */
+export async function setGenZEmojiMemes(enabled: boolean): Promise<void> {
+  await load();
+  const next = setGenZSingleEmojiMemes(currentState(), enabled);
+  if (next === currentState()) return;
+  await persist(next, false);
 }
 
 /** First-login prompt Yes/No. Dismisses permanently either way. */

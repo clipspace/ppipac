@@ -1,10 +1,10 @@
 /**
- * Pure Gen Z mode state: the persisted flag, the "asked once" flag and the
- * two transitions. Storage lives in `gen-z.ts`; keeping the decisions here
- * makes them testable without a device.
+ * Pure Gen Z mode state: the persisted flag, the "asked once" flag, the
+ * single-emoji meme preference and their transitions. Storage lives in
+ * `gen-z.ts`; keeping the decisions here makes them testable without a device.
  */
 
-/** Stable kv key; there is one record: { enabled, asked }. */
+/** Stable kv key; there is one record: { enabled, asked, singleEmojiMemes }. */
 export const GEN_Z_STORE_KEY = "ppipac.genZMode.v1";
 
 export interface GenZModeState {
@@ -12,14 +12,20 @@ export interface GenZModeState {
   enabled: boolean;
   /** Whether the first-login prompt has been answered (or dismissed). */
   asked: boolean;
+  /**
+   * Meme/sticker treatment for a single emoji. Defaults on, but only takes
+   * effect while `enabled` is true — there is no separate mode flag.
+   */
+  singleEmojiMemes: boolean;
 }
 
 export const DEFAULT_GEN_Z_STATE: GenZModeState = Object.freeze({
   enabled: false,
   asked: false,
+  singleEmojiMemes: true,
 });
 
-/** Lenient parse: anything but an explicit true falls back to the default. */
+/** Lenient parse: anything but an explicit true/false falls back to default. */
 export function parseGenZState(value: unknown): GenZModeState {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { ...DEFAULT_GEN_Z_STATE };
@@ -28,6 +34,7 @@ export function parseGenZState(value: unknown): GenZModeState {
   return {
     enabled: record.enabled === true,
     asked: record.asked === true,
+    singleEmojiMemes: record.singleEmojiMemes !== false,
   };
 }
 
@@ -38,10 +45,14 @@ export function shouldAskGenZ(state: GenZModeState): boolean {
 
 /** Answering the prompt sets the mode and records that we must not ask again. */
 export function answerGenZ(
-  _state: GenZModeState,
+  state: GenZModeState,
   enable: boolean,
 ): GenZModeState {
-  return { enabled: enable, asked: true };
+  return {
+    enabled: enable,
+    asked: true,
+    singleEmojiMemes: state.singleEmojiMemes,
+  };
 }
 
 /** Settings toggle: switch the palette without touching the asked flag. */
@@ -51,4 +62,18 @@ export function setGenZEnabled(
 ): GenZModeState {
   if (state.enabled === enabled) return state;
   return { ...state, enabled };
+}
+
+/** Settings toggle under the emoji row for the single-emoji meme treatment. */
+export function setGenZSingleEmojiMemes(
+  state: GenZModeState,
+  enabled: boolean,
+): GenZModeState {
+  if (state.singleEmojiMemes === enabled) return state;
+  return { ...state, singleEmojiMemes: enabled };
+}
+
+/** Effective switch: memes only render inside Gen Z mode, on by default. */
+export function singleEmojiMemesActive(state: GenZModeState): boolean {
+  return state.enabled && state.singleEmojiMemes;
 }

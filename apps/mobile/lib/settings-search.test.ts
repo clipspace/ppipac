@@ -56,6 +56,9 @@ describe("settings search", () => {
 
   it("matches keywords that are not printed as labels", () => {
     expect(ids("dark")).toEqual(["appearance"]);
+    for (const query of ["emoji", "jumbo", "gen z", "meme", "sticker"]) {
+      expect(ids(query), query).toEqual(["appearance"]);
+    }
     expect(ids("incognito")).toEqual(["preferences"]);
     expect(ids("logout")).toEqual(["danger"]);
     expect(ids("export")).toEqual(["backup"]);

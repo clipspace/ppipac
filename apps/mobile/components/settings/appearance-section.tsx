@@ -7,10 +7,9 @@ import { PaletteEditor } from "@/components/settings/palette-editor";
 import { PaletteStrip } from "@/components/settings/palette-strip";
 import {
   AvatarShapeSetting,
-  EmojiBackgroundSetting,
-  GenZModeSetting,
   WallpaperSetting,
 } from "@/components/settings/appearance-options";
+import { EmojiSection } from "@/components/settings/emoji-section";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
 import { useDialog } from "@/components/ui/dialog";
@@ -31,7 +30,7 @@ import {
   removeWallpaperFiles,
   resetAppearanceExtras,
 } from "@/lib/appearance-extras";
-import { setGenZMode } from "@/lib/gen-z";
+import { setGenZEmojiMemes, setGenZMode } from "@/lib/gen-z";
 import { clearAllChatWallpapers } from "@/lib/local-prefs";
 import {
   applyPalette,
@@ -99,6 +98,7 @@ export function AppearanceSection() {
     removeWallpaperFiles(chatWallpapers);
     await resetAppearanceExtras();
     await setGenZMode(false);
+    await setGenZEmojiMemes(true);
     reloadBundle();
   }
 
@@ -203,13 +203,7 @@ export function AppearanceSection() {
         <AvatarShapeSetting />
       </View>
 
-      <View style={styles.block}>
-        <EmojiBackgroundSetting />
-      </View>
-
-      <View style={styles.block}>
-        <GenZModeSetting />
-      </View>
+      <EmojiSection />
 
       {/*
         The first-run picker stays reachable: it is the one place that shows

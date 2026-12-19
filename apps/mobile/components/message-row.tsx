@@ -17,7 +17,9 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  cancelAnimation,
   withDelay,
+  withRepeat,
   withSequence,
   withSpring,
   withTiming,
@@ -26,6 +28,9 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { emojiOnlyBackground } from "@/lib/appearance-choices";
+import { classifyEmoji, EMOJI_SIZE, type EmojiSizeTier } from "@/lib/emoji-size";
+import { emojiMeme as lookupEmojiMeme, type EmojiMeme } from "@/lib/emoji-memes";
+import { useGenZSingleEmojiMemes } from "@/lib/gen-z";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
@@ -344,6 +349,168 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
   );
 }
 
+/**
+ * Playful UI-thread pop for a single emoji: bounce in on arrival, then a
+ * gentle idle pulse. Only shared values are read in the animated style; every
+ * timing constant is a literal or passed from the JS call (see 13cfb5a).
+ * Reduced motion keeps the static large glyph.
+ */
+function useEmojiPopStyle(
+  messageId: string,
+  pop: boolean,
+  reduced: boolean,
+  restRotate = 0,
+) {
+  const scale = useSharedValue(1);
+  const rotate = useSharedValue(restRotate);
+  const playedId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (reduced) {
+      cancelAnimation(scale);
+      cancelAnimation(rotate);
+      scale.value = 1;
+      rotate.value = restRotate;
+      return;
+    }
+    if (playedId.current === messageId) return;
+    playedId.current = messageId;
+    if (pop) {
+      scale.value = 0.35;
+      rotate.value = restRotate - 0.12;
+      scale.value = withSequence(
+        withSpring(1.18, { damping: 8, stiffness: 260, mass: 0.7 }),
+        withSpring(0.94, { damping: 9, stiffness: 220 }),
+        withSpring(1, { damping: 11, stiffness: 210 }),
+        withRepeat(
+          withSequence(
+            withTiming(1.06, {
+              duration: 900,
+              easing: Easing.inOut(Easing.sin),
+            }),
+            withTiming(1, {
+              duration: 900,
+              easing: Easing.inOut(Easing.sin),
+            }),
+          ),
+          -1,
+          true,
+        ),
+      );
+      rotate.value = withSequence(
+        withSpring(restRotate + 0.09, { damping: 7, stiffness: 200 }),
+        withSpring(restRotate - 0.05, { damping: 8, stiffness: 200 }),
+        withSpring(restRotate, { damping: 10, stiffness: 180 }),
+      );
+    } else {
+      rotate.value = restRotate;
+      scale.value = withRepeat(
+        withSequence(
+          withTiming(1.05, { duration: 1000, easing: Easing.inOut(Easing.sin) }),
+          withTiming(1, { duration: 1000, easing: Easing.inOut(Easing.sin) }),
+        ),
+        -1,
+        true,
+      );
+    }
+  }, [messageId, pop, reduced, restRotate, rotate, scale]);
+
+  return useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }, { rotate: `${rotate.value}rad` }],
+  }));
+}
+
+function JumboEmoji({
+  text,
+  tier,
+  messageId,
+  pop,
+  reduced,
+  color,
+  alignEnd,
+}: {
+  text: string;
+  tier: EmojiSizeTier;
+  messageId: string;
+  pop: boolean;
+  reduced: boolean;
+  color: string;
+  alignEnd: boolean;
+}) {
+  const size = EMOJI_SIZE[tier];
+  const display = text.trim();
+  const popStyle = useEmojiPopStyle(
+    messageId,
+    tier === "single" && pop,
+    reduced,
+  );
+  if (tier === "single") {
+    return (
+      <View style={[styles.jumboEmoji, alignEnd ? styles.jumboEnd : null]}>
+        <Animated.View style={popStyle}>
+          <AppText
+            variant="reading"
+            color={color}
+            style={{
+              fontSize: size.fontSize,
+              lineHeight: size.lineHeight,
+              textAlign: alignEnd ? "right" : "left",
+            }}
+          >
+            {display}
+          </AppText>
+        </Animated.View>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.jumboEmoji, alignEnd ? styles.jumboEnd : null]}>
+      <AppText
+        variant="reading"
+        color={color}
+        style={{
+          fontSize: size.fontSize,
+          lineHeight: size.lineHeight,
+          textAlign: alignEnd ? "right" : "left",
+        }}
+      >
+        {display}
+      </AppText>
+    </View>
+  );
+}
+
+/** Gen Z mode's single-emoji treatment: a large animated glyph + caption. */
+function GenZEmojiMemeSticker({
+  meme,
+  messageId,
+  pop,
+  reduced,
+}: {
+  meme: EmojiMeme;
+  messageId: string;
+  pop: boolean;
+  reduced: boolean;
+}) {
+  const popStyle = useEmojiPopStyle(messageId, pop, reduced, -0.07);
+  return (
+    <View style={styles.memeWrap}>
+      <Animated.View style={[styles.memeGlyphWrap, popStyle]}>
+        <AppText style={styles.memeGlyph}>{meme.glyph}</AppText>
+      </Animated.View>
+      <View style={styles.memeCaption}>
+        <AppText
+          variant="micro"
+          color={bubbleTokens.chipText}
+          style={styles.memeCaptionText}
+        >
+          {meme.caption}
+        </AppText>
+      </View>
+    </View>
+  );
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
   chatTitle,
@@ -380,6 +547,7 @@ export const MessageRow = memo(function MessageRow({
   const { width: screenWidth } = useWindowDimensions();
   /** Appearance extras are live: a toggle repaints without a bundle reload. */
   const emojiOnlyEnabled = useEmojiOnlyBackground();
+  const genZSingleEmojiMemes = useGenZSingleEmojiMemes();
   const wallpaper = useChatWallpaper(message.chat_id);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
@@ -585,16 +753,24 @@ export const MessageRow = memo(function MessageRow({
   // bubble, so the row drops the frame entirely.
   const bareSticker = message.kind === "sticker" && hasMedia && !message.text;
   /**
-   * Beeper and WhatsApp draw an emoji-only message straight on the wall. The
-   * mode's box, padding, radius and max width stay exactly as measured; only
-   * the fill goes, so WhatsApp's 10/6/6 geometry is untouched.
+   * Emoji-only messages render jumbo, WhatsApp-style: a measured tier for the
+   * glyph size and, with the appearance toggle on (the default), no bubble
+   * behind them. A quote keeps its bubble so the quoted block stays legible.
    */
-  const bareEmoji =
+  const emojiInfo = classifyEmoji(message.text);
+  const jumboEmoji =
+    emojiInfo.kind === "emoji-only" &&
     !hasMedia &&
     !showPoll &&
-    !message.deleted &&
+    !message.deleted;
+  const bareEmoji =
+    jumboEmoji &&
     !message.reply_to &&
     !emojiOnlyBackground(message.text, emojiOnlyEnabled);
+  const emojiMeme =
+    bareEmoji && emojiInfo.tier === "single" && genZSingleEmojiMemes
+      ? lookupEmojiMeme(message.text)
+      : null;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   const missingMedia =
@@ -725,7 +901,8 @@ export const MessageRow = memo(function MessageRow({
     !message.deleted &&
     message.status !== "failed" &&
     !threadLink &&
-    !ephemeral;
+    !ephemeral &&
+    !jumboEmoji;
 
   const timePlacement: TimePlacement = timePlacementFor({
     metaInline: variant["meta.inline"],
@@ -746,7 +923,11 @@ export const MessageRow = memo(function MessageRow({
   const linkInk = outgoing
     ? bubbleTokens.outgoingLink
     : bubbleTokens.incomingLink;
-  const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
+  // Bare emoji sits on the wallpaper, not on a bubble fill, so its meta uses
+  // the wall-safe muted ink instead of the bubble-side colour.
+  const metaInk = bareEmoji
+    ? colors.mutedStrong
+    : bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
   // A latched single line reserves the meta box before it joins the line, so
   // the text is not laid out twice.
@@ -952,7 +1133,7 @@ export const MessageRow = memo(function MessageRow({
                 : null,
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
-              bareEmoji ? styles.bubbleEmoji : null,
+              bareEmoji ? styles.bubbleEmojiBare : null,
               // Chips hang over the bottom edge, so the time needs breathing
               // room above them to never share that band.
               reserveChipBand ? styles.bubbleWithReactions : null,
@@ -985,6 +1166,7 @@ export const MessageRow = memo(function MessageRow({
                 // accent fill, so the quote's name uses the bubble's own ink.
                 color={outgoing ? ink : colors.accent}
                 style={styles.replyAuthor}
+                numberOfLines={1}
               >
                 {replyAuthor}
               </AppText>
@@ -1059,6 +1241,23 @@ export const MessageRow = memo(function MessageRow({
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               Sending attachment…
             </AppText>
+          ) : message.text && !showPoll && emojiMeme ? (
+            <GenZEmojiMemeSticker
+              meme={emojiMeme}
+              messageId={message.id}
+              pop={animateEntrance}
+              reduced={reduced}
+            />
+          ) : message.text && !showPoll && jumboEmoji ? (
+            <JumboEmoji
+              text={message.text}
+              tier={emojiInfo.tier ?? "many"}
+              messageId={message.id}
+              pop={bareEmoji && animateEntrance}
+              reduced={reduced}
+              color={ink}
+              alignEnd={outgoing}
+            />
           ) : message.text && !showPoll ? (
             <View
               style={[
@@ -1532,8 +1731,29 @@ const styles = StyleSheet.create({
   // keeps the two from ever touching, however narrow the bubble is.
   bubbleWithReactions: { paddingBottom: 16 },
   bubbleMedia: { padding: 4, overflow: "hidden" },
-  // Emoji-only: the mode keeps its box, but the bubble fill is gone.
+  // Emoji-only: the fill is gone and the jumbo glyph sits on the wall itself.
   bubbleEmoji: { backgroundColor: "transparent" },
+  bubbleEmojiBare: {
+    backgroundColor: "transparent",
+    paddingHorizontal: 0,
+    paddingTop: 0,
+    paddingBottom: 0,
+    minWidth: 0,
+    borderRadius: 0,
+    gap: 0,
+  },
+  jumboEmoji: { flexShrink: 1, paddingVertical: 2 },
+  jumboEnd: { alignItems: "flex-end" },
+  memeWrap: { alignItems: "center", gap: 2, paddingVertical: 2, paddingHorizontal: 4 },
+  memeGlyphWrap: { alignItems: "center", justifyContent: "center" },
+  memeGlyph: { fontSize: 76, lineHeight: 86, textAlign: "center" },
+  memeCaption: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    backgroundColor: bubbleTokens.chipColor,
+  },
+  memeCaptionText: { fontFamily: fonts.uiSemibold, letterSpacing: 0.2 },
   // Stickers sit directly on the chat background, like WhatsApp.
   bubbleSticker: {
     backgroundColor: "transparent",
@@ -1622,7 +1842,12 @@ const styles = StyleSheet.create({
     paddingLeft: 8,
     gap: 1,
     marginBottom: 2,
-    maxWidth: "92%",
+    // Measure the content: a percentage maxWidth on the shrink-wrapped bubble
+    // resolved against the row's width and stretched a short reply ("tufff")
+    // under a media quote into a huge empty bubble. The quote simply stretches
+    // to the bubble's own content width, and the author is capped to one line.
+    flexShrink: 1,
+    minWidth: 0,
   },
   replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
