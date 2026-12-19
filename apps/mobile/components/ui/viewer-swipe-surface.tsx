@@ -42,6 +42,11 @@ export interface ViewerSwipeSurfaceProps {
   onSwipeCancel?: () => void;
   /** Touch gesture started/ended, so the slide can defer swapping its root. */
   onGestureActive?: (active: boolean) => void;
+  /**
+   * UI-thread copy of the active flag. Written synchronously in the worklet
+   * so JS callbacks can check it without waiting for a runOnJS hop.
+   */
+  gestureActiveValue?: SharedValue<boolean>;
   /** Close the viewer after a finished swipe-down drag. */
   onDismiss?: () => void;
   /** Runs as soon as a dismiss commits (used to pause a playing clip). */
@@ -74,6 +79,7 @@ export function ViewerSwipeSurface({
   onSwipeCommit,
   onSwipeCancel,
   onGestureActive,
+  gestureActiveValue,
   onDismiss,
   onDismissStart,
   onTap,
@@ -96,6 +102,8 @@ export function ViewerSwipeSurface({
   const swipePrevSV = useSharedValue(swipeHasPrevious);
   const swipeNextSV = useSharedValue(swipeHasNext);
   const dismissEnabledSV = useSharedValue(Boolean(onDismiss));
+  const fallbackGestureActive = useSharedValue(false);
+  const gestureActiveSV = gestureActiveValue ?? fallbackGestureActive;
   const dragAxis = useSharedValue(0);
   const lastDismiss = useSharedValue(0);
   const dismissing = useSharedValue(false);
@@ -123,11 +131,12 @@ export function ViewerSwipeSurface({
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      gestureActiveSV.value = false;
       // If the slide is torn down mid-swipe, never leave the shared strip
       // parked off-screen for the next item.
       if (swipeXSV.value !== 0) swipeXSV.value = 0;
     };
-  }, [swipeXSV]);
+  }, [gestureActiveSV, swipeXSV]);
 
   const onSwipeRef = useRef(onSwipe);
   const onSwipeCommitRef = useRef(onSwipeCommit);
@@ -207,6 +216,7 @@ export function ViewerSwipeSurface({
       .minDistance(8)
       .onBegin(() => {
         "worklet";
+        gestureActiveSV.value = true;
         runOnJS(notifyGestureActive)(true);
       })
       .onStart(() => {
@@ -323,6 +333,7 @@ export function ViewerSwipeSurface({
       })
       .onFinalize((_event, success) => {
         "worklet";
+        gestureActiveSV.value = false;
         runOnJS(notifyGestureActive)(false);
         // A cancelled pan never reached onEnd: put the viewer back at rest.
         lastDismiss.value = 0;
@@ -362,6 +373,7 @@ export function ViewerSwipeSurface({
     swipePrevSV,
     swipeNextSV,
     dismissEnabledSV,
+    gestureActiveSV,
     notifyTap,
     notifyDismiss,
     notifySwipe,

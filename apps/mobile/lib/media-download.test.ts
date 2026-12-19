@@ -130,6 +130,24 @@ describe("downloadMedia", () => {
     expect(downloadMocks.createDownloadResumable).toHaveBeenCalledTimes(2);
   });
 
+  it("does not trust a target whose partial cleanup failed", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValueOnce({ exists: false });
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: true });
+    downloadMocks.createDownloadResumable.mockImplementationOnce(() => ({
+      downloadAsync: () => Promise.resolve(undefined),
+    }));
+    downloadMocks.deleteAsync.mockRejectedValue(new Error("still locked"));
+
+    await expect(downloadMedia(video)).rejects.toThrow(
+      "The download was interrupted.",
+    );
+    await expect(downloadMedia(video)).rejects.toThrow("still locked");
+    // The second call suspected the stale target and deleted it before ever
+    // asking getInfoAsync whether it was a valid cached file.
+    expect(downloadMocks.getInfoAsync).toHaveBeenCalledTimes(1);
+    expect(downloadMocks.createDownloadResumable).toHaveBeenCalledTimes(1);
+  });
+
   it("deletes the target when the server rejects the download", async () => {
     downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
     downloadMocks.createDownloadResumable.mockImplementation(() => ({

@@ -202,6 +202,12 @@ interface PendingMediaDownload {
  */
 const pendingMediaDownloads = new Map<string, PendingMediaDownload>();
 
+/**
+ * Cache targets whose cleanup failed after an interrupted/rejected download.
+ * A later attempt must delete them before trusting `getInfoAsync().exists`.
+ */
+const taintedMediaTargets = new Set<string>();
+
 async function joinPendingDownload(
   entry: PendingMediaDownload,
   onProgress?: (fraction: number) => void,
@@ -258,13 +264,20 @@ export async function downloadMedia(
   const discardPartial = async () => {
     try {
       await FileSystem.deleteAsync(target, { idempotent: true });
+      taintedMediaTargets.delete(target);
     } catch {
-      // Best effort: a stale/partial file is replaced by the next download.
+      // Remember the target so a later attempt deletes it instead of
+      // returning the partial file as a cache hit.
+      taintedMediaTargets.add(target);
     }
   };
   const task = (async () => {
     let writing = false;
     try {
+      if (taintedMediaTargets.has(target)) {
+        await FileSystem.deleteAsync(target, { idempotent: true });
+        taintedMediaTargets.delete(target);
+      }
       const info = await FileSystem.getInfoAsync(target);
       if (info.exists) {
         emitProgress(1);
@@ -299,6 +312,7 @@ export async function downloadMedia(
         );
       }
       emitProgress(1);
+      taintedMediaTargets.delete(target);
       return result.uri;
     } catch (cause) {
       // A failed/interrupted download can leave a partial file (or an HTTP

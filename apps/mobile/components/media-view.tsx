@@ -225,6 +225,8 @@ function ViewerMediaSurface({
   const leavingRef = useRef(false);
   /** True while a finger is on the current slide; a root swap waits for rest. */
   const gestureActiveRef = useRef(false);
+  /** UI-thread copy, set synchronously so a resolving download cannot race a touch. */
+  const gestureActiveSV = useSharedValue(false);
   /** A download that finished during a drag/leave, applied once back at rest. */
   const pendingVideoUriRef = useRef<string | null>(null);
   const applyTimerRef = useRef<(() => void) | null>(null);
@@ -239,14 +241,16 @@ function ViewerMediaSurface({
   }, []);
 
   const flushPendingVideo = useCallback(() => {
-    if (gestureActiveRef.current || leavingRef.current) return;
+    if (gestureActiveRef.current || gestureActiveSV.value || leavingRef.current) {
+      return;
+    }
     const uri = pendingVideoUriRef.current;
     if (!uri) return;
     if (!isCurrentRef.current || !activeRef.current) return;
     pendingVideoUriRef.current = null;
     setVideoUri(uri);
     setError(null);
-  }, []);
+  }, [gestureActiveSV]);
 
   const schedulePendingVideo = useCallback(() => {
     if (applyTimerRef.current || !pendingVideoUriRef.current) return;
@@ -286,10 +290,15 @@ function ViewerMediaSurface({
       // the deferred download instead of leaving the spinner stuck forever.
       applyTimerRef.current = afterGesture(() => {
         applyTimerRef.current = null;
-        if (isCurrentRef.current) releaseLeaving();
+        if (isCurrentRef.current) {
+          // The fly-out finished but the queue could not advance; bring the
+          // strip back to this slide instead of leaving it parked off-screen.
+          if (swipeX.value !== 0) swipeX.value = 0;
+          releaseLeaving();
+        }
       });
     },
-    [cancelApplyTimer, onSwipe, releaseLeaving],
+    [cancelApplyTimer, onSwipe, releaseLeaving, swipeX],
   );
 
   useEffect(
@@ -363,7 +372,11 @@ function ViewerMediaSurface({
         if (!alive) return;
         // Swapping the loading surface for the player mid-gesture would tear
         // down the gesture detector under the finger; wait for rest instead.
-        if (leavingRef.current || gestureActiveRef.current) {
+        if (
+          leavingRef.current ||
+          gestureActiveRef.current ||
+          gestureActiveSV.value
+        ) {
           pendingVideoUriRef.current = uri;
           return;
         }
@@ -385,7 +398,15 @@ function ViewerMediaSurface({
     return () => {
       alive = false;
     };
-  }, [active, isCurrent, isVideo, media, revealArchived, videoUri]);
+  }, [
+    active,
+    gestureActiveSV,
+    isCurrent,
+    isVideo,
+    media,
+    revealArchived,
+    videoUri,
+  ]);
 
   const poster = viewOnce
     ? null
@@ -424,6 +445,7 @@ function ViewerMediaSurface({
           onSwipeCommit={isCurrent ? markLeaving : undefined}
           onSwipeCancel={isCurrent ? releaseLeaving : undefined}
           onGestureActive={isCurrent ? handleGestureActive : undefined}
+          gestureActiveValue={gestureActiveSV}
           onDismiss={isCurrent ? onDismiss : undefined}
           onDismissStart={isCurrent ? markLeaving : undefined}
           onTap={isCurrent ? onToggleChrome : undefined}
