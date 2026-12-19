@@ -33,6 +33,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.FileProvider
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.PathParser
@@ -47,6 +48,8 @@ import expo.modules.notifications.notifications.model.TextInputNotificationActio
 import expo.modules.notifications.notifications.model.triggers.FirebaseNotificationTrigger
 import expo.modules.notifications.service.NotificationsService
 import expo.modules.notifications.notifications.model.Notification as ExpoNotification
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Date
@@ -61,6 +64,13 @@ private const val CHANNEL_ID = "messages-v3"
 private const val IMAGE_TIMEOUT_MS = 3000
 private const val MAX_IMAGE_EDGE = 512
 private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+/** Private cache folder shared with SystemUI through the notification provider. */
+private const val PREVIEW_CACHE_DIR = "notifications"
+private const val PREVIEW_MIME = "image/jpeg"
+private const val PREVIEW_JPEG_QUALITY = 84
+private const val MAX_PREVIEW_FILES = 64
+private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
 /**
  * Action identifiers the JS side matches on. They are not expo's category
@@ -270,6 +280,21 @@ class MessageNotificationService : FirebaseMessagingService() {
       )
     }
 
+    // Android 9+ (API 28) renders a MessagingStyle message's own image beside
+    // its sender row; AndroidX only forwards setData() on that platform path.
+    // Write the already <=512px bitmap into our private cache and hand
+    // SystemUI a read-only FileProvider URI. View-once media never has a
+    // `picture` URL at all (server omits it and the signed route rejects it).
+    val previewUri = if (
+      thread != null &&
+      picture != null &&
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    ) {
+      notificationPreviewUri(this, picture)
+    } else {
+      null
+    }
+
     val builder = NotificationCompat.Builder(this, ensureChannel(this))
       .setSmallIcon(applicationInfo.icon)
       .setContentTitle(conversationTitle)
@@ -310,7 +335,7 @@ class MessageNotificationService : FirebaseMessagingService() {
         .setConversationTitle(conversationTitle)
         .setGroupConversation(true)
       if (thread.unread > 0) builder.setNumber(thread.unread)
-      for (line in thread.lines) {
+      for ((index, line) in thread.lines.withIndex()) {
         val person = Person.Builder()
           .setName(line.sender)
           .setKey(line.senderId.ifEmpty { line.sender })
@@ -322,13 +347,39 @@ class MessageNotificationService : FirebaseMessagingService() {
             if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
           }
           .build()
-        style.addMessage(line.text, line.at, person)
+        val row = NotificationCompat.MessagingStyle.Message(line.text, line.at, person)
+        // Only the newest message gets the preview: one image per
+        // notification, never a gallery of older attachments.
+        if (index == thread.lines.lastIndex && previewUri != null) {
+          row.setData(PREVIEW_MIME, previewUri)
+        }
+        style.addMessage(row)
       }
-      builder.setStyle(style)
+      if (picture != null && previewUri == null) {
+        // Android < 9 has no platform MessagingStyle image, and a failed cache
+        // or FileProvider write cannot render setData() either. Fall back to
+        // the big picture, keeping the title and recent rows in the summary.
+        val summary = thread.lines.joinToString("\n") { line ->
+          summaryLine(conversationTitle, line)
+        }
+        builder.setStyle(
+          NotificationCompat.BigPictureStyle()
+            .bigPicture(picture)
+            .setBigContentTitle(conversationTitle)
+            .setSummaryText(summary),
+        )
+      } else {
+        builder.setStyle(style)
+      }
     } else if (picture != null) {
       // No conversation (an old server or a silent payload): keep the promoted
       // attachment picture instead of an empty conversation header.
-      builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture))
+      if (conversationIcon == null) builder.setLargeIcon(picture)
+      builder.setStyle(
+        NotificationCompat.BigPictureStyle()
+          .bigPicture(picture)
+          .setBigContentTitle(conversationTitle),
+      )
     } else {
       builder.setStyle(NotificationCompat.BigTextStyle().bigText(text))
     }
@@ -491,6 +542,64 @@ class MessageNotificationService : FirebaseMessagingService() {
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
   }
+}
+
+/** The fallback line for BigPictureStyle: sender prefix only when it differs. */
+private fun summaryLine(conversationTitle: String, line: ThreadLine): String {
+  val name = senderRowName(line.sender, conversationTitle)
+  return if (name.equals(conversationTitle, ignoreCase = true)) {
+    line.text
+  } else {
+    "$name: ${line.text}"
+  }
+}
+
+/**
+ * Persist the decoded, <=512px preview as a JPEG in the private cache folder
+ * declared by the cache-only FileProvider (`<cache-path
+ * path="notifications/">`). Nothing outside our package can reach it except
+ * SystemUI through the explicit read-only grant added below.
+ */
+private fun notificationPreviewUri(context: Context, bitmap: Bitmap): Uri? {
+  return try {
+    val dir = File(context.cacheDir, PREVIEW_CACHE_DIR)
+    if (!dir.exists() && !dir.mkdirs()) return null
+    prunePreviewCache(dir, keep = MAX_PREVIEW_FILES - 1)
+    val file = File(dir, "preview-${System.currentTimeMillis()}-${System.nanoTime()}.jpg")
+    val written = FileOutputStream(file).use { out ->
+      bitmap.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
+    }
+    if (!written) {
+      file.delete()
+      return null
+    }
+    val uri = FileProvider.getUriForFile(
+      context,
+      "${context.packageName}.notificationmedia",
+      file,
+    )
+    // FileProvider with exported=false is enough on AOSP, but MIUI/HyperOS and
+    // some One UI builds only paint the message image when SystemUI holds an
+    // explicit read grant. Read-only and SystemUI only.
+    try {
+      context.grantUriPermission(SYSTEM_UI_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    } catch (error: Exception) {
+      Log.w(TAG, "could not grant the preview to SystemUI", error)
+    }
+    uri
+  } catch (error: Exception) {
+    Log.w(TAG, "could not cache the notification preview", error)
+    null
+  }
+}
+
+/** Keep the preview cache bounded; only our own generated JPEGs are touched. */
+private fun prunePreviewCache(dir: File, keep: Int) {
+  val files = dir.listFiles()
+    ?.filter { it.isFile && it.name.startsWith("preview-") && it.name.endsWith(".jpg") }
+    ?.sortedByDescending { it.lastModified() }
+    ?: return
+  files.drop(keep.coerceAtLeast(0)).forEach { it.delete() }
 }
 
 /* ------------------------------------------------------------ avatar art */

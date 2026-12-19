@@ -6317,11 +6317,14 @@ fn hex_decode(value: &str) -> Option<String> {
 /// The thumbnail a push banner can show for this message, when that is safe to
 /// serve without a session.
 ///
-/// Only an ordinary image with a cached thumbnail qualifies: a view-once or
-/// disappearing photo must never end up in the notification shade, and a
-/// sticker/voice note/document has no picture worth previewing.
+/// An ordinary image, an Instagram reel/xma preview (archived as an image), or
+/// a video with a stored poster frame qualifies. A view-once or disappearing
+/// attachment must never end up in the notification shade, and a
+/// sticker/voice note/document has no picture worth previewing. A video whose
+/// poster could not be extracted (`thumbnail_available == false`) gets no
+/// preview at all rather than a fabricated one.
 fn notification_picture_url(state: &AppState, user: &User, media: &MediaRef) -> Option<String> {
-    if media.kind != MediaKind::Image
+    if !matches!(media.kind, MediaKind::Image | MediaKind::Video)
         || media.view_once
         || media.ephemeral
         || media.expires_at.is_some()
@@ -10066,8 +10069,49 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        // A view-once, disappearing, or non-image attachment never becomes a
-        // banner picture, whatever the token says.
+        // A view-once upload never gets a signed preview URL, and even a
+        // leaked token for its media id is rejected by the serving route.
+        let (status, body) = server
+            .json(upload_request_mime(
+                &uri,
+                &bridge_token,
+                &tiny_png(),
+                "image/png",
+                true,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let secret_id: Uuid = body["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .parse()
+            .expect("uuid");
+        let secret = storage
+            .get_media(secret_id)
+            .await
+            .expect("media query")
+            .expect("media")
+            .to_ref();
+        assert!(secret.view_once);
+        assert!(notification_picture_url(&server.state, &user, &secret).is_none());
+        let secret_sig =
+            notification_media_token(&server.state.config.bridge_token, user.id, secret_id);
+        let leaked = format!(
+            "/api/v1/notify/media/{}/{}/{secret_sig}",
+            user.id, secret_id
+        );
+        let (status, _, _) = server
+            .raw(
+                Request::builder()
+                    .uri(&leaked)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // A view-once, disappearing, or non-image/video attachment never
+        // becomes a banner picture, whatever the token says.
         let mut ephemeral = picture.clone();
         ephemeral.view_once = true;
         assert!(notification_picture_url(&server.state, &user, &ephemeral).is_none());
@@ -10077,6 +10121,155 @@ mod tests {
         let mut voice = picture.clone();
         voice.kind = MediaKind::Audio;
         assert!(notification_picture_url(&server.state, &user, &voice).is_none());
+
+        // Video posters and Instagram reel/xma previews (stored as images)
+        // both qualify; a video without a stored poster stays plain.
+        let mut video = picture.clone();
+        video.kind = MediaKind::Video;
+        video.mime_type = "video/mp4".to_owned();
+        assert!(notification_picture_url(&server.state, &user, &video).is_some());
+        let mut posterless = video.clone();
+        posterless.thumbnail_available = false;
+        assert!(notification_picture_url(&server.state, &user, &posterless).is_none());
+        let mut secret_video = video.clone();
+        secret_video.view_once = true;
+        assert!(notification_picture_url(&server.state, &user, &secret_video).is_none());
+        let mut reel = picture.clone();
+        reel.kind = MediaKind::Image;
+        reel.thumbnail_available = true;
+        assert!(notification_picture_url(&server.state, &user, &reel).is_some());
+        let mut no_thumb = picture.clone();
+        no_thumb.thumbnail_available = false;
+        assert!(notification_picture_url(&server.state, &user, &no_thumb).is_none());
+        for rejected in [MediaKind::Sticker, MediaKind::Audio, MediaKind::Document] {
+            let mut other = picture.clone();
+            other.kind = rejected;
+            assert!(notification_picture_url(&server.state, &user, &other).is_none());
+        }
+    }
+
+    /// A real video upload gets a poster from the ingest pipeline, and that
+    /// poster is served through the same session-free signed route as photos.
+    /// Without ffmpeg the server honestly reports no thumbnail and no preview.
+    #[tokio::test]
+    async fn a_video_poster_is_served_without_a_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clip = dir.path().join("clip.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=10",
+                "-t",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "mpeg4",
+                "-y",
+            ])
+            .arg(&clip)
+            .status();
+        let bytes = match status {
+            Ok(status) if status.success() => std::fs::read(&clip).expect("clip"),
+            // ffmpeg is optional on a dev box; the server test suite still runs.
+            _ => return,
+        };
+
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "clipped").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let uri = format!("/internal/users/{}/media", user.id);
+        let (status, body) = server
+            .json(upload_form(&uri, &bridge_token, &bytes, "video/mp4", None))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id: Uuid = body["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .parse()
+            .expect("uuid");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let video = storage
+            .get_media(media_id)
+            .await
+            .expect("media query")
+            .expect("media")
+            .to_ref();
+        assert_eq!(video.kind, MediaKind::Video);
+        let Some(url) = notification_picture_url(&server.state, &user, &video) else {
+            assert!(
+                !video.thumbnail_available,
+                "a video with a stored poster must get a notification picture"
+            );
+            return;
+        };
+        assert!(video.thumbnail_available, "ffmpeg produced the poster");
+        let path = url
+            .strip_prefix(&server.state.config.public_url)
+            .expect("public url");
+        let (status, headers, poster) = server
+            .raw(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(CONTENT_TYPE)
+                .expect("content type")
+                .to_str()
+                .expect("ascii"),
+            "image/jpeg"
+        );
+        assert!(poster.starts_with(&[0xff, 0xd8, 0xff]), "jpeg poster");
+
+        // A view-once video may still get a private poster at ingest, but it
+        // must never be selectable or fetchable as a notification preview.
+        let (status, body) = server
+            .json(upload_request_mime(
+                &uri,
+                &bridge_token,
+                &bytes,
+                "video/mp4",
+                true,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let secret_id: Uuid = body["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .parse()
+            .expect("uuid");
+        let secret = storage
+            .get_media(secret_id)
+            .await
+            .expect("media query")
+            .expect("media")
+            .to_ref();
+        assert!(secret.view_once);
+        assert!(notification_picture_url(&server.state, &user, &secret).is_none());
+        let secret_sig =
+            notification_media_token(&server.state.config.bridge_token, user.id, secret_id);
+        let leaked = format!(
+            "/api/v1/notify/media/{}/{}/{secret_sig}",
+            user.id, secret_id
+        );
+        let (status, _, _) = server
+            .raw(
+                Request::builder()
+                    .uri(&leaked)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     async fn seed_chat(storage: &UserStorage, title: &str) -> Chat {

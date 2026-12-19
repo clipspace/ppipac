@@ -23,6 +23,18 @@ const SERVICE = "dev.ppipac.mobile.push.MessageNotificationService";
 const RECEIVER = "dev.ppipac.mobile.push.NotificationDeleteReceiver";
 const ACTION_RECEIVER = "dev.ppipac.mobile.push.NotificationActionReceiver";
 const EXPO_SERVICE = "expo.modules.notifications.service.ExpoFirebaseMessagingService";
+// FileProvider that hands SystemUI the downscaled media thumbnail shown inside
+// a MessagingStyle conversation notification. The authority is expanded by the
+// manifest merger and must match `notificationPreviewUri` in Kotlin.
+const FILE_PROVIDER = "androidx.core.content.FileProvider";
+const NOTIFICATION_MEDIA_AUTHORITY = "${applicationId}.notificationmedia";
+const NOTIFICATION_MEDIA_PATHS = "ppipac_notification_media";
+const NOTIFICATION_MEDIA_XML = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only the notification preview cache; no files/ or external storage. -->
+    <cache-path name="notification_media" path="notifications/" />
+</paths>
+`;
 const SOUND = "blub.mp3";
 const MESSAGING_EVENT = "com.google.firebase.MESSAGING_EVENT";
 const TOOLS_NS = "http://schemas.android.com/tools";
@@ -157,6 +169,19 @@ function withMessageNotifications(config) {
         ),
         INSTAGRAM_ICON_XML,
       );
+      writeFile(
+        path.join(
+          root,
+          "android",
+          "app",
+          "src",
+          "main",
+          "res",
+          "xml",
+          `${NOTIFICATION_MEDIA_PATHS}.xml`,
+        ),
+        NOTIFICATION_MEDIA_XML,
+      );
 
       return mod;
     },
@@ -214,6 +239,32 @@ function withMessageNotifications(config) {
       $: { "android:name": ACTION_RECEIVER, "android:exported": "false" },
     });
     application.receiver = receivers;
+
+    // Private cache-only provider for MessagingStyle media thumbnails. The
+    // URI is granted read-only to SystemUI per notification; no other app can
+    // query it and exported=false keeps it unreachable.
+    const providers = (application.provider ?? []).filter(
+      (provider) =>
+        provider.$?.["android:name"] !== FILE_PROVIDER ||
+        provider.$?.["android:authorities"] !== NOTIFICATION_MEDIA_AUTHORITY,
+    );
+    providers.push({
+      $: {
+        "android:name": FILE_PROVIDER,
+        "android:authorities": NOTIFICATION_MEDIA_AUTHORITY,
+        "android:exported": "false",
+        "android:grantUriPermissions": "true",
+      },
+      "meta-data": [
+        {
+          $: {
+            "android:name": "android.support.FILE_PROVIDER_PATHS",
+            "android:resource": `@xml/${NOTIFICATION_MEDIA_PATHS}`,
+          },
+        },
+      ],
+    });
+    application.provider = providers;
     return mod;
   });
 
