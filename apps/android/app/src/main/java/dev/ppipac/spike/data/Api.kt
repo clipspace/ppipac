@@ -50,6 +50,9 @@ class Api {
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
+    /** Shared by concurrent `downloadMedia()` calls for the same cache target. */
+    private val mediaDownloads = MediaDownloadGate()
+
     @Volatile
     var baseUrl: String = DEFAULT_SERVER
         private set
@@ -242,61 +245,105 @@ class Api {
         onProgress: (Float) -> Unit = {},
     ): java.io.File = withContext(Dispatchers.IO) {
         val target = java.io.File(directory, "${media.id}-${downloadFileName(media)}")
-        if (target.exists()) {
-            onProgress(1f)
-            return@withContext target
+        mediaDownloads.join(
+            key = mediaDownloadKey(target, reveal = reveal, open = open),
+            target = target,
+            onProgress = onProgress,
+        ) { emit ->
+            downloadMediaTask(media, target, directory, reveal, open, emit)
         }
-        directory.mkdirs()
-        val current = token ?: throw ApiException(401, "unauthorized", "No session token.")
-        val request = Request.Builder()
-            .url(mediaUri(media.id, reveal = reveal, open = open))
-            .header("Authorization", "Bearer $current")
-            .get()
-            .build()
-        val response: Response = try {
-            mediaHttp.newCall(request).execute()
-        } catch (error: IOException) {
-            val failure = ApiException(0, "network_error", "The server cannot be reached.")
-            onOutcome?.invoke(failure)
-            throw failure
+    }
+
+    /**
+     * The task behind one cache target. Mirrors `downloadMedia()` in
+     * `lib/media.ts`: the cache-hit check runs inside the shared task, a
+     * failed/interrupted write discards the partial file (and remembers a
+     * target whose cleanup failed so a later attempt never trusts it), and a
+     * successful download clears the taint.
+     */
+    private suspend fun downloadMediaTask(
+        media: MediaRef,
+        target: java.io.File,
+        directory: java.io.File,
+        reveal: Boolean,
+        open: Boolean,
+        emit: (Float) -> Unit,
+    ): java.io.File {
+        val temporary = java.io.File(directory, "${target.name}.part")
+        var writing = false
+        fun discardPartial() {
+            val cleaned = deleteIfPresent(temporary) and deleteIfPresent(target)
+            if (cleaned) mediaDownloads.clearTainted(target) else mediaDownloads.markTainted(target)
         }
-        response.use { answer ->
-            val text = if (answer.isSuccessful) "" else answer.body?.string().orEmpty()
-            if (!answer.isSuccessful) {
-                throw parseError(answer.code, text).let { error ->
-                    if (answer.code == 410) {
-                        ApiException(410, error.code, "This view-once media has already been opened.")
-                    } else {
-                        error
-                    }
+        try {
+            if (mediaDownloads.isTainted(target)) {
+                if (!deleteIfPresent(target) || !deleteIfPresent(temporary)) {
+                    throw ApiException(500, "write_failed", "The media could not be saved.")
                 }
+                mediaDownloads.clearTainted(target)
             }
-            onOutcome?.invoke(null)
-            val bytes = answer.body ?: throw ApiException(500, "invalid_response", "The server returned no bytes.")
-            val total = bytes.contentLength()
-            val temporary = java.io.File(directory, "${target.name}.part")
-            bytes.byteStream().use { input ->
-                temporary.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var written = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        written += read
-                        if (total > 0) {
-                            onProgress((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+            if (target.exists()) {
+                emit(1f)
+                return target
+            }
+            directory.mkdirs()
+            val current = token ?: throw ApiException(401, "unauthorized", "No session token.")
+            val request = Request.Builder()
+                .url(mediaUri(media.id, reveal = reveal, open = open))
+                .header("Authorization", "Bearer $current")
+                .get()
+                .build()
+            val response: Response = try {
+                mediaHttp.newCall(request).execute()
+            } catch (error: IOException) {
+                val failure = ApiException(0, "network_error", "The server cannot be reached.")
+                onOutcome?.invoke(failure)
+                throw failure
+            }
+            response.use { answer ->
+                val text = if (answer.isSuccessful) "" else answer.body?.string().orEmpty()
+                if (!answer.isSuccessful) {
+                    throw parseError(answer.code, text).let { error ->
+                        if (answer.code == 410) {
+                            ApiException(410, error.code, "This view-once media has already been opened.")
+                        } else {
+                            error
                         }
                     }
                 }
+                onOutcome?.invoke(null)
+                val bytes = answer.body ?: throw ApiException(500, "invalid_response", "The server returned no bytes.")
+                val total = bytes.contentLength()
+                writing = true
+                bytes.byteStream().use { input ->
+                    temporary.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var written = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            written += read
+                            if (total > 0) {
+                                emit((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                }
+                if (!temporary.renameTo(target)) {
+                    target.delete()
+                    if (!temporary.renameTo(target)) {
+                        throw ApiException(500, "write_failed", "The media could not be saved.")
+                    }
+                }
+                mediaDownloads.clearTainted(target)
+                emit(1f)
             }
-            if (!temporary.renameTo(target)) {
-                target.delete()
-                if (!temporary.renameTo(target)) throw ApiException(500, "write_failed", "The media could not be saved.")
-            }
-            onProgress(1f)
+            return target
+        } catch (cause: Throwable) {
+            if (writing) discardPartial()
+            throw cause
         }
-        target
     }
 
     /**

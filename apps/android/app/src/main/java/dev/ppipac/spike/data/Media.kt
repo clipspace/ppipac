@@ -137,6 +137,100 @@ fun downloadFileName(media: MediaRef): String {
     return raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(80)
 }
 
+/**
+ * The key `downloadMedia()` in `lib/media.ts` dedupes in-flight downloads on:
+ * cache target plus the two view-once query flags, so a normal fetch and an
+ * `open=1` fetch never share bytes.
+ */
+internal fun mediaDownloadKey(
+    target: java.io.File,
+    reveal: Boolean,
+    open: Boolean,
+): String = "${target.path}|${if (open) "open" else ""}|${if (reveal) "reveal" else ""}"
+
+/** `deleteAsync(idempotent: true)`: a missing file is already clean. */
+internal fun deleteIfPresent(file: java.io.File): Boolean =
+    !file.exists() || file.delete()
+
+/**
+ * In-flight download gate from `downloadMedia()` in `lib/media.ts`: callers
+ * asking for the same cache target join one task and all receive its progress;
+ * a failed cleanup remembers a tainted target so the next attempt deletes it
+ * instead of trusting a partial file as a cache hit.
+ */
+internal class MediaDownloadGate {
+    private class Pending {
+        val listeners = LinkedHashSet<(Float) -> Unit>()
+        val result = kotlinx.coroutines.CompletableDeferred<java.io.File>()
+        @Volatile
+        var progress: Float = 0f
+    }
+
+    private val lock = Any()
+    private val pending = HashMap<String, Pending>()
+    private val tainted = HashSet<String>()
+
+    fun isTainted(target: java.io.File): Boolean =
+        synchronized(lock) { target.path in tainted }
+
+    fun markTainted(target: java.io.File) {
+        synchronized(lock) { tainted.add(target.path) }
+    }
+
+    fun clearTainted(target: java.io.File) {
+        synchronized(lock) { tainted.remove(target.path) }
+    }
+
+    suspend fun join(
+        key: String,
+        target: java.io.File,
+        onProgress: (Float) -> Unit,
+        task: suspend ((Float) -> Unit) -> java.io.File,
+    ): java.io.File {
+        var created = false
+        val entry = synchronized(lock) {
+            pending[key] ?: Pending().also {
+                pending[key] = it
+                created = true
+            }
+        }
+        if (created) {
+            synchronized(lock) { entry.listeners.add(onProgress) }
+            try {
+                val file = task { fraction ->
+                    val listeners: List<(Float) -> Unit>
+                    synchronized(lock) {
+                        entry.progress = fraction
+                        listeners = entry.listeners.toList()
+                    }
+                    listeners.forEach { it(fraction) }
+                }
+                entry.result.complete(file)
+                return file
+            } catch (cause: Throwable) {
+                entry.result.completeExceptionally(cause)
+                throw cause
+            } finally {
+                synchronized(lock) {
+                    if (pending[key] === entry) pending.remove(key)
+                    entry.listeners.clear()
+                }
+            }
+        }
+        val startingProgress: Float
+        synchronized(lock) {
+            entry.listeners.add(onProgress)
+            startingProgress = entry.progress
+        }
+        onProgress(startingProgress)
+        try {
+            return entry.result.await()
+        } finally {
+            synchronized(lock) { entry.listeners.remove(onProgress) }
+        }
+    }
+}
+
 /** One `POST /chats/:id/messages` body, mirroring `BetaMessageCreate`. */
 data class MessageBody(
     val text: String?,
