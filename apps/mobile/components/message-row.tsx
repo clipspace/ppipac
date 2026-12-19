@@ -86,6 +86,8 @@ import {
   type ReactionBurstViewHandle,
 } from "@/components/reaction-burst";
 import { PollCard } from "./poll-card";
+import { LinkPreviewCard } from "./link-preview-card";
+import { previewUrlForMessage } from "@/lib/link-preview";
 
 interface MessageRowProps {
   message: BetaMessage;
@@ -108,6 +110,8 @@ interface MessageRowProps {
   userId: string;
   threadCount?: number;
   pollBusy?: boolean;
+  /** Muted or hidden chats keep link previews quiet (no external fetches). */
+  linkPreviewsDisabled?: boolean;
   /** Search jump target, drawn with a temporary highlight. */
   highlighted?: boolean;
   /** Quote jump target: a short tint pulse instead of the steady search one. */
@@ -584,6 +588,7 @@ export const MessageRow = memo(function MessageRow({
   userId,
   threadCount = 0,
   pollBusy = false,
+  linkPreviewsDisabled = false,
   highlighted = false,
   quoteHighlighted = false,
   animateEntrance = false,
@@ -751,6 +756,10 @@ export const MessageRow = memo(function MessageRow({
   );
 
   const showPoll = Boolean(message.poll) && !message.deleted;
+  // First URL of an eligible text message, unless this chat stays quiet.
+  const linkPreviewUrl = previewUrlForMessage(message, {
+    disabled: linkPreviewsDisabled,
+  });
   /**
    * A poll is a card, not a line of text: WhatsApp gives it the whole bubble
    * column. Same width as a media/text bubble gets from the mode's max-width
@@ -764,6 +773,11 @@ export const MessageRow = memo(function MessageRow({
         variant["bubble.maxWidthPct"]) /
         100,
     ),
+  );
+  /** A preview card fills the bubble column minus the bubble's inner padding. */
+  const previewCardMaxWidth = Math.max(
+    80,
+    pollBubbleWidth - frame.paddingHorizontal * 2,
   );
   /**
    * Bubble entrance: slide up 10 pt, settle from 0.96 → 1 and fade in over
@@ -985,7 +999,8 @@ export const MessageRow = memo(function MessageRow({
     message.status !== "failed" &&
     !threadLink &&
     !ephemeral &&
-    !jumboEmoji;
+    !jumboEmoji &&
+    !linkPreviewUrl;
 
   const timePlacement: TimePlacement = timePlacementFor({
     metaInline: variant["meta.inline"],
@@ -1413,6 +1428,14 @@ export const MessageRow = memo(function MessageRow({
               </AppText>
               {timePlacement === "row" || timePlacement === "float" ? meta : null}
             </View>
+          ) : null}
+
+          {linkPreviewUrl ? (
+            <LinkPreviewCard
+              url={linkPreviewUrl}
+              messageId={message.id}
+              maxWidth={previewCardMaxWidth}
+            />
           ) : null}
 
           {showPoll && message.poll ? (

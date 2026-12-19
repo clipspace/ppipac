@@ -119,6 +119,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/bootstrap", get(bootstrap))
         .route("/sync", get(sync))
         .route("/sources", get(list_sources))
+        .route("/link-preview", get(crate::link_preview::link_preview))
         .route("/accounts", get(list_accounts).post(create_account))
         .route(
             "/accounts/{id}",
