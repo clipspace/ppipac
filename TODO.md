@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-18
-Branch: `beta` (0.6.24 + unshipped batch: settings search, clip pal coder, Gen Z mode/voice, reaction gallery, send animation, Instagram avatars)
+Last updated: 2026-12-19
+Branch: `beta` (0.6.27: feedback e-mail, seen-by on real read, view-once, share search, viewer swipe, poll votes, APK 56)
 
 ## What ppipac is
 
@@ -58,13 +58,19 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    notification avatar), reaction gallery, Gen Z mode prompt/toggle/palette/
    clip pal voice, smooth send animation, settings search, and the first real
    clip pal coder job from a phone DM; these are unit-tested only and the
-   batch has not been published as OTA/APK yet.
+   batch shipped in 0.6.27 (APK 56 / OTA `615a0cfc`).
 10. **Device-check the poll fix.** Real WhatsApp ballots now hash with the full
     32-byte SHA-256 option digest (votes cast in WhatsApp → ppipac, and
     ppipac → WhatsApp), and poll notifications say "Kubík: sent a poll".
     Unit/server-tested; needs a real phone vote plus an unlocked vault to
     confirm live. Old votes cast while the hashes were truncated are not
-    recoverable from WhatsApp and stay unknown (`counts_partial`).
+    recoverable from WhatsApp and stay unknown (`counts_partial`). Shipped in
+    0.6.27 (APK 56 / OTA `615a0cfc`).
+11. **Device-check 0.6.27.** Feedback e-mail compose/send and the Haptics
+    label, seen-by only after a real read, view-once send/open/Already viewed
+    end to end, share-screen chat search, viewer swipe between photos/videos,
+    and poll votes plus the "sent a poll" notification are unit/server-tested
+    only; shipped in 0.6.27 (APK 56 / OTA `615a0cfc`) and need a phone.
 
 ## Deployment notes
 
