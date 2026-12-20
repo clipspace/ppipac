@@ -876,7 +876,9 @@ export const MessageRow = memo(function MessageRow({
     !message.media &&
     !message.deleted &&
     message.status !== "pending" &&
-    ["image", "sticker", "video", "audio", "document"].includes(message.kind);
+    ["image", "sticker", "video", "audio", "voice", "document"].includes(
+      message.kind,
+    );
   // The bridge stores why the file is missing; show that instead of a generic
   // "not archived" for every case.
   const unavailableMedia = missingMedia
@@ -1332,7 +1334,7 @@ export const MessageRow = memo(function MessageRow({
                   name={
                     message.kind === "video"
                       ? "video"
-                      : message.kind === "audio"
+                      : message.kind === "audio" || message.kind === "voice"
                         ? "audio"
                         : message.kind === "document"
                           ? "document"

@@ -172,6 +172,8 @@ export const zh: Record<TranslationKey, string> = {
   "composer.voiceNote": "语音消息",
   "composer.recording": "正在录音",
   "composer.stopRecording": "停止",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "丢弃录音",
   "composer.recordingFailed": "无法启动麦克风。",
   "composer.micDenied": "麦克风访问被拒绝。请在系统设置中允许访问后重试。",

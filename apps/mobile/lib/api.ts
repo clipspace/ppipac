@@ -57,6 +57,7 @@ import type {
 } from "@ppipac/contracts";
 
 import { translateCurrent } from "./i18n/locales";
+import { uploadFormFields } from "./upload-fields";
 import { getCachedServerUrl } from "./settings";
 import {
   applyOutcome,
@@ -1085,6 +1086,7 @@ export const api = {
     options: {
       kind?: MediaKind;
       viewOnce?: boolean;
+      voiceNote?: boolean;
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {
@@ -1105,8 +1107,9 @@ export const api = {
         { uri: asset.uri, name: asset.name, type: asset.type } as unknown as Blob,
       );
     }
-    if (options.kind) form.append("kind", options.kind);
-    if (options.viewOnce) form.append("view_once", "true");
+    for (const [name, value] of uploadFormFields(options)) {
+      form.append(name, value);
+    }
 
     return new Promise<MediaRef>((resolve, reject) => {
       const xhr = new XMLHttpRequest();

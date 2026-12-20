@@ -211,6 +211,8 @@ export const de: Record<TranslationKey, string> = {
   "composer.voiceNote": "Sprachnachricht",
   "composer.recording": "Aufnahme",
   "composer.stopRecording": "Stopp",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Aufnahme verwerfen",
   "composer.recordingFailed": "Das Mikrofon konnte nicht gestartet werden.",
   "composer.micDenied": "Zugriff auf das Mikrofon wurde verweigert. Erlaube ihn in den Systemeinstellungen und versuche es erneut.",

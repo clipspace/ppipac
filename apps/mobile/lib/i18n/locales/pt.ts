@@ -214,6 +214,8 @@ export const pt: Record<TranslationKey, string> = {
   "composer.voiceNote": "Nota de voz",
   "composer.recording": "Gravando",
   "composer.stopRecording": "Parar",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Descartar a gravação",
   "composer.recordingFailed": "Não foi possível iniciar o microfone.",
   "composer.micDenied": "O acesso ao microfone foi negado. Permita nas configurações do sistema e tente de novo.",

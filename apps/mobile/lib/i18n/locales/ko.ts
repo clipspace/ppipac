@@ -172,6 +172,8 @@ export const ko: Record<TranslationKey, string> = {
   "composer.voiceNote": "음성 메시지",
   "composer.recording": "녹음 중",
   "composer.stopRecording": "중지",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "녹음 취소",
   "composer.recordingFailed": "마이크를 시작할 수 없습니다.",
   "composer.micDenied": "마이크 접근이 거부되었습니다. 시스템 설정에서 허용한 뒤 다시 시도하세요.",

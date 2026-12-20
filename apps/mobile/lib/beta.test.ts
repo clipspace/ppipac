@@ -1418,4 +1418,11 @@ describe("missing media placeholder", () => {
     });
     expect(mediaUnavailableText("text", null)).toBeNull();
   });
+
+  it("treats a voice message kind as audio when its media is missing", () => {
+    expect(mediaUnavailableText("voice", null)).toEqual({
+      title: "Audio unavailable",
+      detail: "This attachment was not archived.",
+    });
+  });
 });

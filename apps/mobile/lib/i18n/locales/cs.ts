@@ -199,6 +199,8 @@ export const cs: Record<TranslationKey, string> = {
   "composer.voiceNote": "Hlasová zpráva",
   "composer.recording": "Nahrává se",
   "composer.stopRecording": "Zastavit",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Zahodit nahrávku",
   "composer.recordingFailed": "Mikrofon se nepodařilo spustit.",
   "composer.micDenied": "Přístup k mikrofonu byl zamítnut. Povol ho v nastavení systému a zkus to znovu.",

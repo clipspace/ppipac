@@ -168,6 +168,8 @@ export const genz: Record<TranslationKey, string> = {
   "composer.voiceNote": "Voice note 🎙️",
   "composer.recording": "Recording… speak, bestie 🎙️",
   "composer.stopRecording": "Stop ⏹️",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Discard the recording 🗑️",
   "composer.recordingFailed": "The mic couldn't be started. It's giving cooked. 🍳",
   "composer.micDenied": "Microphone access was denied. Allow it in system settings and try again. 🎤",

@@ -1975,6 +1975,7 @@ const MEDIA_KIND_LABELS: Record<string, TranslationKey> = {
   sticker: "media.kind.sticker",
   video: "media.kind.video",
   audio: "media.kind.audio",
+  voice: "media.kind.audio",
   document: "media.kind.document",
 };
 

@@ -204,6 +204,8 @@ export const en = {
   "composer.voiceNote": "Voice note",
   "composer.recording": "Recording",
   "composer.stopRecording": "Stop",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Discard the recording",
   "composer.recordingFailed": "The microphone could not be started.",
   "composer.micDenied": "Microphone access was denied. Allow it in the system settings and try again.",

@@ -199,6 +199,8 @@ export const vi: Record<TranslationKey, string> = {
   "composer.voiceNote": "Tin nhắn thoại",
   "composer.recording": "Đang ghi âm",
   "composer.stopRecording": "Dừng",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Hủy bản ghi âm",
   "composer.recordingFailed": "Không thể khởi động micrô.",
   "composer.micDenied": "Quyền truy cập micrô bị từ chối. Hãy cho phép trong cài đặt hệ thống và thử lại.",

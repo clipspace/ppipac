@@ -211,6 +211,8 @@ export const uk: Record<TranslationKey, string> = {
   "composer.voiceNote": "Голосове",
   "composer.recording": "Запис",
   "composer.stopRecording": "Стоп",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Відхилити запис",
   "composer.recordingFailed": "Не вдалося запустити мікрофон.",
   "composer.micDenied": "Доступ до мікрофона заборонено. Дозвольте його в налаштуваннях системи та спробуйте ще раз.",

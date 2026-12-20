@@ -199,6 +199,8 @@ export const id: Record<TranslationKey, string> = {
   "composer.voiceNote": "Pesan suara",
   "composer.recording": "Merekam",
   "composer.stopRecording": "Berhenti",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Buang rekaman",
   "composer.recordingFailed": "Mikrofon tidak dapat dimulai.",
   "composer.micDenied": "Akses mikrofon ditolak. Izinkan di pengaturan sistem lalu coba lagi.",

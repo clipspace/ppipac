@@ -199,6 +199,8 @@ export const nl: Record<TranslationKey, string> = {
   "composer.voiceNote": "Spraakbericht",
   "composer.recording": "Opnemen",
   "composer.stopRecording": "Stoppen",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Opname weggooien",
   "composer.recordingFailed": "De microfoon kon niet worden gestart.",
   "composer.micDenied": "Toegang tot de microfoon is geweigerd. Sta dit toe in de systeeminstellingen en probeer het opnieuw.",

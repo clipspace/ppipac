@@ -210,6 +210,8 @@ export const ru: Record<TranslationKey, string> = {
   "composer.voiceNote": "Голосовое",
   "composer.recording": "Запись",
   "composer.stopRecording": "Стоп",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Удалить запись",
   "composer.recordingFailed": "Не удалось включить микрофон.",
   "composer.micDenied": "Доступ к микрофону запрещён. Разрешите его в настройках системы и попробуйте снова.",

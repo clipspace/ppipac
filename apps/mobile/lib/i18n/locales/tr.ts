@@ -199,6 +199,8 @@ export const tr: Record<TranslationKey, string> = {
   "composer.voiceNote": "Sesli not",
   "composer.recording": "Kaydediliyor",
   "composer.stopRecording": "Durdur",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "Kaydı at",
   "composer.recordingFailed": "Mikrofon başlatılamadı.",
   "composer.micDenied": "Mikrofon erişimi reddedildi. Sistem ayarlarından izin verin ve tekrar deneyin.",

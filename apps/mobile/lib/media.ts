@@ -128,7 +128,7 @@ export async function pickDocument(): Promise<UploadAsset | null> {
   };
 }
 
-/** Pick an audio file to send as a voice note (no recorder dependency). */
+/** Pick an audio file to send as a regular audio attachment. */
 export async function pickAudio(): Promise<UploadAsset | null> {
   const result = await DocumentPicker.getDocumentAsync({
     type: "audio/*",
@@ -150,6 +150,7 @@ export async function uploadAsset(
   asset: UploadAsset,
   options: {
     viewOnce?: boolean;
+    voiceNote?: boolean;
     kind?: MediaKind;
     onProgress?: (percent: number) => void;
   } = {},
@@ -157,6 +158,7 @@ export async function uploadAsset(
   return api.uploadMedia(asset, {
     kind: options.kind ?? kindForMime(asset.type),
     ...(options.viewOnce ? { viewOnce: true } : {}),
+    ...(options.voiceNote ? { voiceNote: true } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });
 }

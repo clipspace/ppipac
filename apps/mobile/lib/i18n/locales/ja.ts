@@ -199,6 +199,8 @@ export const ja: Record<TranslationKey, string> = {
   "composer.voiceNote": "ボイスメモ",
   "composer.recording": "録音中",
   "composer.stopRecording": "停止",
+  "composer.pauseRecording": "Pause recording",
+  "composer.resumeRecording": "Resume recording",
   "composer.cancelRecording": "録音を破棄",
   "composer.recordingFailed": "マイクを起動できませんでした。",
   "composer.micDenied": "マイクへのアクセスが拒否されました。システム設定で許可してもう一度試してください。",
