@@ -114,6 +114,7 @@ class FakeFeed {
 
 class FakeInstagram {
   readonly broadcasts: Array<{ threadId: string; text: string }> = [];
+  readonly voiceBroadcasts: Array<{ threadId: string; bytes: number }> = [];
   readonly seen: string[] = [];
   readonly deleted: string[] = [];
   readonly leaves: string[] = [];
@@ -212,7 +213,10 @@ class FakeInstagram {
       },
       broadcastPhoto: async () => ({ payload: { item_id: "out-photo" } }),
       broadcastVideo: async () => ({ payload: { item_id: "out-video" } }),
-      broadcastVoice: async () => ({ payload: { item_id: "out-voice" } }),
+      broadcastVoice: async (options: { file: Buffer }) => {
+        this.voiceBroadcasts.push({ threadId, bytes: options.file.byteLength });
+        return { payload: { item_id: "out-voice" } };
+      },
       markItemSeen: async (id: string) => {
         this.seen.push(id);
         return { status: "ok" };
@@ -974,6 +978,56 @@ describe("InstagramUserSession", () => {
     expect(client.seen).toEqual(["m1"]);
     await session.delete({ remote_id: "t1", message_remote_id: "m1", for_everyone: true });
     expect(client.deleted).toEqual(["m1"]);
+    await session.stop();
+  });
+
+  it("routes voice notes and plain audio through Instagram broadcastVoice", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+
+    const voice = await session.send({
+      remote_id: "t1",
+      kind: "voice",
+      text: null,
+      media: {
+        id: "media-voice",
+        kind: "voice",
+        mime_type: "audio/ogg",
+        file_name: "voice.ogg",
+        view_once: false,
+        voice_note: true,
+      },
+      poll: null,
+      reply_to: null,
+      thread_id: null,
+      quick_replies: null,
+      template: null,
+    });
+    expect(voice.remote_message_id).toBe("out-voice");
+    expect(client.voiceBroadcasts).toEqual([{ threadId: "t1", bytes: 5 }]);
+
+    await session.send({
+      remote_id: "t1",
+      kind: "audio",
+      text: null,
+      media: {
+        id: "media-audio",
+        kind: "audio",
+        mime_type: "audio/mpeg",
+        file_name: "song.mp3",
+        view_once: false,
+        voice_note: false,
+      },
+      poll: null,
+      reply_to: null,
+      thread_id: null,
+      quick_replies: null,
+      template: null,
+    });
+    expect(client.voiceBroadcasts).toHaveLength(2);
     await session.stop();
   });
 

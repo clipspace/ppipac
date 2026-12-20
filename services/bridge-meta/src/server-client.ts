@@ -16,6 +16,7 @@ export interface UploadMediaInput {
   height: number | null;
   durationMs: number | null;
   viewOnce: boolean;
+  voiceNote?: boolean;
 }
 
 /** Server endpoints the bridge depends on. Implemented by `HttpServerClient`. */
@@ -95,6 +96,9 @@ export class HttpServerClient implements ServerClient {
       form.append("duration_ms", String(input.durationMs));
     }
     form.append("view_once", input.viewOnce ? "true" : "false");
+    if (input.voiceNote !== undefined) {
+      form.append("voice_note", input.voiceNote ? "true" : "false");
+    }
 
     const response = await this.request(
       `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/media`,

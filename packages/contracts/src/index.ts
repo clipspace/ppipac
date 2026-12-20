@@ -882,6 +882,8 @@ export interface MediaRef {
   viewed_at?: string | null;
   revealed_at?: string | null;
   ephemeral?: boolean;
+  /** True when an audio attachment is a push-to-talk voice note. */
+  voice_note?: boolean;
   /** Voice-note peaks, normalized 0-100. */
   waveform?: number[] | null;
   transcription?: string | null;

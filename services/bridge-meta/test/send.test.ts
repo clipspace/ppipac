@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseCredentials } from "../src/credentials.js";
 import { pollUuid } from "../src/meta/polls.js";
+import { parseSendRequest } from "../src/requests.js";
 import { UnsupportedCapabilityError } from "../src/errors.js";
 import type {
   GraphAttachmentInput,
@@ -189,6 +190,46 @@ const POLL: PollInput = {
   totals: [],
 };
 
+describe("Meta send request parsing", () => {
+  it("accepts kind:voice and the voice_note media flag", () => {
+    const parsed = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "voice",
+      text: null,
+      media: {
+        id: "media-voice",
+        kind: "voice",
+        mime_type: "audio/ogg",
+        file_name: "voice.ogg",
+        view_once: false,
+        voice_note: true,
+        duration_ms: 3_400,
+      },
+    });
+    expect(parsed.kind).toBe("voice");
+    expect(parsed.media).toMatchObject({
+      kind: "voice",
+      voice_note: true,
+      duration_ms: 3_400,
+    });
+
+    const plain = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "audio",
+      text: null,
+      media: {
+        id: "media-audio",
+        kind: "audio",
+        mime_type: "audio/mpeg",
+        file_name: "song.mp3",
+        view_once: false,
+        voice_note: false,
+      },
+    });
+    expect(plain.media).toMatchObject({ kind: "audio", voice_note: false });
+  });
+});
+
 describe("Facebook Messenger send adapter", () => {
   it("starts, sends text, and records the remote id", async () => {
     const graph = new FakeGraph();
@@ -253,6 +294,54 @@ describe("Facebook Messenger send adapter", () => {
         type: "image",
         payload: { attachment_id: "attachment-1" },
       },
+    });
+  });
+
+  it("sends voice notes and plain audio as Messenger audio attachments", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+    await session.start();
+
+    await session.send(
+      textRequest({
+        kind: "voice",
+        text: null,
+        media: {
+          id: "media-voice",
+          kind: "voice",
+          mime_type: "audio/ogg",
+          file_name: "voice.ogg",
+          view_once: false,
+          voice_note: true,
+        },
+      }),
+    );
+    expect(graph.sends[0]?.body["message"]).toMatchObject({
+      attachment: { type: "audio", payload: { attachment_id: "attachment-1" } },
+    });
+
+    await session.send(
+      textRequest({
+        kind: "audio",
+        text: null,
+        media: {
+          id: "media-audio",
+          kind: "audio",
+          mime_type: "audio/mpeg",
+          file_name: "song.mp3",
+          view_once: false,
+          voice_note: false,
+        },
+      }),
+    );
+    expect(graph.sends[1]?.body["message"]).toMatchObject({
+      attachment: { type: "audio", payload: { attachment_id: "attachment-2" } },
     });
   });
 

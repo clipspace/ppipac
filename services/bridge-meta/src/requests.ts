@@ -40,6 +40,7 @@ const MEDIA_KINDS = [
   "image",
   "video",
   "audio",
+  "voice",
   "document",
   "sticker",
 ] as const;
@@ -151,12 +152,22 @@ function parseMedia(value: unknown): SendMediaInput | null {
       `kind must be one of: ${MEDIA_KINDS.join(", ")}`,
     );
   }
+  const duration = record["duration_ms"];
+  if (
+    duration !== undefined &&
+    duration !== null &&
+    (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0)
+  ) {
+    throw new BadRequestError("duration_ms must be a non-negative number");
+  }
   return {
     id: requireString(record, "id", 256),
     kind: rawKind as SendMediaInput["kind"],
     mime_type: requireString(record, "mime_type", 256),
     file_name: optionalString(record, "file_name", 1_024),
     view_once: optionalBoolean(record, "view_once", false),
+    voice_note: optionalBoolean(record, "voice_note", false),
+    duration_ms: typeof duration === "number" ? duration : null,
   };
 }
 

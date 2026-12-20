@@ -55,10 +55,11 @@ interface SessionParams {
   userId: string;
 }
 
-const MEDIA_KINDS: readonly MediaKind[] = [
+const MEDIA_KINDS: readonly string[] = [
   "image",
   "video",
   "audio",
+  "voice",
   "document",
   "sticker",
 ];
@@ -458,11 +459,15 @@ function parseSendMedia(value: unknown): SendMediaInput | null {
   if (value === undefined || value === null) return null;
   const record = requireRecord(value);
   const rawKind = requireString(record, "kind", 32);
-  if (!MEDIA_KINDS.includes(rawKind as MediaKind)) {
+  if (!MEDIA_KINDS.includes(rawKind)) {
     throw new BadRequestError(
       `kind must be one of: ${MEDIA_KINDS.join(", ")}`,
     );
   }
+  // WhatsApp has one audio attachment type; a voice note is the same upload
+  // with the push-to-talk flag set. Older servers sent `kind: "voice"`, the
+  // current contract sends `kind: "audio"` plus `voice_note: true`.
+  const voiceKind = rawKind === "voice";
   const duration = record["duration_ms"];
   if (
     duration !== undefined &&
@@ -473,11 +478,11 @@ function parseSendMedia(value: unknown): SendMediaInput | null {
   }
   return {
     id: requireString(record, "id", 256),
-    kind: rawKind as MediaKind,
+    kind: (voiceKind ? "audio" : rawKind) as MediaKind,
     mime_type: requireString(record, "mime_type", 256),
     file_name: optionalString(record, "file_name", 1_024),
     view_once: optionalBoolean(record, "view_once", false),
-    voice_note: optionalBoolean(record, "voice_note", false),
+    voice_note: voiceKind || optionalBoolean(record, "voice_note", false),
     duration_ms: typeof duration === "number" ? duration : null,
   };
 }

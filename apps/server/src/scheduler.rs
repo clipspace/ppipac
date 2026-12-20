@@ -218,6 +218,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         .map_or(MessageKind::Text, |media| match media.kind {
             MediaKind::Image => MessageKind::Image,
             MediaKind::Video => MessageKind::Video,
+            MediaKind::Audio if media.voice_note => MessageKind::Voice,
             MediaKind::Audio => MessageKind::Audio,
             MediaKind::Document => MessageKind::Document,
             MediaKind::Sticker => MessageKind::Sticker,
@@ -275,12 +276,21 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         Some(reply_to) => storage.get_remote_id(reply_to).await?,
         None => None,
     };
-    let media_payload = media.as_ref().map(|media| BridgeMedia {
-        id: media.id,
-        kind: media.kind.as_str().to_owned(),
-        mime_type: media.mime_type.clone(),
-        file_name: media.file_name.clone(),
-        view_once: media.view_once,
+    let media_payload = media.as_ref().map(|media| {
+        let voice_note = media.kind == MediaKind::Audio && media.voice_note;
+        BridgeMedia {
+            id: media.id,
+            kind: if voice_note {
+                "voice".to_owned()
+            } else {
+                media.kind.as_str().to_owned()
+            },
+            mime_type: media.mime_type.clone(),
+            file_name: media.file_name.clone(),
+            view_once: media.view_once,
+            voice_note,
+            duration_ms: media.duration_ms,
+        }
     });
 
     let delivery = if crate::local::is_local_chat(&chat) {

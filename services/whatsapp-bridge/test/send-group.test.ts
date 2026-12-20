@@ -185,6 +185,58 @@ describe("group sends go through Baileys' own sendMessage", () => {
     }
   });
 
+  it("sends voice notes as push-to-talk and plain audio as audio files", async () => {
+    const events: BridgeEventPayload[] = [];
+    const audio = { buffer: Buffer.from([1, 2, 3, 4]), contentType: "audio/ogg" };
+    const session = await startedSession(events, audio);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      const media = {
+        id: "2f1c0000-0000-4000-8000-000000000124",
+        kind: "audio" as const,
+        mime_type: "audio/ogg",
+        file_name: null,
+        view_once: false,
+        voice_note: true,
+        duration_ms: 5_000,
+      };
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media,
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        DIRECT_JID,
+        expect.objectContaining({
+          audio: audio.buffer,
+          mimetype: "audio/ogg",
+          ptt: true,
+          seconds: 5,
+        }),
+        {},
+      );
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media: { ...media, voice_note: false },
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        DIRECT_JID,
+        expect.objectContaining({ ptt: false }),
+        {},
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("marks a view-once photo either from the message flag or the media flag", async () => {
     const events: BridgeEventPayload[] = [];
     const photo = { buffer: Buffer.from([1, 2, 3, 4]), contentType: "image/jpeg" };

@@ -529,12 +529,22 @@ impl RuleEngine {
             services.search.remove_message(user.id, copy.id).await;
         }
 
-        let media_payload = message.media.as_ref().map(|media| BridgeMedia {
-            id: media.id,
-            kind: media.kind.as_str().to_owned(),
-            mime_type: media.mime_type.clone(),
-            file_name: media.file_name.clone(),
-            view_once: media.view_once,
+        let media_payload = message.media.as_ref().map(|media| {
+            let voice_note = media.kind == crate::models::MediaKind::Audio
+                && (media.voice_note || message.kind == crate::models::MessageKind::Voice);
+            BridgeMedia {
+                id: media.id,
+                kind: if voice_note {
+                    "voice".to_owned()
+                } else {
+                    media.kind.as_str().to_owned()
+                },
+                mime_type: media.mime_type.clone(),
+                file_name: media.file_name.clone(),
+                view_once: media.view_once,
+                voice_note,
+                duration_ms: media.duration_ms,
+            }
         });
         let delivery = if let (Some(account), Some(remote_id)) =
             (account.as_ref(), target.remote_id.as_deref())

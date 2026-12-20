@@ -184,6 +184,8 @@ export interface SendMediaInput {
   file_name?: string | null;
   duration_ms?: number | null;
   waveform?: number[] | null;
+  /** Audio only: mark as a push-to-talk voice note. */
+  voice_note?: boolean;
 }
 
 export interface PollInputOption {
@@ -281,6 +283,7 @@ export interface MediaRef {
   height: number | null;
   duration_ms: number | null;
   thumbnail_available: boolean;
+  voice_note?: boolean;
 }
 
 /* ------------------------------------------------------------------------- */

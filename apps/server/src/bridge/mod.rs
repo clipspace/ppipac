@@ -85,6 +85,9 @@ pub struct BridgeMedia {
     pub mime_type: String,
     pub file_name: Option<String>,
     pub view_once: bool,
+    /// True when an audio attachment is a push-to-talk voice note.
+    pub voice_note: bool,
+    pub duration_ms: Option<u64>,
 }
 
 /* ------------------------------------------------------------------------- */

@@ -152,6 +152,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         expires_at INTEGER,
         revealed_at INTEGER,
         ephemeral INTEGER NOT NULL DEFAULT 0,
+        voice_note INTEGER NOT NULL DEFAULT 0,
         waveform TEXT,
         transcription TEXT,
         transcription_status TEXT,
@@ -307,7 +308,8 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name
     md.duration_ms AS media_duration_ms, md.thumbnail_available AS media_thumbnail_available, \
     md.view_once AS media_view_once, md.viewed_at AS media_viewed_at, \
     md.expires_at AS media_expires_at, md.revealed_at AS media_revealed_at, \
-    md.ephemeral AS media_ephemeral, md.waveform AS media_waveform, \
+    md.ephemeral AS media_ephemeral, md.voice_note AS media_voice_note, \
+    md.waveform AS media_waveform, \
     md.transcription AS media_transcription, \
     md.transcription_status AS media_transcription_status, \
     CASE WHEN m.direction = 'outgoing' AND m.status = 'read' AND \
@@ -3314,8 +3316,8 @@ impl UserStorage {
             "INSERT INTO media \
              (id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, sha256, \
               view_once, viewed_at, thumbnail_available, expires_at, revealed_at, ephemeral, \
-              waveform, transcription, transcription_status, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?, ?)",
+              voice_note, waveform, transcription, transcription_status, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(new.kind.as_str())
@@ -3329,6 +3331,7 @@ impl UserStorage {
         .bind(i64::from(new.view_once))
         .bind(new.expires_at.map(to_ms))
         .bind(i64::from(new.ephemeral))
+        .bind(i64::from(new.voice_note))
         .bind(waveform.as_deref())
         .bind(new.transcription.as_deref())
         .bind(new.transcription_status.as_deref())
@@ -3354,7 +3357,7 @@ impl UserStorage {
         let row = sqlx::query(
             "SELECT id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, \
              sha256, view_once, viewed_at, thumbnail_available, expires_at, revealed_at, ephemeral, \
-             waveform, transcription, transcription_status, created_at \
+             voice_note, waveform, transcription, transcription_status, created_at \
              FROM media WHERE id = ?",
         )
         .bind(id.to_string())
@@ -3370,7 +3373,7 @@ impl UserStorage {
         let rows = sqlx::query(
             "SELECT m.id, m.kind, m.mime_type, m.file_name, m.size_bytes, m.width, m.height, \
              m.duration_ms, m.sha256, m.view_once, m.viewed_at, m.thumbnail_available, \
-             m.expires_at, m.revealed_at, m.ephemeral, m.waveform, m.transcription, \
+             m.expires_at, m.revealed_at, m.ephemeral, m.voice_note, m.waveform, m.transcription, \
              m.transcription_status, m.created_at \
              FROM media m JOIN messages msg ON msg.media_id = m.id \
              WHERE m.kind = 'image' AND m.view_once = 0 AND m.expires_at IS NULL \
@@ -4530,6 +4533,7 @@ impl UserStorage {
             let media_expires_at: Option<i64> = row.try_get("media_expires_at")?;
             let media_revealed_at: Option<i64> = row.try_get("media_revealed_at")?;
             let media_ephemeral: Option<i64> = row.try_get("media_ephemeral")?;
+            let media_voice_note: Option<i64> = row.try_get("media_voice_note")?;
             let media_waveform: Option<String> = row.try_get("media_waveform")?;
             let media_waveform: Option<Vec<u32>> = media_waveform
                 .map(|value| {
@@ -4553,6 +4557,7 @@ impl UserStorage {
                 viewed_at: media_viewed_at.map(from_ms),
                 revealed_at: media_revealed_at.map(from_ms),
                 ephemeral: media_ephemeral.unwrap_or(0) != 0,
+                voice_note: media_voice_note.unwrap_or(0) != 0,
                 waveform: media_waveform,
                 transcription: row.try_get("media_transcription")?,
                 transcription_status: row.try_get("media_transcription_status")?,
@@ -5550,6 +5555,7 @@ fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
     let expires_at: Option<i64> = row.try_get("expires_at")?;
     let revealed_at: Option<i64> = row.try_get("revealed_at")?;
     let ephemeral: i64 = row.try_get("ephemeral")?;
+    let voice_note: i64 = row.try_get("voice_note")?;
     let waveform: Option<String> = row.try_get("waveform")?;
     let waveform: Option<Vec<u32>> = waveform
         .map(|value| {
@@ -5574,6 +5580,7 @@ fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
         expires_at: expires_at.map(from_ms),
         revealed_at: revealed_at.map(from_ms),
         ephemeral: ephemeral != 0,
+        voice_note: voice_note != 0,
         waveform,
         transcription: row.try_get("transcription")?,
         transcription_status: row.try_get("transcription_status")?,
@@ -5949,6 +5956,7 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("expires_at", "INTEGER"),
         ("revealed_at", "INTEGER"),
         ("ephemeral", "INTEGER NOT NULL DEFAULT 0"),
+        ("voice_note", "INTEGER NOT NULL DEFAULT 0"),
         ("waveform", "TEXT"),
         ("transcription", "TEXT"),
         ("transcription_status", "TEXT"),
@@ -7097,6 +7105,7 @@ mod tests {
                     view_once: true,
                     ephemeral: false,
                     expires_at: None,
+                    voice_note: false,
                     waveform: None,
                     transcription: None,
                     transcription_status: None,
@@ -7151,6 +7160,7 @@ mod tests {
             view_once: false,
             ephemeral: false,
             expires_at: None,
+            voice_note: false,
             waveform: None,
             transcription: None,
             transcription_status: None,
@@ -7980,6 +7990,7 @@ mod tests {
             view_once,
             ephemeral: false,
             expires_at: None,
+            voice_note: false,
             waveform: None,
             transcription: None,
             transcription_status: None,
@@ -8347,6 +8358,7 @@ mod tests {
                     view_once: false,
                     ephemeral: false,
                     expires_at: None,
+                    voice_note: false,
                     waveform: None,
                     transcription: None,
                     transcription_status: None,

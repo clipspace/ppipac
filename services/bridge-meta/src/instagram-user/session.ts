@@ -583,7 +583,13 @@ export class InstagramUserSession implements MetaSession {
         case "video":
           response = await thread.broadcastVideo({ video: downloaded.buffer });
           break;
+        case "voice":
+          response = await thread.broadcastVoice({ file: downloaded.buffer });
+          break;
         case "audio":
+          // The private API exposes no plain audio-file broadcast (only
+          // broadcastVoice), so a non-voice audio upload still arrives as a
+          // voice note on Instagram. Voice notes take the `voice` path above.
           response = await thread.broadcastVoice({ file: downloaded.buffer });
           break;
         default:
@@ -1200,7 +1206,7 @@ export class InstagramUserSession implements MetaSession {
       if (url !== null) {
         await this.emitDownloadedMedia(
           thread,
-          { url, type: "audio", kind: "audio", width: null, height: null },
+          { url, type: "audio", kind: "voice", width: null, height: null },
           itemId,
           base,
           metadata,
@@ -1479,6 +1485,7 @@ export class InstagramUserSession implements MetaSession {
           height: candidate.height,
           durationMs,
           viewOnce,
+          ...(candidate.kind === "voice" ? { voiceNote: true } : {}),
         },
       );
       if (!this.isGenerationActive(generation)) return;
@@ -1487,7 +1494,7 @@ export class InstagramUserSession implements MetaSession {
         {
           ...base,
           remote_id: itemId,
-          kind: media.kind,
+          kind: candidate.kind === "voice" ? "voice" : media.kind,
           media,
           view_once: viewOnce,
           ...(caption === null ? {} : { text: caption }),

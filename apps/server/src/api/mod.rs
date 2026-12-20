@@ -800,6 +800,22 @@ fn media_kind_to_message_kind(kind: MediaKind) -> MessageKind {
     }
 }
 
+fn message_kind_for_media(media: &Media) -> MessageKind {
+    if media.kind == MediaKind::Audio && media.voice_note {
+        MessageKind::Voice
+    } else {
+        media_kind_to_message_kind(media.kind)
+    }
+}
+
+fn bridge_media_kind(kind: MediaKind, voice_note: bool) -> String {
+    if kind == MediaKind::Audio && voice_note {
+        "voice".to_owned()
+    } else {
+        kind.as_str().to_owned()
+    }
+}
+
 fn bytes_response(media: &Media, bytes: Vec<u8>) -> Response {
     let mut response = Body::from(bytes).into_response();
     let content_type = HeaderValue::from_str(&media.mime_type)
@@ -1676,6 +1692,7 @@ fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, S
         viewed_at: None,
         revealed_at: None,
         ephemeral: media.ephemeral,
+        voice_note: media.voice_note,
         waveform: None,
         transcription: None,
         transcription_status: None,
@@ -3033,9 +3050,9 @@ async fn send_message(
     let kind = if poll.is_some() {
         MessageKind::Poll
     } else {
-        media.as_ref().map_or(MessageKind::Text, |media| {
-            media_kind_to_message_kind(media.kind)
-        })
+        media
+            .as_ref()
+            .map_or(MessageKind::Text, message_kind_for_media)
     };
     let message_text = if poll.is_some() {
         text.or_else(|| poll.as_ref().map(|poll| poll.question.clone()))
@@ -3088,15 +3105,20 @@ async fn send_message(
         Some(poll) => Some(UserStorage::poll_summary(poll)),
         None => outbound_text.clone(),
     };
-    let media_payload = media.as_ref().map(|media| BridgeMedia {
-        id: media.id,
-        kind: media.kind.as_str().to_owned(),
-        mime_type: media.mime_type.clone(),
-        file_name: media.file_name.clone(),
-        // The message flag is authoritative: a gallery photo can be sent as
-        // view-once without ever being uploaded with `view_once`, and a
-        // checkbox turned off must not keep it view-once on the wire.
-        view_once: input.view_once,
+    let media_payload = media.as_ref().map(|media| {
+        let voice_note = media.kind == MediaKind::Audio && media.voice_note;
+        BridgeMedia {
+            id: media.id,
+            kind: bridge_media_kind(media.kind, voice_note),
+            mime_type: media.mime_type.clone(),
+            file_name: media.file_name.clone(),
+            // The message flag is authoritative: a gallery photo can be sent as
+            // view-once without ever being uploaded with `view_once`, and a
+            // checkbox turned off must not keep it view-once on the wire.
+            view_once: input.view_once,
+            voice_note,
+            duration_ms: media.duration_ms,
+        }
     });
 
     let poll_payload = poll.as_ref().filter(|poll| poll.native).cloned();
@@ -6567,7 +6589,15 @@ async fn forward_message(
     let target = load_chat(&storage, input.chat_id).await?;
     let (source, account, _capabilities) =
         chat_capabilities(&state, session.user.id, &target).await?;
-    let kind = source_message.kind;
+    let forwarded_voice = source_message.media.as_ref().is_some_and(|media| {
+        media.kind == MediaKind::Audio
+            && (media.voice_note || source_message.kind == MessageKind::Voice)
+    });
+    let kind = if forwarded_voice {
+        MessageKind::Voice
+    } else {
+        source_message.kind
+    };
     let message = storage
         .insert_message(NewMessage {
             id: None,
@@ -6594,12 +6624,18 @@ async fn forward_message(
 
     index_message(&state, session.user.id, &storage, &message).await;
 
-    let media_payload = source_message.media.as_ref().map(|media| BridgeMedia {
-        id: media.id,
-        kind: media.kind.as_str().to_owned(),
-        mime_type: media.mime_type.clone(),
-        file_name: media.file_name.clone(),
-        view_once: media.view_once,
+    let media_payload = source_message.media.as_ref().map(|media| {
+        let voice_note = media.kind == MediaKind::Audio
+            && (media.voice_note || source_message.kind == MessageKind::Voice);
+        BridgeMedia {
+            id: media.id,
+            kind: bridge_media_kind(media.kind, voice_note),
+            mime_type: media.mime_type.clone(),
+            file_name: media.file_name.clone(),
+            view_once: media.view_once,
+            voice_note,
+            duration_ms: media.duration_ms,
+        }
     });
     let delivery =
         if let (Some(account), Some(remote_id)) = (account.as_ref(), target.remote_id.as_deref()) {
@@ -7257,6 +7293,7 @@ struct UploadParts {
     height: Option<u32>,
     duration_ms: Option<u64>,
     view_once: bool,
+    voice_note: bool,
     ephemeral: bool,
     expires_at: Option<DateTime<Utc>>,
     waveform: Option<Vec<u32>>,
@@ -7286,6 +7323,7 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
         height: None,
         duration_ms: None,
         view_once: false,
+        voice_note: false,
         ephemeral: false,
         expires_at: None,
         waveform: None,
@@ -7365,6 +7403,14 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
             }
             "view_once" => {
                 parts.view_once = parse_flag(
+                    &field
+                        .text()
+                        .await
+                        .map_err(|error| multipart_error(&error))?,
+                );
+            }
+            "voice_note" => {
+                parts.voice_note = parse_flag(
                     &field
                         .text()
                         .await
@@ -7558,6 +7604,7 @@ async fn upload_media(
                 height: parts.height,
                 duration_ms: parts.duration_ms,
                 view_once: parts.view_once,
+                voice_note: parts.voice_note,
                 ephemeral: parts.ephemeral,
                 expires_at: parts.expires_at,
                 waveform: parts.waveform,
@@ -9810,6 +9857,7 @@ async fn internal_upload_media(
                 height: parts.height,
                 duration_ms: parts.duration_ms,
                 view_once: parts.view_once,
+                voice_note: parts.voice_note,
                 ephemeral: false,
                 expires_at: None,
                 waveform: None,
@@ -9920,6 +9968,7 @@ async fn internal_account_upload_media(
                 height: parts.height,
                 duration_ms: parts.duration_ms,
                 view_once: parts.view_once,
+                voice_note: parts.voice_note,
                 ephemeral: parts.ephemeral,
                 expires_at: parts.expires_at,
                 waveform: parts.waveform,
@@ -11212,6 +11261,7 @@ mod tests {
             viewed_at: None,
             revealed_at: None,
             ephemeral: false,
+            voice_note: false,
             waveform: None,
             transcription: None,
             transcription_status: None,
@@ -11745,6 +11795,7 @@ mod tests {
                     view_once,
                     ephemeral: false,
                     expires_at: None,
+                    voice_note: false,
                     waveform: None,
                     transcription: None,
                     transcription_status: None,
@@ -13095,6 +13146,7 @@ mod tests {
                 height: None,
                 duration_ms: None,
                 view_once: false,
+                voice_note: false,
                 ephemeral: false,
                 expires_at: None,
                 waveform: None,
@@ -13118,6 +13170,7 @@ mod tests {
             height: None,
             duration_ms: None,
             view_once: false,
+            voice_note: false,
             ephemeral: false,
             expires_at: None,
             waveform: None,
@@ -13147,6 +13200,7 @@ mod tests {
                 height: None,
                 duration_ms: None,
                 view_once: false,
+                voice_note: false,
                 ephemeral: false,
                 expires_at: None,
                 waveform: None,
@@ -13172,6 +13226,7 @@ mod tests {
             height: None,
             duration_ms: None,
             view_once: false,
+            voice_note: false,
             ephemeral: false,
             expires_at: None,
             waveform: None,
@@ -13196,6 +13251,7 @@ mod tests {
             height: None,
             duration_ms: None,
             view_once: false,
+            voice_note: false,
             ephemeral: false,
             expires_at: None,
             waveform: None,
@@ -13218,6 +13274,7 @@ mod tests {
             height: None,
             duration_ms: None,
             view_once: false,
+            voice_note: false,
             ephemeral: false,
             expires_at: None,
             waveform: None,
@@ -13235,6 +13292,7 @@ mod tests {
             height: None,
             duration_ms: None,
             view_once: false,
+            voice_note: false,
             ephemeral: false,
             expires_at: None,
             waveform: None,
@@ -15215,6 +15273,7 @@ mod tests {
             viewed_at: None,
             revealed_at: None,
             ephemeral: false,
+            voice_note: false,
             waveform: None,
             transcription: None,
             transcription_status: None,
@@ -20882,6 +20941,7 @@ mod tests {
                     view_once: false,
                     ephemeral: false,
                     expires_at: None,
+                    voice_note: false,
                     waveform: None,
                     transcription: None,
                     transcription_status: None,
@@ -22519,6 +22579,7 @@ mod tests {
                     view_once: false,
                     ephemeral: false,
                     expires_at: None,
+                    voice_note: false,
                     waveform: None,
                     transcription: None,
                     transcription_status: None,
@@ -28492,6 +28553,7 @@ mod tests {
                     view_once: false,
                     ephemeral: false,
                     expires_at: None,
+                    voice_note: false,
                     waveform: None,
                     transcription: None,
                     transcription_status: None,
@@ -28595,5 +28657,288 @@ mod tests {
             .expect("media path");
         let stored = std::fs::read(path).expect("stored media");
         assert_ne!(stored, png);
+    }
+    fn upload_audio_form(
+        uri: &str,
+        token: &str,
+        bytes: &[u8],
+        mime: &str,
+        voice_note: Option<&str>,
+        duration_ms: Option<u32>,
+    ) -> Request<Body> {
+        let boundary = "ppipac-audio-boundary";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.ogg\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\naudio\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"mime_type\"\r\n\r\n{mime}\r\n"
+            )
+            .as_bytes(),
+        );
+        if let Some(voice_note) = voice_note {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"voice_note\"\r\n\r\n{voice_note}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        if let Some(duration_ms) = duration_ms {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"duration_ms\"\r\n\r\n{duration_ms}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(body))
+            .expect("request")
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn voice_note_upload_round_trips_and_sends_as_voice() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "voice-sender").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("voice-chat@g.us".to_owned()),
+                title: "Voice".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        // `voice_note=true` marks the upload and returns the flag in MediaRef.
+        let (status, body) = server
+            .json(upload_audio_form(
+                "/api/v1/media",
+                &token,
+                b"voice-bytes",
+                "audio/ogg",
+                Some("true"),
+                Some(4_200),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "audio");
+        assert_eq!(body["media"]["voice_note"], true);
+        assert_eq!(body["media"]["duration_ms"], 4_200);
+        let voice_id = body["media"]["id"].as_str().expect("voice id").to_owned();
+
+        // DB round-trip keeps the flag and duration.
+        let stored = storage
+            .get_media(Uuid::parse_str(&voice_id).expect("voice uuid"))
+            .await
+            .expect("get media")
+            .expect("media row");
+        assert!(stored.voice_note);
+        assert_eq!(stored.duration_ms, Some(4_200));
+
+        // `voice_note=1` is accepted too.
+        let (status, body) = server
+            .json(upload_audio_form(
+                "/api/v1/media",
+                &token,
+                b"voice-one",
+                "audio/ogg",
+                Some("1"),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["voice_note"], true);
+
+        // Plain audio without the flag stays an audio file.
+        let (status, body) = server
+            .json(upload_audio_form(
+                "/api/v1/media",
+                &token,
+                b"plain-audio",
+                "audio/mpeg",
+                None,
+                Some(2_000),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "audio");
+        assert_eq!(body["media"]["voice_note"], false);
+        let plain_id = body["media"]["id"].as_str().expect("plain id").to_owned();
+
+        // The legacy internal upload route also stores voice_note.
+        let bridge_token = server.state.config.bridge_token.clone();
+        let (status, body) = server
+            .json(upload_audio_form(
+                &format!("/internal/users/{}/media", user.id),
+                &bridge_token,
+                b"internal-voice",
+                "audio/ogg",
+                Some("true"),
+                Some(1_500),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["voice_note"], true);
+
+        // Sending the voice upload produces kind:"voice" with voice_note:true.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"media_ids": [voice_id]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["kind"], "voice");
+        assert_eq!(sent["media"]["voice_note"], true);
+        let sent_id: Uuid = sent["id"].as_str().expect("id").parse().expect("uuid");
+        let fetched = storage
+            .get_message(sent_id)
+            .await
+            .expect("get message")
+            .expect("message");
+        assert_eq!(fetched.kind, MessageKind::Voice);
+        assert!(fetched.media.expect("media ref").voice_note);
+        {
+            let sends = captured.lock().expect("capture").sends.clone();
+            assert_eq!(sends.len(), 1, "{sends:?}");
+            assert_eq!(sends[0]["kind"], "voice");
+            assert_eq!(sends[0]["media"]["kind"], "voice");
+            assert_eq!(sends[0]["media"]["voice_note"], true);
+            assert_eq!(sends[0]["media"]["duration_ms"], 4_200);
+            assert_eq!(sends[0]["media"]["mime_type"], "audio/ogg");
+        }
+
+        // A plain audio upload stays kind:"audio" with voice_note:false.
+        // Use a new chat because the mock bridge reuses one remote id per
+        // account and storage dedupes echoes within a chat.
+        let plain_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("plain-audio-chat@g.us".to_owned()),
+                title: "Audio".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("plain chat");
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", plain_chat.id),
+                &json!({"media_ids": [plain_id]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["kind"], "audio");
+        assert_eq!(sent["media"]["voice_note"], false);
+        let sends = captured.lock().expect("capture").sends.clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends[1]["kind"], "audio");
+        assert_eq!(sends[1]["media"]["kind"], "audio");
+        assert_eq!(sends[1]["media"]["voice_note"], false);
+    }
+
+    #[tokio::test]
+    async fn local_voice_note_fanout_preserves_voice_flag_and_kind() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (status, body) = server
+            .json(upload_audio_form(
+                "/api/v1/media",
+                &alice_token,
+                b"local-voice",
+                "audio/ogg",
+                Some("true"),
+                Some(3_000),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let voice_id = body["media"]["id"].as_str().expect("voice id").to_owned();
+        let bob_chat = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bob_chat}/messages"),
+                &json!({"media_ids": [voice_id]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["kind"], "voice");
+        assert_eq!(sent["media"]["voice_note"], true);
+        assert_eq!(sent["status"], "sent");
+
+        let (_, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        let bob_peer_chat = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob chat id")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_peer_chat}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let copy = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["kind"] == "voice")
+            .expect("bob voice copy");
+        assert_eq!(copy["direction"], "incoming");
+        assert_eq!(copy["sender_id"], alice.id.to_string().as_str());
+        assert_eq!(copy["media"]["kind"], "audio");
+        assert_eq!(copy["media"]["voice_note"], true);
+        assert_eq!(copy["media"]["duration_ms"], 3_000);
+        assert_ne!(copy["media"]["id"], voice_id.as_str());
     }
 }

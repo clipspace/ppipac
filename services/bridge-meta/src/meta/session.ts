@@ -856,6 +856,9 @@ export class BaseMetaSession implements MetaSession {
             height: null,
             durationMs: null,
             viewOnce: event.view_once,
+            ...(attachment.type === "voice"
+              ? { voiceNote: true }
+              : {}),
           },
         );
         this.emitMessage(
@@ -1206,6 +1209,9 @@ function attachmentTypeFor(kind: MediaKind): "image" | "video" | "audio" | "file
     case "video":
       return "video";
     case "audio":
+    case "voice":
+      // Messenger has one audio attachment type; voice notes are sent as an
+      // audio attachment like any other audio file.
       return "audio";
     case "document":
       return "file";
