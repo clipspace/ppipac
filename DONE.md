@@ -6,6 +6,21 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### OTA `c82840a2` (JS-only, 2026-12-20 ~23:42)
+
+- Published on top of OTA `12be2921` for runtime `0.6.0` (expoClient
+  version `0.6.28`): id `c82840a2-2ed2-5d99-afc3-6a6ca03720c2`, createdAt
+  `2026-12-20T22:42:15.050Z`, launch asset
+  `_expo/static/js/android/index-08cdea64e8503940da9aa7cf03e9ad7e.hbc`
+  (9,346,256 B), 49 assets, 51 files, 11.25 MB; backup manifest
+  `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-234127.json`
+  (contains id `12be2921-30ec-5ba3-ab88-a9b96eb298b3`).
+- `latest.json` untouched (0.6.28 / versionCode 57); `ppipac-stack.service`
+  not restarted (still active since 23:23:32 CET); manifest and all assets on
+  disk verified. Includes mobile inline Instagram reel playback + Reels entry
+  (`8de97b9`), follow-up `57d0c02`, and `reels.*` translations (`02689a6`,
+  18 locales including `fr`). No APK/native change; device OTA pickup pending.
+
 ### Deploy `e6e6db4` + OTA `12be2921` (2026-12-20 ~23:23)
 
 Released from clean worktree commit `e6e6db4` (Jáchym asked to release the
@@ -35,13 +50,14 @@ OTA-published 2026-12-20 ~23:23:
   (`be1f662`, `7a0a236`).
 - Vault locked after restart until Jáchym unlocks (PIN) and accepts OTA.
 
-**Not deployed yet (next wave):** `8de97b9` mobile inline Instagram reel
-playback in chat + Reels entry from the home action stack — committed after
-the deploy worktree was cut (30 files, 131 files/1739 tests; 15 new `reels.*`
-keys are English placeholders in 18 locales → delta translation pending;
-review in progress). Remaining: reels.* delta translation, reels review
-findings (if any), next deploy + OTA, final full test matrix + final checklist
-tick + independent verification.
+**Deployed later in OTA `c82840a2` (2026-12-20 ~23:42):** `8de97b9` mobile
+inline Instagram reel playback in chat + Reels entry from the home action
+stack (30 files, 131 files/1739 tests), follow-up `57d0c02`, and `reels.*`
+translations `02689a6` (15 keys × 18 locales). Remaining: real-device checks
+(inline reel playback/Reels entry, live WhatsApp call event/notification, OTA
+pickup), `fr` bulk locale translation (17 of 18 locales done), full
+`baileys-voip` protocol calls awaiting Jáchym's decision, and no written
+independent review record for the reels follow-ups.
 
 ### Post-0.6.28 fixes batch (2026-12-20)
 
@@ -59,13 +75,14 @@ Jáchym unlocks). OTA runtime 0.6.0 published on top of `eaa493e0`: id
 unchanged (0.6.28/57). The full request checklist with statuses lives in
 [TODO.md](TODO.md#post-0628--jáchyms-requests-checklist-2026-12-20).
 
-**Status of later commits `f7d9ac3`…`7a0a236` + `e6e6db4`:** deployed
-2026-12-20 ~23:23 at `e6e6db4` with OTA `12be2921` (calls mobile `4073b37`,
-reels backend, translations, delta `call.*`). **Still not deployed:**
-`8de97b9` mobile inline Instagram reel playback in chat + Reels entry from
-home action stack (committed after the deploy worktree was cut; review and
-`reels.*` delta translation pending, next deploy + OTA pending). Final full
-test matrix, verification and final checklist tick are pending.
+**Status of later commits `f7d9ac3`…`02689a6`:** translations, send fixes,
+calls backend/mobile, and reels backend deployed 2026-12-20 ~23:23 at
+`e6e6db4` (server/bridges/web, OTA `12be2921`); reels mobile (`8de97b9`,
+`57d0c02`) and `reels.*` translations (`02689a6`) deployed via JS-only OTA
+`c82840a2` (2026-12-20 ~23:42) without restarting services. Pending:
+real-device verification, `fr` bulk translation (17/18 non-English locales
+done), full `baileys-voip` calls decision, and a recorded independent review
+of the reels follow-ups.
 
 - **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
   createAccount/startAccountLogin/verifyAccountLogin/accountAction(start),
@@ -104,14 +121,15 @@ test matrix, verification and final checklist tick are pending.
   (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`); rules,
   details, search and error copy (+824 keys, all 19 locales English
   placeholders; mobile 1652 tests) (`c97fc11`).
-- **All 18 non-English mobile locales translated.** Replaced ~1600–1660
-  English-placeholder keys per locale with real translations; 2007 keys per
-  locale and parity tests passing. Commits: `f7d9ac3` ru, `882420b` sk,
-  `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es,
+- **17 of 18 non-English mobile locales translated; `fr` pending.** Replaced
+  ~1600–1660 English-placeholder keys per locale with real translations; 2007
+  keys per locale and parity tests passing. Commits: `f7d9ac3` ru, `882420b`
+  sk, `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es,
   `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja,
   `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz.
-  Delta translation of the new `call.*` / reel keys added afterwards is still
-  pending (English placeholders in the 18 locales).
+  `fr.ts` was not in that batch and still has ~1655 of 2022 values identical
+  to English, so it remains pending. The later delta translations (`call.*`
+  in `e6e6db4`, `reels.*` in `02689a6`) cover all 18 locales including `fr`.
 - **Voice recording controls and voice notes.** Trash/pause-play/stop icons
   replace words, real pause via `recorder.pause()`, timer freeze, and
   `voice_note=true` on recording uploads including staged uploads
@@ -139,25 +157,29 @@ test matrix, verification and final checklist tick are pending.
   copy; server 419 tests, WA bridge 212 tests) (`7157e90`). Mobile Call button
   (`4073b37`) + call message rows + 7 `call.*` keys translated in `e6e6db4`
   deployed 2026-12-20 ~23:23.
-- **Instagram reels backend.** Bridge-meta `GET /accounts/:id/instagram/media?shortcode=`
+- **Instagram reels.** Bridge-meta `GET /accounts/:id/instagram/media?shortcode=`
   resolves shortcode→pk (149 tests, `be1f662`); server
   `GET /api/v1/accounts/{id}/instagram/media?url=` plus contract wrapper
-  (420 tests, clippy 0 new, `7a0a236`). Mobile inline reel playback in chat
-  (`LinkPreviewCard` + `expo-video`) and Reels entry from the home action menu
-  are committed in `8de97b9` (131 files/1739 tests, 15 `reels.*` keys still
-  English placeholders in 18 locales), **not deployed yet** — review and
-  `reels.*` delta translation pending.
+  (420 tests, clippy 0 new, `7a0a236`), deployed in `e6e6db4`. Mobile inline
+  reel playback in chat (`LinkPreviewCard` + `expo-video`, `8de97b9`) and
+  Reels entry from the home action menu, follow-up `57d0c02`, and 15
+  `reels.*` keys translated in 18 locales (`02689a6`) deployed via OTA
+  `c82840a2`. No written independent review recorded; real-device check
+  pending.
 - **Contact and full chat-history search.** Server metadata search by phone,
   username, nickname, name plus nickname and `sender_name` match;
   `SearchResponse.chats` hits; mobile `lib/contact-search.ts` wired into inbox
   filter and share picker, global search chat hits, in-chat debounced server
   search merged with local; server 412 passed, mobile 1697, clippy 0 new
   (`d065b6a`).
-- **Not deployed yet.** `8de97b9` (mobile inline Instagram reel playback +
-  Reels entry) is committed after the `e6e6db4` deploy (2026-12-20 ~23:23,
-  OTA `12be2921`) and still needs reels review, `reels.*` delta translation,
-  next deploy (server + bridge-meta dist rebuild, bridge-chat,
-  whatsapp-bridge, web), new OTA and verification.
+- **Post-deploy gaps.** Reels mobile (`8de97b9`, `57d0c02`) and `reels.*`
+  translations (`02689a6`) are deployed in OTA `c82840a2`, but real-device
+  checks (inline reel playback/Reels entry, live WhatsApp call event and
+  notification, OTA pickup) are still pending. `fr` bulk translation is
+  pending (17/18 non-English locales done). Full WhatsApp protocol calls
+  (`baileys-voip`) were not shipped and await Jáchym's decision. iOS/TestFlight
+  stays blocked (no macOS/signing pipeline) and desktop crate tests are skipped
+  for disk space.
 
 ### 0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 (2026-12-20)
 
