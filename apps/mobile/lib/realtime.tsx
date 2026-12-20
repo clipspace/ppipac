@@ -112,7 +112,7 @@ export function useTyping(chatId: string): boolean {
 const SEEN_LIMIT = 1_000;
 
 export function RealtimeProvider({ children }: { children: ReactNode }) {
-  const { status, sessionToken, serverUrl, lockFromServer } = useAuth();
+  const { status, sessionToken, serverUrl, lockFromServer, user } = useAuth();
   const enabled = status === "unlocked" && Boolean(sessionToken) && Boolean(serverUrl);
 
   const [connection, setConnection] = useState<RealtimeStatus | "idle">("idle");
@@ -292,14 +292,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               message.poll && currentPoll
                 ? { ...message, poll: mergePollUpdate(currentPoll, message.poll) }
                 : message;
-            const exists = cache.pages.some((page) =>
-              page.messages.some((item) => item.id === nextMessage.id),
-            );
+            // `insertMessage` reconciles by server id, client_id, or the
+            // pending outgoing placeholder, and keeps receipt status forward.
             queryClient.setQueryData(
               queryKeys.messages(nextMessage.chat_id),
-              exists
-                ? patchMessage(cache, nextMessage.id, nextMessage)
-                : insertMessage(cache, nextMessage),
+              insertMessage(cache, nextMessage),
             );
           }
           return;
@@ -432,6 +429,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             is_typing: boolean;
           } | null;
           if (!event?.chat_id) return;
+          // Never show our own typing state (or an echo of our pending send)
+          // as the peer typing.
+          if (user?.id && event.user_id === user.id) return;
           const existing = typingTimers.current.get(event.chat_id);
           if (existing) clearTimeout(existing);
 

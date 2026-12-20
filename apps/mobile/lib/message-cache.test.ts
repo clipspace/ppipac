@@ -6,7 +6,13 @@ import {
   applyReceipt,
   applyReceiptReaders,
   applyReceiptToChats,
+  insertMessage,
   isHeadStale,
+  mergeMessages,
+  messageKey,
+  patchMessage,
+  preserveOptimisticOnPage,
+  replaceOptimistic,
   sortChats,
   type MessagePages,
 } from "./message-cache";
@@ -343,5 +349,245 @@ describe("applyReceiptReaders", () => {
       },
     ]);
     expect(next).toBe(data);
+  });
+});
+
+
+function outgoing(
+  id: string,
+  overrides: Partial<BetaMessage> = {},
+): BetaMessage {
+  return {
+    id,
+    chat_id: "c1",
+    sender_id: "u1",
+    timestamp: "2026-12-20T10:00:00.000Z",
+    direction: "outgoing",
+    kind: "text",
+    status: "pending",
+    text: "hello",
+    media: null,
+    poll: null,
+    reactions: [],
+    ...overrides,
+  } as BetaMessage;
+}
+
+describe("outgoing send reconciliation", () => {
+  it("replaces the optimistic row with the saved row (HTTP response first)", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      text: "hello",
+    });
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+    });
+    const before = insertMessage(pages(null), temp);
+    const after = replaceOptimistic(before, temp.id, saved);
+    const rows = after.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-1");
+    expect(rows[0]!.status).toBe("sent");
+    expect(rows[0]!.client_id).toBe("cid-1");
+  });
+
+  it("upserts the latest HTTP payload after the WS echo already reconciled", () => {
+    const temp = outgoing("local:1:2", { client_id: "cid-1" });
+    const ws = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "hello",
+    });
+    const http = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello edited",
+    });
+    let data = insertMessage(pages(null), temp);
+    data = insertMessage(data, ws);
+    expect(data.pages.flatMap((page) => page.messages)).toHaveLength(1);
+    // The HTTP response is not discarded even though the server row exists.
+    data = replaceOptimistic(data, temp.id, http);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-1");
+    expect(rows[0]!.status).toBe("sent");
+    expect(rows[0]!.text).toBe("hello edited");
+    // Idempotent replay of either event never duplicates or regresses.
+    data = insertMessage(data, ws);
+    data = replaceOptimistic(data, temp.id, http);
+    const replayed = data.pages.flatMap((page) => page.messages);
+    expect(replayed).toHaveLength(1);
+    expect(replayed[0]!.status).toBe("sent");
+    expect(replayed[0]!.text).toBe("hello edited");
+  });
+
+  it("reconciles an outgoing optimistic row by client_id without duplicates", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      text: "hi",
+    });
+    const ws = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hi",
+    });
+    let data = insertMessage(pages(outgoing("old", { status: "read" })), temp);
+    data = insertMessage(data, ws);
+    data = insertMessage(data, ws);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows.filter((row) => row.id === "server-1")).toHaveLength(1);
+    expect(rows.some((row) => row.id.startsWith("local:"))).toBe(false);
+    expect(messageKey(rows.find((row) => row.id === "server-1")!)).toBe("cid-1");
+  });
+
+  it("does not regress a newer receipt when a stale WS echo arrives", () => {
+    const sent = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "read",
+      text: "hello",
+    });
+    const stale = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "hello",
+    });
+    const data = insertMessage(pages(sent), stale);
+    const row = data.pages[0]!.messages[0]!;
+    expect(row.status).toBe("read");
+    expect(row.client_id).toBe("cid-1");
+  });
+
+  it("matches an older server without client_id by content within the window", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      text: "hello",
+      timestamp: new Date("2026-12-20T10:00:00.000Z").toISOString(),
+    });
+    const echo = outgoing("server-1", {
+      status: "sent",
+      text: "hello",
+      timestamp: new Date("2026-12-20T10:00:02.000Z").toISOString(),
+    });
+    const data = insertMessage(pages(null), temp);
+    const reconciled = insertMessage(data, echo);
+    const rows = reconciled.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-1");
+    // replaceOptimistic keeps the temp client id even if the server omitted it.
+    const saved = replaceOptimistic(data, temp.id, echo);
+    const savedRows = saved.pages.flatMap((page) => page.messages);
+    expect(savedRows).toHaveLength(1);
+    expect(savedRows[0]!.client_id).toBe("cid-1");
+  });
+
+  it("does not match a stale outgoing echo outside the window", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      text: "hello",
+      timestamp: new Date("2026-12-20T10:00:00.000Z").toISOString(),
+    });
+    const staleEcho = outgoing("server-1", {
+      status: "sent",
+      text: "hello",
+      timestamp: new Date("2026-12-20T10:02:00.000Z").toISOString(),
+    });
+    const data = insertMessage(insertMessage(pages(null), temp), staleEcho);
+    expect(data.pages.flatMap((page) => page.messages)).toHaveLength(2);
+  });
+
+  it("does not duplicate when a failed optimistic row meets its echo", () => {
+    const temp = outgoing("local:1:2", { client_id: "cid-1", text: "hello" });
+    let data = insertMessage(pages(null), temp);
+    data = patchMessage(data, temp.id, { status: "failed" });
+    const echo = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "hello",
+    });
+    data = insertMessage(data, echo);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-1");
+    expect(rows[0]!.client_id).toBe("cid-1");
+    // A late failure patch for the vanished temp id cannot corrupt the row.
+    const patched = patchMessage(data, temp.id, { status: "failed" });
+    expect(patched.pages[0]!.messages[0]!.status).toBe("pending");
+  });
+
+  it("merges a fetched page while preserving an unreconciled optimistic row", () => {
+    const temp = outgoing("local:1:2", { client_id: "cid-1", text: "mine" });
+    const serverPage = [
+      outgoing("server-0", { status: "delivered", text: "older" }),
+    ];
+    const merged = mergeMessages(insertMessage(pages(null), temp), serverPage);
+    const rows = merged.pages.flatMap((page) => page.messages);
+    expect(rows.some((row) => row.id === temp.id)).toBe(true);
+    expect(rows.some((row) => row.id === "server-0")).toBe(true);
+    // When the page contains the saved row instead, the placeholder goes away.
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "mine",
+    });
+    const reconciled = mergeMessages(
+      insertMessage(pages(null), temp),
+      [saved, ...serverPage],
+    );
+    const after = reconciled.pages.flatMap((page) => page.messages);
+    expect(after.some((row) => row.id.startsWith("local:"))).toBe(false);
+    expect(after.some((row) => row.id === "server-1")).toBe(true);
+  });
+
+  it("updates the chat row preview from the optimistic id to the saved id", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      text: "hi",
+      timestamp: "2026-12-20T10:00:00.000Z",
+    });
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hi",
+      timestamp: "2026-12-20T09:59:59.000Z",
+    });
+    const start = applyMessageToChats([row(null)], temp, "c1");
+    expect(start[0]!.last_message?.id).toBe("local:1:2");
+    const next = applyMessageToChats(start, saved, "c1");
+    expect(next[0]!.last_message?.id).toBe("server-1");
+    expect(next[0]!.last_message?.status).toBe("sent");
+  });
+});
+
+describe("preserveOptimisticOnPage", () => {
+  it("keeps an in-flight optimistic send when the first page resolves", () => {
+    const temp = outgoing("local:1:2", { client_id: "cid-1", text: "mine" });
+    const cached = insertMessage(pages(null), temp);
+    const page = {
+      messages: [outgoing("server-0", { status: "delivered" })],
+      has_more: false,
+      next_cursor: null,
+    };
+    const merged = preserveOptimisticOnPage(page, cached);
+    expect(merged.messages.map((row) => row.id).sort()).toEqual([
+      "local:1:2",
+      "server-0",
+    ]);
+  });
+
+  it("drops the placeholder when the first page already has its saved row", () => {
+    const temp = outgoing("local:1:2", { client_id: "cid-1", text: "mine" });
+    const cached = insertMessage(pages(null), temp);
+    const page = {
+      messages: [
+        outgoing("server-1", { client_id: "cid-1", status: "sent", text: "mine" }),
+      ],
+      has_more: false,
+      next_cursor: null,
+    };
+    const merged = preserveOptimisticOnPage(page, cached);
+    expect(merged.messages).toHaveLength(1);
+    expect(merged.messages[0]!.id).toBe("server-1");
   });
 });

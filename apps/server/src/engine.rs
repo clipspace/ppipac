@@ -494,6 +494,7 @@ impl RuleEngine {
 
         let copy = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: target.id,
                 remote_id: None,

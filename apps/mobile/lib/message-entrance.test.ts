@@ -4,6 +4,7 @@ import {
   createEntranceState,
   MESSAGE_ENTRANCE_CLEAR_MS,
   MESSAGE_ENTRANCE_MS,
+  MESSAGE_SEND_ENTRANCE_MS,
   planMessageEntrance,
   type EntranceMessage,
 } from "./message-entrance";
@@ -194,5 +195,49 @@ describe("planMessageEntrance", () => {
       NOW,
     );
     expect(reset.animate.size).toBe(0);
+  });
+});
+
+describe("stable keys and outgoing send entrance", () => {
+  it("keeps the outgoing send animation inside 260–320 ms", () => {
+    expect(MESSAGE_SEND_ENTRANCE_MS).toBeGreaterThanOrEqual(260);
+    expect(MESSAGE_SEND_ENTRANCE_MS).toBeLessThanOrEqual(320);
+    expect(MESSAGE_ENTRANCE_CLEAR_MS).toBeGreaterThan(MESSAGE_SEND_ENTRANCE_MS);
+  });
+
+  it("does not replay the send when the optimistic row gains its server id", () => {
+    const base = planMessageEntrance(
+      createEntranceState(),
+      [message("a", -10_000)],
+      NOW,
+    );
+    const optimistic = planMessageEntrance(base.state, [
+      { id: "local:1:2", client_id: "cid-1", timestamp: stamp(0), direction: "outgoing" },
+      message("a", -10_000),
+    ], NOW);
+    expect([...optimistic.animate]).toEqual(["cid-1"]);
+    const saved = planMessageEntrance(optimistic.state, [
+      { id: "server-1", client_id: "cid-1", timestamp: stamp(20), direction: "outgoing" },
+      message("a", -10_000),
+    ], NOW + 20);
+    expect(saved.animate.size).toBe(0);
+    expect(saved.state.seen.has("cid-1")).toBe(true);
+  });
+
+  it("suppresses the saved echo when an old server drops the client_id", () => {
+    const base = planMessageEntrance(
+      createEntranceState(),
+      [message("a", -10_000)],
+      NOW,
+    );
+    const optimistic = planMessageEntrance(base.state, [
+      { id: "local:1:2", client_id: "cid-1", timestamp: stamp(0), direction: "outgoing" },
+      message("a", -10_000),
+    ], NOW);
+    const saved = planMessageEntrance(optimistic.state, [
+      message("server-1", 20, "outgoing"),
+      message("a", -10_000),
+    ], NOW + 20);
+    expect(saved.animate.size).toBe(0);
   });
 });

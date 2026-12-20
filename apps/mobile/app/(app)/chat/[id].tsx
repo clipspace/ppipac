@@ -100,10 +100,13 @@ import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import {
   applyMessageToChats,
+  createClientId,
   insertMessage,
   isHeadStale,
   mergeMessages,
+  messageKey,
   patchMessage,
+  preserveOptimisticOnPage,
   readMessagePages,
   replaceOptimistic,
   type MessagePages,
@@ -164,11 +167,16 @@ function optimisticMessage(
   body: BetaMessageCreate,
   userId: string,
   chat?: BetaChat | null,
+  clientId: string = createClientId(),
 ): BetaMessage {
   const timestamp = new Date().toISOString();
   return {
     id: `local:${Date.now()}:${Math.round(Math.random() * 1_000_000)}`,
     chat_id: chatId,
+    client_id: body.client_id ?? clientId,
+    // Local-only, so the media placeholder is only drawn for a real staged
+    // attachment and never for an empty ghost bubble.
+    pending_media_id: body.media_ids?.[0] ?? null,
     sender_id: userId,
     direction: "outgoing",
     kind: body.media_ids && body.media_ids.length > 0 ? "image" : "text",
@@ -327,6 +335,11 @@ export default function ConversationScreen() {
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const listRef = useRef<FlashListRef<ConversationItem>>(null);
+  /**
+   * Serialize network sends so a photo batch keeps its picked order even
+   * though the composer unlocks immediately for the next message.
+   */
+  const sendQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   // `inverted` puts the newest message at offset 0, so a positive offset means
   // the reader is up the history and the "back to the newest" pill is useful.
   const [showJump, setShowJump] = useState(false);
@@ -615,8 +628,18 @@ export default function ConversationScreen() {
     string | null
   >({
     queryKey: queryKeys.messages(chatId),
-    queryFn: ({ pageParam }) =>
-      api.messages(chatId, { before: pageParam, limit: 50 }),
+    queryFn: async ({ pageParam }) => {
+      const page = await api.messages(chatId, { before: pageParam, limit: 50 });
+      if (pageParam !== null) return page;
+      // A send may have inserted an optimistic row while the first page was
+      // in flight; keep any unmatched `local:*` placeholder in the returned
+      // page so the resolve cannot wipe a bubble just before its saved row
+      // arrives.
+      return preserveOptimisticOnPage(
+        page,
+        readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId))),
+      );
+    },
     initialPageParam: null,
     getNextPageParam: (last) =>
       last.has_more && last.next_cursor ? last.next_cursor : undefined,
@@ -1262,7 +1285,15 @@ export default function ConversationScreen() {
       }
       setError(null);
       setScheduledFor(null);
-      const temp = optimisticMessage(chatId, body, auth.user?.id ?? "", chat);
+      const clientId = body.client_id ?? createClientId();
+      const outgoing: BetaMessageCreate = { ...body, client_id: clientId };
+      const temp = optimisticMessage(
+        chatId,
+        outgoing,
+        auth.user?.id ?? "",
+        chat,
+        clientId,
+      );
       const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (cache) {
         queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(cache, temp));
@@ -1305,10 +1336,13 @@ export default function ConversationScreen() {
         void listRef.current?.scrollToOffset({ offset: 0, animated: true });
       }
 
-      // The composer awaits each body of a photo batch, so returning the
-      // request keeps a multi-photo send in the order it was picked.
-      return api
-        .sendMessage(chatId, body)
+      // The optimistic bubble is already in the cache and the composer has
+      // unlocked, so the request can run behind a short per-chat queue to keep
+      // a photo batch in pick order. Retries reuse the same client_id, making
+      // the server request idempotent.
+      const request = sendQueueRef.current
+        .catch(() => undefined)
+        .then(() => api.sendMessage(chatId, outgoing))
         .then((saved) => {
           const data = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(chatId)),
@@ -1320,6 +1354,7 @@ export default function ConversationScreen() {
             );
           }
           rememberChatMessage(saved);
+          return saved;
         })
         .catch((cause: unknown) => {
           const data = readMessagePages(
@@ -1333,6 +1368,8 @@ export default function ConversationScreen() {
           }
           setError(describeError(cause));
         });
+      sendQueueRef.current = request;
+      return request;
     },
     [auth.user?.id, chat, chatId, holdTailPin, offline, rememberChatMessage, stopTailPin],
   );
@@ -1402,16 +1439,28 @@ export default function ConversationScreen() {
         return;
       }
       setError(null);
+      // Retry carries the original idempotency key, so if the first attempt
+      // actually reached the server (HTTP response lost) the server returns
+      // that row instead of sending a duplicate.
+      const clientId = message.client_id ?? createClientId();
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
         queryClient.setQueryData(
           queryKeys.messages(chatId),
-          patchMessage(data, message.id, { status: "pending" }),
+          patchMessage(data, message.id, {
+            status: "pending",
+            ...(message.client_id ? {} : { client_id: clientId }),
+          }),
         );
       }
       const body = {
+        client_id: clientId,
         ...(message.text ? { text: message.text } : {}),
-        ...(message.media ? { media_ids: [message.media.id] } : {}),
+        ...(message.media
+          ? { media_ids: [message.media.id] }
+          : message.pending_media_id
+            ? { media_ids: [message.pending_media_id] }
+            : {}),
         ...(message.reply_to ? { reply_to: message.reply_to } : {}),
         ...(message.thread_id ? { thread_id: message.thread_id } : {}),
         ...(message.view_once ? { view_once: true } : {}),
@@ -1683,12 +1732,20 @@ export default function ConversationScreen() {
       }
       setThreadSending(true);
       setThreadError(null);
+      const clientId = createClientId();
       const body: BetaMessageCreate = {
+        client_id: clientId,
         text,
         reply_to: root.id,
         thread_id: threadId,
       };
-      const temp = optimisticMessage(chatId, body, auth.user?.id ?? "", chat);
+      const temp = optimisticMessage(
+        chatId,
+        body,
+        auth.user?.id ?? "",
+        chat,
+        clientId,
+      );
       const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (cache) {
         queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(cache, temp));
@@ -1712,7 +1769,12 @@ export default function ConversationScreen() {
             );
           }
           setThreadList((current) =>
-            current.map((message) => (message.id === temp.id ? saved : message)),
+            current.map((message) =>
+              message.id === temp.id ||
+              (message.client_id && message.client_id === saved.client_id)
+                ? saved
+                : message,
+            ),
           );
           rememberChatMessage(saved);
         })
@@ -1887,7 +1949,7 @@ export default function ConversationScreen() {
           participantPhones={participantPhoneLabels}
           highlighted={highlightId === item.message.id}
           quoteHighlighted={quoteFlashId === item.message.id}
-          animateEntrance={entranceIds.has(item.message.id)}
+          animateEntrance={entranceIds.has(messageKey(item.message))}
           showSeenBy={item.message.id === latestSeenById}
           onQuotePress={onQuotePress}
           replyMessage={

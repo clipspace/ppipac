@@ -1177,6 +1177,7 @@ async fn agent_notify(
 
     let message = storage
         .insert_message(NewMessage {
+            client_id: None,
             id: None,
             chat_id: chat.id,
             remote_id,
@@ -2866,6 +2867,11 @@ struct PollCreateInput {
 
 #[derive(Debug, Deserialize)]
 struct SendMessageInput {
+    /// Client-generated idempotency key, echoed back on the saved message and
+    /// the `message.new` broadcast. A retry with the same key returns the
+    /// existing row instead of sending it twice.
+    #[serde(default)]
+    client_id: Option<String>,
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
@@ -2974,6 +2980,26 @@ async fn send_message(
             "this source does not support threads",
         ));
     }
+    let client_id = input
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    if let Some(client_id) = client_id.as_deref() {
+        if client_id.chars().count() > 200 {
+            return Err(AppError::bad_request("invalid client_id"));
+        }
+        // A retry of a send already accepted (for example a timeout where the
+        // HTTP response was lost) must return the original row, never a
+        // duplicate message or a second bridge send.
+        if let Some(existing) = storage
+            .find_message_by_client_id(chat.id, client_id)
+            .await?
+        {
+            return Ok((StatusCode::CREATED, Json(existing)));
+        }
+    }
     if let Some(thread_id) = input.thread_id.as_deref() {
         if thread_id.trim().is_empty() || thread_id.chars().count() > 256 {
             return Err(AppError::bad_request("invalid thread_id"));
@@ -3074,6 +3100,7 @@ async fn send_message(
 
     let message = storage
         .insert_message(NewMessage {
+            client_id: client_id.clone(),
             id: None,
             chat_id: chat.id,
             remote_id: None,
@@ -5395,6 +5422,7 @@ async fn create_chat_poll(
 
     let message = storage
         .insert_message(NewMessage {
+            client_id: None,
             id: None,
             chat_id: chat.id,
             remote_id: None,
@@ -6600,6 +6628,7 @@ async fn forward_message(
     };
     let message = storage
         .insert_message(NewMessage {
+            client_id: None,
             id: None,
             chat_id: target.id,
             remote_id: None,
@@ -8918,6 +8947,7 @@ async fn handle_bridge_message(
 
     let mut message = storage
         .insert_message(NewMessage {
+            client_id: None,
             id: None,
             chat_id: chat.id,
             remote_id: Some(event.message.remote_id.clone()),
@@ -10452,6 +10482,7 @@ mod tests {
         };
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-poll-race".to_owned()),
@@ -11427,6 +11458,7 @@ mod tests {
         let chat = seed_chat(&storage, "Picture chat").await;
         let attached = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-picture".to_owned()),
@@ -11497,6 +11529,7 @@ mod tests {
         let hidden_chat = seed_chat(&storage, "Hidden chat").await;
         let hidden_message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: hidden_chat.id,
                 remote_id: Some("wa-hidden-picture".to_owned()),
@@ -11806,6 +11839,7 @@ mod tests {
             .expect("media");
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id,
                 remote_id: Some(remote_id.to_owned()),
@@ -11858,6 +11892,7 @@ mod tests {
     ) -> Message {
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id,
                 remote_id: Some(remote_id.to_owned()),
@@ -11916,6 +11951,7 @@ mod tests {
     ) -> Message {
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id,
                 remote_id: Some(remote_id.to_owned()),
@@ -13833,6 +13869,99 @@ mod tests {
         assert!(body["media"].is_null());
     }
 
+    #[tokio::test]
+    async fn client_id_makes_sends_idempotent_and_is_echoed() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "idem").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Idempotent").await;
+        let mut rx = server.state.ws.subscribe();
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "client-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        assert_eq!(first["client_id"], "client-1");
+        let first_id = first["id"].as_str().expect("id").to_owned();
+
+        // The WebSocket echo carries the same client id so the sender's
+        // optimistic bubble can be reconciled with the saved row.
+        let events = drain_ws_events(&mut rx);
+        let echoed = events
+            .iter()
+            .find(|(user_id, event)| {
+                *user_id == user.id
+                    && event["type"] == "message.new"
+                    && event["data"]["message"]["id"] == first_id.as_str()
+            })
+            .expect("message.new broadcast");
+        assert_eq!(echoed.1["data"]["message"]["client_id"], "client-1");
+
+        // A retry with the same client_id returns the original row.
+        let (status, second) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "client-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+        assert_eq!(second["id"], first_id.as_str());
+        assert_eq!(second["client_id"], "client-1");
+
+        // A different key is a separate message; an absent key stays
+        // backward compatible and creates a new row too.
+        let (status, third) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "second", "client_id": "client-2"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{third}");
+        assert_ne!(third["id"], first_id.as_str());
+        let (status, fourth) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "legacy"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{fourth}");
+        assert!(fourth.get("client_id").is_none(), "{fourth}");
+
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 3);
+
+        // The idempotency key is scoped to its chat.
+        let other = seed_chat(&storage, "Other").await;
+        let (status, other_message) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", other.id),
+                &json!({"text": "other", "client_id": "client-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{other_message}");
+        assert_ne!(other_message["id"], first_id.as_str());
+    }
+
     /// A bridge id is not an ack: without a receipt the send stays pending, and
     /// the scheduler's expiry turns it into a visible failure.
     #[tokio::test]
@@ -13848,6 +13977,7 @@ mod tests {
         let chat = seed_chat(&storage, "Erin").await;
 
         let pending = |remote_id: &str| NewMessage {
+            client_id: None,
             id: None,
             chat_id: chat.id,
             remote_id: Some(remote_id.to_owned()),
@@ -15302,6 +15432,7 @@ mod tests {
 
         let message = Message {
             id: Uuid::nil(),
+            client_id: None,
             chat_id: Uuid::nil(),
             sender_id: "bob".to_owned(),
             sender_name: Some("Bob".to_owned()),
@@ -15429,6 +15560,7 @@ mod tests {
             .expect("chat");
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("incoming-view-once".to_owned()),
@@ -15523,6 +15655,7 @@ mod tests {
         let chat = seed_chat(&storage, "Preview").await;
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("incoming-view-once-preview".to_owned()),
@@ -15606,6 +15739,7 @@ mod tests {
         let chat = seed_chat(&storage, "No archive").await;
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("incoming-view-once-delete".to_owned()),
@@ -17772,6 +17906,7 @@ mod tests {
             .await
             .expect("pn");
         let new_secret = |chat_id, view_once| NewMessage {
+            client_id: None,
             id: None,
             chat_id,
             remote_id: Some("wa-secret-shared".to_owned()),
@@ -19946,6 +20081,7 @@ mod tests {
         for index in 0..250 {
             storage
                 .insert_message(NewMessage {
+                    client_id: None,
                     id: None,
                     chat_id: chat.id,
                     remote_id: Some(format!("deep-{index}")),
@@ -20087,6 +20223,7 @@ mod tests {
             seed_message(&storage, chat.id, "wa-visible", "quarterly budget review").await;
         let once = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-once".to_owned()),
@@ -20758,6 +20895,7 @@ mod tests {
             .expect("chat");
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("media-message".to_owned()),
@@ -20952,6 +21090,7 @@ mod tests {
             .expect("media");
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("media-message".to_owned()),
@@ -21983,6 +22122,7 @@ mod tests {
         };
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-poll-1".to_owned()),
@@ -22098,6 +22238,7 @@ mod tests {
         };
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 // The send failed, so the poll never got a WhatsApp message id.
@@ -22186,6 +22327,7 @@ mod tests {
         };
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-poll-1".to_owned()),
@@ -22317,6 +22459,7 @@ mod tests {
         };
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-poll-unknown".to_owned()),
@@ -22438,6 +22581,7 @@ mod tests {
         };
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-poll-replay".to_owned()),
@@ -22590,6 +22734,7 @@ mod tests {
             .expect("media");
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("m-media".to_owned()),
@@ -22757,6 +22902,7 @@ mod tests {
     ) -> Message {
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id,
                 remote_id: Some(remote_id.to_owned()),
@@ -26412,6 +26558,7 @@ mod tests {
         };
         let poll_message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some("wa-poll-1".to_owned()),
@@ -27219,6 +27366,7 @@ mod tests {
 
     fn direct_message(chat_id: Uuid, remote_id: &str) -> NewMessage {
         NewMessage {
+            client_id: None,
             id: None,
             chat_id,
             remote_id: Some(remote_id.to_owned()),

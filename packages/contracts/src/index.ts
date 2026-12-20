@@ -910,6 +910,12 @@ export interface MentionRef {
 export interface Message {
   id: string;
   chat_id: string;
+  /**
+   * Client-generated idempotency key echoed from the send request. Clients
+   * use it to reconcile an optimistic bubble with the saved row and the WS
+   * echo; absent on messages from bridges or older servers.
+   */
+  client_id?: string | null;
   sender_id: string;
   /** Display name the bridge reported for this sender, when it did. */
   sender_name?: string | null;
@@ -1169,6 +1175,12 @@ export interface RuleRunsResponse {
 }
 
 interface MessageCreateBase {
+  /**
+   * Optional client-generated idempotency key. Retrying a send with the same
+   * key returns the original message instead of creating a duplicate; the
+   * server echoes it on the response and the `message.new` broadcast.
+   */
+  client_id?: string;
   /** Id of a message in the same chat to quote. */
   reply_to?: string;
   view_once?: boolean;

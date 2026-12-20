@@ -164,6 +164,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         id TEXT PRIMARY KEY,
         chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
         remote_id TEXT,
+        client_id TEXT,
         sender_id TEXT,
         sender_name TEXT,
         sender_avatar TEXT,
@@ -277,6 +278,8 @@ const MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_messages_media_id ON messages(media_id)",
     "CREATE INDEX IF NOT EXISTS idx_messages_chat_updated \
         ON messages(chat_id, updated_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_chat_client_id \
+        ON messages(chat_id, client_id) WHERE client_id IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_messages_updated ON messages(updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_chats_last_message_at ON chats(last_message_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at)",
@@ -296,7 +299,7 @@ const MESSAGES_INDEXES: &[&str] = &[
         ON message_reads(message_id, read_at)",
 ];
 
-const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
+const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, m.sender_name, \
     m.sender_avatar, \
     m.direction, m.kind, m.text, m.text_enc, m.mentions, m.mentions_enc, m.timestamp, \
     m.updated_at, m.edited_at, \
@@ -1464,6 +1467,14 @@ impl UserStorage {
                 return Ok(existing);
             }
         }
+        if let Some(client_id) = &new.client_id {
+            if let Some(existing) = self
+                .find_message_by_client_id(new.chat_id, client_id)
+                .await?
+            {
+                return Ok(existing);
+            }
+        }
 
         let id = new.id.unwrap_or_else(Uuid::new_v4);
         let (text, text_enc) = self.encrypt_text("message.text", id, new.text.as_deref())?;
@@ -1491,16 +1502,17 @@ impl UserStorage {
 
         let result = sqlx::query(
             "INSERT INTO messages \
-             (id, chat_id, remote_id, sender_id, sender_name, sender_avatar, direction, kind, \
+             (id, chat_id, remote_id, client_id, sender_id, sender_name, sender_avatar, direction, kind, \
               text, text_enc, timestamp, edited_at, deleted_at, deleted_reason, view_once, \
               viewed_at, reply_to, reactions, status, raw_metadata, raw_metadata_enc, \
               created_at, updated_at, media_id, poll_json, poll_enc, thread_id, source, \
               account_id, revealed_at, starred) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)",
         )
         .bind(id.to_string())
         .bind(new.chat_id.to_string())
         .bind(new.remote_id.as_deref())
+        .bind(new.client_id.as_deref())
         .bind(new.sender_id.as_deref())
         .bind(new.sender_name.as_deref())
         .bind(new.sender_avatar.as_deref())
@@ -1530,6 +1542,14 @@ impl UserStorage {
                 if let Some(remote_id) = &new.remote_id {
                     if let Some(existing) = self
                         .find_message_by_remote_id(new.chat_id, remote_id)
+                        .await?
+                    {
+                        return Ok(existing);
+                    }
+                }
+                if let Some(client_id) = &new.client_id {
+                    if let Some(existing) = self
+                        .find_message_by_client_id(new.chat_id, client_id)
                         .await?
                     {
                         return Ok(existing);
@@ -1971,6 +1991,23 @@ impl UserStorage {
         let row = sqlx::query(&query)
             .bind(chat_id.to_string())
             .bind(remote_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(|row| self.message_from_row(row))
+            .transpose()
+    }
+
+    /// Find a message by the sender's client-generated idempotency key.
+    pub async fn find_message_by_client_id(
+        &self,
+        chat_id: Uuid,
+        client_id: &str,
+    ) -> Result<Option<Message>, AppError> {
+        let query = format!("{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.client_id = ? LIMIT 1");
+        let row = sqlx::query(&query)
+            .bind(chat_id.to_string())
+            .bind(client_id)
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref()
@@ -4502,6 +4539,7 @@ impl UserStorage {
         let chat_id = Uuid::parse_str(&chat_id)
             .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))?;
 
+        let client_id: Option<String> = row.try_get("client_id")?;
         let sender_id: Option<String> = row.try_get("sender_id")?;
         let sender_name: Option<String> = row.try_get("sender_name")?;
         let sender_avatar: Option<String> = row.try_get("sender_avatar")?;
@@ -4658,6 +4696,7 @@ impl UserStorage {
         Ok(Message {
             id,
             chat_id,
+            client_id,
             sender_id: sender_id.unwrap_or_default(),
             sender_name,
             sender_avatar,
@@ -5947,6 +5986,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("hidden_at", "INTEGER"),
         // The sender's profile photo URL when the bridge reported one.
         ("sender_avatar", "TEXT"),
+        // Client-generated idempotency key, echoed so the sender reconciles
+        // its optimistic bubble with the saved row and the WS echo.
+        ("client_id", "TEXT"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
@@ -6397,6 +6439,7 @@ mod tests {
 
     fn new_message(chat_id: Uuid, text: &str, timestamp_ms: i64) -> NewMessage {
         NewMessage {
+            client_id: None,
             id: None,
             chat_id,
             remote_id: Some(format!("remote-{timestamp_ms}")),
@@ -6639,6 +6682,7 @@ mod tests {
         // Order one: the sender's own update lands before the echo.
         let pending = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: None,
                 direction: Direction::Outgoing,
                 status: DeliveryStatus::Pending,
@@ -6663,6 +6707,7 @@ mod tests {
         // Order two: the bridge echo already committed under the same id.
         let echo = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-order-two".to_owned()),
                 direction: Direction::Outgoing,
                 status: DeliveryStatus::Sent,
@@ -6672,6 +6717,7 @@ mod tests {
             .expect("echo");
         let placeholder = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: None,
                 direction: Direction::Outgoing,
                 status: DeliveryStatus::Pending,
@@ -6710,6 +6756,7 @@ mod tests {
         // A row that already owns a different id is never reassigned.
         let first = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-first".to_owned()),
                 direction: Direction::Outgoing,
                 status: DeliveryStatus::Sent,
@@ -6754,6 +6801,7 @@ mod tests {
         {
             let message = storage
                 .insert_message(NewMessage {
+                    client_id: None,
                     direction: Direction::Outgoing,
                     status: optimistic,
                     ..new_message(chat.id, optimistic.as_str(), 1_000 + index as i64)
@@ -6780,6 +6828,7 @@ mod tests {
 
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 direction: Direction::Outgoing,
                 status: DeliveryStatus::Read,
                 ..new_message(chat.id, "rejected", 2_000)
@@ -6853,6 +6902,7 @@ mod tests {
             .expect("chat");
         let message = storage
             .insert_message(NewMessage {
+                client_id: None,
                 direction: Direction::Outgoing,
                 status: DeliveryStatus::Read,
                 ..new_message(chat.id, "seen", 1_000)
@@ -6945,6 +6995,7 @@ mod tests {
             async move {
                 storage
                     .insert_message(NewMessage {
+                        client_id: None,
                         kind,
                         source: Source::Instagram,
                         ..new_message(chat_id, text, timestamp)
@@ -7572,6 +7623,7 @@ mod tests {
 
     fn message_with(chat_id: Uuid, remote_id: &str, text: &str, timestamp_ms: i64) -> NewMessage {
         NewMessage {
+            client_id: None,
             remote_id: Some(remote_id.to_owned()),
             ..new_message(chat_id, text, timestamp_ms)
         }
@@ -7827,6 +7879,7 @@ mod tests {
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: None,
                 ..new_message(pn.id, "canonical null", 1_000)
             })
@@ -7835,6 +7888,7 @@ mod tests {
         for timestamp in [2_000, 3_000] {
             storage
                 .insert_message(NewMessage {
+                    client_id: None,
                     remote_id: None,
                     ..new_message(lid.id, "alias null", timestamp)
                 })
@@ -7858,6 +7912,7 @@ mod tests {
 
         let canon = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 status: DeliveryStatus::Delivered,
                 poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
@@ -7867,6 +7922,7 @@ mod tests {
             .expect("canonical");
         let alias = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 status: DeliveryStatus::Read,
                 poll: Some(poll_with_votes(&[
@@ -7943,6 +7999,7 @@ mod tests {
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let canon = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
                 ..new_message(pn.id, "same", 1_000)
@@ -7951,6 +8008,7 @@ mod tests {
             .expect("canonical");
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 poll: Some(poll_with_votes(&[("bob", "b", 2_000)])),
                 ..new_message(lid.id, "same", 1_000)
@@ -8005,6 +8063,7 @@ mod tests {
             .expect("alias media");
         let canon = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-once".to_owned()),
                 kind: MessageKind::Image,
                 media_id: Some(canon_media.id),
@@ -8014,6 +8073,7 @@ mod tests {
             .expect("canonical");
         let alias = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-once".to_owned()),
                 kind: MessageKind::Image,
                 media_id: Some(alias_media.id),
@@ -8024,6 +8084,7 @@ mod tests {
             .expect("alias");
         let unviewed = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-alias-opened".to_owned()),
                 ..new_message(pn.id, "same", 2_000)
             })
@@ -8031,6 +8092,7 @@ mod tests {
             .expect("canonical unviewed");
         let opened = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-alias-opened".to_owned()),
                 view_once: true,
                 ..new_message(lid.id, "same", 2_000)
@@ -8119,6 +8181,7 @@ mod tests {
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let canon = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
                 ..new_message(pn.id, "same", 1_000)
@@ -8127,6 +8190,7 @@ mod tests {
             .expect("canonical");
         storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 poll: Some(poll_with_votes(&[("bob", "b", 2_000)])),
                 ..new_message(lid.id, "same", 1_000)
@@ -8170,6 +8234,7 @@ mod tests {
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         let canon = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
                 ..new_message(pn.id, "same", 1_000)
@@ -8178,6 +8243,7 @@ mod tests {
             .expect("canonical");
         let alias = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("wa-shared".to_owned()),
                 poll: Some(poll_with_votes(&[("bob", "b", 2_000)])),
                 ..new_message(lid.id, "same", 1_000)
@@ -8369,6 +8435,7 @@ mod tests {
             .expect("image");
         let photo = storage
             .insert_message(NewMessage {
+                client_id: None,
                 remote_id: Some("remote-photo".to_owned()),
                 kind: MessageKind::Image,
                 media_id: Some(image.id),

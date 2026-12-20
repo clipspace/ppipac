@@ -79,7 +79,10 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
-import { MESSAGE_ENTRANCE_MS } from "@/lib/message-entrance";
+import {
+  MESSAGE_ENTRANCE_MS,
+  MESSAGE_SEND_ENTRANCE_MS,
+} from "@/lib/message-entrance";
 import { seenBySummary } from "@/lib/seen-by";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight, tapMedium } from "@/lib/haptics";
@@ -789,50 +792,70 @@ export const MessageRow = memo(function MessageRow({
     pollBubbleWidth - frame.paddingHorizontal * 2,
   );
   /**
-   * Bubble entrance: slide up 10 pt, settle from 0.96 → 1 and fade in over
-   * 200 ms on the UI thread. Only an id the screen just marked as new starts
-   * it, and each row instance remembers the ids it already played so FlashList
-   * recycling (a row scrolled away and reused) cannot replay the entrance.
-   * Reduced motion jumps straight to the end state.
+   * Bubble entrance. Incoming bubbles slide 10 pt, settle 0.96 → 1 over
+   * 200 ms. Outgoing sends grow out of the composer area: they start scaled
+   * 0.86, 72 pt down toward the composer, fully transparent, then rise and
+   * settle over 300 ms. The stable key (`client_id ?? id`) means the bubble
+   * stays mounted when the optimistic row becomes the saved one, so the
+   * animation plays once and is never replayed (FlashList recycling also
+   * remembers played keys). Reduced motion jumps straight to the end state.
    */
+  const entranceKey = message.client_id || message.id;
+  const sendEntrance = outgoing;
   const entranceProgress = useSharedValue(
     animateEntrance && !reduced ? 0 : 1,
   );
   const entranceSeen = useRef<Set<string>>(new Set());
+  /** Key currently owning a running entrance, so recycling can reset it. */
+  const entranceOwner = useRef<string | null>(null);
   // Bookkeeping lives in a layout effect, never during render: a discarded
   // concurrent render must not leave a committed row stuck at opacity 0.
   useLayoutEffect(() => {
-    if (!animateEntrance || reduced) {
+    if (reduced) {
       cancelAnimation(entranceProgress);
       entranceProgress.value = 1;
+      entranceOwner.current = null;
       return;
     }
-    if (entranceSeen.current.has(message.id)) {
-      cancelAnimation(entranceProgress);
-      entranceProgress.value = 1;
+    if (!animateEntrance) {
+      // The screen clears its planned ids as soon as the saved row replaces
+      // the optimistic one. Let an in-flight animation finish instead of
+      // cutting it off; only reset when FlashList recycles the cell to a
+      // different message.
+      if (
+        entranceOwner.current !== null &&
+        entranceOwner.current !== entranceKey
+      ) {
+        cancelAnimation(entranceProgress);
+        entranceProgress.value = 1;
+        entranceOwner.current = null;
+      }
       return;
     }
+    if (entranceSeen.current.has(entranceKey)) return;
     if (entranceSeen.current.size > 64) entranceSeen.current.clear();
-    entranceSeen.current.add(message.id);
+    entranceSeen.current.add(entranceKey);
+    entranceOwner.current = entranceKey;
     // Duration/easing are set on the JS call; the animated style worklet below
     // only reads shared values, never a module-scope constant.
     cancelAnimation(entranceProgress);
     entranceProgress.value = 0;
     entranceProgress.value = withTiming(1, {
-      duration: MESSAGE_ENTRANCE_MS,
+      duration: sendEntrance ? MESSAGE_SEND_ENTRANCE_MS : MESSAGE_ENTRANCE_MS,
       easing: Easing.out(Easing.cubic),
     });
-    return () => {
-      cancelAnimation(entranceProgress);
-    };
-  }, [animateEntrance, entranceProgress, message.id, reduced]);
+  }, [animateEntrance, entranceKey, entranceProgress, reduced, sendEntrance]);
   const entranceStyle = useAnimatedStyle(() => {
     const progress = entranceProgress.value;
     return {
       opacity: progress,
       transform: [
-        { translateY: (1 - progress) * 10 },
-        { scale: 0.96 + progress * 0.04 },
+        { translateY: (1 - progress) * (sendEntrance ? 72 : 10) },
+        {
+          scale: sendEntrance
+            ? 0.86 + progress * 0.14
+            : 0.96 + progress * 0.04,
+        },
       ],
     };
   });
@@ -1375,7 +1398,10 @@ export const MessageRow = memo(function MessageRow({
                 {t("message.revealArchivedCopy")}
               </TextButton>
             </View>
-          ) : !message.text && !message.media && message.status === "pending" ? (
+          ) : !message.text &&
+            !message.media &&
+            message.status === "pending" &&
+            Boolean(message.pending_media_id) ? (
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               {t("message.sendingAttachment")}
             </AppText>

@@ -218,6 +218,9 @@ export type BetaMessage = Omit<Message, "source"> & {
   /** Readers of an outgoing group message, newest last. Empty/absent
    *  when WhatsApp sends no identities (1:1 chats, hidden receipts). */
   reads?: MessageRead[];
+  /** Local-only: media id of an optimistic pending send before the saved
+   *  MediaRef arrives. Never serialized by the server. */
+  pending_media_id?: string | null;
 };
 
 export type BetaMessageCreate = MessageCreate & {

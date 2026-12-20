@@ -143,7 +143,7 @@ export function buildConversationItems(
         items.push({
           kind: "album",
           // The oldest id is stable while newer photos join the same album.
-          key: `album-${oldest.id}`,
+          key: `album-${oldest.client_id || oldest.id}`,
           messages: run.reverse(),
           showMeta: !(older && sameGroup(older, oldest, senderKey)),
           showTime: !(newer && sameGroup(newest, newer, senderKey)),
@@ -157,7 +157,9 @@ export function buildConversationItems(
     const newer = messagesNewestFirst[index - 1];
     items.push({
       kind: "message",
-      key: message.id,
+      // The client id survives the optimistic `local:*` → saved id swap, so
+      // FlashList keeps the bubble mounted across the send reconcile.
+      key: message.client_id || message.id,
       message,
       showMeta: !(older && sameGroup(older, message, senderKey)),
       showTime: !(newer && sameGroup(message, newer, senderKey)),

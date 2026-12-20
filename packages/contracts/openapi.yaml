@@ -1199,6 +1199,8 @@ paths:
         Upload media with `POST /media` first, then reference the returned ids in
         `media_ids`. At least one of `text` or `media_ids` is required. The server
         forwards outgoing messages through the bridge when WhatsApp is connected.
+        Passing a `client_id` makes the request idempotent per chat: a retry
+        with the same key returns the existing message instead of duplicating it.
       parameters:
         - $ref: "#/components/parameters/ChatId"
       requestBody:
@@ -3951,6 +3953,12 @@ components:
         chat_id:
           type: string
           format: uuid
+        client_id:
+          type: [string, "null"]
+          description: |
+            Client-generated idempotency key echoed from the send request so the
+            sender can reconcile its optimistic bubble with the saved row and
+            the `message.new` broadcast. Absent for bridge messages.
         sender_id:
           type: string
           format: uuid
@@ -4254,6 +4262,12 @@ components:
     MessageCreate:
       type: object
       properties:
+        client_id:
+          type: string
+          maxLength: 200
+          description: |
+            Optional idempotency key scoped to the chat. A retry with the same
+            key returns the existing message instead of sending it twice.
         text:
           type: string
           minLength: 1

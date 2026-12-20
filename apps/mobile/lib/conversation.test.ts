@@ -338,3 +338,44 @@ describe("planOlderPageLoad", () => {
     ).toEqual({ load: true, retryInMs: 0 });
   });
 });
+
+describe("conversation item key stability with client_id", () => {
+  it("keeps the row key across the optimistic → saved id swap", () => {
+    const optimistic = message("local:1:2", {
+      client_id: "cid-1",
+      direction: "outgoing",
+    });
+    const saved = message("server-1", {
+      client_id: "cid-1",
+      direction: "outgoing",
+      status: "sent",
+    });
+    const before = buildConversationItems([optimistic]);
+    const after = buildConversationItems([saved]);
+    expect(before.find((item) => item.kind === "message")?.key).toBe("cid-1");
+    expect(after.find((item) => item.kind === "message")?.key).toBe("cid-1");
+  });
+
+  it("keeps an album key stable when its oldest photo is reconciled", () => {
+    const photo = (id: string, client_id: string, timestamp: string) =>
+      message(id, {
+        client_id,
+        kind: "image",
+        text: null,
+        media: { id: `m-${client_id}` } as BetaMessage["media"],
+        timestamp,
+        direction: "outgoing",
+      });
+    const before = buildConversationItems([
+      photo("local:2", "c2", "2026-12-09T10:01:00.000Z"),
+      photo("local:1", "c1", "2026-12-09T10:00:00.000Z"),
+    ]);
+    const after = buildConversationItems([
+      photo("srv-2", "c2", "2026-12-09T10:01:00.000Z"),
+      photo("srv-1", "c1", "2026-12-09T10:00:00.000Z"),
+    ]);
+    expect(before[0]!.kind).toBe("album");
+    expect(before[0]!.key).toBe("album-c1");
+    expect(after[0]!.key).toBe("album-c1");
+  });
+});

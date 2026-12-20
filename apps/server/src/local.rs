@@ -684,6 +684,7 @@ async fn insert_local_copy(
     }
     let copy = match storage
         .insert_message(NewMessage {
+            client_id: None,
             id: None,
             chat_id,
             remote_id: Some(remote_id.to_owned()),

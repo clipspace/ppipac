@@ -229,6 +229,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     // we want.
     let inserted = storage
         .insert_message(NewMessage {
+            client_id: None,
             id: Some(claim.id),
             chat_id: chat.id,
             remote_id: None,

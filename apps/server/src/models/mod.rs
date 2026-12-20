@@ -484,6 +484,9 @@ pub struct MessageRead {
 pub struct Message {
     pub id: Uuid,
     pub chat_id: Uuid,
+    /// Client-generated idempotency key for the sender's optimistic bubble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     /// Local user UUID or bridge-native sender id.
     pub sender_id: String,
     /// Display name the bridge reported for this sender, when it did.
@@ -1342,6 +1345,8 @@ pub struct NewMessage {
     pub id: Option<Uuid>,
     pub chat_id: Uuid,
     pub remote_id: Option<String>,
+    /// Client-generated idempotency key; unique per chat when present.
+    pub client_id: Option<String>,
     pub sender_id: Option<String>,
     pub sender_name: Option<String>,
     pub sender_avatar: Option<String>,
@@ -1558,6 +1563,7 @@ mod tests {
         let message = Message {
             id: Uuid::new_v4(),
             chat_id: Uuid::new_v4(),
+            client_id: None,
             sender_id: "alice".to_owned(),
             sender_name: Some("Alice".to_owned()),
             sender_avatar: None,
