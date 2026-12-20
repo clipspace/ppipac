@@ -49,6 +49,22 @@ export function entranceKey(message: {
   return message.client_id || message.id;
 }
 
+/**
+ * Only a locally composed send grows out of the composer. Locally sent
+ * optimistic rows always carry their idempotency `client_id`; outgoing echoes
+ * from another device/bridge have none, so they keep the quieter entrance.
+ */
+export function isLocalSend(message: {
+  direction?: "incoming" | "outgoing";
+  client_id?: string | null;
+}): boolean {
+  return (
+    message.direction === "outgoing" &&
+    typeof message.client_id === "string" &&
+    message.client_id.trim().length > 0
+  );
+}
+
 export interface MessageEntrancePlan {
   state: MessageEntranceState;
   /** Ids whose bubble should play the entrance exactly once. */

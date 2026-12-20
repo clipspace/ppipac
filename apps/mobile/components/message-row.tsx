@@ -80,6 +80,7 @@ import {
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
 import {
+  isLocalSend,
   MESSAGE_ENTRANCE_MS,
   MESSAGE_SEND_ENTRANCE_MS,
 } from "@/lib/message-entrance";
@@ -793,15 +794,17 @@ export const MessageRow = memo(function MessageRow({
   );
   /**
    * Bubble entrance. Incoming bubbles slide 10 pt, settle 0.96 → 1 over
-   * 200 ms. Outgoing sends grow out of the composer area: they start scaled
-   * 0.86, 72 pt down toward the composer, fully transparent, then rise and
-   * settle over 300 ms. The stable key (`client_id ?? id`) means the bubble
+   * 200 ms. Local outgoing sends (outgoing with a `client_id`) grow out of
+   * the composer area: they start scaled 0.86, 72 pt down toward the
+   * composer, fully transparent, then rise and settle over 300 ms. Echoes of
+   * sends from another device have no `client_id` and keep the quieter
+   * arrival entrance. The stable key (`client_id ?? id`) means the bubble
    * stays mounted when the optimistic row becomes the saved one, so the
    * animation plays once and is never replayed (FlashList recycling also
    * remembers played keys). Reduced motion jumps straight to the end state.
    */
   const entranceKey = message.client_id || message.id;
-  const sendEntrance = outgoing;
+  const sendEntrance = isLocalSend(message);
   const entranceProgress = useSharedValue(
     animateEntrance && !reduced ? 0 : 1,
   );

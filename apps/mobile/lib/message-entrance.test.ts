@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   createEntranceState,
+  isLocalSend,
   MESSAGE_ENTRANCE_CLEAR_MS,
   MESSAGE_ENTRANCE_MS,
   MESSAGE_SEND_ENTRANCE_MS,
@@ -239,5 +240,28 @@ describe("stable keys and outgoing send entrance", () => {
       message("a", -10_000),
     ], NOW + 20);
     expect(saved.animate.size).toBe(0);
+  });
+});
+
+describe("isLocalSend", () => {
+  it("uses the send entrance for an outgoing message with a client_id", () => {
+    expect(
+      isLocalSend({
+        direction: "outgoing",
+        client_id: "cid-1",
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the arrival entrance for an outgoing echo without a client_id", () => {
+    expect(isLocalSend({ direction: "outgoing" })).toBe(false);
+    expect(isLocalSend({ direction: "outgoing", client_id: null })).toBe(false);
+    expect(isLocalSend({ direction: "outgoing", client_id: "" })).toBe(false);
+    expect(isLocalSend({ direction: "outgoing", client_id: "   " })).toBe(false);
+  });
+
+  it("never uses the send entrance for incoming messages", () => {
+    expect(isLocalSend({ direction: "incoming", client_id: "cid-1" })).toBe(false);
+    expect(isLocalSend({ client_id: "cid-1" })).toBe(false);
   });
 });
