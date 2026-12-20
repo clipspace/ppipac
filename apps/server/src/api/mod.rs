@@ -4102,7 +4102,7 @@ async fn account_login_verify(
 /// ever sees a login code or password; the server just relays them and stores
 /// the resulting session blob after `connected`.
 async fn run_account_login(
-    state: &AppState,
+    state: &Arc<AppState>,
     user: &crate::models::User,
     id: Uuid,
     verify: Option<&AccountLoginVerifyInput>,
@@ -4177,8 +4177,48 @@ async fn run_account_login(
 
     if result.state == "connected" {
         persist_login_credentials(&storage, &account, result.credentials.as_ref())?;
-        let updated = start_account_bridge(state, user, &account).await?;
-        broadcast_account(state, user.id, &updated);
+        // Starting the bridge can synchronise a provider inbox and take many
+        // seconds. The sign-in itself is already finished and the credentials
+        // are stored, so do not hold the login response open — the background
+        // start (or a later bridge `connection` event) flips the row to
+        // `connected`/`error` and broadcasts it.
+        let state = Arc::clone(state);
+        let user = user.clone();
+        let account = account.clone();
+        tokio::spawn(async move {
+            if let Err(error) = start_account_bridge(&state, &user, &account).await {
+                tracing::warn!(
+                    code = error.code(),
+                    source = account.source.as_str(),
+                    error = %error,
+                    "bridge start after login failed"
+                );
+                let detail = format!(
+                    "{}: {}",
+                    account.source.label(),
+                    one_line_detail(error.message())
+                );
+                match state
+                    .db
+                    .update_bridge_account(
+                        user.id,
+                        account.id,
+                        BridgeAccountUpdate {
+                            status: Some(AccountStatus::Error),
+                            last_error: Some(Some(detail)),
+                            ..BridgeAccountUpdate::default()
+                        },
+                    )
+                    .await
+                {
+                    Ok(updated) => broadcast_account(&state, user.id, &updated),
+                    Err(db_error) => tracing::warn!(
+                        code = db_error.code(),
+                        "could not mark account error after login bridge start failed"
+                    ),
+                }
+            }
+        });
     } else if result.state == "error" {
         // A refused sign-in is terminal; `captcha_required` and `code_invalid`
         // are not, because the app answers them and calls verify again.
@@ -10582,6 +10622,30 @@ mod tests {
         builder.body(Body::from(body.to_string())).expect("request")
     }
 
+    async fn wait_for_account_status(
+        server: &TestServer,
+        token: &str,
+        account_id: Uuid,
+        wanted: &str,
+    ) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/accounts/{account_id}"),
+                    token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            if body["status"] == wanted {
+                return body;
+            }
+            last = body;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("account did not reach status `{wanted}`; last response: {last}");
+    }
+
     fn get_request(uri: &str, token: &str) -> Request<Body> {
         Request::builder()
             .method(Method::GET)
@@ -12379,12 +12443,59 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// Holds one `/accounts/:id/start` call inside the mock bridge until the
+    /// test releases it, simulating a slow inbox sync.
+    #[derive(Clone)]
+    struct StartGate {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        released: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl std::fmt::Debug for StartGate {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("StartGate").finish_non_exhaustive()
+        }
+    }
+
+    impl StartGate {
+        fn new() -> Self {
+            Self {
+                entered: Arc::new(tokio::sync::Notify::new()),
+                release: Arc::new(tokio::sync::Notify::new()),
+                released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }
+        }
+
+        async fn wait(&self) {
+            self.entered.notify_one();
+            if self.released.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            self.release.notified().await;
+        }
+
+        async fn entered(&self) {
+            self.entered.notified().await;
+        }
+
+        fn release(&self) {
+            self.released
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.release.notify_waiters();
+            self.release.notify_one();
+        }
+    }
+
     #[derive(Debug, Default)]
     struct LoginCapture {
         start: Option<Value>,
         verify: Vec<Value>,
         qr_start: Option<Value>,
         qr_polls: usize,
+        start_gate: Option<StartGate>,
+        /// `(status, code, message)` returned by `/start` when set.
+        start_rejection: Option<(u16, String, String)>,
     }
 
     /// Fake bridge-chat for the interactive login contract. `start` reports
@@ -12398,7 +12509,23 @@ mod tests {
         let start_route = post(move |Json(body): Json<Value>| {
             let sink = Arc::clone(&start_sink);
             async move {
-                sink.lock().expect("capture start").start = Some(body.clone());
+                let (gate, rejection) = {
+                    let mut capture = sink.lock().expect("capture start");
+                    capture.start = Some(body.clone());
+                    (capture.start_gate.clone(), capture.start_rejection.clone())
+                };
+                if let Some(gate) = gate {
+                    gate.wait().await;
+                }
+                if let Some((status, code, message)) = rejection {
+                    let status =
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    return (
+                        status,
+                        Json(json!({"error": {"code": code, "message": message}})),
+                    )
+                        .into_response();
+                }
                 let credentials = body.get("credentials");
                 let non_empty = |key: &str| {
                     credentials
@@ -12406,8 +12533,13 @@ mod tests {
                         .and_then(Value::as_str)
                         .is_some_and(|value| !value.is_empty())
                 };
+                let source = body.get("source").and_then(Value::as_str);
                 let remote = if non_empty("session") {
-                    Some("tg-user")
+                    if source == Some("instagram") {
+                        Some("ig-user")
+                    } else {
+                        Some("tg-user")
+                    }
                 } else if non_empty("user_token") {
                     Some("discord-user")
                 } else {
@@ -12421,13 +12553,15 @@ mod tests {
                         "display_name": "Test User",
                         "last_error": null,
                         "updated_at": "2026-12-02T18:00:00Z",
-                    })),
+                    }))
+                    .into_response(),
                     None => Json(json!({
                         "state": "connecting",
                         "connected": false,
-                        "last_error": "login required",
+                        "last_error": null,
                         "updated_at": "2026-12-02T18:00:00Z",
-                    })),
+                    }))
+                    .into_response(),
                 }
             }
         });
@@ -12546,12 +12680,32 @@ mod tests {
                 "/accounts/{id}/login/start",
                 post(|Json(body): Json<Value>| async move {
                     match body.get("source").and_then(Value::as_str) {
-                        // The real bridge gives up on Instagram's private API
+                        // A browser web session is exchanged for the serialized
+                        // session blob; without one the private API gives up
                         // with a terminal error, not another pending state.
-                        Some("instagram") => Json(json!({
-                            "state": "error",
-                            "detail": "Instagram refused the sign-in (HTTP 404)",
-                        })),
+                        Some("instagram") => {
+                            if body
+                                .pointer("/credentials/web_session")
+                                .is_some_and(Value::is_object)
+                            {
+                                Json(json!({
+                                    "state": "connected",
+                                    "detail": "Signed in as @ivy_web.",
+                                    "credentials": {
+                                        "mode": "user",
+                                        "username": "ivy_web",
+                                        "session": "ig-session-key",
+                                        "ig_user_id": "1789",
+                                        "display_name": "Ivy Web",
+                                    },
+                                }))
+                            } else {
+                                Json(json!({
+                                    "state": "error",
+                                    "detail": "Instagram refused the sign-in (HTTP 404)",
+                                }))
+                            }
+                        }
                         Some("discord") => {
                             let username = body
                                 .pointer("/credentials/username")
@@ -18320,16 +18474,9 @@ mod tests {
         assert_eq!(stored["session"], "session-key");
         assert_eq!(stored["api_hash"], "abcdef");
 
-        // The server restarted the bridge with the new session, so the account
-        // is now connected.
-        let (status, body) = server
-            .json(get_request(
-                &format!("/api/v1/accounts/{account_id}"),
-                &token,
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["status"], "connected", "{body}");
+        // Login returns before the background bridge start finishes; poll
+        // until the restarted bridge reports the stored session.
+        let body = wait_for_account_status(&server, &token, account_id, "connected").await;
         assert_eq!(body["remote_account_id"], "tg-user", "{body}");
 
         let captured = captured.lock().expect("capture");
@@ -18414,15 +18561,9 @@ mod tests {
         assert_eq!(stored["mode"], "user");
         assert_eq!(stored["user_token"], "discord-user-token");
 
-        // The account was restarted with the token, so it now reports connected.
-        let (status, body) = server
-            .json(get_request(
-                &format!("/api/v1/accounts/{account_id}"),
-                &token,
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["status"], "connected", "{body}");
+        // Login returns before the background bridge start finishes; poll
+        // until the restarted bridge reports the stored token.
+        let body = wait_for_account_status(&server, &token, account_id, "connected").await;
         assert_eq!(body["remote_account_id"], "discord-user", "{body}");
 
         let captured = captured.lock().expect("capture");
@@ -18633,6 +18774,147 @@ mod tests {
             account["last_error"],
             "Instagram refused the sign-in (HTTP 404)"
         );
+    }
+
+    #[tokio::test]
+    async fn instagram_web_session_login_returns_before_slow_bridge_start() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "webby").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "web_session": {
+                            "sessionid": "browser-sid",
+                            "ds_user_id": "1789",
+                            "csrftoken": "browser-csrf",
+                        },
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        // Hold the next `/accounts/:id/start` inside the bridge, as when the
+        // real bridge spends 14–17 s syncing the Instagram inbox.
+        let gate = StartGate::new();
+        captured.lock().expect("capture").start_gate = Some(gate.clone());
+
+        let (status, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            server.json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            )),
+        )
+        .await
+        .expect("login response must not wait for the bridge start");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+        assert_eq!(body["detail"], "Signed in as @ivy_web.");
+        assert!(body.get("credentials").is_none(), "{body}");
+
+        // The new session is persisted synchronously, before the response.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Instagram)
+            .expect("stored credentials");
+        assert_eq!(stored["session"], "ig-session-key");
+        assert!(stored.get("web_session").is_none(), "{stored}");
+
+        // The spawned start has reached the blocked bridge call. The row must
+        // stay honestly `connecting` with no false failure while it waits.
+        tokio::time::timeout(std::time::Duration::from_secs(2), gate.entered())
+            .await
+            .expect("background bridge start reached the gate");
+        let (status, account) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(account["status"], "connecting", "{account}");
+        assert!(account["last_error"].is_null(), "{account}");
+
+        gate.release();
+        let account = wait_for_account_status(&server, &token, account_id, "connected").await;
+        assert_eq!(account["remote_account_id"], "ig-user", "{account}");
+        assert!(account["last_error"].is_null(), "{account}");
+
+        let captured = captured.lock().expect("capture");
+        let start = captured.start.as_ref().expect("bridge start body");
+        assert_eq!(start["credentials"]["session"], "ig-session-key");
+        assert!(start["credentials"].get("web_session").is_none());
+    }
+
+    #[tokio::test]
+    async fn instagram_login_returns_connected_then_bridge_start_rejection_marks_error() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "webna").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "web_session": {
+                            "sessionid": "browser-sid",
+                            "ds_user_id": "1789",
+                            "csrftoken": "browser-csrf",
+                        },
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        captured.lock().expect("capture").start_rejection = Some((
+            401,
+            "instagram_auth_failed".to_owned(),
+            "Instagram rejected the session (HTTP 401)".to_owned(),
+        ));
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+
+        let account = wait_for_account_status(&server, &token, account_id, "error").await;
+        assert_eq!(
+            account["last_error"], "Instagram: Instagram rejected the session (HTTP 401)",
+            "{account}"
+        );
+        let last_error = account["last_error"].as_str().expect("last_error");
+        assert!(!last_error.contains("bridge unavailable"), "{last_error}");
     }
 
     #[tokio::test]

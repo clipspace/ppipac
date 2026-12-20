@@ -19,6 +19,14 @@ use crate::models::Poll;
 
 /// Every bridge call is bounded so a hung sidecar cannot pin an API request.
 pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Starting an account can synchronise the provider inbox before it answers;
+/// Instagram's first start took 14–17 s in production, so it gets its own
+/// ceiling instead of the normal request timeout.
+pub const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Interactive sign-in makes a provider round-trip (and may solve a challenge).
+/// It must stay above the bridge's 15 s provider request timeout so the bridge
+/// can answer with its structured result instead of the server giving up first.
+pub const BRIDGE_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
@@ -763,8 +771,12 @@ impl BridgeClient {
         account_id: Uuid,
         request: &AccountStartRequest,
     ) -> Result<BridgeStatus, BridgeError> {
-        self.post(&self.account_path(account_id, "start"), request)
-            .await
+        self.post_with_timeout(
+            &self.account_path(account_id, "start"),
+            request,
+            BRIDGE_START_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn stop_account(&self, account_id: Uuid) -> Result<(), BridgeError> {
@@ -1030,8 +1042,12 @@ impl BridgeClient {
         account_id: Uuid,
         request: &AccountLoginStartRequest,
     ) -> Result<AccountLoginResult, BridgeError> {
-        self.post_structured(&self.account_path(account_id, "login/start"), request)
-            .await
+        self.post_structured_with_timeout(
+            &self.account_path(account_id, "login/start"),
+            request,
+            BRIDGE_LOGIN_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn login_verify_account(
@@ -1039,8 +1055,12 @@ impl BridgeClient {
         account_id: Uuid,
         request: &AccountLoginVerifyRequest,
     ) -> Result<AccountLoginResult, BridgeError> {
-        self.post_structured(&self.account_path(account_id, "login/verify"), request)
-            .await
+        self.post_structured_with_timeout(
+            &self.account_path(account_id, "login/verify"),
+            request,
+            BRIDGE_LOGIN_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn login_qr_start_account(
@@ -1107,6 +1127,31 @@ impl BridgeClient {
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
 
+    /// Like `post`, but with a per-request timeout overriding the client's
+    /// default for calls that legitimately take longer than an ordinary read.
+    async fn post_with_timeout<B, R>(
+        &self,
+        url: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<R, BridgeError>
+    where
+        B: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        let response = self
+            .http
+            .post(url)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
     /// Like `post`, but surfaces the bridge's stable error code so callers can
     /// distinguish `login_not_supported` from a transport failure. The body is
     /// read only on failure; success paths stay unchanged.
@@ -1116,6 +1161,30 @@ impl BridgeClient {
         R: DeserializeOwned,
     {
         let response = self.http.post(url).json(body).send().await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
+    /// Like `post_structured`, with an explicit per-request timeout.
+    async fn post_structured_with_timeout<B, R>(
+        &self,
+        url: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<R, BridgeError>
+    where
+        B: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        let response = self
+            .http
+            .post(url)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await?;
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }
