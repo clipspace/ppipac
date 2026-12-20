@@ -3527,6 +3527,28 @@ impl UserStorage {
         Ok(())
     }
 
+    /// Remove a media row together with its file and thumbnail when no message
+    /// references it. Used to clean up a local fan-out copy whose message
+    /// insert failed or lost a dedupe race. Returns `true` when the row was
+    /// removed.
+    pub async fn delete_unreferenced_media(&self, id: Uuid) -> Result<bool, AppError> {
+        let id_string = id.to_string();
+        let removed = sqlx::query(
+            "DELETE FROM media WHERE id = ? AND NOT EXISTS \
+             (SELECT 1 FROM messages WHERE media_id = ?)",
+        )
+        .bind(&id_string)
+        .bind(&id_string)
+        .execute(&self.pool)
+        .await?;
+        if removed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let _ = self.delete_media_file(id);
+        self.invalidate_chat_media();
+        Ok(true)
+    }
+
     fn media_path(&self, id: Uuid) -> Result<PathBuf, AppError> {
         self.paths
             .media_file(&id.to_string())

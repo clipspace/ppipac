@@ -966,6 +966,39 @@ async fn require_agent_token(
 #[derive(Debug, Default)]
 struct AgentNotifyState {
     targets: Mutex<HashMap<Uuid, Arc<AsyncMutex<AgentTargetState>>>>,
+    typing: Mutex<HashMap<Uuid, AgentTypingWindow>>,
+}
+
+/// Simple per-second window for the ephemeral agent typing relay.
+#[derive(Debug)]
+struct AgentTypingWindow {
+    started: Instant,
+    events: u32,
+}
+
+/// At most this many typing events per target per second; extras are ignored.
+const AGENT_TYPING_PER_SECOND: u32 = 10;
+
+fn take_agent_typing_slot(
+    windows: &mut HashMap<Uuid, AgentTypingWindow>,
+    user_id: Uuid,
+    at: Instant,
+) -> bool {
+    let window = windows.entry(user_id).or_insert(AgentTypingWindow {
+        started: at,
+        events: 0,
+    });
+    if at.saturating_duration_since(window.started) >= std::time::Duration::from_secs(1) {
+        *window = AgentTypingWindow {
+            started: at,
+            events: 0,
+        };
+    }
+    if window.events >= AGENT_TYPING_PER_SECOND {
+        return false;
+    }
+    window.events += 1;
+    true
 }
 
 #[derive(Debug)]
@@ -1184,9 +1217,11 @@ struct AgentTypingInput {
 /// `POST /internal/agent/typing`: relay clip pal's typing state to the target
 /// account's DM with the assistant. Same token and optional `user` field as
 /// `/internal/agent/notify`, plus `is_typing`. A locked target vault or missing
-/// DM row is a successful no-op: typing state is ephemeral.
+/// DM row is a successful no-op: typing state is ephemeral and must never
+/// create an empty chat row as a side effect.
 async fn agent_typing(
     State(state): State<Arc<AppState>>,
+    Extension(limits): Extension<Arc<AgentNotifyState>>,
     Json(input): Json<AgentTypingInput>,
 ) -> Result<Json<Value>, AppError> {
     let target = resolve_agent_target(&state, input.user.as_deref()).await?;
@@ -1195,19 +1230,23 @@ async fn agent_typing(
     if !crate::prefs::typing_enabled(&preferences) {
         return Ok(Json(json!({"ok": true, "sent": false})));
     }
-    let chat = crate::local::ensure_dm(&state, &assistant, &target, &target.username).await?;
-    // Make sure the target side of the room exists too, so typing works before
-    // clip pal's first message creates it lazily. A locked vault is skipped.
-    if state.storage_for(&target).await.is_ok() {
-        if let Err(error) =
-            crate::local::ensure_dm(&state, &target, &assistant, crate::assistant::TITLE).await
-        {
-            tracing::debug!(
-                code = error.code(),
-                "could not prepare the assistant chat for typing"
-            );
-        }
+    let allowed = {
+        let mut windows = limits.typing.lock().expect("agent typing lock");
+        take_agent_typing_slot(&mut windows, target.id, Instant::now())
+    };
+    if !allowed {
+        tracing::debug!(user = %target.username, "agent typing update rate limited");
+        return Ok(Json(json!({"ok": true})));
     }
+    // Only relay when the target already has the assistant DM row; typing is
+    // ephemeral and must not create an empty conversation.
+    let Ok(target_storage) = state.storage_for(&target).await else {
+        return Ok(Json(json!({"ok": true})));
+    };
+    let room = crate::local::dm_room(assistant.id, target.id);
+    let Some(chat) = target_storage.get_chat_by_remote_id(&room).await? else {
+        return Ok(Json(json!({"ok": true})));
+    };
     if let Err(error) =
         crate::local::deliver_typing(&state, &assistant, &chat, input.is_typing).await
     {
@@ -27238,6 +27277,46 @@ mod tests {
         body["media"]["id"].as_str().expect("media id").to_owned()
     }
 
+    async fn upload_expiring_test_media(server: &TestServer, token: &str, bytes: &[u8]) -> String {
+        let boundary = "ppipac-test-boundary";
+        let expires = (now() + chrono::Duration::hours(1)).to_rfc3339();
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+        for (name, value) in [
+            ("view_once", "1"),
+            ("ephemeral", "1"),
+            ("expires_at", expires.as_str()),
+        ] {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/media")
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(body))
+            .expect("request");
+        let (status, body) = server.json(request).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["media"]["id"].as_str().expect("media id").to_owned()
+    }
+
     async fn open_local_direct(server: &TestServer, token: &str, username: &str) -> String {
         let (status, chat) = server
             .json(json_request(
@@ -27457,6 +27536,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn agent_typing_is_rate_limited_per_target() {
+        let mut windows = HashMap::new();
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+        let base = Instant::now();
+        for millis in 0..AGENT_TYPING_PER_SECOND {
+            assert!(
+                take_agent_typing_slot(
+                    &mut windows,
+                    alice,
+                    base + std::time::Duration::from_millis(u64::from(millis)),
+                ),
+                "events inside the budget are allowed"
+            );
+        }
+        assert!(
+            !take_agent_typing_slot(
+                &mut windows,
+                alice,
+                base + std::time::Duration::from_millis(20),
+            ),
+            "the eleventh event in the same second is ignored"
+        );
+        assert!(
+            take_agent_typing_slot(&mut windows, bob, base),
+            "each target has its own bucket"
+        );
+        assert!(
+            take_agent_typing_slot(
+                &mut windows,
+                alice,
+                base + std::time::Duration::from_secs(1),
+            ),
+            "the next second refills the bucket"
+        );
+    }
+
     #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn agent_typing_broadcasts_to_target_and_uses_the_assistant_dm() {
@@ -27487,6 +27604,23 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+        let assistant = crate::assistant::ensure_user(&server.state)
+            .await
+            .expect("assistant");
+        let assistant_storage = server
+            .state
+            .storage_for(&assistant)
+            .await
+            .expect("assistant storage");
+        let alice_storage = server
+            .state
+            .storage_for(&alice)
+            .await
+            .expect("alice storage");
+        let room = crate::local::dm_room(assistant.id, alice.id);
+
+        // Typing before any message or chat exists is a no-op and must not
+        // create an empty DM row on either side.
         let mut rx = server.state.ws.subscribe();
         let (status, body) = server
             .json(agent_typing_request(
@@ -27495,10 +27629,48 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        assert!(
+            drain_ws_events(&mut rx).is_empty(),
+            "typing with no chat broadcasts nothing"
+        );
+        assert!(
+            assistant_storage
+                .get_chat_by_remote_id(&room)
+                .await
+                .expect("assistant chat lookup")
+                .is_none(),
+            "typing must not create the assistant-side chat row"
+        );
+        assert!(
+            alice_storage
+                .get_chat_by_remote_id(&room)
+                .await
+                .expect("alice chat lookup")
+                .is_none(),
+            "typing must not create the target-side chat row"
+        );
+
+        // Opening the target's clip pal DM enables typing broadcasts.
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice", "is_typing": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["ok"], true);
-        let assistant = crate::assistant::ensure_user(&server.state)
-            .await
-            .expect("assistant");
         let events = drain_ws_events(&mut rx);
         let typing: Vec<&Value> = events
             .iter()
@@ -27510,25 +27682,13 @@ mod tests {
         assert_eq!(data["user_id"], assistant.id.to_string().as_str());
         assert_eq!(data["is_typing"], true);
         assert!(data["timestamp"].is_string(), "{data}");
-        let chat_id = data["chat_id"].as_str().expect("chat id").to_owned();
+        assert_eq!(data["chat_id"], chat_id.as_str());
         assert!(
             !events
                 .iter()
                 .any(|(user, event)| *user == bob.id && event["type"] == "typing"),
             "other accounts must not see the typing event"
         );
-
-        // The broadcast chat id is the target's own clip pal DM.
-        let (status, chat) = server
-            .json(json_request(
-                Method::POST,
-                "/api/v1/assistant/chat",
-                &json!({}),
-                Some(&alice_token),
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{chat}");
-        assert_eq!(chat["id"], chat_id.as_str());
 
         let (status, body) = server
             .json(agent_typing_request(
@@ -27576,7 +27736,11 @@ mod tests {
 
         // With exactly one human, the target field is optional.
         let solo = TestServer::new().await;
-        let (_solo_token, solo_user) = register_plain(&solo, "solo").await;
+        let (solo_token, solo_user) = register_plain(&solo, "solo").await;
+        let solo_assistant = crate::assistant::ensure_user(&solo.state)
+            .await
+            .expect("solo assistant");
+        let solo_room = crate::local::dm_room(solo_assistant.id, solo_user.id);
         let mut solo_rx = solo.state.ws.subscribe();
         let (status, body) = solo
             .json(agent_typing_request(
@@ -27585,13 +27749,46 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let events = drain_ws_events(&mut solo_rx);
         assert!(
-            events
-                .iter()
-                .any(|(user, event)| *user == solo_user.id && event["type"] == "typing"),
-            "{events:?}"
+            drain_ws_events(&mut solo_rx).is_empty(),
+            "typing before the solo assistant DM exists is a no-op"
         );
+        let solo_storage = solo
+            .state
+            .storage_for(&solo_user)
+            .await
+            .expect("solo storage");
+        assert!(
+            solo_storage
+                .get_chat_by_remote_id(&solo_room)
+                .await
+                .expect("solo chat lookup")
+                .is_none(),
+            "typing must not create an empty solo assistant DM"
+        );
+        let (status, chat) = solo
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&solo_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let solo_chat_id = chat["id"].as_str().expect("solo chat id").to_owned();
+        let (status, body) = solo
+            .json(agent_typing_request(
+                &json!({"is_typing": true}),
+                Some(&solo.state.config.agent_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = drain_ws_events(&mut solo_rx);
+        let solo_typing = events
+            .iter()
+            .find(|(user, event)| *user == solo_user.id && event["type"] == "typing")
+            .unwrap_or_else(|| panic!("expected solo typing event: {events:?}"));
+        assert_eq!(solo_typing.1["data"]["chat_id"], solo_chat_id.as_str());
     }
 
     #[allow(clippy::too_many_lines)]
@@ -27856,6 +28053,184 @@ mod tests {
         assert!(!direct_caps.replies && !direct_caps.threads && !direct_caps.local_polls);
         assert!(!direct_caps.voice && !direct_caps.stickers && !direct_caps.presence);
         assert!(!direct_caps.private_reply);
+    }
+
+    #[tokio::test]
+    async fn local_media_copy_resets_view_once_and_expiry() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let png = tiny_png();
+        let sender_media_id = upload_expiring_test_media(&server, &alice_token, &png).await;
+
+        // The sender's attachment really is view-once/ephemeral/expiring.
+        let alice_storage = server
+            .state
+            .storage_for(&alice)
+            .await
+            .expect("alice storage");
+        let sender_media = alice_storage
+            .get_media(Uuid::parse_str(&sender_media_id).expect("media uuid"))
+            .await
+            .expect("sender media lookup")
+            .expect("sender media");
+        assert!(sender_media.view_once);
+        assert!(sender_media.ephemeral);
+        assert!(sender_media.expires_at.is_some());
+
+        let bob_chat = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bob_chat}/messages"),
+                &json!({"media_ids": [sender_media_id], "text": "a normal photo"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        let bob_storage = server.state.storage_for(&bob).await.expect("bob storage");
+        let chat = bob_storage
+            .get_chat_by_remote_id(&crate::local::dm_room(alice.id, bob.id))
+            .await
+            .expect("chat lookup")
+            .expect("bob chat copy");
+        let page = bob_storage
+            .list_messages(chat.id, None, 10, false, None)
+            .await
+            .expect("messages");
+        let copy = page
+            .messages
+            .iter()
+            .find(|message| message.kind == MessageKind::Image)
+            .expect("photo copy");
+        assert!(!copy.view_once, "message copy is not view-once");
+        let media_ref = copy.media.as_ref().expect("media ref");
+        assert!(!media_ref.view_once);
+        assert!(!media_ref.ephemeral);
+        assert!(media_ref.expires_at.is_none());
+        let row = bob_storage
+            .get_media(media_ref.id)
+            .await
+            .expect("recipient media lookup")
+            .expect("recipient media row");
+        assert!(!row.view_once);
+        assert!(!row.ephemeral);
+        assert!(row.expires_at.is_none());
+        assert_eq!(
+            notification_content(copy.kind, copy.text.as_deref(), Some(media_ref)),
+            "a normal photo"
+        );
+        // A normal photo opens without the view-once `open=1` commit.
+        let (status, _headers, downloaded) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{}", media_ref.id),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, png);
+    }
+
+    #[tokio::test]
+    async fn local_media_fanout_retry_is_idempotent_and_cleans_orphans() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let png = tiny_png();
+        let sender_media_id = upload_test_media(&server, &alice_token, &png).await;
+        let bob_chat = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bob_chat}/messages"),
+                &json!({"media_ids": [sender_media_id]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        let alice_storage = server
+            .state
+            .storage_for(&alice)
+            .await
+            .expect("alice storage");
+        let sender_chat = alice_storage
+            .get_chat(Uuid::parse_str(&bob_chat).expect("chat uuid"))
+            .await
+            .expect("chat lookup")
+            .expect("sender chat");
+        let source = alice_storage
+            .list_messages(sender_chat.id, None, 10, false, None)
+            .await
+            .expect("sender messages")
+            .messages
+            .into_iter()
+            .find(|message| message.kind == MessageKind::Image)
+            .expect("sender photo");
+        let bob_storage = server.state.storage_for(&bob).await.expect("bob storage");
+        let room = crate::local::dm_room(alice.id, bob.id);
+        let bob_chat_row = bob_storage
+            .get_chat_by_remote_id(&room)
+            .await
+            .expect("bob chat lookup")
+            .expect("bob chat");
+        let count_media_files = || {
+            std::fs::read_dir(bob_storage.media_dir())
+                .expect("media dir")
+                .count()
+        };
+        let files_before = count_media_files();
+        assert!(files_before > 0, "the first copy wrote media files");
+
+        // Replaying the same fan-out must not duplicate the message or leave
+        // another copied media row/file behind.
+        crate::local::deliver_local_message(&server.state, &alice, &sender_chat, &source)
+            .await
+            .expect("replay");
+        let messages = bob_storage
+            .list_messages(bob_chat_row.id, None, 10, false, None)
+            .await
+            .expect("bob messages")
+            .messages;
+        assert_eq!(messages.len(), 1, "replay did not duplicate the copy");
+        assert_eq!(count_media_files(), files_before, "replay copied no media");
+
+        // The cleanup helper removes an unreferenced media row and its file.
+        let orphan = bob_storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: None,
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &tiny_png(),
+            )
+            .await
+            .expect("orphan media");
+        assert!(bob_storage.media_file_exists(orphan.id));
+        assert!(bob_storage
+            .delete_unreferenced_media(orphan.id)
+            .await
+            .expect("cleanup orphan"));
+        assert!(!bob_storage.media_file_exists(orphan.id));
+        // Referenced media is never removed by the orphan cleanup.
+        let copy_media_id = messages[0].media.as_ref().expect("copy media").id;
+        assert!(!bob_storage
+            .delete_unreferenced_media(copy_media_id)
+            .await
+            .expect("referenced cleanup lookup"));
+        assert!(bob_storage.media_file_exists(copy_media_id));
     }
 
     #[tokio::test]
