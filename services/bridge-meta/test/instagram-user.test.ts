@@ -12,6 +12,8 @@ import {
 } from "instagram-private-api";
 
 import { parseCredentials } from "../src/credentials.js";
+import { loadConfig, type MetaConfig } from "../src/config.js";
+import { MetaSessionManager } from "../src/sessions/manager.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
 import { InstagramUserSession, instagramAvatarUrl } from "../src/instagram-user/session.js";
 import { INSTAGRAM_ANDROID_PROFILE } from "../src/instagram-user/client.js";
@@ -93,8 +95,17 @@ function thread(items: Json[]): Json {
 
 class FakeFeed {
   moreAvailable = false;
-  constructor(private readonly pages: Json[][]) {}
+  constructor(
+    private readonly pages: Json[][],
+    private readonly owner?: FakeInstagram,
+  ) {}
   async items(): Promise<Json[]> {
+    if (this.owner?.feedGate !== null && this.owner?.feedGate !== undefined) {
+      await this.owner.feedGate;
+    }
+    const failure =
+      this.owner?.inboxErrors.shift() ?? this.owner?.failInbox ?? null;
+    if (failure !== null && failure !== undefined) throw failure;
     const page = this.pages.shift() ?? [];
     this.moreAvailable = this.pages.length > 0;
     return page;
@@ -116,10 +127,16 @@ class FakeInstagram {
   cookieValues: Record<string, string> = { ds_user_id: "42", sessionid: "sid" };
   pages: Json[][] = [];
   failInbox: Error | null = null;
+  /** Errors thrown once each by the next inbox page fetch. */
+  inboxErrors: Error[] = [];
+  /** Await this promise before serving any inbox page (tests block sync). */
+  feedGate: Promise<void> | null = null;
+  inboxCalls = 0;
   leaveError: Error | null = null;
   failReaction: Error | null = null;
 
   readonly request = {
+    defaults: {} as { timeout?: number },
     send: vi.fn(
       async (options: {
         url?: string;
@@ -176,7 +193,10 @@ class FakeInstagram {
   };
 
   readonly feed = {
-    directInbox: () => new FakeFeed(this.pages),
+    directInbox: () => {
+      this.inboxCalls += 1;
+      return new FakeFeed(this.pages, this);
+    },
   };
 
   readonly challenge = {
@@ -214,7 +234,10 @@ class FakeInstagram {
   }
 }
 
-function context(credentials: Record<string, unknown>): AdapterSessionContext {
+function context(
+  credentials: Record<string, unknown>,
+  configOverrides: Partial<MetaConfig> = {},
+): AdapterSessionContext {
   const server: ServerClient = {
     fetchMedia: async () => ({ buffer: Buffer.from("bytes"), contentType: "image/jpeg" }),
     uploadMedia: async (): Promise<MediaRef> => ({
@@ -245,7 +268,7 @@ function context(credentials: Record<string, unknown>): AdapterSessionContext {
       },
       testConfig(),
     ),
-    config: testConfig({ instagramPollIntervalMs: 2_000 }),
+    config: testConfig({ instagramPollIntervalMs: 2_000, ...configOverrides }),
     logger,
     server,
     callbacks: {
@@ -253,6 +276,12 @@ function context(credentials: Record<string, unknown>): AdapterSessionContext {
       onStatus: () => undefined,
     },
   };
+}
+
+async function startSynced(session: InstagramUserSession): Promise<void> {
+  await session.start();
+  await (session as unknown as { initialSync: Promise<void> | null })
+    .initialSync;
 }
 
 let events: BridgeEventPayload[] = [];
@@ -758,6 +787,56 @@ describe("InstagramLoginManager", () => {
       "Instagram sign-in failed (IgResponseError, HTTP 500).",
     );
   });
+
+  it("applies the configured request timeout to password and web session clients", async () => {
+    const passwordClient = new FakeInstagram();
+    const passwordManager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => passwordClient.asClient(),
+      requestTimeoutMs: 12_345,
+    });
+    const password = await passwordManager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(password.state).toBe("connected");
+    expect(passwordClient.request.defaults.timeout).toBe(12_345);
+
+    const webClient = new FakeInstagram();
+    const webManager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => webClient.asClient(),
+      requestTimeoutMs: 23_456,
+    });
+    const web = await webManager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: webSession,
+    });
+    expect(web.state).toBe("connected");
+    expect(webClient.request.defaults.timeout).toBe(23_456);
+  });
+
+  it("passes the configured request timeout from the session manager to login", async () => {
+    const client = new FakeInstagram();
+    const manager = new MetaSessionManager({
+      config: testConfig({ instagramRequestTimeoutMs: 7_777 }),
+      logger,
+      instagramClientFactory: () => client.asClient(),
+    });
+    try {
+      const result = await manager.loginStart(
+        INSTAGRAM_ACCOUNT_ID,
+        { mode: "user", username: "me", password: "secret" },
+        "instagram",
+      );
+      expect(result.state).toBe("connected");
+      expect(client.request.defaults.timeout).toBe(7_777);
+    } finally {
+      await manager.shutdown();
+    }
+  });
 });
 
 describe("InstagramUserSession", () => {
@@ -791,7 +870,7 @@ describe("InstagramUserSession", () => {
     ) as Json;
     client.pages = [[fixture]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     const messages = events
       .filter((event) => event.type === "message")
       .map((event) => event.data as {
@@ -835,7 +914,7 @@ describe("InstagramUserSession", () => {
     };
     client.pages = [[group]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     const data = events.find((event) => event.type === "message")?.data as {
       chat: Record<string, unknown>;
       message: { sender_avatar?: string };
@@ -852,7 +931,7 @@ describe("InstagramUserSession", () => {
     const client = new FakeInstagram();
     client.pages = [[thread([item("m1", "hello")])]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(session.status().state).toBe("connected");
     expect(
       events.filter((event) => event.type === "message").map((event) => event.data),
@@ -915,7 +994,7 @@ describe("InstagramUserSession", () => {
     };
     client.pages = [[direct, group]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
 
     await expect(session.leave({ remote_id: "t1" })).rejects.toThrow(
       "cannot leave a 1:1 chat",
@@ -951,7 +1030,7 @@ describe("InstagramUserSession", () => {
     const existing = thread([item("m1", "hello")]);
     client.pages = [[existing]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
 
     const newer = thread([
       item("m2", "again", "1700000001000000"),
@@ -974,7 +1053,7 @@ describe("InstagramUserSession", () => {
       context({ session: null }),
       () => client.asClient(),
     );
-    await session.start();
+    await startSynced(session);
     // A missing session cannot finish interactively; staying `connecting`
     // would block Reconnect and retry the same failure forever.
     expect(session.status().state).toBe("error");
@@ -989,7 +1068,7 @@ describe("InstagramUserSession", () => {
     const client = new FakeInstagram();
     client.state.deserialize.mockRejectedValueOnce(new Error("expired"));
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(session.status().state).toBe("error");
     expect(session.status().last_error).toMatch(/expired/i);
     await session.stop();
@@ -1001,7 +1080,7 @@ describe("InstagramUserSession", () => {
     client.cookieValues = { ds_user_id: "42", sessionid: "sid" };
     client.state.authorization = undefined;
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(session.status().state).toBe("connected");
     expect(client.state.authorization).toBe(
       webSessionAuthorization({ ds_user_id: "42", sessionid: "sid" }),
@@ -1012,22 +1091,16 @@ describe("InstagramUserSession", () => {
   it("stays connecting when a live session needs a checkpoint code", async () => {
     events = [];
     const client = new FakeInstagram();
-    client.user.info
-      .mockImplementationOnce(async () => ({
-        pk: 42,
-        username: "me",
-        full_name: "Me",
-      }))
-      .mockRejectedValueOnce(
-        new IgCheckpointError(
-          fakeResponse({
-            message: "challenge_required",
-            challenge: { url: "https://i.instagram.com/challenge/" },
-          }),
-        ),
-      );
+    client.user.info.mockRejectedValueOnce(
+      new IgCheckpointError(
+        fakeResponse({
+          message: "challenge_required",
+          challenge: { url: "https://i.instagram.com/challenge/" },
+        }),
+      ),
+    );
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(session.status().state).toBe("connecting");
     expect(session.status().last_error).toMatch(/security check/i);
     await session.stop();
@@ -1038,7 +1111,7 @@ describe("InstagramUserSession", () => {
     const client = new FakeInstagram();
     client.pages = [[thread([])]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     await expect(
       session.typing({ remote_id: "t1", is_typing: true }),
     ).rejects.toThrow(/typing/i);
@@ -1050,7 +1123,7 @@ describe("InstagramUserSession", () => {
     const client = new FakeInstagram();
     client.pages = [[thread([item("m1", "hello")])]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(session.status().capabilities?.reactions).toBe(true);
 
     await session.react({
@@ -1123,7 +1196,7 @@ describe("InstagramUserSession", () => {
     const message = item("m1", "hello");
     client.pages = [[thread([message])]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(events.filter((event) => event.type === "reaction")).toEqual([]);
 
     // Someone reacts to the existing message: the next poll sees it in place.
@@ -1220,7 +1293,7 @@ describe("InstagramUserSession", () => {
       ],
     ];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     expect(
       events
         .filter((event) => event.type === "reaction")
@@ -1244,7 +1317,7 @@ describe("InstagramUserSession", () => {
       fakeResponse({ message: "Something broke" }, { statusCode: 500 }),
     );
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     await expect(
       session.react({
         remote_id: "t1",
@@ -1291,7 +1364,7 @@ describe("InstagramUserSession", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       const session = new InstagramUserSession(context({}), () => client.asClient());
-      await session.start();
+      await startSynced(session);
       const messages = events
         .filter((event) => event.type === "message")
         .map((event) => event.data as {
@@ -1342,7 +1415,7 @@ describe("InstagramUserSession", () => {
     );
     try {
       const session = new InstagramUserSession(context({}), () => client.asClient());
-      await session.start();
+      await startSynced(session);
       const messages = events
         .filter((event) => event.type === "message")
         .map((event) => (event.data as { message: { kind: string; text?: string } }).message);
@@ -1416,7 +1489,7 @@ describe("InstagramUserSession", () => {
       ],
     ];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     const messages = events
       .filter((event) => event.type === "message")
       .map((event) => (event.data as { message: { remote_id: string; text?: string } }).message);
@@ -1474,7 +1547,7 @@ describe("InstagramUserSession", () => {
     ];
     try {
       const session = new InstagramUserSession(context({}), () => client.asClient());
-      await session.start();
+      await startSynced(session);
       const messages = events
         .filter((event) => event.type === "message")
         .map((event) => (event.data as { message: { remote_id: string; kind: string; text?: string } }).message);
@@ -1497,6 +1570,249 @@ describe("InstagramUserSession", () => {
     } finally {
       debug.mockRestore();
     }
+  });
+
+  it("resolves start before the initial inbox sync finishes and emits after release", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    let release!: () => void;
+    client.feedGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status()).toMatchObject({
+      state: "connected",
+      connected: true,
+    });
+    expect(events.filter((event) => event.type === "message")).toHaveLength(0);
+    // connect() and start() share one self-user lookup.
+    expect(client.user.info).toHaveBeenCalledTimes(1);
+    expect(client.inboxCalls).toBe(1);
+
+    release();
+    await (session as unknown as { initialSync: Promise<void> }).initialSync;
+    const messages = events.filter((event) => event.type === "message");
+    expect(messages).toHaveLength(1);
+    expect(
+      (messages[0]?.data as { message: { remote_id: string } }).message
+        .remote_id,
+    ).toBe("m1");
+    await session.stop();
+  });
+
+  it("does not start a second inbox fetch when poll runs during the initial sync", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    let release!: () => void;
+    client.feedGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    await (session as unknown as { poll(): Promise<void> }).poll();
+    expect(client.inboxCalls).toBe(1);
+    release();
+    await (session as unknown as { initialSync: Promise<void> }).initialSync;
+    expect(client.inboxCalls).toBe(1);
+    expect(events.filter((event) => event.type === "message")).toHaveLength(1);
+    await session.stop();
+  });
+
+  it("ignores a second start while the session is already running", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    await session.start();
+    await session.start();
+    expect(client.inboxCalls).toBe(1);
+    await session.stop();
+  });
+
+  it("keeps the session connected when the initial inbox sync fails transiently", async () => {
+    events = [];
+    const warn = vi.spyOn(logger, "warn");
+    const client = new FakeInstagram();
+    client.inboxErrors.push(new Error("temporary inbox failure"));
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    try {
+      await startSynced(session);
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect((session as unknown as { failures: number }).failures).toBe(1);
+      expect(
+        (session as unknown as { pollTimer: unknown }).pollTimer,
+      ).not.toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: INSTAGRAM_ACCOUNT_ID }),
+        "Instagram initial inbox sync failed",
+      );
+      expect(events.filter((event) => event.type === "message")).toHaveLength(0);
+
+      // The next poll retries the inbox and ingests the page.
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect(events.filter((event) => event.type === "message")).toHaveLength(1);
+      await session.stop();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("signs the session out when the initial inbox sync hits an auth failure", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.inboxErrors.push(
+      new IgResponseError(
+        fakeResponse(
+          { message: "login_required" },
+          { statusCode: 401, statusMessage: "Unauthorized" },
+        ),
+      ),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    expect(session.status()).toMatchObject({
+      state: "error",
+      connected: false,
+      last_error:
+        "Instagram signed this session out. Sign in again to reconnect.",
+    });
+    expect((session as unknown as { running: boolean }).running).toBe(false);
+    await session.stop();
+  });
+
+  it("stays disconnected and emits nothing when stopped during the initial sync", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    let release!: () => void;
+    client.feedGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    await session.stop();
+    expect(session.status()).toMatchObject({
+      state: "disconnected",
+      connected: false,
+    });
+    const countAfterStop = events.length;
+    release();
+    await (session as unknown as { initialSync: Promise<void> }).initialSync;
+    expect(session.status()).toMatchObject({
+      state: "disconnected",
+      connected: false,
+    });
+    expect(events.length).toBe(countAfterStop);
+    expect(events.filter((event) => event.type === "message")).toHaveLength(0);
+  });
+
+  it("applies the configured request timeout to the session client", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const session = new InstagramUserSession(
+      context({}, { instagramRequestTimeoutMs: 9_000 }),
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    expect(client.request.defaults.timeout).toBe(9_000);
+    await session.stop();
+  });
+
+  it("parses INSTAGRAM_REQUEST_TIMEOUT_MS with defaults and bounds", () => {
+    expect(loadConfig({} as NodeJS.ProcessEnv).instagramRequestTimeoutMs).toBe(
+      15_000,
+    );
+    expect(
+      loadConfig({
+        INSTAGRAM_REQUEST_TIMEOUT_MS: "2500",
+      } as NodeJS.ProcessEnv).instagramRequestTimeoutMs,
+    ).toBe(2_500);
+    expect(() =>
+      loadConfig({
+        INSTAGRAM_REQUEST_TIMEOUT_MS: "999",
+      } as NodeJS.ProcessEnv),
+    ).toThrow(/INSTAGRAM_REQUEST_TIMEOUT_MS/);
+    expect(() =>
+      loadConfig({
+        INSTAGRAM_REQUEST_TIMEOUT_MS: "120001",
+      } as NodeJS.ProcessEnv),
+    ).toThrow(/INSTAGRAM_REQUEST_TIMEOUT_MS/);
+  });
+
+  it("stays disconnected when stopped while connect is still deserializing", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    let release!: () => void;
+    client.state.deserialize.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    const startPromise = session.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.stop();
+    release();
+    await startPromise;
+    expect(session.status()).toMatchObject({
+      state: "disconnected",
+      connected: false,
+    });
+    expect(client.user.info).not.toHaveBeenCalled();
+    expect(
+      events.some(
+        (event) =>
+          event.type === "connection" &&
+          (event.data as { state?: string }).state === "connected",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not report a network failure as an expired session", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.user.info.mockRejectedValueOnce(
+      new IgNetworkError(new Error("ECONNREFUSED")),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().state).toBe("error");
+    expect(session.status().last_error).toBe(
+      "Instagram could not be reached. The bridge will retry when you reconnect.",
+    );
+    await session.stop();
+
+    const timedOut = new FakeInstagram();
+    timedOut.user.info.mockRejectedValueOnce(
+      Object.assign(new Error("timeout of 15000ms exceeded"), {
+        name: "TimeoutError",
+      }),
+    );
+    const timeoutSession = new InstagramUserSession(
+      context({}),
+      () => timedOut.asClient(),
+    );
+    await timeoutSession.start();
+    expect(timeoutSession.status().state).toBe("error");
+    expect(timeoutSession.status().last_error).toBe(
+      "Instagram could not be reached. The bridge will retry when you reconnect.",
+    );
+    await timeoutSession.stop();
   });
 
   it("seeds existing item reactions during ingest", async () => {
@@ -1525,7 +1841,7 @@ describe("InstagramUserSession", () => {
     };
     client.pages = [[thread([message])]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    await session.start();
+    await startSynced(session);
     const reactions = events
       .filter((event) => event.type === "reaction")
       .map((event) => event.data);

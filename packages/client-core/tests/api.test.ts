@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ApiClient,
@@ -173,5 +173,39 @@ describe("ApiClient", () => {
       status: 0,
       code: "timeout",
     });
+  });
+
+  it("applies a per-request timeoutMs override on post", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        });
+      }) as unknown as typeof fetch;
+
+      const api = makeClient(fetchImpl, { timeoutMs: 60_000, retries: 0 });
+      let settled = false;
+      const request = api
+        .post("/api/v1/accounts/acc1/login/start", {}, { timeoutMs: 90 })
+        .then(
+          () => {
+            throw new Error("request should not resolve");
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+
+      await vi.advanceTimersByTimeAsync(89);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await request).toMatchObject({ status: 0, code: "timeout" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

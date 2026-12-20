@@ -375,7 +375,7 @@ copies the DEK into the OS keystore, and the next launch sends it to
 - **Automatic unlock** (on by default) — the phone opens straight to the inbox.
   Settings → **Quick unlock** → *Ask for the password on launch* turns it off.
   An explicit **Lock** drops the copy, so the next launch asks once.
-- **Quick PIN** — 6–12 digits seal a copy of the key with Argon2id. Five wrong
+- **Quick PIN** — 4–12 digits seal a copy of the key with Argon2id. Five wrong
   tries delete it; the account password always works.
 - **Fingerprint / face / device PIN** — the key sits behind the OS prompt
   (Android Keystore / iOS Keychain via `expo-secure-store`).

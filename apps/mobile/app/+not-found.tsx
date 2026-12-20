@@ -4,6 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { Screen } from "@/components/ui/screen";
+import { useI18n } from "@/lib/i18n";
 import { colors, space } from "@/lib/theme";
 
 /**
@@ -12,6 +13,7 @@ import { colors, space } from "@/lib/theme";
  */
 export default function NotFoundScreen() {
   const router = useRouter();
+  const { t } = useI18n();
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -21,18 +23,18 @@ export default function NotFoundScreen() {
             ppipac
           </AppText>
           <AppText variant="title" style={styles.title}>
-            This screen does not exist.
+            {t("notFound.title")}
           </AppText>
           <AppText variant="meta" color={colors.moss} style={styles.message}>
-            The link may be old or mistyped.
+            {t("notFound.message")}
           </AppText>
         </View>
         <Button
           variant="signal"
           onPress={() => router.replace("/")}
-          accessibilityLabel="Open ppipac"
+          accessibilityLabel={t("notFound.open")}
         >
-          Open ppipac
+          {t("notFound.open")}
         </Button>
       </View>
     </Screen>

@@ -45,6 +45,23 @@ export function applyInstagramAndroidProfile(ig: InstagramClient): void {
 }
 
 /**
+ * Bound every private-API request made by this client. `instagram-private-api`
+ * merges `request.defaults` into each request (via `defaultsDeep`), so setting
+ * `timeout` here caps login and inbox calls without patching node_modules.
+ */
+export function applyInstagramRequestTimeout(
+  ig: InstagramClient,
+  timeoutMs: number,
+): void {
+  const request = ig.request as unknown as {
+    defaults?: { timeout?: number };
+  };
+  if (request.defaults !== undefined && request.defaults !== null) {
+    request.defaults.timeout = timeoutMs;
+  }
+}
+
+/**
  * Read the signed-in account. `/api/v1/users/<id>/info/` answers a browser
  * session imported through IGT:2, while the legacy `current_user` endpoint is
  * rejected with the generic "We're sorry" error.

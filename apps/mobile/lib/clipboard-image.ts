@@ -5,19 +5,16 @@
  * keyboard) only works for content types the focused `EditText` advertises. A
  * React Native `TextInput` advertises text only, so the system shows its red
  * "this app does not support pasting images here" toast and never hands the
- * bytes over. The attach menu therefore offers an explicit "Paste photo from
- * clipboard" action: it is the only thing that reads the clipboard, and only
- * when the user taps it.
+ * bytes over. Image pastes reach the composer only through the native
+ * TextInput event path (`onImagePaste`, from Gboard's clipboard image tap via
+ * commitContent or the system Paste menu); this module never reads the
+ * clipboard from JS.
  *
- * `expo-clipboard` 58 does expose `getImageAsync()` on Android (the Kotlin
- * module decodes the `content://` URI with `ImageDecoder`), so no new native
- * module is needed for the JS path.
- *
- * This module is deliberately split:
+ * This module is split:
  *  - the top half is pure (payload in, decision out) and is what the tests pin;
- *  - the bottom half does the native reads and the cache file write, and loads
- *    its native modules lazily so importing the pure half never drags a device
- *    module into a test run.
+ *  - the bottom half subscribes to native paste events and loads its native
+ *    modules lazily so importing the pure half never drags a device module
+ *    into a test run.
  */
 
 import type { UploadAsset } from "./types";
@@ -26,19 +23,10 @@ import type { UploadAsset } from "./types";
  * Ceiling for one pasted photo, in bytes of the decoded image.
  *
  * The server accepts 50 MiB, so this is not a server limit — it is the JS
- * heap. `getImageAsync()` hands back the whole image as one base64 string
- * (about 1.33× the byte count on top of the native bitmap), so a pathological
- * paste would sit in memory as tens of megabytes before the upload even
- * starts. 16 MiB covers any phone photo or screenshot re-encoded as JPEG and
- * refuses the freak case with a line instead of an OOM. The clipboard image is
- * requested as JPEG for the same reason: a PNG re-encode of a 12 MP camera
- * photo is routinely larger than the original file.
+ * heap. 16 MiB covers any phone photo or screenshot and refuses the freak case
+ * with a line instead of an OOM.
  */
 export const MAX_CLIPBOARD_IMAGE_BYTES = 16 * 1024 * 1024;
-
-/** Requested from `getImageAsync`; JPEG keeps the base64 string small. */
-const CLIPBOARD_FORMAT = "jpeg";
-const CLIPBOARD_JPEG_QUALITY = 0.92;
 
 /**
  * One raw observation of the clipboard, in the module's own vocabulary.
@@ -195,23 +183,6 @@ export function clipboardPasteEventResult(
   }
   return clipboardNativeResult(event, options);
 }
-
-/** The cheap probe: only ever a MIME check, no bytes are read. */
-export type ClipboardProbe =
-  | { state: "image" }
-  | { state: "uri"; uri: string }
-  | { state: "none" };
-
-/**
- * What the composer should do with a probe.
- *
- * `paste`   — show the chip and the sheet row; both stage the photo.
- * `explain` — no decodable image, but a `content://`-ish link: the sheet row is
- *             still tappable so the tap can say why, instead of leaving a dead
- *             grey label with no explanation anywhere.
- * `none`    — nothing to offer; no chip, no enabled row.
- */
-export type ClipboardOffer = "paste" | "explain" | "none";
 
 const DATA_URI = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]*)$/i;
 const BASE64_ONLY = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -486,165 +457,10 @@ export function clipboardNativeResult(
   return { kind: "refuse", reason: "empty", message: "The clipboard has no image." };
 }
 
-/**
- * The chip / sheet-row predicate.
- *
- * The chip only ever appears for a real `image/*` clipboard. The sheet row is
- * also enabled for a `content://`-looking clipboard so the tap can explain it —
- * an enabled row that answers is better than a dead one.
- */
-export function clipboardOffer(
-  probe: ClipboardProbe,
-  options: { room: number; editing?: boolean; busy?: boolean },
-): ClipboardOffer {
-  if (options.editing || options.busy || options.room <= 0) return "none";
-  if (probe.state === "image") return "paste";
-  if (probe.state === "uri") return "explain";
-  return "none";
-}
-
 /* ------------------------------------------------------------------------- *
- * Device half: one deliberate read and one cache write. Loaded lazily, so the
- * pure half above can be imported by a test runner that has no React Native.
+ * Device half: listen for native paste events. Loaded lazily, so the pure
+ * half above can be imported by a test runner that has no React Native.
  * ------------------------------------------------------------------------- */
-
-/** Android throws `NoPermissionException` on a `SecurityException`; iOS nulls. */
-function isPermissionFailure(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.name} ${error.message}` : "";
-  return /permission|security/i.test(text);
-}
-
-/**
- * Read the clipboard image, write it to the cache, and hand back exactly the
- * `UploadAsset` the gallery picker would have produced. The caller feeds it to
- * the existing upload loop, so preview, progress, cancel and send are the same
- * code path — there is no second upload route.
- *
- * On Android 10+ APK 52+ the local native module reads every ClipData shape
- * (image URI, text/uri-list, intent URI) and copies the bytes into the cache
- * while the clipboard's transient read grant is alive. Older APKs and iOS keep
- * the `expo-clipboard` path below; the JS ships independently over OTA, so it
- * must never assume the native module exists.
- */
-export async function pasteClipboardPhoto(): Promise<
-  { kind: "asset"; asset: UploadAsset } | { kind: "refuse"; message: string }
-> {
-  let payload: ClipboardPayload;
-  const { Platform } = await import("react-native");
-
-  if (Platform.OS === "android") {
-    let native: { pasteImageAsync?: () => Promise<unknown> } | null = null;
-    try {
-      const { requireOptionalNativeModule } = await import("expo");
-      native = requireOptionalNativeModule("ClipboardPaste") as {
-        pasteImageAsync?: () => Promise<unknown>;
-      } | null;
-    } catch {
-      native = null;
-    }
-    if (native && typeof native.pasteImageAsync === "function") {
-      try {
-        const raw = await native.pasteImageAsync();
-        const decision = clipboardNativeResult((raw ?? { state: "error" }) as ClipboardNativeResult);
-        return decision.kind === "asset"
-          ? { kind: "asset", asset: decision.asset }
-          : { kind: "refuse", message: decision.message };
-      } catch (cause) {
-        return {
-          kind: "refuse",
-          message: isPermissionFailure(cause)
-            ? "Android did not let ppipac read the clipboard. Try again, or attach the photo from the gallery."
-            : "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
-        };
-      }
-    }
-  }
-
-  try {
-    const Clipboard = await import("expo-clipboard");
-    const image = await Clipboard.getImageAsync({
-      format: CLIPBOARD_FORMAT,
-      jpegQuality: CLIPBOARD_JPEG_QUALITY,
-    });
-
-    if (image?.data) {
-      payload = { state: "image", data: image.data };
-    } else {
-      // No image: read the text only on Android, where a file manager leaves a
-      // `content://` link and the line can say so. On iOS the same read would
-      // raise the system paste banner for nothing.
-      payload =
-        Platform.OS === "android"
-          ? { state: "text", text: await Clipboard.getStringAsync() }
-          : { state: "none" };
-    }
-  } catch (cause) {
-    payload = isPermissionFailure(cause) ? { state: "denied" } : { state: "error" };
-  }
-
-  const paste = clipboardPaste(payload);
-  if (paste.kind !== "stage") {
-    return { kind: "refuse", message: paste.message };
-  }
-
-  try {
-    const FileSystem = await import("expo-file-system/legacy");
-    const directory = FileSystem.cacheDirectory;
-    if (!directory) throw new Error("This device has no cache directory.");
-    const ext = paste.fileName.split(".").pop() ?? "jpeg";
-    const name = `clipboard-${Date.now()}.${ext}`;
-    const uri = `${directory}${name}`;
-    // `EncodingType.Base64` is the string "base64"; naming it avoids importing
-    // the enum into the pure half.
-    await FileSystem.writeAsStringAsync(uri, paste.base64, { encoding: "base64" });
-    await pruneClipboardCache(FileSystem, directory, name);
-    return {
-      kind: "asset",
-      asset: {
-        uri,
-        name: paste.fileName,
-        type: paste.mimeType,
-        size: paste.byteLength,
-      },
-    };
-  } catch {
-    return {
-      kind: "refuse",
-      message: "The clipboard image could not be saved for upload. Try again.",
-    };
-  }
-}
-
-/** Keep at most four `clipboard-*` cache files; best effort, never fatal. */
-async function pruneClipboardCache(
-  FileSystem: {
-    readDirectoryAsync: (uri: string) => Promise<string[]>;
-    getInfoAsync: (uri: string) => Promise<{ exists: boolean; modificationTime?: number }>;
-    deleteAsync: (uri: string, options?: { idempotent?: boolean }) => Promise<void>;
-  },
-  directory: string,
-  keepName: string,
-): Promise<void> {
-  try {
-    const names = await FileSystem.readDirectoryAsync(directory);
-    const others = names.filter((name) => /^clipboard-/.test(name) && name !== keepName);
-    const entries = await Promise.all(
-      others.map(async (name) => {
-        const info = await FileSystem.getInfoAsync(`${directory}${name}`);
-        return {
-          name,
-          time: info.exists && typeof info.modificationTime === "number" ? info.modificationTime : 0,
-        };
-      }),
-    );
-    entries.sort((a, b) => b.time - a.time);
-    for (const entry of entries.slice(3)) {
-      await FileSystem.deleteAsync(`${directory}${entry.name}`, { idempotent: true });
-    }
-  } catch {
-    // Cache pruning is housekeeping; a failed listing must not fail the paste.
-  }
-}
 
 /**
  * Subscribe to image pastes the Android TextInput captured on an explicit user
@@ -653,7 +469,7 @@ async function pruneClipboardCache(
  * into `cache/clipboard-paste/`; this function never reads the clipboard.
  *
  * Loaded lazily and optional: iOS/web and older APKs do not have the event or
- * the module, so the result is null and the attach-sheet tile still works.
+ * the module, so the result is null and native image paste is simply absent.
  */
 export async function subscribeClipboardImagePaste(
   listener: (event: ClipboardPasteEvent) => void,

@@ -45,6 +45,7 @@ import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
 import { clearLinkPreviewCaches } from "./link-preview-client";
 import { purgeMediaCache } from "./media";
+import { translateCurrent } from "./i18n/locales";
 import { decideUnlockKey } from "./offline";
 import { unregisterPushToken } from "./push";
 import {
@@ -380,9 +381,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (snapshot.user.storage_mode === "encrypted") {
           if (!hasEncryptedVault(stored.vault)) {
             dropSession();
-            setRestoreError(
-              "This session has no vault. Sign in again to restore access.",
-            );
+            setRestoreError(translateCurrent("auth.sessionNoVault"));
             apply("signed_out");
             return;
           }
@@ -443,9 +442,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           apply("signed_out");
           return;
         }
-        setRestoreError(
-          "The server could not be reached. Check that it is running and on the same network.",
-        );
+        setRestoreError(translateCurrent("auth.serverUnreachableDetail"));
         apply("restore_failed");
       }
     })();
@@ -455,9 +452,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Invalidate the slow work so it cannot overwrite this screen if it
       // happens to finish later.
       restoreToken.current = advanceEpoch(restoreToken.current);
-      setRestoreError(
-        "The server or the device key did not answer. Check the connection and try again.",
-      );
+      setRestoreError(translateCurrent("auth.deviceKeyNoAnswer"));
       setAuthStatus("restore_failed");
     }
   }, [
@@ -511,7 +506,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const origin = serverUrl ?? (await loadServerUrl());
       if (!origin) {
         setAuthStatus("needs_setup");
-        throw new Error("Choose a server first.");
+        throw new Error(translateCurrent("auth.chooseServerFirst"));
       }
       setApiBaseUrl(origin);
       const response: LoginResponse = await api.login({
@@ -520,7 +515,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
 
       if (!response.user || typeof response.user.username !== "string") {
-        throw new Error("The server sent an unexpected response.");
+        throw new Error(translateCurrent("auth.unexpectedResponse"));
       }
 
       const session: StoredSession = {
@@ -540,7 +535,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (response.user.storage_mode === "encrypted") {
         if (!hasEncryptedVault(response.vault)) {
           setApiToken(null);
-          throw new Error("This encrypted account has no vault on the server.");
+          throw new Error(translateCurrent("auth.encryptedNoVault"));
         }
         const source = vaultKekSource(response.vault);
         setKekSource(source);
@@ -620,7 +615,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const origin = serverUrl ?? (await loadServerUrl());
       if (!origin) {
         setAuthStatus("needs_setup");
-        throw new Error("Choose a server first.");
+        throw new Error(translateCurrent("auth.chooseServerFirst"));
       }
       setApiBaseUrl(origin);
 
@@ -632,7 +627,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (input.mode === "encrypted") {
           const usePin = Boolean(input.pin);
           if (usePin && input.pin && !pinMeetsMinimum(input.pin)) {
-            throw new Error("The vault PIN needs at least 6 characters.");
+            throw new Error(translateCurrent("auth.vaultPinMin"));
           }
           const secret = usePin && input.pin ? input.pin : input.password;
           const created = await createVault(
@@ -691,7 +686,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (dek: Uint8Array) => {
       if (!sessionRef.current) {
         zeroize(dek);
-        throw new Error("Sign in first.");
+        throw new Error(translateCurrent("auth.signInFirst"));
       }
       // An unlock is starting: a lock that is still awaiting the keystore or
       // the server must not apply its results after this point.
@@ -707,7 +702,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         zeroize(dek);
         throw new VaultUnlockError(
           "wrong_pin",
-          "The server did not accept the saved key. Unlock with your password.",
+          translateCurrent("auth.savedKeyRejected"),
         );
       }
       markServerCheckPending(decision === "keep");
@@ -724,7 +719,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (pin: string) => {
       const session = sessionRef.current;
       if (!session || !hasEncryptedVault(session.vault)) {
-        throw new Error("Sign in first.");
+        throw new Error(translateCurrent("auth.signInFirst"));
       }
       try {
         const dek = await openQuickPin(session.user.username, session.vault, pin);
@@ -741,7 +736,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async () => {
       const session = sessionRef.current;
       if (!session || !hasEncryptedVault(session.vault)) {
-        throw new Error("Sign in first.");
+        throw new Error(translateCurrent("auth.signInFirst"));
       }
       try {
         const prompt = openQuickBio(session.user.username, session.vault);
@@ -754,7 +749,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           );
           throw new QuickUnlockError(
             "timeout",
-            "Device unlock timed out. Tap the fingerprint to try again.",
+            translateCurrent("auth.deviceUnlockTimeout"),
           );
         }
         await unlockWithCachedDek(outcome.value);
@@ -767,14 +762,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const currentDek = useCallback(() => {
     const dek = dekRef.current;
-    if (!dek) throw new QuickUnlockError("missing", "Unlock the vault first.");
+    if (!dek) throw new QuickUnlockError("missing", translateCurrent("auth.unlockVaultFirst"));
     return dek;
   }, []);
 
   const enableQuickPin = useCallback(
     async (pin: string) => {
       const session = sessionRef.current;
-      if (!session) throw new Error("Sign in first.");
+      if (!session) throw new Error(translateCurrent("auth.signInFirst"));
       await enableQuickPinStore(session.user.username, pin, currentDek());
       await refreshQuickUnlock();
       success();
@@ -807,7 +802,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const unlock = useCallback(
     async (pin: string) => {
       const session = sessionRef.current;
-      if (!session) throw new Error("Sign in first.");
+      if (!session) throw new Error(translateCurrent("auth.signInFirst"));
       const vault = session.vault;
       if (!hasEncryptedVault(vault)) {
         setAuthStatus("unlocked");
@@ -829,8 +824,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new VaultUnlockError(
           "wrong_pin",
           unlockError instanceof Error
-            ? "The server did not accept that key. Check the PIN and try again."
-            : "The server did not accept that key.",
+            ? translateCurrent("auth.serverKeyRejectedPin")
+            : translateCurrent("auth.serverKeyRejected"),
         );
       }
 

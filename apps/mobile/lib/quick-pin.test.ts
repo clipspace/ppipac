@@ -11,6 +11,7 @@ import {
 describe("quick PIN rules", () => {
   it("accepts 4 to 12 digits only", () => {
     expect(QUICK_PIN_PATTERN.test("1234")).toBe(true);
+    expect(QUICK_PIN_PATTERN.test("12345")).toBe(true);
     expect(QUICK_PIN_PATTERN.test("123456789012")).toBe(true);
     expect(QUICK_PIN_PATTERN.test("123")).toBe(false);
     expect(QUICK_PIN_PATTERN.test("1234567890123")).toBe(false);
@@ -22,6 +23,7 @@ describe("quick PIN rules", () => {
     expect(quickPinProblem("123")).toBe("Use 4 to 12 digits.");
     expect(quickPinProblem("1234", "6543")).toBe("The two PINs do not match.");
     expect(quickPinProblem("1234", "1234")).toBeNull();
+    expect(quickPinProblem("12345", "12345")).toBeNull();
   });
 
   it("removes the saved key on the fifth wrong try", () => {

@@ -4,6 +4,7 @@ import {
   DEK_BYTES,
   DEFAULT_KDF,
   PIN_MIN_LENGTH,
+  QUICK_PIN_MIN_LENGTH,
   VaultUnlockError,
   base64ToBytes,
   bytesToBase64,
@@ -199,6 +200,19 @@ describe("quick unlock wrap", () => {
     await expect(
       unwrapDekWithPin({ ...wrap, version: 2 as 1 }, "123456", "alice"),
     ).rejects.toMatchObject({ code: "invalid_vault" });
+  });
+
+  it("accepts a 4- or 5-digit PIN and rejects 3 digits", async () => {
+    expect(QUICK_PIN_MIN_LENGTH).toBe(4);
+    for (const pin of ["1234", "12345"]) {
+      const dek = new Uint8Array(DEK_BYTES).fill(5);
+      const wrap = await wrapDekForPin("alice", pin, dek, COST);
+      const opened = await unwrapDekWithPin(wrap, pin, "alice");
+      expect(opened).toEqual(dek);
+    }
+    await expect(
+      wrapDekForPin("alice", "123", new Uint8Array(DEK_BYTES), COST),
+    ).rejects.toThrow(/at least 4/);
   });
 
   it("refuses a short PIN or a DEK of the wrong size", async () => {

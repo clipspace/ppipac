@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ApiError } from "@ppipac/client-core";
 
 import {
   accountDisplayError,
@@ -7,9 +8,12 @@ import {
   DISCORD_QR_FALLBACK_SENTENCE,
   isIncompleteCredentialsError,
   isInstagramSignInRequiredError,
+  isTimeoutFailure,
   qrFailureCopy,
   SIGN_IN_AGAIN_SENTENCE,
+  STILL_CONNECTING_SENTENCE,
 } from "./accounts-copy";
+import { SUPPORTED_LOCALES, translate } from "./i18n/locales";
 import type { BridgeAccount } from "./types";
 
 function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
@@ -148,5 +152,40 @@ describe("accounts copy", () => {
     expect(qrFailureCopy("Network is unreachable")).toBe(
       "Network is unreachable",
     );
+  });
+
+  it("recognises client-side timeout failures only", () => {
+    expect(isTimeoutFailure(new ApiError(0, "timeout", "Request timed out"))).toBe(
+      true,
+    );
+    expect(isTimeoutFailure({ status: 0, code: "timeout" })).toBe(true);
+    expect(
+      isTimeoutFailure(new ApiError(0, "network_error", "Network request failed")),
+    ).toBe(false);
+    expect(isTimeoutFailure(new ApiError(504, "timeout", "Gateway timeout"))).toBe(
+      false,
+    );
+    expect(isTimeoutFailure(new ApiError(408, "timeout", "Gateway timeout"))).toBe(
+      false,
+    );
+    expect(isTimeoutFailure(new Error("timeout"))).toBe(false);
+    expect(isTimeoutFailure(null)).toBe(false);
+    expect(isTimeoutFailure(undefined)).toBe(false);
+    expect(isTimeoutFailure("timeout")).toBe(false);
+  });
+
+  it("has the still-connecting sentence in every locale", () => {
+    expect(STILL_CONNECTING_SENTENCE).toBe(
+      "Still connecting — check Accounts in a moment.",
+    );
+    expect(translate("en", "accounts.stillConnecting")).toBe(
+      STILL_CONNECTING_SENTENCE,
+    );
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(
+        translate(locale, "accounts.stillConnecting").trim(),
+        locale,
+      ).toBeTruthy();
+    }
   });
 });

@@ -15,7 +15,6 @@ import { pendingShareNotice } from "@/lib/share-intent";
 import { useShareIntentValue } from "@/lib/share-intent-native";
 import {
   signInErrorDetails,
-  signInStepLabel,
   signInStepProgress,
   type SignInStep,
 } from "@/lib/sign-in";
@@ -117,7 +116,7 @@ export default function LoginScreen() {
         textContentType="password"
         returnKeyType="go"
         onSubmitEditing={() => void submit()}
-        placeholder="Your password"
+        placeholder={t("auth.yourPassword")}
         editable={!busy}
         accessory={
           <TextButton
@@ -138,9 +137,11 @@ export default function LoginScreen() {
           <TextButton
             onPress={() => setDetailsOpen((open) => !open)}
             color={colors.moss}
-            accessibilityLabel={detailsOpen ? "Hide details" : "Show details"}
+            accessibilityLabel={
+              detailsOpen ? t("auth.hideDetails") : t("auth.showDetails")
+            }
           >
-            {detailsOpen ? "Hide details" : "Details"}
+            {detailsOpen ? t("auth.hideDetails") : t("auth.details")}
           </TextButton>
           {detailsOpen ? (
             <AppText variant="micro" selectable>
@@ -156,7 +157,11 @@ export default function LoginScreen() {
       {busy ? (
         <View style={styles.progress}>
           <AppText variant="meta" color={colors.moss}>
-            {signInStepLabel(step)}
+            {step === "opening_vault"
+              ? t("auth.stepOpeningVault")
+              : step === "unlocking_server"
+                ? t("auth.stepUnlockingServer")
+                : t("auth.stepSigningIn")}
           </AppText>
           <ProgressBar value={signInStepProgress(step)} height={3} live />
         </View>

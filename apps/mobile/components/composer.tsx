@@ -56,7 +56,6 @@ import {
 import {
   acceptImagePasteEvent,
   clipboardPasteEventResult,
-  pasteClipboardPhoto,
   subscribeClipboardImagePaste,
   type ClipboardPasteEvent,
   type ImagePasteStamp,
@@ -738,11 +737,10 @@ export const Composer = memo(function Composer({
   /**
    * Stage whatever image a paste action produced through the one upload path.
    *
-   * Both the attach-sheet tile and the native keyboard/Paste-menu event return
-   * exactly the `UploadAsset` shape the gallery picker would have produced —
-   * so a pasted photo gets the same preview, progress bar, cancel and send as a
-   * picked one. Every failure lands as one short line; nothing here is a silent
-   * no-op.
+   * The native keyboard/Paste-menu event returns exactly the `UploadAsset`
+   * shape the gallery picker would have produced — so a pasted photo gets the
+   * same preview, progress bar, cancel and send as a picked one. Every failure
+   * lands as one short line; nothing here is a silent no-op.
    */
   async function attachClipboardResult(
     result:
@@ -766,30 +764,10 @@ export const Composer = memo(function Composer({
   }
 
   /**
-   * Explicit attach-sheet paste tile: reads the clipboard through
-   * `pasteClipboardPhoto` and stages the result through `attachClipboardResult`.
-   */
-  async function pasteFromClipboard() {
-    setAttachMenu(false);
-    setError(null);
-    if (editing) return;
-    if (photoBatchRoom(stagedRef.current.length) <= 0) {
-      setError("This message already has ten photos. Send them or remove one first.");
-      return;
-    }
-    try {
-      const result = await pasteClipboardPhoto();
-      await attachClipboardResult(result);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
-    }
-  }
-
-  /**
    * Image paste from the keyboard/system Paste menu. Native already copied the
-   * bytes into cache/clipboard-paste/ and emits the same result shape as
-   * pasteClipboardPhoto; route it through attachClipboardResult so preview,
-   * progress, size/type caps, errors and send match the attach-sheet tile.
+   * bytes into cache/clipboard-paste/ and emits the same result shape; route it
+   * through attachClipboardResult so preview, progress, size/type caps, errors
+   * and send match the gallery picker.
    */
   function handleNativeImagePaste(event: ClipboardPasteEvent) {
     const decision = acceptImagePasteEvent(
@@ -1029,9 +1007,13 @@ export const Composer = memo(function Composer({
   }
 
   async function schedule(at: Date) {
-    if (!canSend || !onSchedule) return;
+    if (!onSchedule) return;
     if (offline) {
       setError(offlineCopy("send-message"));
+      return;
+    }
+    if (text.trim().length === 0 && stagedReady.length === 0) {
+      setError(t("composer.nothingToSchedule"));
       return;
     }
     const bodies = buildBodies();
@@ -1270,23 +1252,9 @@ export const Composer = memo(function Composer({
             ) : null}
             {canVoice ? (
               <AttachTile
-                icon="mic"
-                label={t("composer.voiceNote")}
-                onPress={() => void startRecording()}
-              />
-            ) : null}
-            {canVoice ? (
-              <AttachTile
                 icon="audio"
                 label={t("composer.audioFile")}
                 onPress={() => void attach("voice")}
-              />
-            ) : null}
-            {canPhoto && photoRoom > 0 ? (
-              <AttachTile
-                icon="copy"
-                label="Paste photo from clipboard"
-                onPress={() => void pasteFromClipboard()}
               />
             ) : null}
             {canPoll ? (
@@ -1303,7 +1271,7 @@ export const Composer = memo(function Composer({
               <AttachTile
                 icon="clock"
                 label={t("composer.sendLater")}
-                disabled={!canSend}
+                disabled={uploading || recording}
                 onPress={() => {
                   setAttachMenu(false);
                   setTimeout(() => setScheduleOpen(true), SHEET_CLOSE_MS);

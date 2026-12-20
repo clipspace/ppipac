@@ -33,19 +33,20 @@ import {
   type AppearanceMode,
 } from "@/lib/appearance";
 import { appearancePreviewTokens } from "@/lib/appearance-preview";
+import { useI18n } from "@/lib/i18n";
 import { markOnboarded, markOnboardingOpen, onboardingChoices } from "@/lib/onboarding";
 import { paletteById, readPaletteId } from "@/lib/palettes";
 import type { SchemePreference } from "@/lib/scheme";
 import { colors, scheme as activeScheme } from "@/lib/theme";
 
-const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
-
 export default function WelcomeScreen() {
   const router = useRouter();
+  const { t } = useI18n();
+  const schemeOptions: Array<{ value: SchemePreference; label: string }> = [
+    { value: "system", label: t("welcome.schemeSystem") },
+    { value: "light", label: t("welcome.schemeLight") },
+    { value: "dark", label: t("welcome.schemeDark") },
+  ];
   const params = useLocalSearchParams<{ from?: string }>();
   const from = Array.isArray(params.from) ? params.from[0] : params.from;
   /** Opened from Appearance settings: it is a look back, not a first run. */
@@ -71,18 +72,16 @@ export default function WelcomeScreen() {
 
   return (
     <AuthShell
-      title={replay ? "Design picker" : "Choose your look"}
+      title={replay ? t("welcome.designPickerTitle") : t("welcome.title")}
       lede={
-        replay
-          ? "The same picker you saw on your first run. Tap a look to apply it; nothing changes until you do."
-          : "Four looks ship with ppipac. Tap one and the app repaints at once — the ppipac look is the original, and it keeps your own palette."
+        replay ? t("welcome.designPickerLede") : t("welcome.lede")
       }
     >
       <View style={styles.block}>
         <Segmented
-          label="Colour scheme"
+          label={t("welcome.colourScheme")}
           value={schemePreference}
-          options={SCHEME_OPTIONS}
+          options={schemeOptions}
           onChange={(next) => {
             setSchemePreference(next);
             applySchemePreference(next);
@@ -90,15 +89,15 @@ export default function WelcomeScreen() {
         />
         <AppText variant="micro" color={colors.moss}>
           {schemePreference === "system"
-            ? `Follows the device theme (now ${activeScheme}). A device change applies after the app reloads.`
-            : "Applies to every look. The app restarts once to repaint every screen."}
+            ? t("welcome.schemeSystemHint", { scheme: activeScheme })
+            : t("welcome.schemeRestartHint")}
         </AppText>
       </View>
 
       <View
         style={styles.gallery}
         accessibilityRole="radiogroup"
-        accessibilityLabel="Design"
+        accessibilityLabel={t("welcome.designLabel")}
       >
         {choices.map((choice) => (
           <AppearanceCard
@@ -122,22 +121,19 @@ export default function WelcomeScreen() {
       </View>
 
       <AppText variant="micro" color={colors.moss}>
-        ppipac is the original look and the only one that follows your palette.
-        The others bring their own colours — close imitations, not copies.
+        {t("welcome.originalNote")}
       </AppText>
 
       <Button variant="signal" onPress={finish}>
-        {replay ? "Done" : "Use this look"}
+        {replay ? t("common.done") : t("welcome.useThisLook")}
       </Button>
       {replay ? null : (
         <TextButton onPress={finish} color={colors.moss}>
-          Skip — keep the current look
+          {t("welcome.skip")}
         </TextButton>
       )}
       <AppText variant="micro">
-        Tapping a card applies it immediately and restarts the app once. If you
-        close the app before finishing, this screen comes back with your pick
-        already saved.
+        {t("welcome.footnote")}
       </AppText>
     </AuthShell>
   );

@@ -24,6 +24,7 @@ import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
 import { formatCountdown, formatPhone } from "@/lib/format";
+import { useI18n, type I18nValue } from "@/lib/i18n";
 import {
   pairingCountdown,
   pairingFailureCopy,
@@ -56,21 +57,22 @@ import { useKeyboardInset } from "@/lib/use-keyboard";
 /** No mono face ships with the app; the platform's is enough for 8 digits. */
 const MONO = Platform.select({ ios: "Menlo", default: "monospace" });
 
-function statusWord(status: WhatsAppStatus | null): string {
+function statusWord(status: WhatsAppStatus | null, t: I18nValue["t"]): string {
   switch (status?.state) {
     case "connected":
-      return "Connected";
+      return t("connect.statusConnected");
     case "pairing":
-      return "Pairing";
+      return t("connect.statusPairing");
     case "error":
-      return "Error";
+      return t("connect.statusError");
     default:
-      return "Off";
+      return t("connect.statusOff");
   }
 }
 
 export default function ConnectScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const dialog = useDialog();
   const realtime = useRealtime();
   const reduced = useReducedMotion();
@@ -208,7 +210,7 @@ export default function ConnectScreen() {
 
   async function requestCode() {
     if (resolved.length < 8 || resolved.length > 15) {
-      setPhoneError(`That number looks short. Add the country code, e.g. ${dialCode} 777 123 456.`);
+      setPhoneError(t("connect.phoneTooShort", { dialCode }));
       return;
     }
     setLastPhone(phone.trim());
@@ -386,30 +388,28 @@ export default function ConnectScreen() {
       return;
     }
     if (result === "store") {
-      setOpenNote(
-        "WhatsApp isn't installed on this phone. Type the code on the phone that has your number.",
-      );
+      setOpenNote(t("connect.whatsappNotInstalled"));
       return;
     }
     if (result === "web") {
       setOpenNote(
         Platform.OS === "web"
-          ? "Opened WhatsApp Web. The code is on your clipboard."
-          : "Opened WhatsApp's website. The code is on your clipboard.",
+          ? t("connect.openedWhatsAppWeb")
+          : t("connect.openedWhatsAppSite"),
       );
       return;
     }
-    setOpenNote("Couldn't open WhatsApp. The code is on your clipboard.");
+    setOpenNote(t("connect.couldNotOpenWhatsApp"));
   }
 
   const unlink = useCallback(() => {
     dialog.show({
-      title: "Unlink WhatsApp?",
-      message: "Removes WhatsApp credentials from your server. Stored chats stay.",
+      title: t("connect.unlinkTitle"),
+      message: t("connect.unlinkMessage"),
       actions: [
-        { label: "Cancel", cancel: true },
+        { label: t("common.cancel"), cancel: true },
         {
-          label: "Unlink",
+          label: t("connect.unlink"),
           destructive: true,
           onPress: () => {
             setUnlinking(true);
@@ -428,33 +428,33 @@ export default function ConnectScreen() {
         },
       ],
     });
-  }, [clearPairingCode, clearQr, dialog, setWhatsapp]);
+  }, [clearPairingCode, clearQr, dialog, setWhatsapp, t]);
 
   const connected = whatsapp?.state === "connected";
   const pairing = whatsapp?.state === "pairing";
   const phoneHint =
     resolved.length >= 8
-      ? `Will use ${formatPhone(`+${resolved}`)}`
-      : `We add +${dialCode}. Type + for another country.`;
+      ? t("connect.willUseNumber", { phone: formatPhone(`+${resolved}`) })
+      : t("connect.addDialCode", { dialCode });
 
   return (
     <Screen edges={["top", "bottom"]}>
       <View style={styles.header}>
         <IconButton
           icon="close"
-          label="Close pairing"
+          label={t("connect.closePairing")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
           }}
         />
-        <AppText variant="section">WhatsApp</AppText>
+        <AppText variant="section">{t("accounts.whatsapp")}</AppText>
         <View style={styles.headerSpacer} />
         <TextButton
           onPress={() => router.push("/(app)/accounts")}
           color={colors.moss}
         >
-          Other apps
+          {t("connect.otherApps")}
         </TextButton>
       </View>
       <Rule />
@@ -485,21 +485,21 @@ export default function ConnectScreen() {
                 },
               ]}
             />
-            <AppText variant="body">{statusWord(whatsapp)}</AppText>
+            <AppText variant="body">{statusWord(whatsapp, t)}</AppText>
             {whatsapp?.phone_number ? (
               <AppText variant="meta">{formatPhone(whatsapp.phone_number)}</AppText>
             ) : null}
           </View>
           <AppText variant="statement" style={styles.statement}>
             {connected
-              ? "Connected."
+              ? t("connect.connected")
               : failure
-                ? "Try again."
+                ? t("common.tryAgain")
                 : codeView && !codeView.expired
-                  ? "Enter this code."
+                  ? t("connect.enterCode")
                   : showQr
-                    ? "Scan from your phone."
-                    : "Link a device."}
+                    ? t("connect.scanFromPhone")
+                    : t("connect.linkDevice")}
           </AppText>
         </View>
 
@@ -512,17 +512,17 @@ export default function ConnectScreen() {
 
         {connected ? (
           <View style={styles.panel}>
-            <AppText variant="body">New messages arrive here.</AppText>
+            <AppText variant="body">{t("connect.newMessagesHere")}</AppText>
             <Button variant="outline" onPress={() => void start()} loading={starting}>
-              Reconnect
+              {t("connect.reconnect")}
             </Button>
             <Button
               variant="danger"
               onPress={unlink}
               loading={unlinking}
-              accessibilityLabel="Unlink WhatsApp from this server"
+              accessibilityLabel={t("connect.unlinkAccessibility")}
             >
-              Unlink WhatsApp
+              {t("connect.unlinkWhatsApp")}
             </Button>
           </View>
         ) : failure !== null ? (
@@ -538,11 +538,11 @@ export default function ConnectScreen() {
               onPress={() => void tryAgain()}
               loading={phoneBusy || starting}
             >
-              {failure.action === "qr" ? "Show a QR code" : "Try again"}
+              {failure.action === "qr" ? t("connect.showQr") : t("common.tryAgain")}
             </Button>
             {failure.action === "qr" ? null : (
               <TextButton onPress={() => void requestQr()} color={colors.moss}>
-                Scan a QR code instead
+                {t("connect.scanQrInstead")}
               </TextButton>
             )}
           </View>
@@ -550,7 +550,7 @@ export default function ConnectScreen() {
           <View style={styles.panel}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Copy this WhatsApp pairing code again"
+              accessibilityLabel={t("connect.copyCodeAgain")}
               onPress={() => copyCode(codeView.code)}
               style={({ pressed }) => [
                 styles.codeFrame,
@@ -565,28 +565,28 @@ export default function ConnectScreen() {
                 color={colors.moss}
                 accessibilityLiveRegion="polite"
               >
-                {codeCopied ? "Copied" : "Tap to copy again"}
+                {codeCopied ? t("connect.copied") : t("connect.tapToCopyAgain")}
               </AppText>
             </Pressable>
             <Button
               variant="signal"
               onPress={() => void openWhatsAppForPairing()}
             >
-              Open WhatsApp
+              {t("connect.openWhatsApp")}
             </Button>
             {openNote ? <Notice tone="plain">{openNote}</Notice> : null}
             {notifyReady ? null : (
               <Notice tone="offline">
                 {platform === "web"
-                  ? "WhatsApp opens in another tab, so the code is on your clipboard."
-                  : "Notifications are off, so keep this screen open — the code is on your clipboard."}
+                  ? t("connect.codeInClipboardWeb")
+                  : t("connect.codeInClipboardNoNotify")}
               </Notice>
             )}
             <View style={styles.countdown}>
               <AppText variant="meta" accessibilityLiveRegion="polite">
                 {codeView.expiring
-                  ? `New code in ${pairingCountdown(codeView)}`
-                  : `Expires in ${pairingCountdown(codeView)}`}
+                  ? t("connect.newCodeIn", { time: pairingCountdown(codeView) })
+                  : t("connect.expiresIn", { time: pairingCountdown(codeView) })}
               </AppText>
               <TextButton
                 onPress={() =>
@@ -594,7 +594,7 @@ export default function ConnectScreen() {
                 }
                 color={colors.moss}
               >
-                New code
+                {t("connect.newCode")}
               </TextButton>
             </View>
             <View style={styles.stepsList}>
@@ -605,7 +605,7 @@ export default function ConnectScreen() {
               ))}
             </View>
             <AppText variant="meta" color={colors.moss}>
-              The code works once and only for about a minute.
+              {t("connect.codeWorksOnce")}
             </AppText>
             <AppText variant="meta" color={colors.moss}>
               {formatPhone(codeView.phoneNumber)}
@@ -617,7 +617,7 @@ export default function ConnectScreen() {
               }}
               color={colors.moss}
             >
-              Use another number
+              {t("connect.useAnotherNumber")}
             </TextButton>
           </View>
         ) : codeView ? (
@@ -626,22 +626,22 @@ export default function ConnectScreen() {
           // only the escape hatch if that request fails.
           <View style={styles.panel}>
             <AppText variant="section" style={styles.failureTitle}>
-              That code expired
+              {t("connect.codeExpiredTitle")}
             </AppText>
             <AppText variant="meta" style={styles.steps}>
               {refreshing || starting
-                ? "Asking WhatsApp for a new one…"
-                : "WhatsApp only accepts a code for about a minute. Ask for a new one and type it straight away."}
+                ? t("connect.askingForNewCode")
+                : t("connect.codeExpiredBody")}
             </AppText>
             <Button
               variant="signal"
               onPress={() => void requestCodeFor(codeView.phoneNumber.replace(/\D/g, ""))}
               loading={phoneBusy || starting}
             >
-              Get a new code
+              {t("connect.getNewCode")}
             </Button>
             <TextButton onPress={() => void requestQr()} color={colors.moss}>
-              Scan a QR code instead
+              {t("connect.scanQrInstead")}
             </TextButton>
           </View>
         ) : showQr && qr && !expired ? (
@@ -663,47 +663,47 @@ export default function ConnectScreen() {
             </Animated.View>
             <View style={styles.countdown}>
               <AppText variant="meta" accessibilityLiveRegion="polite">
-                Expires in {formatCountdown(secondsLeft)}
+                {t("connect.expiresIn", { time: formatCountdown(secondsLeft) })}
               </AppText>
               <TextButton
                 onPress={() => void start({ restart: true })}
                 color={colors.moss}
               >
-                New code
+                {t("connect.newCode")}
               </TextButton>
             </View>
             <AppText variant="meta" style={styles.steps}>
-              WhatsApp → Linked devices → Link a device.
+              {t("connect.qrSteps")}
             </AppText>
             <TextButton onPress={() => setShowQr(false)} color={colors.moss}>
-              Use the phone number instead
+              {t("connect.usePhoneNumberInstead")}
             </TextButton>
           </Animated.View>
         ) : showQr ? (
           <View style={styles.panel}>
             {expired ? (
-              <Notice tone="warn">Code expired. Request a new one.</Notice>
+              <Notice tone="warn">{t("connect.codeExpiredRequestNew")}</Notice>
             ) : null}
             <AppText variant="meta" color={colors.moss}>
-              Preparing QR code…
+              {t("connect.preparingQr")}
             </AppText>
             <TextButton
               onPress={() => void start({ restart: true })}
               color={colors.moss}
             >
-              New code
+              {t("connect.newCode")}
             </TextButton>
             <TextButton onPress={() => setShowQr(false)} color={colors.moss}>
-              Use the phone number instead
+              {t("connect.usePhoneNumberInstead")}
             </TextButton>
           </View>
         ) : (
           <View style={styles.panel}>
             {expired ? (
-              <Notice tone="warn">The code expired. Show a new one.</Notice>
+              <Notice tone="warn">{t("connect.codeExpiredShowNew")}</Notice>
             ) : null}
             <Field
-              label="Phone number"
+              label={t("connect.phoneNumber")}
               value={phone}
               onChangeText={(text) => {
                 setPhone(text);
@@ -712,7 +712,7 @@ export default function ConnectScreen() {
               keyboardType="phone-pad"
               autoComplete="tel"
               textContentType="telephoneNumber"
-              placeholder={country.region === "CZ" ? "777 123 456" : "Your number"}
+              placeholder={country.region === "CZ" ? "777 123 456" : t("connect.yourNumber")}
               returnKeyType="go"
               editable={!phoneBusy && !loading}
               error={phoneError}
@@ -726,7 +726,7 @@ export default function ConnectScreen() {
                   }}
                   hitSlop={8}
                   accessibilityRole="button"
-                  accessibilityLabel={`Country: ${country.name}, plus ${country.dial}`}
+                  accessibilityLabel={t("connect.countryAccessibility", { country: country.name, dial: country.dial })}
                   style={({ pressed }) => [
                     styles.countryButton,
                     pressed ? { opacity: 0.6 } : null,
@@ -746,15 +746,15 @@ export default function ConnectScreen() {
               onPress={() => void requestCode()}
               loading={phoneBusy || starting}
             >
-              Show code
+              {t("connect.showCode")}
             </Button>
             {pairing ? (
               <AppText variant="meta" color={colors.moss}>
-                Preparing code…
+                {t("connect.preparingCode")}
               </AppText>
             ) : null}
             <TextButton onPress={() => void requestQr()} color={colors.moss}>
-              Scan a QR code instead
+              {t("connect.scanQrInstead")}
             </TextButton>
           </View>
         )}
@@ -766,12 +766,12 @@ export default function ConnectScreen() {
         onClose={() => setCountrySheet(false)}
         maxHeightRatio={0.8}
       >
-        <AppText variant="section">Country</AppText>
+        <AppText variant="section">{t("connect.country")}</AppText>
         <Field
-          label="Search"
+          label={t("connect.search")}
           value={countryQuery}
           onChangeText={setCountryQuery}
-          placeholder="Country or code"
+          placeholder={t("connect.searchPlaceholder")}
           autoFocus
           autoCorrect={false}
           autoCapitalize="none"
@@ -784,7 +784,7 @@ export default function ConnectScreen() {
               onPress={() => pickCountry(item)}
               accessibilityRole="button"
               accessibilityState={{ selected }}
-              accessibilityLabel={`${item.name}, plus ${item.dial}`}
+              accessibilityLabel={t("connect.countryOption", { country: item.name, dial: item.dial })}
               style={({ pressed }) => [
                 styles.countryRow,
                 pressed ? { opacity: 0.6 } : null,

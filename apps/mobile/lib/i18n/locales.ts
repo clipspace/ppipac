@@ -193,5 +193,20 @@ export function translate(
   return "";
 }
 
+let activeLocale: Locale = "en";
+
+/** Keeps non-hook code (e.g. auth errors) on the locale the provider shows. */
+export function setActiveLocale(locale: Locale): void {
+  activeLocale = locale;
+}
+
+/** Translate in the active locale, with English fallback, without a hook. */
+export function translateCurrent(
+  key: TranslationKey,
+  params?: TranslationParams,
+): string {
+  return translate(activeLocale, key, params);
+}
+
 export { buildTranslationIssueUrl } from "./suggestion";
 export type { TranslationIssueInput } from "./suggestion";

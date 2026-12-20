@@ -19,6 +19,7 @@ import {
 } from "../login.js";
 import {
   applyInstagramAndroidProfile,
+  applyInstagramRequestTimeout,
   defaultInstagramClientFactory,
   instagramSelfUser,
   type InstagramClient,
@@ -265,14 +266,17 @@ function serializeState(value: unknown): string {
 export class InstagramLoginManager {
   private readonly logger: LoggerLike;
   private readonly clientFactory: InstagramClientFactory;
+  private readonly requestTimeoutMs: number;
   private readonly pending = new Map<string, PendingLogin>();
 
   constructor(options: {
     logger: LoggerLike;
     clientFactory?: InstagramClientFactory;
+    requestTimeoutMs?: number;
   }) {
     this.logger = options.logger;
     this.clientFactory = options.clientFactory ?? defaultInstagramClientFactory;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
   }
 
   async start(
@@ -290,6 +294,7 @@ export class InstagramLoginManager {
 
     this.pending.delete(accountId);
     const ig = this.clientFactory();
+    applyInstagramRequestTimeout(ig, this.requestTimeoutMs);
     try {
       // Stable device data is part of the serialized state and reduces the
       // number of checkpoints on later logins.
@@ -385,6 +390,7 @@ export class InstagramLoginManager {
     }
 
     const ig = this.clientFactory();
+    applyInstagramRequestTimeout(ig, this.requestTimeoutMs);
     try {
       // The device fingerprint stays stable across restarts; ds_user_id is
       // available even when the account has no username yet.

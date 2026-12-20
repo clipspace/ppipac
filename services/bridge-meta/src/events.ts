@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { safeErrorMessage } from "./errors.js";
 import type {
   BridgeEventDataMap,
   BridgeEventType,
@@ -34,11 +35,14 @@ interface DeliveryTask {
   failures: number;
 }
 
-const DEFAULT_CONCURRENCY = 4;
+const DEFAULT_CONCURRENCY = 1;
 const DEFAULT_QUEUE_LIMIT = 1000;
 const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_MAX_RETRY_MS = 8000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
+/** Statuses worth a retry: the request never reached the handler, or it asked us to come back. */
+const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
 
 /**
  * Deterministic event ids let the server deduplicate webhook redeliveries.
@@ -79,6 +83,13 @@ export function createEventEnvelope<T extends BridgeEventType>(
  * Enqueueing is synchronous so webhook handlers never wait on the server.
  * Each event keeps its `event_id` across retries so the server can
  * deduplicate. Only routing metadata is logged; never event data.
+ *
+ * Delivery is ordered per session by default (`concurrency: 1`). A receipt or
+ * reaction can only be applied after the message event that created its row,
+ * and with concurrent requests a reaction can overtake its message and be
+ * rejected with HTTP 425. Raise `EVENT_CONCURRENCY` only if that trade-off is
+ * acceptable. A `425 Too Early` answer means the target row is not there yet;
+ * it is retried like a transient failure.
  */
 export class EventDispatcher {
   private readonly token: string;
@@ -186,11 +197,18 @@ export class EventDispatcher {
     }
 
     const status = response?.status ?? null;
+    // The server names why it refused (`{"error":{"code","message"}}`). Keep it
+    // in the log: a bare 409 cannot be diagnosed after the fact.
+    const rejection =
+      response === null || (status !== null && status < 400)
+        ? null
+        : await readRejectionReason(response);
+
     const retryable =
       response === null ||
-      status === 408 ||
-      status === 429 ||
-      (status !== null && status >= 500);
+      status === null ||
+      RETRYABLE_STATUSES.has(status) ||
+      status >= 500;
 
     if (!retryable) {
       this.logger.warn(
@@ -199,6 +217,8 @@ export class EventDispatcher {
           eventId: task.envelope.event_id,
           accountId: task.envelope.account_id,
           status,
+          errorCode: rejection?.code ?? null,
+          reason: rejection?.message ?? null,
         },
         "event rejected by server; dropping",
       );
@@ -213,13 +233,10 @@ export class EventDispatcher {
           eventId: task.envelope.event_id,
           accountId: task.envelope.account_id,
           status,
+          errorCode: rejection?.code ?? null,
+          reason: rejection?.message ?? null,
           failures: task.failures,
-          errorType:
-            error === null
-              ? null
-              : error instanceof Error
-                ? error.name
-                : "unknown",
+          error: error === null ? null : safeErrorMessage(error),
         },
         "event delivery failed permanently",
       );
@@ -236,6 +253,7 @@ export class EventDispatcher {
         eventId: task.envelope.event_id,
         accountId: task.envelope.account_id,
         status,
+        errorCode: rejection?.code ?? null,
         attempt: task.failures,
         retryInMs: delay,
       },
@@ -250,5 +268,31 @@ export class EventDispatcher {
     }, delay);
     timer.unref?.();
     this.retryTimers.add(timer);
+  }
+}
+
+interface RejectionReason {
+  code: string | null;
+  message: string | null;
+}
+
+/** Read the server's error envelope; never let a broken body mask the status. */
+async function readRejectionReason(
+  response: Response,
+): Promise<RejectionReason | null> {
+  try {
+    const text = (await response.text()).slice(0, 2_000);
+    if (text === "") return null;
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const envelope = parsed as { error?: { code?: unknown; message?: unknown } };
+    const code = envelope.error?.code;
+    const message = envelope.error?.message;
+    return {
+      code: typeof code === "string" ? code : null,
+      message: typeof message === "string" ? message.slice(0, 300) : null,
+    };
+  } catch {
+    return null;
   }
 }

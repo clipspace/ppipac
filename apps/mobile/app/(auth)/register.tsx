@@ -12,10 +12,12 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 
 export default function RegisterScreen() {
   const auth = useAuth();
+  const { t } = useI18n();
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -29,15 +31,15 @@ export default function RegisterScreen() {
     if (busy) return;
     setError(null);
     if (username.trim().length < 3) {
-      setError("Username: at least 3 characters.");
+      setError(t("auth.usernameTooShort"));
       return;
     }
     if (password.length < 8) {
-      setError("Password: at least 8 characters.");
+      setError(t("auth.passwordMinError"));
       return;
     }
     if (password !== confirm) {
-      setError("Passwords do not match.");
+      setError(t("auth.passwordsDontMatch"));
       return;
     }
     setBusy(true);
@@ -47,23 +49,23 @@ export default function RegisterScreen() {
       // before that work starts.
       const check = await api.checkUsername({ username: username.trim() });
       if (!check.registration_open) {
-        setError("This server is not taking new accounts.");
+        setError(t("auth.registrationClosedLede"));
         return;
       }
       if (!check.available) {
-        setError("Username taken.");
+        setError(t("auth.usernameTaken"));
         return;
       }
       await auth.registerAccount({ username, password, mode });
     } catch (cause) {
       if (isApiError(cause) && cause.status === 409) {
-        setError("Username taken.");
+        setError(t("auth.usernameTaken"));
       } else if (isApiError(cause) && cause.status === 403 && cause.code === "registration_closed") {
-        setError("This server is not taking new accounts.");
+        setError(t("auth.registrationClosedLede"));
       } else if (isApiError(cause) && cause.status === 0) {
-        setError("Server unreachable.");
+        setError(t("auth.serverUnreachableShort"));
       } else {
-        setError(cause instanceof Error ? cause.message : "Account not created.");
+        setError(cause instanceof Error ? cause.message : t("auth.accountNotCreated"));
       }
     } finally {
       setBusy(false);
@@ -72,19 +74,19 @@ export default function RegisterScreen() {
 
   return (
     <AuthShell
-      title="Create account"
-      lede="One password for sign-in and the vault."
+      title={t("auth.createAccount")}
+      lede={t("auth.registerLede")}
       aside={
         <View style={styles.inline}>
           <AppText variant="body" color={colors.moss}>
-            Already have one?
+            {t("auth.alreadyHaveAccount")}
           </AppText>
-          <TextButton onPress={() => router.replace("/(auth)/login")}>Sign in</TextButton>
+          <TextButton onPress={() => router.replace("/(auth)/login")}>{t("auth.signIn")}</TextButton>
         </View>
       }
     >
       <Field
-        label="Username"
+        label={t("auth.username")}
         value={username}
         onChangeText={setUsername}
         autoCapitalize="none"
@@ -95,27 +97,27 @@ export default function RegisterScreen() {
         editable={!busy}
       />
       <Field
-        label="Password"
+        label={t("auth.password")}
         value={password}
         onChangeText={setPassword}
         secureTextEntry={!showPassword}
         autoCapitalize="none"
         autoComplete="new-password"
         textContentType="newPassword"
-        placeholder="8+ characters"
+        placeholder={t("auth.passwordPlaceholder")}
         editable={!busy}
         accessory={
           <TextButton
             onPress={() => setShowPassword((value) => !value)}
             color={colors.moss}
-            accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+            accessibilityLabel={showPassword ? t("auth.hidePassword") : t("auth.showPassword")}
           >
-            {showPassword ? "Hide" : "Show"}
+            {showPassword ? t("common.hide") : t("common.show")}
           </TextButton>
         }
       />
       <Field
-        label="Confirm password"
+        label={t("auth.confirmPassword")}
         value={confirm}
         onChangeText={setConfirm}
         secureTextEntry={!showPassword}
@@ -128,39 +130,39 @@ export default function RegisterScreen() {
       <View style={styles.modeBlock}>
         <Rule />
         <AppText variant="body" style={styles.modeTitle}>
-          Storage
+          {t("auth.storageHeading")}
         </AppText>
         <AppText variant="meta" color={colors.moss}>
           {mode === "encrypted"
-            ? "Encrypted on your server. The password unlocks it."
-            : "Unencrypted. Anyone with the server files can read it."}
+            ? t("auth.registerEncryptedNote")
+            : t("auth.registerPlainNote")}
         </AppText>
         <Segmented
-          label="Storage mode"
+          label={t("auth.storageModeLabel")}
           value={mode}
           onChange={(next) => {
             setMode(next);
             setError(null);
           }}
           options={[
-            { value: "encrypted", label: "Encrypted" },
-            { value: "plain", label: "Plain" },
+            { value: "encrypted", label: t("auth.encrypted") },
+            { value: "plain", label: t("auth.plain") },
           ]}
         />
       </View>
 
       {mode === "plain" ? (
-        <Notice tone="warn">No encryption at rest.</Notice>
+        <Notice tone="warn">{t("auth.noEncryptionAtRest")}</Notice>
       ) : (
-        <AppText variant="micro">No recovery if the password is lost.</AppText>
+        <AppText variant="micro">{t("auth.noRecovery")}</AppText>
       )}
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
 
       <Button variant="signal" onPress={() => void submit()} loading={busy}>
-        Create account
+        {t("auth.createAccount")}
       </Button>
-      <AppText variant="micro">The key is derived on this device.</AppText>
+      <AppText variant="micro">{t("auth.keyDerivedOnDevice")}</AppText>
     </AuthShell>
   );
 }

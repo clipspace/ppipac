@@ -7,7 +7,6 @@ import {
   base64Bytes,
   clipboardExtensionForMime,
   clipboardNativeResult,
-  clipboardOffer,
   clipboardPaste,
   clipboardPasteEventResult,
   clipboardUriFromText,
@@ -437,25 +436,3 @@ describe("acceptImagePasteEvent", () => {
   });
 });
 
-describe("clipboardOffer", () => {
-  const room = { room: 4 };
-
-  it("offers the chip for a real image", () => {
-    expect(clipboardOffer({ state: "image" }, room)).toBe("paste");
-  });
-
-  it("offers only an explanation for a content:// clipboard", () => {
-    expect(clipboardOffer({ state: "uri", uri: "content://x/1" }, room)).toBe("explain");
-  });
-
-  it("offers nothing for an empty clipboard", () => {
-    expect(clipboardOffer({ state: "none" }, room)).toBe("none");
-  });
-
-  it("stays out of the way while editing, uploading or already at ten photos", () => {
-    expect(clipboardOffer({ state: "image" }, { ...room, editing: true })).toBe("none");
-    expect(clipboardOffer({ state: "image" }, { ...room, busy: true })).toBe("none");
-    expect(clipboardOffer({ state: "image" }, { room: 0 })).toBe("none");
-    expect(clipboardOffer({ state: "uri", uri: "content://x/1" }, { room: 0 })).toBe("none");
-  });
-});

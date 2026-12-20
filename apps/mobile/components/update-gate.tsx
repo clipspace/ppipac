@@ -17,6 +17,7 @@ import {
   type UpdateOutcome,
 } from "@/lib/app-update";
 import { getConnectivity, subscribeConnectivity } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { kv } from "@/lib/kv";
 import {
   applyJsUpdate,
@@ -85,9 +86,6 @@ const JS_PROGRESS_STALL_MS = 5_000;
 
 const SNOOZE_KEY = "ppipac.update.later";
 
-const RESTARTED_NOTICE =
-  "This server cannot continue a download, so ppipac started over.";
-
 /**
  * Checks the server's `/downloads/latest.json` at launch and whenever the app
  * returns to the foreground.
@@ -124,6 +122,7 @@ const RESTARTED_NOTICE =
  */
 export function UpdateGate() {
   const dialog = useDialog();
+  const { t } = useI18n();
   const [update, setUpdate] = useState<MobileUpdate | null>(null);
   /**
    * The native state machine, the only honest source for "a bundle is on disk
@@ -235,12 +234,12 @@ export function UpdateGate() {
             // asks once before using mobile data; offline simply stays paused.
             if (origin === "manual" && network !== "offline") {
               dialog.show({
-                title: "Updates download on Wi-Fi only",
+                title: t("updates.wifiOnlyTitle"),
                 message: updateNetworkPrompt(network),
                 actions: [
-                  { label: "Wait for Wi-Fi", cancel: true },
+                  { label: t("updates.waitForWifi"), cancel: true },
                   {
-                    label: "Download now",
+                    label: t("updates.downloadNow"),
                     onPress: () => {
                       void run(true);
                     },
@@ -277,7 +276,7 @@ export function UpdateGate() {
           },
           {
             onRestarted: () => {
-              if (mountedRef.current) setNotice(RESTARTED_NOTICE);
+              if (mountedRef.current) setNotice(t("updates.restartedNotice"));
             },
             allowMetered: allow,
           },
@@ -317,7 +316,7 @@ export function UpdateGate() {
               failureFrom(
                 cause,
                 "download",
-                "The update could not be installed.",
+                t("updates.installFailed"),
               ),
             );
             setPhase("error");
@@ -325,7 +324,7 @@ export function UpdateGate() {
       };
       return run(allowMetered);
     },
-    [dialog],
+    [dialog, t],
   );
 
   /** Resume a paused download automatically, once per pause. */
@@ -387,9 +386,9 @@ export function UpdateGate() {
       setPhase("prompt");
       return;
     }
-    setNotice("Download canceled.");
+    setNotice(t("updates.downloadCanceled"));
     setPhase("prompt");
-  }, [update]);
+  }, [update, t]);
 
   const check = useCallback(async () => {
     if (downloadRef.current) return;
@@ -454,32 +453,32 @@ export function UpdateGate() {
     const url = browserFallbackUrl(serverBase);
     if (!url) {
       dialog.show({
-        title: "No download page",
-        message: "The server address is not available right now.",
-        actions: [{ label: "OK", cancel: true }],
+        title: t("updates.noDownloadPage"),
+        message: t("updates.noServerAddress"),
+        actions: [{ label: t("common.ok"), cancel: true }],
       });
       return;
     }
     void Linking.openURL(url).catch(() => {
       dialog.show({
-        title: "Could not open the browser",
-        message: `Open this address in your browser: ${url}`,
-        actions: [{ label: "OK", cancel: true }],
+        title: t("updates.couldNotOpenBrowser"),
+        message: t("updates.openInBrowser", { url }),
+        actions: [{ label: t("common.ok"), cancel: true }],
       });
     });
-  }, [dialog, serverBase]);
+  }, [dialog, serverBase, t]);
 
   const allowInstalls = useCallback(() => {
     void openInstallPermissionSettings().catch((cause) => {
       const next = failureFrom(
         cause,
         "installer",
-        "Android could not open the install permission settings.",
+        t("updates.permissionSettingsFailed"),
       );
       setFailure(next);
       setPhase("error");
     });
-  }, []);
+  }, [t]);
 
   /**
    * Open the system installer for a verified APK, or keep the permission
@@ -504,7 +503,7 @@ export function UpdateGate() {
       const next = failureFrom(
         cause,
         "installer",
-        "Android could not open the package installer.",
+        t("updates.packageInstallerFailed"),
       );
       if (/unknown apps|install unknown|permission|not allowed/i.test(next.reason)) {
         setFailure(null);
@@ -515,7 +514,7 @@ export function UpdateGate() {
         setPhase("error");
       }
     }
-  }, []);
+  }, [t]);
 
   /**
    * An OTA check/fetch/apply failed. Never stay silent and never send the
@@ -560,7 +559,7 @@ export function UpdateGate() {
         const feed = failureFrom(
           cause,
           "manifest",
-          "The update server could not be reached.",
+          t("updates.serverUnreachable"),
         );
         if (mountedRef.current) {
           setJsError({
@@ -612,14 +611,14 @@ export function UpdateGate() {
       if (!mountedRef.current) return;
       const why =
         release === null
-          ? "The update feed returned no APK release."
-          : "The newest APK is older than this build.";
+          ? t("updates.noApkRelease")
+          : t("updates.apkOlder");
       setJsError({
         failure: { stage: next.stage, reason: `${next.reason}. ${why}` },
         base,
       });
     },
-    [],
+    [t],
   );
 
   const pullJsUpdate = useCallback(async () => {
@@ -662,7 +661,7 @@ export function UpdateGate() {
       const next = failureFrom(
         cause,
         "manifest",
-        "The JavaScript update could not be downloaded.",
+        t("updates.jsDownloadFailed"),
       );
       await handleJsFailure(next.stage, next.reason);
     } finally {
@@ -670,7 +669,7 @@ export function UpdateGate() {
       if (timer !== null) clearTimeout(timer);
       if (mountedRef.current) setJsDownloading(false);
     }
-  }, [handleJsFailure]);
+  }, [handleJsFailure, t]);
 
   /** Retry the whole JS check and APK fallback after an OTA failure. */
   const retryJsFallback = useCallback(() => {
@@ -904,13 +903,13 @@ export function UpdateGate() {
       <UpdateScreen
         phase="downloading"
         version={currentAppVersion()}
-        subtitle="ppipac · JavaScript update"
+        subtitle={t("updates.jsSubtitle")}
         big={indeterminate ? undefined : `${Math.round(fraction * 100)}%`}
-        small="Downloading"
-        message="A small update is arriving. When it finishes you can restart into it, or it starts the next time ppipac opens."
+        small={t("updates.downloading")}
+        message={t("updates.jsArriving")}
         progress={fraction}
         indeterminate={indeterminate}
-        closeLabel="Later"
+        closeLabel={t("common.later")}
         onClose={later}
         onDismiss={later}
       />
@@ -931,20 +930,20 @@ export function UpdateGate() {
       <UpdateScreen
         phase="ready"
         version={currentAppVersion()}
-        subtitle="ppipac · JavaScript update"
+        subtitle={t("updates.jsSubtitle")}
         big="100%"
-        small="Downloaded"
-        message="The new version is already on this device. Restart to use it, or it starts by itself the next time you open ppipac."
+        small={t("updates.downloaded")}
+        message={t("updates.jsReadyMessage")}
         progress={1}
-        closeLabel="Later"
+        closeLabel={t("common.later")}
         primary={{
-          label: "Restart now",
+          label: t("updates.restartNow"),
           onPress: () => {
             void applyJsUpdate().catch((cause: unknown) => {
               const next = failureFrom(
                 cause,
                 "apply",
-                "Restarting into the downloaded update failed.",
+                t("updates.restartFailed"),
               );
               // Leave a trace for Settings and show the exact failed stage with
               // the APK fallback instead of looking like nothing happened.
@@ -974,26 +973,26 @@ export function UpdateGate() {
       <UpdateScreen
         phase="error"
         version={currentAppVersion()}
-        subtitle="ppipac · update fallback"
-        small="Stopped"
+        subtitle={t("updates.fallbackSubtitle")}
+        small={t("updates.stopped")}
         message={`${updateFailureLine(jsError.failure)}. ${
           downloadPage
-            ? "Try again, or open the browser download page only as a last resort."
-            : "Try again when the server is reachable."
+            ? t("updates.tryAgainBrowserFallback")
+            : t("updates.tryAgainServerReachable")
         }`}
         progress={0}
-        closeLabel="Close"
-        primary={{ label: "Try again", onPress: retry }}
+        closeLabel={t("common.close")}
+        primary={{ label: t("common.tryAgain"), onPress: retry }}
         link={
           downloadPage
             ? {
-                label: "Open download page",
+                label: t("updates.openDownloadPage"),
                 onPress: () => {
                   void Linking.openURL(downloadPage).catch(() => {
                     dialog.show({
-                      title: "Could not open the browser",
-                      message: `Open this address in your browser: ${downloadPage}`,
-                      actions: [{ label: "OK", cancel: true }],
+                      title: t("updates.couldNotOpenBrowser"),
+                      message: t("updates.openInBrowser", { url: downloadPage }),
+                      actions: [{ label: t("common.ok"), cancel: true }],
                     });
                   });
                 },
@@ -1018,13 +1017,16 @@ export function UpdateGate() {
   const message =
     phase === "prompt"
       ? fallback
-        ? `${fallback.line} Download and install the APK directly instead?`
-        : `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
+        ? `${fallback.line} ${t("updates.apkFallbackQuestion")}`
+        : t("updates.promptAvailable", {
+            version: update.version,
+            current: currentAppVersion(),
+          })
       : phase === "downloading"
         ? (notice ??
           (voluntary
-            ? "You can keep using ppipac while it downloads."
-            : "ppipac stays locked until this build is installed."))
+            ? t("updates.keepUsingWhileDownloading")
+            : t("updates.lockedUntilInstalled")))
         : phase === "paused"
           ? pausedCopy(pauseReason ?? "restart")
           : phase === "permission"
@@ -1033,29 +1035,29 @@ export function UpdateGate() {
               ? INSTALLER_OPENED_COPY
               : failure
                 ? updateFailureLine(failure)
-                : "The update could not be installed.";
+                : t("updates.installFailed");
   const primary =
     phase === "prompt"
       ? {
-          label: "Download & install",
+          label: t("updates.downloadAndInstall"),
           onPress: () => void start(update),
         }
       : phase === "paused"
-        ? { label: "Resume", onPress: () => void start(update) }
+        ? { label: t("updates.resume"), onPress: () => void start(update) }
         : phase === "error"
-          ? { label: "Try again", onPress: () => void start(update) }
+          ? { label: t("common.tryAgain"), onPress: () => void start(update) }
           : phase === "permission"
-            ? { label: "Allow installs", onPress: allowInstalls }
+            ? { label: t("updates.allowInstalls"), onPress: allowInstalls }
             : phase === "done" && apkUri
               ? {
-                  label: "Open installer again",
+                  label: t("updates.openInstallerAgain"),
                   onPress: () => void openInstallerNow(apkUri),
                 }
               : null;
   const secondary =
     phase === "permission" && apkUri
       ? {
-          label: "Try again",
+          label: t("common.tryAgain"),
           onPress: () => void openInstallerNow(apkUri),
         }
       : null;
@@ -1063,7 +1065,7 @@ export function UpdateGate() {
   const link =
     phase === "error" && browserUrl
       ? {
-          label: "Open download page",
+          label: t("updates.openDownloadPage"),
           onPress: openBrowserFallback,
         }
       : null;
@@ -1078,7 +1080,7 @@ export function UpdateGate() {
       notes={update.notes}
       progress={ring.value}
       indeterminate={ring.mode === "indeterminate"}
-      closeLabel={phase === "downloading" ? "Cancel" : "Later"}
+      closeLabel={phase === "downloading" ? t("common.cancel") : t("common.later")}
       primary={primary}
       secondary={secondary}
       link={link}

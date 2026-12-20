@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  translate,
+  TRANSLATION_KEYS,
+  type TranslationKey,
+} from "./i18n/locales";
+import {
   filterSettingsSections,
+  SECTION_ROW_KEYS,
   settingsSearchTokens,
 } from "./settings-search";
-import { sections, type SettingsSectionState } from "./settings-sections";
+import {
+  SETTINGS_SECTION_DEFINITIONS,
+  sections,
+  type SettingsSectionState,
+} from "./settings-sections";
 
 function state(
   overrides: Partial<SettingsSectionState> = {},
@@ -24,8 +34,13 @@ function state(
   };
 }
 
-function ids(query: string): string[] {
-  return filterSettingsSections(sections(state()), query).map((row) => row.id);
+function ids(
+  query: string,
+  translateRow?: (key: TranslationKey) => string,
+): string[] {
+  return filterSettingsSections(sections(state()), query, translateRow).map(
+    (row) => row.id,
+  );
 }
 
 describe("settings search", () => {
@@ -56,7 +71,7 @@ describe("settings search", () => {
 
   it("matches keywords that are not printed as labels", () => {
     expect(ids("dark")).toEqual(["appearance"]);
-    for (const query of ["emoji", "jumbo", "gen z", "meme", "sticker"]) {
+    for (const query of ["emoji", "jumbo", "meme", "sticker"]) {
       expect(ids(query), query).toEqual(["appearance"]);
     }
     expect(ids("incognito")).toEqual(["preferences"]);
@@ -72,9 +87,9 @@ describe("settings search", () => {
   });
 
   it("finds the haptics section under device by haptics and vibration", () => {
-    for (const query of ["haptics", "vibration"]) {
-      expect(ids(query)).toEqual(["device"]);
-    }
+    expect(ids("haptics")).toEqual(["device"]);
+    // Vibration is both a Device haptics word and a real Notifications row.
+    expect(ids("vibration")).toEqual(["notifications", "device"]);
   });
 
   it("finds the experimental section by its feature words", () => {
@@ -103,6 +118,7 @@ describe("settings search", () => {
       "automation",
       "backup",
       "feedback",
+      "device",
     ]);
   });
 
@@ -113,5 +129,123 @@ describe("settings search", () => {
   it("splits tokens without accents or punctuation requirements", () => {
     expect(settingsSearchTokens("  This   Device ")).toEqual(["this", "device"]);
     expect(settingsSearchTokens("")).toEqual([]);
+  });
+
+  it("indexes row titles inside each section, including Language", () => {
+    expect(ids("language")).toEqual(["device"]);
+    expect(ids("interface language")).toEqual(["device"]);
+    expect(ids("locale")).toEqual(["device"]);
+  });
+
+  it("matches translated row titles in the current locale", () => {
+    const czech = (key: TranslationKey) => translate("cs", key);
+    expect(ids("Jazyk", czech)).toEqual(["device"]);
+    expect(ids("Jazyk rozhraní", czech)).toEqual(["device"]);
+    expect(ids("Vibrace", czech)).toContain("notifications");
+    // English aliases stay searchable even when rows render in Czech.
+    expect(ids("interface", czech)).toEqual(["device"]);
+  });
+
+  it("finds device rows and synonyms from app icon to update", () => {
+    for (const query of [
+      "app icon",
+      "launcher",
+      "pinch",
+      "zoom",
+      "photos",
+      "diagnostics",
+      "crash",
+      "error",
+      "server",
+      "auto lock",
+      "auto-lock",
+      "update",
+      "OTA",
+      "APK",
+    ]) {
+      expect(ids(query), query).toContain("device");
+    }
+  });
+
+  it("finds quick unlock rows under account", () => {
+    for (const query of [
+      "quick pin",
+      "PIN",
+      "device unlock",
+      "biometric",
+      "fingerprint",
+      "face",
+      "unlock",
+    ]) {
+      expect(ids(query), query).toContain("account");
+    }
+  });
+
+  it("finds appearance extras such as avatar shape and reset", () => {
+    for (const query of [
+      "avatar shape",
+      "shape",
+      "design picker",
+      "onboarding",
+      "reset",
+      "yord",
+      "beeper",
+    ]) {
+      expect(ids(query), query).toContain("appearance");
+    }
+  });
+
+  it("finds preference rows and their synonyms", () => {
+    for (const query of [
+      "read receipts",
+      "typing indicators",
+      "typing",
+      "deleted",
+      "view-once",
+      "reveal",
+      "auto-download",
+      "voice notes",
+      "polls",
+      "rules",
+      "gen z",
+    ]) {
+      expect(ids(query), query).toContain("preferences");
+    }
+    expect(ids("rules")).toContain("automation");
+    expect(ids("gen z")).toContain("appearance");
+  });
+
+  it("finds automation, chat and notification rows", () => {
+    for (const query of ["rules", "saved", "reminders"]) {
+      expect(ids(query), query).toContain("automation");
+    }
+    for (const query of ["sync", "refresh"]) {
+      expect(ids(query), query).toContain("chats");
+    }
+    for (const query of ["vibration", "notification level"]) {
+      expect(ids(query), query).toContain("notifications");
+    }
+  });
+
+  it("orders title matches ahead of child-row and keyword matches", () => {
+    // "Save to device" lives in Preferences and "Device unlock" in Account;
+    // "This device" is the section title and comes first.
+    expect(ids("device")).toEqual(["device", "account", "preferences"]);
+  });
+
+  it("lists at least one searchable row for every section with valid keys", () => {
+    const validKeys = new Set<string>(TRANSLATION_KEYS);
+    for (const definition of SETTINGS_SECTION_DEFINITIONS) {
+      const rows = SECTION_ROW_KEYS[definition.id];
+      expect(rows, definition.id).toBeTruthy();
+      expect(rows.length, definition.id).toBeGreaterThan(0);
+      for (const entry of rows) {
+        if (typeof entry === "string") {
+          expect(validKeys.has(entry), `${definition.id}: ${entry}`).toBe(true);
+        } else {
+          expect(entry.label.trim().length, definition.id).toBeGreaterThan(0);
+        }
+      }
+    }
   });
 });
