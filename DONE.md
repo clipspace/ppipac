@@ -20,6 +20,8 @@ that stood when they were closed.
   disk verified. Includes mobile inline Instagram reel playback + Reels entry
   (`8de97b9`), follow-up `57d0c02`, and `reels.*` translations (`02689a6`,
   18 locales including `fr`). No APK/native change; device OTA pickup pending.
+  Finished French translations (`55654d4`, 2022 keys, 75 equal to English)
+  were merged after this OTA (23:54 CET), so `fr` needs the next OTA.
 
 ### Deploy `e6e6db4` + OTA `12be2921` (2026-12-20 ~23:23)
 
@@ -55,9 +57,9 @@ inline Instagram reel playback in chat + Reels entry from the home action
 stack (30 files, 131 files/1739 tests), follow-up `57d0c02`, and `reels.*`
 translations `02689a6` (15 keys × 18 locales). Remaining: real-device checks
 (inline reel playback/Reels entry, live WhatsApp call event/notification, OTA
-pickup), `fr` bulk locale translation (17 of 18 locales done), full
-`baileys-voip` protocol calls awaiting Jáchym's decision, and no written
-independent review record for the reels follow-ups.
+pickup), `fr` translations `55654d4` landed after this OTA and need the next
+OTA, full `baileys-voip` protocol calls awaiting Jáchym's decision, and no
+written independent review record for the reels follow-ups.
 
 ### Post-0.6.28 fixes batch (2026-12-20)
 
@@ -79,10 +81,12 @@ unchanged (0.6.28/57). The full request checklist with statuses lives in
 calls backend/mobile, and reels backend deployed 2026-12-20 ~23:23 at
 `e6e6db4` (server/bridges/web, OTA `12be2921`); reels mobile (`8de97b9`,
 `57d0c02`) and `reels.*` translations (`02689a6`) deployed via JS-only OTA
-`c82840a2` (2026-12-20 ~23:42) without restarting services. Pending:
-real-device verification, `fr` bulk translation (17/18 non-English locales
-done), full `baileys-voip` calls decision, and a recorded independent review
-of the reels follow-ups.
+`c82840a2` (2026-12-20 ~23:42) without restarting services. Finished French
+translations `55654d4` (2026-12-20 23:54 CET) landed after OTA `c82840a2`, so
+all 18 non-English locales are translated in the repo but `fr` needs the next
+OTA. Pending: real-device verification, the next OTA for `fr`, full
+`baileys-voip` calls decision, and a recorded independent review of the reels
+follow-ups.
 
 - **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
   createAccount/startAccountLogin/verifyAccountLogin/accountAction(start),
@@ -121,15 +125,15 @@ of the reels follow-ups.
   (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`); rules,
   details, search and error copy (+824 keys, all 19 locales English
   placeholders; mobile 1652 tests) (`c97fc11`).
-- **17 of 18 non-English mobile locales translated; `fr` pending.** Replaced
-  ~1600–1660 English-placeholder keys per locale with real translations; 2007
-  keys per locale and parity tests passing. Commits: `f7d9ac3` ru, `882420b`
-  sk, `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es,
+- **All 18 non-English mobile locales translated.** Replaced ~1600–1660
+  English-placeholder keys per locale with real translations; 2007 keys per
+  locale and parity tests passing. Commits: `f7d9ac3` ru, `882420b` sk,
+  `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es,
   `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja,
-  `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz.
-  `fr.ts` was not in that batch and still has ~1655 of 2022 values identical
-  to English, so it remains pending. The later delta translations (`call.*`
-  in `e6e6db4`, `reels.*` in `02689a6`) cover all 18 locales including `fr`.
+  `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz,
+  `55654d4` fr (2022 keys, 75 equal to English). `fr` landed after OTA
+  `c82840a2` and needs the next OTA. The delta translations (`call.*` in
+  `e6e6db4`, `reels.*` in `02689a6`) cover all 18 locales including `fr`.
 - **Voice recording controls and voice notes.** Trash/pause-play/stop icons
   replace words, real pause via `recorder.pause()`, timer freeze, and
   `voice_note=true` on recording uploads including staged uploads
@@ -175,11 +179,11 @@ of the reels follow-ups.
 - **Post-deploy gaps.** Reels mobile (`8de97b9`, `57d0c02`) and `reels.*`
   translations (`02689a6`) are deployed in OTA `c82840a2`, but real-device
   checks (inline reel playback/Reels entry, live WhatsApp call event and
-  notification, OTA pickup) are still pending. `fr` bulk translation is
-  pending (17/18 non-English locales done). Full WhatsApp protocol calls
-  (`baileys-voip`) were not shipped and await Jáchym's decision. iOS/TestFlight
-  stays blocked (no macOS/signing pipeline) and desktop crate tests are skipped
-  for disk space.
+  notification, OTA pickup) are still pending. All 18 non-English locales are
+  translated (`55654d4` fr added after OTA `c82840a2`), but `fr` needs the next
+  OTA. Full WhatsApp protocol calls (`baileys-voip`) were not shipped and
+  await Jáchym's decision. iOS/TestFlight stays blocked (no macOS/signing
+  pipeline) and desktop crate tests are skipped for disk space.
 
 ### 0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 (2026-12-20)
 

@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-20
-Branch: `beta` (0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57; post-0.6.28 batch deployed 2026-12-20 ~23:23 at `e6e6db4` + OTA `12be2921` — includes 17/18 non-English mobile locale translations, send follow-ups, WhatsApp calls backend + mobile call button (`4073b37`), Instagram reels backend and delta `call.*` translation; reels mobile `8de97b9` + `57d0c02` + `reels.*` delta translations `02689a6` deployed via JS-only OTA `c82840a2` (createdAt `2026-12-20T22:42:15.050Z`) — in-app hooks/services were not restarted; `fr` bulk translation and real-device checks remain pending)
+Branch: `beta` (0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57; post-0.6.28 batch deployed 2026-12-20 ~23:23 at `e6e6db4` + OTA `12be2921` — includes 17/18 non-English mobile locale translations at that time, send follow-ups, WhatsApp calls backend + mobile call button (`4073b37`), Instagram reels backend and delta `call.*` translation; reels mobile `8de97b9` + `57d0c02` + `reels.*` delta translations `02689a6` deployed via JS-only OTA `c82840a2` (createdAt `2026-12-20T22:42:15.050Z`) — in-app hooks/services were not restarted; `55654d4` finished `fr` translations after OTA `c82840a2`, so all 18 locales are now translated in the repo but `fr` needs the next OTA; real-device checks remain pending)
 
 ## What ppipac is
 
@@ -68,9 +68,9 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 14. **Real-device checks for the post-0.6.28 batch.** Instagram reel inline
     playback + Reels entry (OTA `c82840a2`), live WhatsApp call event and
     notification, and OTA pickup on the phone are not device-verified yet.
-15. **`fr` bulk locale translation.** 17 of 18 non-English mobile locales are
-    translated; `fr` still has ~1655 values identical to English (the later
-    `call.*`/`reels.*` deltas are translated in `fr` too). Pending.
+15. **`fr` locale not yet deployed.** Finished French translations were
+    merged in `55654d4` after OTA `c82840a2`; all 18 non-English mobile locales
+    are now translated in the repo, but `fr` needs the next OTA.
 16. **Full WhatsApp protocol calls (`baileys-voip`).** The quick fallback
     (Call button deep-link + call rows/notifications) is shipped; real
     protocol calls remain a future option awaiting Jáchym's decision.
@@ -100,13 +100,13 @@ kept updated as each item completes.
 
 20. [x] **OTA `c82840a2` published (JS-only, 2026-12-20 ~23:42)** — on top of OTA `12be2921`: id `c82840a2-2ed2-5d99-afc3-6a6ca03720c2`, createdAt `2026-12-20T22:42:15.050Z`, launch `_expo/static/js/android/index-08cdea64e8503940da9aa7cf03e9ad7e.hbc` (9,346,256 B), 49 assets, 51 files, 11.25 MB; backup manifest `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-234127.json` (contains `12be2921`); `latest.json` untouched (0.6.28/57); services not restarted (`ppipac-stack.service` active since 23:23:32 CET); manifest on disk verified. Ships `8de97b9` + `57d0c02` inline Instagram reel playback/Reels entry + `02689a6` reels translations. Device OTA pickup pending.
 
-### PENDING / IN PROGRESS
+9. [x] **Translations — all 18 non-English mobile locales translated** (~1600–1660 English-placeholder keys replaced per locale; 2007 keys per locale, parity tests passing): `f7d9ac3` ru, `882420b` sk, `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es, `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja, `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz, `55654d4` fr (2022 keys, 75 equal to English, merged 2026-12-20 23:54 CET). Builds on `ef95be1`/`31ede01`, `dc90444`, `dad669e`, `c97fc11`. Delta `call.*` (`e6e6db4`) and `reels.*` (`02689a6`) keys were translated in all 18 locales including `fr`. Note: `55654d4` landed after OTA `c82840a2` (23:42 CET), so the French bundle needs the next OTA. **Still pending:** `fr` OTA deployment.
 
-9. [ ] **Translations — 17 of 18 non-English mobile locales translated; `fr` still pending** (~1600–1660 English-placeholder keys replaced per locale; 2007 keys per locale, parity tests passing): `f7d9ac3` ru, `882420b` sk, `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es, `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja, `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz. Builds on `ef95be1`/`31ede01`, `dc90444`, `dad669e`, `c97fc11`. Delta `call.*` (`e6e6db4`) and `reels.*` (`02689a6`) keys were translated in all 18 locales including `fr`. **Still pending:** bulk `fr` translation (~1655/2022 values still identical to English; no `fr` translation commit).
+### PENDING / IN PROGRESS
 13. [x] **Send glitch — fixed (`8db7700`), review follow-ups all shipped:** idempotent sends via `client_id` (contracts/server/DB/echo), optimistic reconcile by `client_id`, stable row key, Reanimated send animation, typing-bar ghost fix (mobile 1683, server 410; independent review passed). Follow-ups: `4699d8b` atomic `client_id` claim + failed-row retry (server 416→420 tests, clippy 0 new), `2f62763` reconcile row preservation on page refetch, `7c9c8c8` send entrance only for local sends. Remaining: real-phone device-check.
 14. [ ] **Instagram Reels — shipped and deployed; real-device check pending:** gate/loop hardening `48d403a`; bridge-meta `GET /accounts/:id/instagram/media?shortcode=` (shortcode→pk, 149 tests, `be1f662`); server `GET /api/v1/accounts/{id}/instagram/media?url=` + contract wrapper (420 tests, clippy 0 new, `7a0a236`) deployed in `e6e6db4`; mobile inline Instagram reel playback in chat (`8de97b9`, `expo-video` in `LinkPreviewCard`) + Reels entry from home action stack + follow-up `57d0c02` + 15 `reels.*` keys translated in 18 locales (`02689a6`) deployed via OTA `c82840a2`. No written independent review recorded; real-device inline playback + Reels entry check pending.
 16. [x] **WhatsApp calls through ppipac — backend + mobile shipped and deployed in `e6e6db4`:** bridge call events → `kind:"call"` message per call (missed/declined/answered, video flag, dedupe by `call_id`, unknown caller chat upsert, locked-vault replay silent, call notification copy; server 419 tests, WA bridge 212 tests, `7157e90`). Mobile Call button (`4073b37`: chat header, details sheet, contact profile sheet → `https://wa.me/<digits>` fallback `tel:`) + call message rows + 7 `call.*` i18n keys translated into 18 locales (`e6e6db4`) deployed 2026-12-20 ~23:23. Remaining: real-phone device-check (live call event/notification); full protocol calls via `baileys-voip` are not shipped and await Jáchym's decision.
-18. [x] **Documentation rule:** every request + progress documented in TODO.md/DONE.md and verified against git log + on-disk OTA manifests at the end of the batch — checklist updated (`ff479ed`, `abe82b1`, `5edc98a`, this final audit), deploy `e6e6db4`/OTA `12be2921` and OTA `c82840a2` recorded, device-check and `fr`-translation gaps listed honestly. APK only if native changes.
+18. [x] **Documentation rule:** every request + progress documented in TODO.md/DONE.md and verified against git log + on-disk OTA manifests at the end of the batch — checklist updated (`ff479ed`, `abe82b1`, `5edc98a`, this final audit), deploy `e6e6db4`/OTA `12be2921` and OTA `c82840a2` recorded, device-check and `fr`-OTA gap listed honestly. APK only if native changes.
 
 ## Deployment notes
 
