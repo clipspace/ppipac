@@ -241,6 +241,14 @@ pub struct InstagramReelsPage {
     pub next_cursor: Option<String>,
 }
 
+/// Response wrapper for a single resolved Instagram media item. Mirrors the
+/// bridge's `{ "items": [...] }` envelope and the `items` shape of the feed
+/// and reels pages.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramMediaResponse {
+    pub items: Vec<InstagramReelItem>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountSendRequest {
     pub remote_id: String,
@@ -816,6 +824,27 @@ impl BridgeClient {
             cursor.map(|cursor| vec![("cursor", cursor)]),
         )
         .await
+    }
+
+    pub async fn instagram_media_account(
+        &self,
+        account_id: Uuid,
+        shortcode: &str,
+    ) -> Result<InstagramReelItem, BridgeError> {
+        let page: InstagramMediaResponse = self
+            .get_with_query(
+                &self.account_path(account_id, "instagram/media"),
+                Some(vec![("shortcode", shortcode)]),
+            )
+            .await?;
+        page.items
+            .into_iter()
+            .next()
+            .ok_or_else(|| BridgeError::Rejected {
+                status: 404,
+                code: Some("not_found".to_owned()),
+                message: Some("Instagram media not found.".to_owned()),
+            })
     }
 
     pub async fn send_account(

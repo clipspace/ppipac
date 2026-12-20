@@ -1434,6 +1434,11 @@ export interface InstagramReelsPage {
   next_cursor: string | null;
 }
 
+/** A single resolved Instagram media item; `items` has exactly one entry. */
+export interface InstagramMediaResponse {
+  items: InstagramReelItem[];
+}
+
 /* ------------------------------------------------------------------------- */
 /* WhatsApp                                                                  */
 /* ------------------------------------------------------------------------- */

@@ -300,6 +300,47 @@ paths:
         "502":
           $ref: "#/components/responses/BadGateway"
 
+  /api/v1/accounts/{id}/instagram/media:
+    get:
+      tags: [chats]
+      operationId: getInstagramMedia
+      summary: Resolve a shared Instagram reel or post link (read-only)
+      description: |
+        Extracts the media shortcode from a shared Instagram URL
+        (`/reel/<code>`, `/reels/<code>`, `/p/<code>` or `/tv/<code>` on
+        instagram.com, www.instagram.com or m.instagram.com) and proxies the
+        bridge's read-only single-media lookup. The server never fetches the
+        link itself and rejects any other host or path with 400. The response
+        mirrors the bridge envelope with a single item in `items`.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: url
+          in: query
+          required: true
+          description: Shared Instagram reel or post URL.
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: Resolved Instagram media item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramMediaResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
   /api/v1/chats/{id}/polls:
     post:
       tags: [chats]
@@ -4509,6 +4550,17 @@ components:
             $ref: "#/components/schemas/InstagramReelItem"
         next_cursor:
           type: [string, "null"]
+
+    InstagramMediaResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            $ref: "#/components/schemas/InstagramReelItem"
 
     LinkPreview:
       type: object

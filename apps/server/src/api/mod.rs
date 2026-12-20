@@ -141,6 +141,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/accounts/{id}/instagram/feed", get(instagram_feed))
         .route("/accounts/{id}/instagram/reels", get(instagram_reels))
+        .route("/accounts/{id}/instagram/media", get(instagram_media))
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route(
@@ -3960,6 +3961,97 @@ async fn instagram_reels(
         .await
         .map_err(instagram_browse_error)?;
     Ok(Json(page))
+}
+
+#[derive(Debug, Deserialize)]
+struct InstagramMediaQuery {
+    url: Option<String>,
+}
+
+/// Media lookup failures keep the browse mapping, except that a bridge 404
+/// means Instagram has no media for this shortcode (not a missing route).
+fn instagram_media_error(error: crate::bridge::BridgeError) -> AppError {
+    use crate::bridge::BridgeError;
+    match &error {
+        BridgeError::Status { status: 404 } => AppError::not_found("Instagram media not found."),
+        BridgeError::Rejected {
+            status: 404,
+            message,
+            ..
+        } => AppError::not_found(
+            message
+                .clone()
+                .unwrap_or_else(|| "Instagram media not found.".to_owned()),
+        ),
+        _ => instagram_browse_error(error),
+    }
+}
+
+/// Extract the media shortcode from a shared Instagram link without fetching
+/// anything. Only the known post/reel path shapes on Instagram hosts are
+/// accepted, so arbitrary URLs never reach the bridge.
+fn instagram_shortcode_from_url(raw: &str) -> Result<String, AppError> {
+    const INVALID_URL: &str = "expected an Instagram post or reel URL";
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(AppError::bad_request("url is required"));
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| AppError::bad_request(INVALID_URL))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return Err(AppError::bad_request(INVALID_URL));
+    }
+    if !matches!(
+        parsed.host_str(),
+        Some("instagram.com" | "www.instagram.com" | "m.instagram.com")
+    ) {
+        return Err(AppError::bad_request(
+            "only Instagram post or reel links are supported",
+        ));
+    }
+    let path = parsed.path();
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let mut parts = path.split('/');
+    if parts.next() != Some("") {
+        return Err(AppError::bad_request(INVALID_URL));
+    }
+    let kind = parts.next();
+    let shortcode = parts.next();
+    if parts.next().is_some()
+        || !matches!(kind, Some("reel" | "reels" | "p" | "tv"))
+        || !is_instagram_shortcode(shortcode.unwrap_or(""))
+    {
+        return Err(AppError::bad_request(INVALID_URL));
+    }
+    Ok(shortcode.unwrap_or("").to_owned())
+}
+
+fn is_instagram_shortcode(shortcode: &str) -> bool {
+    (5..=32).contains(&shortcode.len())
+        && shortcode
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+async fn instagram_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramMediaQuery>,
+) -> Result<Json<crate::bridge::InstagramMediaResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let shortcode = instagram_shortcode_from_url(query.url.as_deref().unwrap_or(""))?;
+    let item = state
+        .bridge_for(Source::Instagram)
+        .instagram_media_account(id, &shortcode)
+        .await
+        .map_err(instagram_media_error)?;
+    Ok(Json(crate::bridge::InstagramMediaResponse {
+        items: vec![item],
+    }))
 }
 
 /// The sign-in mode requested by an account's credentials. Missing means `bot`
@@ -29153,6 +29245,235 @@ mod tests {
         let (status, body) = server.json(get_request(&too_long, &token)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"]["message"], "cursor is too long");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_media_route_resolves_shared_links_and_maps_errors() {
+        #[allow(clippy::type_complexity)]
+        let captured: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let media_sink = Arc::clone(&captured);
+        let media_route = Router::new().route(
+            "/accounts/{account}/instagram/media",
+            get(
+                move |Path(account): Path<String>,
+                      Query(query): Query<HashMap<String, String>>| {
+                    let sink = Arc::clone(&media_sink);
+                    async move {
+                        let shortcode = query.get("shortcode").cloned();
+                        sink.lock().expect("capture").push((
+                            format!("/accounts/{account}/instagram/media"),
+                            shortcode.clone(),
+                        ));
+                        match shortcode.as_deref() {
+                            Some("expiredabc") => (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({
+                                    "error": {
+                                        "code": "unauthorized",
+                                        "message": "Instagram signed this session out. Sign in again to reconnect.",
+                                    }
+                                })),
+                            )
+                                .into_response(),
+                            Some("missingabc") => (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({
+                                    "error": {
+                                        "code": "not_found",
+                                        "message": "Instagram media not found.",
+                                    }
+                                })),
+                            )
+                                .into_response(),
+                            _ => Json(json!({
+                                "items": [{
+                                    "id": "5001_42",
+                                    "caption": null,
+                                    "author": {
+                                        "pk": "42",
+                                        "username": "alice",
+                                        "full_name": "Alice",
+                                        "avatar_url": null,
+                                    },
+                                    "taken_at": 1_700_001_000,
+                                    "play_count": 100,
+                                    "like_count": 7,
+                                    "video_url": "https://cdn.example/reel.mp4",
+                                    "thumbnail_url": null,
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "duration_ms": 15_200,
+                                }],
+                            }))
+                            .into_response(),
+                        }
+                    }
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, media_route).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "media").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let other = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (bob_token, _bob) = register_plain(&server, "media-bob").await;
+
+        let media_request = |account_id: Uuid, link: &str, token: &str| {
+            let query: String = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("url", link)
+                .finish();
+            get_request(
+                &format!("/api/v1/accounts/{account_id}/instagram/media?{query}"),
+                token,
+            )
+        };
+
+        // A shared reel link with tracking query resolves its shortcode.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://www.instagram.com/reel/Dd4130dzCrh/?igsh=tracking",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["id"], "5001_42");
+        assert_eq!(
+            body["items"][0]["video_url"],
+            "https://cdn.example/reel.mp4"
+        );
+
+        // `/p/`, `/reels/` and `/tv/` links are accepted too.
+        for link in [
+            "https://instagram.com/p/Dd4130dzCrh",
+            "http://www.instagram.com/reels/Dd4130dzCrh/",
+            "https://m.instagram.com/tv/Dd4130dzCrh",
+        ] {
+            let (status, body) = server.json(media_request(account.id, link, &token)).await;
+            assert_eq!(status, StatusCode::OK, "{link}: {body}");
+        }
+        assert_eq!(
+            captured.lock().expect("capture").as_slice(),
+            [
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+            ]
+        );
+        let calls_after_success = captured.lock().expect("capture").len();
+
+        // Non-Instagram hosts and malformed or fake shortcodes are rejected
+        // before anything is sent to the bridge.
+        for link in [
+            "",
+            "https://evil.example/reel/Dd4130dzCrh",
+            "https://instagram.com.evil.example/reel/Dd4130dzCrh",
+            "ftp://instagram.com/reel/Dd4130dzCrh",
+            "https://instagram.com/user/alice",
+            "https://instagram.com/reel/abc",
+            "https://instagram.com/reel/bad!code",
+            "https://instagram.com/reel/Dd4130dzCrh/extra",
+            "https://instagram.com/reel/Dd4130dzCrh/extrashortcode",
+        ] {
+            let (status, body) = server.json(media_request(account.id, link, &token)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{link}: {body}");
+            assert_eq!(body["error"]["code"], "bad_request", "{link}: {body}");
+        }
+        let missing_url = get_request(
+            &format!("/api/v1/accounts/{}/instagram/media", account.id),
+            &token,
+        );
+        let (status, body) = server.json(missing_url).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            captured.lock().expect("capture").len(),
+            calls_after_success,
+            "invalid URLs must never reach the bridge"
+        );
+
+        // Cross-user and non-Instagram accounts are rejected by ownership.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://instagram.com/reel/Dd4130dzCrh",
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+        let (status, body) = server
+            .json(media_request(
+                other.id,
+                "https://instagram.com/reel/Dd4130dzCrh",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert_eq!(captured.lock().expect("capture").len(), calls_after_success);
+
+        // Bridge 401 becomes the session-expired code.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://instagram.com/reel/expiredabc",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"]["code"], "instagram_session_expired");
+        assert_eq!(
+            body["error"]["message"],
+            "Instagram signed this session out. Sign in again to reconnect."
+        );
+
+        // Bridge 404 means Instagram has no media for that shortcode.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://instagram.com/reel/missingabc",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "not_found");
+        assert_eq!(body["error"]["message"], "Instagram media not found.");
     }
 
     fn drain_ws_events(
