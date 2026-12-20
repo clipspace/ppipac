@@ -233,8 +233,9 @@ function DaySeparator({ label }: { label: string }) {
 }
 
 function MessageSkeleton() {
+  const { t } = useI18n();
   return (
-    <View style={styles.skeletonWrap} accessibilityLabel="Loading messages">
+    <View style={styles.skeletonWrap} accessibilityLabel={t("chat.loadingMessages")}>
       {[0.8, 0.55, 0.7, 0.45, 0.62].map((width, index) => (
         <View key={index} style={styles.skeletonRow}>
           <View style={[styles.skeletonLine, { width: `${width * 100}%` }]} />
@@ -527,7 +528,7 @@ export default function ConversationScreen() {
   });
 
   const chat: BetaChat | null = row?.chat ?? chatQuery.data ?? null;
-  const chatTitle = chat?.title ?? "Conversation";
+  const chatTitle = chat?.title ?? t("chat.conversationFallback");
   // Only the clip pal room is a primary destination: other chats must keep
   // their own reply-swipe gestures and never page between tabs.
   const clipPalRoom = isClipPalChat(chat);
@@ -571,14 +572,16 @@ export default function ConversationScreen() {
   const multiAccount = accounts.length > 1;
   const headerSubtitle = !directChat
     ? participants.length > 0
-      ? `${participants.length} ${participants.length === 1 ? "member" : "members"}`
+      ? participants.length === 1
+        ? t("chat.memberOne")
+        : t("chat.memberOther", { count: participants.length })
       : sourceLabel(chat?.source ?? "local")
     : capabilities.typing && typing
       ? t("chat.typing")
       : capabilities.presence
         ? online
-          ? "online"
-          : "offline"
+          ? t("chat.online")
+          : t("chat.offline")
         : sourceLabel(chat?.source ?? "local");
   const participantNames = useMemo(
     () => participantLabels(participants),
@@ -1019,7 +1022,7 @@ export default function ConversationScreen() {
         return;
       }
       if (plan.kind === "unreachable") {
-        showQuoteNotice("Message is further up");
+        showQuoteNotice(t("chat.messageFurtherUp"));
         return;
       }
       quoteAttempt.current = messageId;
@@ -1049,10 +1052,10 @@ export default function ConversationScreen() {
           if (quoteAttempt.current !== messageId) return;
           quoteJumping.current = false;
           setQuoteJumpId(null);
-          showQuoteNotice("Message is further up");
+          showQuoteNotice(t("chat.messageFurtherUp"));
         });
     },
-    [chatId, search, showQuoteNotice, stopTailPin],
+    [chatId, search, showQuoteNotice, stopTailPin, t],
   );
 
   /**
@@ -1365,12 +1368,12 @@ export default function ConversationScreen() {
         .catch((cause: unknown) => {
           setError(
             isUnsupported(cause)
-              ? "This server does not support scheduled messages."
+              ? t("chat.scheduleUnsupported")
               : describeError(cause),
           );
         });
     },
-    [chatId, offline],
+    [chatId, offline, t],
   );
 
   const remindMessageFor = useCallback(
@@ -1381,12 +1384,12 @@ export default function ConversationScreen() {
       } catch (cause) {
         throw new Error(
           isUnsupported(cause)
-            ? "This server does not support reminders."
+            ? t("chat.remindUnsupported")
             : describeError(cause),
         );
       }
     },
-    [],
+    [t],
   );
 
   const retry = useCallback(
@@ -1739,7 +1742,7 @@ export default function ConversationScreen() {
     async (message: BetaMessage, emoji: string) => {
       if (!auth.user) return;
       if (!capabilities.reactions) {
-        setError("Reactions are not available for this source.");
+        setError(t("chat.reactionsUnavailable"));
         return;
       }
       // Before the optimistic chip: a reaction that visibly lands and then
@@ -1757,7 +1760,7 @@ export default function ConversationScreen() {
       patchInCache({ ...message, reactions: optimistic });
       // The chip is a small visual change; announce it for screen readers.
       AccessibilityInfo.announceForAccessibility(
-        mine ? "Reaction removed" : `Reaction ${emoji} added`,
+        mine ? t("chat.reactionRemoved") : t("chat.reactionAdded", { emoji }),
       );
       try {
         const saved = mine
@@ -1768,12 +1771,12 @@ export default function ConversationScreen() {
         patchInCache({ ...message, reactions: message.reactions });
         setError(
           isUnsupported(cause)
-            ? "This server does not support reactions."
+            ? t("chat.reactionsUnsupported")
             : describeError(cause),
         );
       }
     },
-    [auth.user, capabilities, offline, patchInCache],
+    [auth.user, capabilities, offline, patchInCache, t],
   );
 
   const starMessageFor = useCallback(
@@ -1786,12 +1789,12 @@ export default function ConversationScreen() {
         patchInCache({ ...message, starred: !starred });
         throw new Error(
           isUnsupported(cause)
-            ? "This server does not support saved messages."
+            ? t("chat.savedUnsupported")
             : describeError(cause),
         );
       }
     },
-    [patchInCache],
+    [patchInCache, t],
   );
 
   const exportConversation = useCallback(async () => {
@@ -1802,7 +1805,7 @@ export default function ConversationScreen() {
         names: participantNames,
         phones: participantPhoneLabels,
       });
-      const archived = message.deleted ? "[deleted · archived copy] " : "";
+      const archived = message.deleted ? `${t("chat.exportArchived")} ` : "";
       return `${formatFullTimestamp(message.timestamp)} · ${author}: ${archived}${messageSnippet(message)}`;
     });
     const body = `${chatTitle}\n${sourceLabel(chat?.source ?? "local")}\n\n${lines.join("\n")}`;
@@ -1810,7 +1813,7 @@ export default function ConversationScreen() {
       await Share.share({ title: chatTitle, message: body });
     } catch {
       await Clipboard.setStringAsync(body);
-      setError("The share sheet was not available; the export was copied to the clipboard.");
+      setError(t("chat.exportCopied"));
     }
   }, [
     chat?.source,
@@ -1819,6 +1822,7 @@ export default function ConversationScreen() {
     flatMessages,
     participantNames,
     participantPhoneLabels,
+    t,
   ]);
 
   const revealForRow = useCallback(
@@ -1833,16 +1837,15 @@ export default function ConversationScreen() {
         return;
       }
       dialog.show({
-        title: "Reveal archived content?",
-        message:
-          "This message was deleted or meant to be viewed once. Revealing keeps it visible in this conversation.",
+        title: t("chat.revealTitle"),
+        message: t("chat.revealBody"),
         actions: [
-          { label: "Cancel", cancel: true },
-          { label: "Reveal", onPress: reveal },
+          { label: t("common.cancel"), cancel: true },
+          { label: t("chat.reveal"), onPress: reveal },
         ],
       });
     },
-    [confirmReveal, dialog, revealMessage],
+    [confirmReveal, dialog, revealMessage, t],
   );
 
   const renderItem = useCallback(
@@ -2097,7 +2100,7 @@ export default function ConversationScreen() {
     if (messagesQuery.isError) {
       return (
         <EmptyState
-          title="Messages could not load."
+          title={t("chat.messagesLoadFailed")}
           body={describeError(messagesQuery.error)}
           action={
             <Pressable
@@ -2106,7 +2109,7 @@ export default function ConversationScreen() {
               style={styles.retry}
             >
               <AppText variant="body" color={colors.ink}>
-                Try again
+                {t("common.tryAgain")}
               </AppText>
             </Pressable>
           }
@@ -2116,8 +2119,8 @@ export default function ConversationScreen() {
     if (search.trim() && flatMessages.length > 0) {
       return (
         <EmptyState
-          title="No matches."
-          body={`Nothing in the loaded messages matches “${search.trim()}”.`}
+          title={t("chat.searchNoMatches")}
+          body={t("chat.searchNoMatchesBody", { query: search.trim() })}
         />
       );
     }
@@ -2125,16 +2128,16 @@ export default function ConversationScreen() {
     // chat is readable by the whole instance, so say which one this is.
     return chat?.source === "local" && (chat?.kind ?? "direct") !== "direct" ? (
       <EmptyState
-        title="The ppipac lobby is quiet."
-        body="Write the first message. Every account on this instance can read it, and it never leaves this server."
+        title={t("chat.lobbyQuietTitle")}
+        body={t("chat.lobbyQuietBody")}
       />
     ) : (
       <EmptyState
-        title="No messages yet."
+        title={t("chat.noMessagesTitle")}
         body={
           chat?.source === "local"
-            ? "Write the first message. Only the two of you can read it."
-            : "Write the first message. It stays on your server."
+            ? t("chat.noMessagesLocalBody")
+            : t("chat.noMessagesBody")
         }
       />
     );
@@ -2143,12 +2146,12 @@ export default function ConversationScreen() {
   const footer = messagesQuery.isFetchingNextPage ? (
     <View style={styles.older}>
       <ActivityIndicator size="small" color={colors.moss} />
-      <AppText variant="micro">Loading older messages</AppText>
+      <AppText variant="micro">{t("chat.loadingOlder")}</AppText>
     </View>
   ) : !messagesQuery.hasNextPage && flatMessages.length > 0 ? (
     <View style={styles.older}>
       <Rule style={{ width: 40 }} />
-      <AppText variant="micro">Beginning of the conversation</AppText>
+      <AppText variant="micro">{t("chat.beginning")}</AppText>
       <Rule style={{ width: 40 }} />
     </View>
   ) : (
@@ -2165,7 +2168,7 @@ export default function ConversationScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back to conversations"
+          label={t("chat.backToConversations")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
@@ -2175,7 +2178,7 @@ export default function ConversationScreen() {
           onPress={openChatDetails}
           style={styles.headerBody}
           accessibilityRole="button"
-          accessibilityLabel={`${chatTitle}. Open conversation details`}
+          accessibilityLabel={t("chat.openDetails", { title: chatTitle })}
         >
           <ChatAvatar
             chatId={chatId}
@@ -2192,7 +2195,7 @@ export default function ConversationScreen() {
               <AppText variant="micro" numberOfLines={1}>
                 {headerSubtitle}
                 {multiAccount && account ? ` · ${account.display_name}` : ""}
-                {chat?.kind === "channel" ? " · channel" : ""}
+                {chat?.kind === "channel" ? ` · ${t("chat.channel")}` : ""}
               </AppText>
               {capabilities.typing && typing && !directChat ? (
                 <>
@@ -2205,7 +2208,7 @@ export default function ConversationScreen() {
         </Pressable>
         <IconButton
           icon="search"
-          label="Search loaded messages"
+          label={t("chat.searchLoaded")}
           onPress={() => {
             setSearchOpen((value) => !value);
             if (searchOpen) setSearch("");
@@ -2222,10 +2225,9 @@ export default function ConversationScreen() {
         <View style={styles.localBanner}>
           <AppText variant="micro">
             <AppText variant="micro" color={colors.ink} style={styles.localBannerTitle}>
-              Server-local room.
+              {t("chat.serverLocalTitle")}
             </AppText>{" "}
-            Messages here never leave this server. Every account on this
-            instance can read them.
+            {t("chat.serverLocalBody")}
           </AppText>
         </View>
       ) : null}
@@ -2235,9 +2237,9 @@ export default function ConversationScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search loaded messages"
+            placeholder={t("chat.searchLoaded")}
             placeholderTextColor={colors.moss}
-            accessibilityLabel="Search loaded messages"
+            accessibilityLabel={t("chat.searchLoaded")}
             autoCapitalize="none"
             autoCorrect={false}
             selectionColor={colors.signal}
@@ -2245,12 +2247,14 @@ export default function ConversationScreen() {
           />
           {search.trim().length > 0 ? (
             <AppText variant="micro">
-              {visibleMessages.length} {visibleMessages.length === 1 ? "match" : "matches"}
+              {visibleMessages.length === 1
+                ? t("chat.matchOne")
+                : t("chat.matchOther", { count: visibleMessages.length })}
             </AppText>
           ) : null}
           <IconButton
             icon="close"
-            label="Close search"
+            label={t("chat.closeSearch")}
             size={16}
             color={colors.moss}
             onPress={() => {
@@ -2267,11 +2271,11 @@ export default function ConversationScreen() {
             tone="signal"
             action={
               <TextButton onPress={() => router.push("/(app)/scheduled")} color={colors.ink}>
-                View
+                {t("chat.view")}
               </TextButton>
             }
           >
-            {`Scheduled for ${formatDueTime(scheduledFor)}. It waits encrypted until the vault is unlocked.`}
+            {t("chat.scheduledFor", { time: formatDueTime(scheduledFor) })}
           </Notice>
         </View>
       ) : null}
@@ -2333,7 +2337,7 @@ export default function ConversationScreen() {
             // the newest bubble sits on, so it is where the composer's measured
             // height goes. See `listPadding`.
             contentContainerStyle={listContentStyle}
-            accessibilityLabel={`Messages with ${chatTitle}`}
+            accessibilityLabel={t("chat.messagesWith", { title: chatTitle })}
             />
           </VideoVisibilityProvider>
           </MediaViewerQueueProvider>
@@ -2347,7 +2351,7 @@ export default function ConversationScreen() {
             >
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Jump to the newest message"
+                accessibilityLabel={t("chat.jumpToNewest")}
                 onPress={jumpToLatest}
                 style={({ pressed }) => [
                   styles.jumpPill,
@@ -2357,7 +2361,7 @@ export default function ConversationScreen() {
               >
                 <Icon name="chevronDown" size={16} color={colors.accentInk} />
                 <AppText variant="micro" color={colors.accentInk}>
-                  Latest
+                  {t("chat.latest")}
                 </AppText>
               </Pressable>
             </Animated.View>
@@ -2446,7 +2450,7 @@ export default function ConversationScreen() {
       <ScheduleSheet
         visible={Boolean(remindTarget)}
         onClose={() => setRemindTarget(null)}
-        title="Remind me"
+        title={t("chat.remindMe")}
         subtitle={remindTarget ? messageSnippet(remindTarget) : undefined}
         onPick={(at) => {
           const target = remindTarget;
@@ -2455,7 +2459,7 @@ export default function ConversationScreen() {
             setError(
               cause instanceof Error
                 ? cause.message
-                : "The reminder was not created.",
+                : t("chat.reminderFailed"),
             );
           });
         }}

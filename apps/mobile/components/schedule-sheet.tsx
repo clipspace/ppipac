@@ -1,11 +1,19 @@
 import { Pressable, StyleSheet, View } from "react-native";
 
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { SCHEDULE_PRESETS, formatDueTime } from "@/lib/scheduling";
 import { colors } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
+
+const PRESET_LABEL_KEYS: Record<string, TranslationKey> = {
+  "later-today": "schedule.preset.laterToday",
+  tomorrow: "schedule.preset.tomorrow",
+  weekend: "schedule.preset.weekend",
+  "next-week": "schedule.preset.nextWeek",
+};
 
 interface ScheduleSheetProps {
   visible: boolean;
@@ -31,6 +39,7 @@ export function ScheduleSheet({
   subtitle,
   extra,
 }: ScheduleSheetProps) {
+  const { t } = useI18n();
   const now = new Date();
 
   function choose(resolve: (now: Date) => Date) {
@@ -48,11 +57,13 @@ export function ScheduleSheet({
       <View>
         {SCHEDULE_PRESETS.map((preset) => {
           const at = preset.resolve(now);
+          const labelKey = PRESET_LABEL_KEYS[preset.id];
+          const label = labelKey ? t(labelKey) : preset.label;
           return (
             <View key={preset.id}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`${preset.label}, ${formatDueTime(at)}`}
+                accessibilityLabel={`${label}, ${formatDueTime(at)}`}
                 onPress={() => choose(preset.resolve)}
                 style={({ pressed }) => [
                   styles.row,
@@ -61,7 +72,7 @@ export function ScheduleSheet({
               >
                 <Icon name="clock" size={17} color={colors.moss} />
                 <AppText variant="body" style={styles.label}>
-                  {preset.label}
+                  {label}
                 </AppText>
                 <AppText variant="micro" color={colors.moss}>
                   {formatDueTime(at)}
@@ -90,8 +101,7 @@ export function ScheduleSheet({
         ) : null}
       </View>
       <AppText variant="micro" color={colors.moss}>
-        The server sends at its own clock. Scheduled items wait encrypted until
-        the vault is unlocked.
+        {t("schedule.note")}
       </AppText>
     </Sheet>
   );

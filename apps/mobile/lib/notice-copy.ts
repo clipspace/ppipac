@@ -1,4 +1,5 @@
 import { messageSnippet } from "./format";
+import { translateCurrent } from "./i18n/locales";
 import { senderLabel, UNKNOWN_MEMBER } from "./sender-label";
 import type { BetaMessage, ChatRow } from "./types";
 
@@ -43,6 +44,6 @@ export function noticeAccessibilityLabel(
   notice: NoticeLike,
   message: string,
 ): string {
-  const title = notice.title.trim() || "New message";
+  const title = notice.title.trim() || translateCurrent("chat.newMessage");
   return `${title}. ${message}`.trim();
 }

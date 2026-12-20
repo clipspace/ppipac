@@ -57,8 +57,8 @@ import {
   formatBytes,
   formatDuration,
   formatFullTimestamp,
-  mediaKindLabel,
 } from "@/lib/format";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
 import { videoFitRatio } from "@/lib/video-playback";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
@@ -75,6 +75,23 @@ import { ZoomableImage } from "./ui/zoomable-image";
 import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 import { FullscreenVideo, inlineVideoAvailable } from "./video-player";
 import { VoiceNote } from "./voice-note";
+
+function mediaKindKey(kind: string): TranslationKey {
+  switch (kind) {
+    case "video":
+      return "media.kind.video";
+    case "audio":
+      return "media.kind.audio";
+    case "document":
+      return "media.kind.document";
+    case "sticker":
+      return "media.kind.sticker";
+    case "image":
+      return "media.kind.photo";
+    default:
+      return "media.kind.media";
+  }
+}
 
 /** How long the photo's chrome stays before the picture is left alone. */
 const CHROME_VISIBLE_MS = 4000;
@@ -184,6 +201,7 @@ function ViewerMediaSurface({
   onPhotoLoad,
   onOpenExternal,
 }: ViewerMediaSurfaceProps) {
+  const { t } = useI18n();
   const message = item.message;
   // Queue entries only exist for messages with media; own-fallback too.
   const media = message.media!;
@@ -209,7 +227,7 @@ function ViewerMediaSurface({
         ? { reveal: false, open: true }
         : { reveal: revealArchived, open: false };
 
-  const label = mediaKindLabel(media.kind);
+  const label = t(mediaKindKey(media.kind));
   const [error, setError] = useState<string | null>(null);
   const [webUri, setWebUri] = useState<string | null>(null);
   const [videoUri, setVideoUri] = useState<string | null>(() =>
@@ -347,7 +365,7 @@ function ViewerMediaSurface({
           setError(
             cause instanceof Error
               ? cause.message
-              : "The media could not be loaded.",
+              : t("media.loadFailed"),
           );
         }
       });
@@ -355,7 +373,7 @@ function ViewerMediaSurface({
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [isVideo, media.id, request.open, request.reveal]);
+  }, [isVideo, media.id, request.open, request.reveal, t]);
 
   useEffect(() => {
     if (!isVideo || !isCurrent || !active || videoUri) return;
@@ -399,7 +417,7 @@ function ViewerMediaSurface({
         const message =
           cause instanceof Error
             ? cause.message
-            : "The video could not be loaded.";
+            : t("media.videoLoadFailed");
         if (leavingRef.current) {
           pendingVideoErrorRef.current = message;
           return;
@@ -420,6 +438,7 @@ function ViewerMediaSurface({
     media,
     revealArchived,
     videoUri,
+    t,
   ]);
 
   const poster = viewOnce
@@ -477,8 +496,10 @@ function ViewerMediaSurface({
             <ActivityIndicator size="small" color={colors.text} />
             <AppText variant="micro" color={colors.text}>
               {videoProgress && videoProgress > 0
-                ? `Loading video · ${Math.round(videoProgress * 100)}%`
-                : "Loading video"}
+                ? t("media.loadingVideoProgress", {
+                    progress: Math.round(videoProgress * 100),
+                  })
+                : t("media.loadingVideo")}
             </AppText>
           </View>
           {error ? (
@@ -496,7 +517,10 @@ function ViewerMediaSurface({
         id={item.messageId}
         uri={videoUri}
         poster={poster}
-        label={`${label} from ${item.senderLabel}`}
+        label={t("media.fromSender", {
+          label,
+          sender: item.senderLabel,
+        })}
         active={active && isCurrent}
         chromeVisible={chromeVisible}
         onToggleChrome={onToggleChrome}
@@ -532,11 +556,14 @@ function ViewerMediaSurface({
             : null
         }
         resetKey={item.key}
-        accessibilityLabel={`${label} from ${item.senderLabel}`}
+        accessibilityLabel={t("media.fromSender", {
+          label,
+          sender: item.senderLabel,
+        })}
         accessibilityHint={
           pinchZoomPref
-            ? "Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
-            : "Double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+            ? t("media.zoomHintPinch")
+            : t("media.zoomHintDouble")
         }
         allowDownscaling
         pinchEnabled={viewerPinchEnabled(false, pinchZoomPref)}
@@ -547,8 +574,8 @@ function ViewerMediaSurface({
         onError={() =>
           setError(
             viewOnce
-              ? "This view-once media could not be opened. It may have already been viewed."
-              : "The media could not be loaded.",
+              ? t("media.viewOnceOpenFailed")
+              : t("media.loadFailed"),
           )
         }
         onTap={isCurrent ? onToggleChrome : undefined}
@@ -603,6 +630,7 @@ function MediaViewBody({
   fixedHeight,
   gutter = 0,
 }: MediaViewProps) {
+  const { t } = useI18n();
   const media = message.media;
   const posterIsVideo = media?.kind === "video";
   const { width: screenWidth } = useWindowDimensions();
@@ -1093,7 +1121,7 @@ function MediaViewBody({
   ]);
 
   if (!media) return null;
-  const label = mediaKindLabel(media.kind);
+  const label = t(mediaKindKey(media.kind));
 
   // The active queue entry drives the modal's header, actions and surface.
   const activeMessage = activeItem?.message ?? message;
@@ -1115,7 +1143,7 @@ function MediaViewBody({
     revealed: activeRevealed,
     keepViewOnce,
   });
-  const activeLabel = mediaKindLabel(activeMedia.kind);
+  const activeLabel = t(mediaKindKey(activeMedia.kind));
   const activeKindLower = activeLabel.toLowerCase();
   const activeSenderLabel = activeItem?.senderLabel ?? senderLabel;
 
@@ -1233,12 +1261,10 @@ function MediaViewBody({
           // leaving a poster that looks playable but does nothing.
           const target = await playMediaFile(uri, {
             mimeType: media!.mime_type,
-            dialogTitle: "Play video",
+            dialogTitle: t("media.playVideo"),
           });
           if (target === "sheet") {
-            setVideoHint(
-              "This build has no video player — the file opened in the share sheet.",
-            );
+            setVideoHint(t("media.noVideoPlayerShare"));
           }
         } else if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
           await Sharing.shareAsync(uri, { mimeType: media!.mime_type });
@@ -1248,10 +1274,12 @@ function MediaViewBody({
       } catch (cause) {
         if (oneShotUri) releaseOneShot(oneShotUri);
         const reason =
-          cause instanceof Error ? cause.message : "The media could not be opened.";
+          cause instanceof Error
+            ? cause.message
+            : t("media.openFailed");
         if (viewOnce && /already been opened|already viewed/i.test(reason)) {
           setOpened(true);
-          setError("Already viewed.");
+          setError(t("media.alreadyViewed"));
         } else {
           setError(reason);
         }
@@ -1263,12 +1291,11 @@ function MediaViewBody({
 
     if (message.view_once && waitingToOpen) {
       dialog.show({
-        title: "Open this once?",
-        message:
-          "View-once media can only be opened once. Screenshots cannot be prevented.",
+        title: t("media.openOnceTitle"),
+        message: t("media.openOnceBody"),
         actions: [
-          { label: "Cancel", cancel: true },
-          { label: "Open", onPress: () => void proceed() },
+          { label: t("common.cancel"), cancel: true },
+          { label: t("media.open"), onPress: () => void proceed() },
         ],
       });
       return;
@@ -1301,16 +1328,16 @@ function MediaViewBody({
     try {
       const target = await playMediaFile(uri, {
         mimeType: targetMedia.mime_type,
-        dialogTitle: "Play video",
+        dialogTitle: t("media.playVideo"),
       });
       if (target === "sheet") {
-        setVideoHint(
-          "This build has no video player — the file opened in the share sheet.",
-        );
+        setVideoHint(t("media.noVideoPlayerShare"));
       }
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "The video could not be opened.",
+        cause instanceof Error
+          ? cause.message
+          : t("media.videoOpenFailed"),
       );
     }
   }
@@ -1340,7 +1367,7 @@ function MediaViewBody({
       setError(
         cause instanceof Error
           ? cause.message
-          : "The voice note could not be loaded.",
+          : t("media.voiceLoadFailed"),
       );
       return null;
     } finally {
@@ -1374,15 +1401,15 @@ function MediaViewBody({
       });
       if (action === "save") {
         const outcome = await savePhotoFile(uri, {
-          dialogTitle: `Save ${kind}`,
+          dialogTitle: t("media.saveKind", { kind }),
           mimeType: targetMedia.mime_type,
         });
-        if (outcome === "gallery") setNotice("Saved to Photos");
+        if (outcome === "gallery") setNotice(t("media.savedToPhotos"));
         else if (outcome === "opened")
-          setNotice(`The ${kind} opened in a new tab — save it from there.`);
+          setNotice(t("media.openedInNewTab", { kind }));
       } else {
         await shareFile(uri, {
-          dialogTitle: `Share ${kind}`,
+          dialogTitle: t("media.shareKind", { kind }),
           mimeType: targetMedia.mime_type,
         });
       }
@@ -1391,8 +1418,8 @@ function MediaViewBody({
         cause instanceof Error && cause.message
           ? cause.message
           : action === "save"
-            ? `The ${kind} could not be saved.`
-            : `The ${kind} could not be shared.`,
+            ? t("media.saveKindFailed", { kind })
+            : t("media.shareKindFailed", { kind }),
       );
     } finally {
       setExporting(null);
@@ -1414,9 +1441,9 @@ function MediaViewBody({
         <View style={styles.once}>
           <Icon name="eye" size={18} color={colors.muted} />
           <AppText variant="body" color={colors.muted} style={styles.onceTitle}>
-            Already viewed
+            {t("media.alreadyViewed")}
           </AppText>
-          <AppText variant="micro">Not kept on this server</AppText>
+          <AppText variant="micro">{t("media.notKept")}</AppText>
         </View>
       ) : waitingToOpen ? (
         <Pressable
@@ -1425,7 +1452,9 @@ function MediaViewBody({
             else void openFile();
           }}
           accessibilityRole="button"
-          accessibilityLabel={`View-once ${label.toLowerCase()}. Tap to view once.`}
+          accessibilityLabel={t("media.viewOnceLabel", {
+            kind: label.toLowerCase(),
+          })}
           style={({ pressed }) => [
             styles.once,
             pressed ? { opacity: 0.8 } : null,
@@ -1433,7 +1462,7 @@ function MediaViewBody({
         >
           <Icon name="eye" size={18} color={colors.text} />
           <AppText variant="body" color={colors.text} style={styles.onceTitle}>
-            Tap to view once
+            {t("media.tapToViewOnce")}
           </AppText>
         </Pressable>
       ) : thumbSource && canPreview ? (
@@ -1444,7 +1473,7 @@ function MediaViewBody({
             <Pressable
               onPress={retryImage}
               accessibilityRole="button"
-              accessibilityLabel="Sticker could not be loaded. Retry."
+              accessibilityLabel={t("media.stickerLoadFailedRetry")}
               style={({ pressed }) => [
                 styles.stickerUnavailable,
                 pressed ? { opacity: 0.8 } : null,
@@ -1453,9 +1482,9 @@ function MediaViewBody({
               <Icon name="sticker" size={18} color={colors.muted} />
               <View style={styles.stickerUnavailableBody}>
                 <AppText variant="body" color={colors.text} numberOfLines={1}>
-                  Sticker didn’t load
+                  {t("media.stickerLoadFailed")}
                 </AppText>
-                <AppText variant="micro">Tap to retry</AppText>
+                <AppText variant="micro">{t("media.tapToRetry")}</AppText>
               </View>
             </Pressable>
           ) : (
@@ -1464,7 +1493,7 @@ function MediaViewBody({
             <Pressable
               onPress={retryImage}
               accessibilityRole="button"
-              accessibilityLabel={`${label} could not be loaded. Retry.`}
+              accessibilityLabel={t("media.kindLoadFailedRetry", { label })}
               style={({ pressed }) => [
                 styles.mediaUnavailable,
                 pressed ? { opacity: 0.8 } : null,
@@ -1473,9 +1502,9 @@ function MediaViewBody({
               <Icon name={kindIcon(media.kind)} size={18} color={colors.muted} />
               <View style={styles.stickerUnavailableBody}>
                 <AppText variant="body" color={colors.text} numberOfLines={1}>
-                  {label} didn’t load
+                  {t("media.kindLoadFailed", { label })}
                 </AppText>
-                <AppText variant="micro">Tap to retry</AppText>
+                <AppText variant="micro">{t("media.tapToRetry")}</AppText>
               </View>
             </Pressable>
           )
@@ -1483,17 +1512,21 @@ function MediaViewBody({
           <Pressable
             onPress={openPoster}
             accessibilityRole="button"
-            accessibilityLabel={`${label} from ${senderLabel}, ${formatBytes(media.size_bytes)}.${
-              message.viewed_at ? " Already viewed." : ""
+            accessibilityLabel={`${t("media.posterLabel", {
+              label,
+              sender: senderLabel,
+              size: formatBytes(media.size_bytes),
+            })}.${
+              message.viewed_at ? ` ${t("media.viewedAriaSuffix")}` : ""
             }`}
             accessibilityHint={
               posterIsVideo
                 ? inlineVideoAvailable
-                  ? "Downloads, then opens the full-screen video player"
+                  ? t("media.hint.downloadOpenFullscreenVideo")
                   : Platform.OS === "android"
-                    ? "Downloads, then plays the video in your video player"
-                    : "Downloads and opens the video"
-                : "Opens the photo"
+                    ? t("media.hint.downloadPlayVideo")
+                    : t("media.hint.downloadOpenVideo")
+                : t("media.hint.openPhoto")
             }
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
           >
@@ -1539,15 +1572,17 @@ function MediaViewBody({
                 <ActivityIndicator size="small" color={colors.text} />
                 <AppText variant="micro" color={colors.text}>
                   {downloadProgress && downloadProgress > 0
-                    ? `Loading video · ${Math.round(downloadProgress * 100)}%`
-                    : "Loading video"}
+                    ? t("media.loadingVideoProgress", {
+                        progress: Math.round(downloadProgress * 100),
+                      })
+                    : t("media.loadingVideo")}
                 </AppText>
                 <View style={styles.videoProgressBar}>
                   <ProgressBar
                     value={downloadProgress ?? 0}
                     height={3}
                     live={downloadProgress === 0}
-                    label="Loading the video"
+                    label={t("media.loadingTheVideo")}
                   />
                 </View>
               </View>
@@ -1559,7 +1594,9 @@ function MediaViewBody({
                 </View>
                 <View style={styles.durationPill}>
                   <AppText variant="micro" color={colors.text}>
-                    {media.duration_ms ? formatDuration(media.duration_ms) : "Video"}
+                    {media.duration_ms
+                      ? formatDuration(media.duration_ms)
+                      : t("media.kind.video")}
                   </AppText>
                 </View>
               </>
@@ -1585,11 +1622,15 @@ function MediaViewBody({
         <Pressable
           onPress={() => void openFile()}
           accessibilityRole="button"
-          accessibilityLabel={`${label}, ${media.file_name ?? "file"}, ${formatBytes(media.size_bytes)}`}
+          accessibilityLabel={t("media.attachmentLabel", {
+            label,
+            name: media.file_name ?? t("media.fileFallback"),
+            size: formatBytes(media.size_bytes),
+          })}
           accessibilityHint={
             media.kind === "video"
-              ? "Downloads, then plays the video in your video player"
-              : "Downloads and opens the file"
+              ? t("media.hint.downloadPlayVideo")
+              : t("media.hint.downloadOpenFile")
           }
           style={({ pressed }) => [
             styles.file,
@@ -1625,7 +1666,7 @@ function MediaViewBody({
                 value={downloadProgress ?? 0}
                 height={3}
                 live={downloadProgress === 0}
-                label="Downloading attachment"
+                label={t("media.downloadingAttachment")}
               />
             </View>
           ) : null}
@@ -1758,7 +1799,7 @@ function MediaViewBody({
                   </View>
                   <IconButton
                     icon="close"
-                    label={`Close ${activeKindLower}`}
+                    label={t("media.closeKind", { kind: activeKindLower })}
                     color={colors.text}
                     onPress={closeViewer}
                   />
@@ -1785,7 +1826,9 @@ function MediaViewBody({
                   {exporting ? (
                     <View style={styles.exportProgress}>
                       <AppText variant="micro" color={colors.text}>
-                        {exporting.action === "save" ? "Saving" : "Preparing"}{" "}
+                        {exporting.action === "save"
+                          ? t("media.saving")
+                          : t("media.preparing")}{" "}
                         {activeKindLower} ·{" "}
                         {Math.round(exporting.progress * 100)}%
                       </AppText>
@@ -1793,7 +1836,9 @@ function MediaViewBody({
                         value={exporting.progress}
                         height={3}
                         live={exporting.progress === 0}
-                        label={`Downloading the ${activeKindLower}`}
+                        label={t("media.downloadingKind", {
+                          kind: activeKindLower,
+                        })}
                       />
                     </View>
                   ) : null}
@@ -1808,9 +1853,9 @@ function MediaViewBody({
                     {saveAllowed ? (
                       <PhotoAction
                         icon="download"
-                        label={`Save ${activeKindLower}`}
-                        text="Save"
-                        hint={`Saves the ${activeKindLower} to your gallery, or opens the system save sheet when this build has no gallery access.`}
+                        label={t("media.saveKind", { kind: activeKindLower })}
+                        text={t("media.save")}
+                        hint={t("media.saveHint", { kind: activeKindLower })}
                         busy={exporting?.action === "save"}
                         disabled={Boolean(exporting)}
                         onPress={() => void exportPhoto("save")}
@@ -1819,9 +1864,9 @@ function MediaViewBody({
                     {shareAllowed ? (
                       <PhotoAction
                         icon="share"
-                        label={`Share ${activeKindLower}`}
-                        text="Share"
-                        hint="Opens the system share sheet"
+                        label={t("media.shareKind", { kind: activeKindLower })}
+                        text={t("media.share")}
+                        hint={t("media.shareHint")}
                         busy={exporting?.action === "share"}
                         disabled={Boolean(exporting)}
                         onPress={() => void exportPhoto("share")}
@@ -1836,13 +1881,13 @@ function MediaViewBody({
                       </AppText>
                       {activePosterIsVideo ? (
                         <AppText variant="micro" numberOfLines={1}>
-                          Tap the video for controls
+                          {t("media.tapVideoForControls")}
                         </AppText>
                       ) : (
                         <AppText variant="micro" numberOfLines={1}>
                           {device.pinchZoom
-                            ? "Pinch or double-tap to zoom"
-                            : "Double-tap to zoom"}
+                            ? t("media.pinchOrDoubleTapZoom")
+                            : t("media.doubleTapToZoom")}
                         </AppText>
                       )}
                     </View>

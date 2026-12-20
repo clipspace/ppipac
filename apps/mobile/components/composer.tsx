@@ -749,7 +749,7 @@ export const Composer = memo(function Composer({
   ) {
     if (editing) return;
     if (photoBatchRoom(stagedRef.current.length) <= 0) {
-      setError("This message already has ten photos. Send them or remove one first.");
+      setError(t("composer.maxTenPhotos"));
       return;
     }
     if (result.kind === "refuse") {
@@ -1029,11 +1029,11 @@ export const Composer = memo(function Composer({
         <View style={styles.localNote}>
           <AppText variant="micro">
             <AppText variant="micro" color={colors.ink} style={styles.localTitle}>
-              Stays on this server.
+              {t("composer.staysOnServerTitle")}
             </AppText>{" "}
             {supports(capabilities, "media")
-              ? "Photos are copied to the other account's vault."
-              : "Text only: attachments are not copied to other accounts."}
+              ? t("composer.staysOnServerMedia")
+              : t("composer.staysOnServerText")}
           </AppText>
         </View>
       ) : null}
@@ -1047,7 +1047,12 @@ export const Composer = memo(function Composer({
           <View style={styles.context}>
             <View style={styles.contextBody}>
               <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
-                Reply to {replyTo.direction === "outgoing" ? "your message" : chatTitle}
+                {t("composer.replyTo", {
+                  target:
+                    replyTo.direction === "outgoing"
+                      ? t("composer.yourMessage")
+                      : chatTitle,
+                })}
               </AppText>
               <AppText variant="micro" numberOfLines={1}>
                 {messageSnippet(replyTo)}
@@ -1068,7 +1073,7 @@ export const Composer = memo(function Composer({
         <View style={styles.context}>
           <View style={styles.contextBody}>
             <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
-              Editing message
+              {t("composer.editingMessage")}
             </AppText>
             <AppText variant="micro" numberOfLines={1}>
               {editing.text ?? ""}
@@ -1155,11 +1160,11 @@ export const Composer = memo(function Composer({
                       value={ringFraction(item.upload)}
                       height={3}
                       live
-                      label={`Uploading ${item.name}`}
+                      label={t("composer.uploadingName", { name: item.name })}
                     />
                   ) : failed ? (
                     <AppText variant="micro" color={colors.danger}>
-                      Upload failed
+                      {t("composer.uploadFailed")}
                     </AppText>
                   ) : (
                     <AppText variant="micro">
@@ -1187,7 +1192,7 @@ export const Composer = memo(function Composer({
                 setPickerOpen(true);
               }}
               accessibilityRole="button"
-              accessibilityLabel="Add more photos"
+              accessibilityLabel={t("composer.addMorePhotos")}
               style={({ pressed }) => [
                 styles.addTile,
                 pressed ? { opacity: 0.7 } : null,
@@ -1206,12 +1211,16 @@ export const Composer = memo(function Composer({
             value={progress / 100}
             height={4}
             live
-            label="Uploading attachment"
+            label={t("composer.uploadingAttachment")}
           />
           <AppText variant="micro">
             {uploadTotal > 1
-              ? `Uploading ${uploadIndex} of ${uploadTotal} · ${progress}%`
-              : `Uploading ${progress}%`}
+              ? t("composer.uploadingOf", {
+                  index: uploadIndex,
+                  total: uploadTotal,
+                  progress,
+                })
+              : t("composer.uploadingProgress", { progress })}
           </AppText>
         </View>
       ) : null}
@@ -1234,19 +1243,19 @@ export const Composer = memo(function Composer({
 
       <Sheet visible={attachMenu} onClose={() => setAttachMenu(false)}>
         <View style={styles.attachSheet}>
-          <AppText variant="section">Attach</AppText>
+          <AppText variant="section">{t("composer.attach")}</AppText>
           <View style={styles.attachGrid}>
             {canPhoto ? (
               <AttachTile
                 icon="image"
-                label="Photo"
+                label={t("composer.photo")}
                 onPress={() => void attach("photo")}
               />
             ) : null}
             {canFile ? (
               <AttachTile
                 icon="document"
-                label="File"
+                label={t("composer.file")}
                 onPress={() => void attach("file")}
               />
             ) : null}
@@ -1298,7 +1307,9 @@ export const Composer = memo(function Composer({
                   insertMention(suggestion.participant);
                 }}
                 accessibilityRole="button"
-                accessibilityLabel={`Mention ${suggestion.primary}`}
+                accessibilityLabel={t("composer.mentionLabel", {
+                  name: suggestion.primary,
+                })}
                 style={({ pressed }) => [
                   styles.mentionRow,
                   index === 0 ? styles.mentionRowActive : null,
@@ -1416,7 +1427,7 @@ export const Composer = memo(function Composer({
               }}
               disabled={uploading || Boolean(editing) || photoRoom <= 0}
               accessibilityRole="button"
-              accessibilityLabel="Camera"
+              accessibilityLabel={t("composer.camera")}
               accessibilityState={{
                 disabled: uploading || Boolean(editing) || photoRoom <= 0,
               }}
@@ -1508,13 +1519,13 @@ export const Composer = memo(function Composer({
         <Checkbox
           checked={viewOnce}
           onChange={setViewOnce}
-          label="Send as view once"
+          label={t("composer.sendViewOnce")}
           style={styles.onceRow}
         >
           <AppText variant="micro">
             {preferences["archive.keep_view_once"] !== false
-              ? "View once · the server keeps an archived copy"
-              : "View once · the server deletes it after it is opened"}
+              ? t("composer.viewOnceKept")
+              : t("composer.viewOnceDeleted")}
           </AppText>
         </Checkbox>
       ) : null}
@@ -1537,8 +1548,8 @@ export const Composer = memo(function Composer({
       <ScheduleSheet
         visible={scheduleOpen}
         onClose={() => setScheduleOpen(false)}
-        title="Send later"
-        subtitle={`${chatTitle} · the message stays encrypted until it is due.`}
+        title={t("composer.sendLater")}
+        subtitle={t("composer.sendLaterSubtitle", { chatTitle })}
         onPick={schedule}
       />
     </Animated.View>

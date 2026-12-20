@@ -31,6 +31,7 @@ import {
   type GalleryItem,
   type GallerySelection,
 } from "@/lib/media-picker";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout, radius, space } from "@/lib/theme";
 import { GalleryVideoThumb } from "./gallery-video-thumb";
 import { AppText } from "./ui/app-text";
@@ -88,6 +89,7 @@ export function MediaPicker({
   onCamera: () => void;
   onPhone: () => void;
 }) {
+  const { t } = useI18n();
   const { width } = useWindowDimensions();
   const [source, setSource] = useState<PickerSource>("phone");
   const [selected, setSelected] = useState<MediaRef[]>([]);
@@ -133,10 +135,12 @@ export function MediaPicker({
     } catch (cause) {
       setAccess("blocked");
       setPhoneError(
-        cause instanceof Error ? cause.message : "Photo access could not be checked.",
+        cause instanceof Error
+          ? cause.message
+          : t("media.picker.accessCheckFailed"),
       );
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!visible) return;
@@ -174,7 +178,9 @@ export function MediaPicker({
     } catch (cause) {
       setAccess("blocked");
       setPhoneError(
-        cause instanceof Error ? cause.message : "Photo access could not be requested.",
+        cause instanceof Error
+          ? cause.message
+          : t("media.picker.accessRequestFailed"),
       );
     }
   }
@@ -199,13 +205,15 @@ export function MediaPicker({
       } catch (cause) {
         if (token !== fetchToken.current) return;
         setPhoneError(
-          cause instanceof Error ? cause.message : "The gallery could not be read.",
+          cause instanceof Error
+            ? cause.message
+            : t("media.picker.galleryReadFailed"),
         );
       } finally {
         if (token === fetchToken.current) setPhoneLoading(false);
       }
     })();
-  }, [visible, source, access, reloadKey]);
+  }, [visible, source, access, reloadKey, t]);
 
   function toggle(item: MediaRef) {
     setSelected((current) => {
@@ -255,7 +263,7 @@ export function MediaPicker({
       setUploadError(
         cause instanceof Error && cause.message
           ? cause.message
-          : "The photos could not be uploaded.",
+          : t("media.picker.uploadFailed"),
       );
     } finally {
       setUploading(false);
@@ -270,13 +278,40 @@ export function MediaPicker({
 
   const subtitle =
     limit <= 0
-      ? "This message already has as many photos as it can carry."
-      : `${limit} more ${limit === 1 ? "photo" : "photos"} can go with this message.`;
+      ? t("media.picker.limitReached")
+      : limit === 1
+        ? t("media.picker.moreOne", { count: limit })
+        : t("media.picker.moreOther", { count: limit });
   const selectedCount = source === "phone" ? phoneSelection.length : selected.length;
   const listCount = source === "phone" ? phoneItems.length : media.length;
   const awaitingAccess = source === "phone" && access === "checking";
   const loadingPhone = source === "phone" && access === "granted" && phoneLoading;
-  const action = selectionActionCopy({ count: selectedCount, uploading });
+  const selectionAction = selectionActionCopy({ count: selectedCount, uploading });
+  const action = {
+    ...selectionAction,
+    status: uploading
+      ? t("media.picker.statusUploading")
+      : selectedCount === 0
+        ? t("media.picker.statusPick")
+        : t("media.picker.statusSelected", { count: selectedCount }),
+    action:
+      selectedCount === 1
+        ? t("media.picker.actionAddOne")
+        : selectedCount > 1
+          ? t("media.picker.actionAddOther", { count: selectedCount })
+          : t("media.picker.actionAdd"),
+    accessibilityLabel: uploading
+      ? selectedCount > 0
+        ? selectedCount === 1
+          ? t("media.picker.a11yUploadingOne", { count: selectedCount })
+          : t("media.picker.a11yUploadingOther", { count: selectedCount })
+        : t("media.picker.a11yUploading")
+      : selectedCount === 0
+        ? t("media.picker.a11yPick")
+        : selectedCount === 1
+          ? t("media.picker.a11yAddOne", { count: selectedCount })
+          : t("media.picker.a11yAddOther", { count: selectedCount }),
+  };
 
   return (
     <Sheet
@@ -300,7 +335,7 @@ export function MediaPicker({
                 <Pressable
                   onPress={clearSelection}
                   accessibilityRole="button"
-                  accessibilityLabel="Clear selected photos"
+                  accessibilityLabel={t("media.picker.clearA11y")}
                   hitSlop={8}
                   style={({ pressed }) => [
                     styles.clear,
@@ -312,7 +347,7 @@ export function MediaPicker({
                     color={colors.mutedStrong}
                     style={styles.clearText}
                   >
-                    Clear
+                    {t("media.picker.clear")}
                   </AppText>
                 </Pressable>
               ) : null}
@@ -351,7 +386,7 @@ export function MediaPicker({
       }
     >
       <View style={styles.heading}>
-        <AppText variant="title">Send photos</AppText>
+        <AppText variant="title">{t("media.picker.title")}</AppText>
         <AppText variant="micro">{subtitle}</AppText>
       </View>
 
@@ -371,7 +406,7 @@ export function MediaPicker({
               color={source === "phone" ? colors.ink : colors.mutedStrong}
               style={styles.segmentText}
             >
-              Phone gallery
+              {t("media.picker.phoneGallery")}
             </AppText>
           </Pressable>
           <Pressable
@@ -388,7 +423,7 @@ export function MediaPicker({
               color={source === "ppipac" ? colors.ink : colors.mutedStrong}
               style={styles.segmentText}
             >
-              In ppipac
+              {t("media.picker.inPpipacTab")}
             </AppText>
           </Pressable>
         </View>
@@ -396,7 +431,7 @@ export function MediaPicker({
           onPress={onCamera}
           disabled={limit <= 0}
           accessibilityRole="button"
-          accessibilityLabel="Take a photo with the camera"
+          accessibilityLabel={t("media.picker.cameraA11y")}
           style={({ pressed }) => [
             styles.camera,
             limit <= 0 ? styles.sourceDisabled : null,
@@ -409,11 +444,15 @@ export function MediaPicker({
 
       <View style={styles.listHeading}>
         <AppText variant="micro" color={colors.mutedStrong}>
-          {source === "phone" ? "ON THIS PHONE" : "IN PPIPAC"}
+          {source === "phone"
+            ? t("media.picker.onThisPhone")
+            : t("media.picker.inPpipac")}
         </AppText>
         {listCount > 0 ? (
           <AppText variant="micro">
-            {listCount} {listCount === 1 ? "photo" : "photos"}
+            {listCount === 1
+              ? t("media.picker.photoCountOne", { count: listCount })
+              : t("media.picker.photoCountOther", { count: listCount })}
           </AppText>
         ) : null}
       </View>
@@ -423,13 +462,13 @@ export function MediaPicker({
           tone="danger"
           action={
             <TextButton onPress={() => void gallery.refetch()} color={colors.ink}>
-              Retry
+              {t("media.retry")}
             </TextButton>
           }
         >
           {gallery.error instanceof Error
             ? gallery.error.message
-            : "The gallery could not be loaded."}
+            : t("media.picker.galleryLoadFailed")}
         </Notice>
       ) : null}
 
@@ -444,7 +483,7 @@ export function MediaPicker({
           tone="danger"
           action={
             <TextButton onPress={retryPhone} color={colors.ink}>
-              Retry
+              {t("media.retry")}
             </TextButton>
           }
         >
@@ -455,8 +494,7 @@ export function MediaPicker({
       {source === "phone" && access === "request" ? (
         <View style={styles.center}>
           <AppText variant="meta" style={styles.centerText}>
-            ppipac needs access to your photos to show them here. Nothing leaves
-            this phone until you pick it.
+            {t("media.picker.permissionNeeded")}
           </AppText>
           <Pressable
             onPress={() => void requestAccess()}
@@ -467,7 +505,7 @@ export function MediaPicker({
             ]}
           >
             <AppText variant="button" color={colors.accentInk}>
-              Allow access
+              {t("media.picker.allowAccess")}
             </AppText>
           </Pressable>
         </View>
@@ -476,8 +514,7 @@ export function MediaPicker({
       {source === "phone" && access === "blocked" ? (
         <View style={styles.center}>
           <AppText variant="meta" style={styles.centerText}>
-            Photo access is off. ppipac can only read what the phone allows —
-            allow Photos for ppipac in the system settings, then come back.
+            {t("media.picker.permissionOff")}
           </AppText>
           <Pressable
             onPress={() => void Linking.openSettings()}
@@ -488,7 +525,7 @@ export function MediaPicker({
             ]}
           >
             <AppText variant="button" color={colors.accentInk}>
-              Open settings
+              {t("media.picker.openSettings")}
             </AppText>
           </Pressable>
         </View>
@@ -497,8 +534,7 @@ export function MediaPicker({
       {source === "phone" && access === "unsupported" ? (
         <View style={styles.center}>
           <AppText variant="meta" style={styles.centerText}>
-            The gallery needs a phone. On the web build the system file picker
-            is used instead.
+            {t("media.picker.unsupportedBody")}
           </AppText>
           <Pressable
             onPress={onPhone}
@@ -509,7 +545,7 @@ export function MediaPicker({
             ]}
           >
             <AppText variant="button" color={colors.accentInk}>
-              Choose from files
+              {t("media.picker.chooseFromFiles")}
             </AppText>
           </Pressable>
         </View>
@@ -521,7 +557,7 @@ export function MediaPicker({
       media.length === 0 ? (
         <View style={styles.center}>
           <AppText variant="meta" style={styles.centerText}>
-            No photos here yet. Send or receive one and it will show up.
+            {t("media.picker.emptyGallery")}
           </AppText>
         </View>
       ) : null}
@@ -533,7 +569,7 @@ export function MediaPicker({
       phoneItems.length === 0 ? (
         <View style={styles.center}>
           <AppText variant="meta" style={styles.centerText}>
-            No photos on this phone yet.
+            {t("media.picker.emptyPhone")}
           </AppText>
         </View>
       ) : null}
@@ -548,7 +584,15 @@ export function MediaPicker({
                 key={item.id}
                 accessibilityRole="button"
                 accessibilityState={{ selected: chosen }}
-                accessibilityLabel={`${chosen ? "Remove" : "Select"} ${item.file_name ?? "photo"}`}
+                accessibilityLabel={
+                  chosen
+                    ? t("media.picker.removeItem", {
+                        name: item.file_name ?? t("media.picker.photo"),
+                      })
+                    : t("media.picker.selectItem", {
+                        name: item.file_name ?? t("media.picker.photo"),
+                      })
+                }
                 onPress={() => toggle(item)}
                 style={({ pressed }) => [
                   styles.tile,
@@ -592,9 +636,14 @@ export function MediaPicker({
                 key={item.id}
                 accessibilityRole="button"
                 accessibilityState={{ selected: chosen }}
-                accessibilityLabel={`${chosen ? "Deselect" : "Select"} ${
-                  item.kind === "video" ? "video" : "photo"
-                }${item.filename ? ` ${item.filename}` : ""}`}
+                accessibilityLabel={(() => {
+                  const name = `${item.kind === "video" ? t("media.picker.video") : t("media.picker.photo")}${
+                    item.filename ? ` ${item.filename}` : ""
+                  }`;
+                  return chosen
+                    ? t("media.picker.deselectItem", { name })
+                    : t("media.picker.selectItem", { name });
+                })()}
                 onPress={() => togglePhone(item)}
                 style={({ pressed }) => [
                   styles.tile,

@@ -45,6 +45,7 @@ import {
   formatDuration,
   formatFullTimestamp,
 } from "@/lib/format";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -72,20 +73,23 @@ function kindIcon(kind: ChatMediaItemKind): IconName {
   }
 }
 
-function kindLabel(kind: ChatMediaItemKind): string {
+function kindLabel(
+  kind: ChatMediaItemKind,
+  t: (key: TranslationKey) => string,
+): string {
   switch (kind) {
     case "video":
-      return "Video";
+      return t("media.kind.video");
     case "sticker":
-      return "Sticker";
+      return t("media.kind.sticker");
     case "link":
-      return "Link";
+      return t("media.kind.link");
     case "file":
-      return "File";
+      return t("media.kind.file");
     case "audio":
-      return "Audio";
+      return t("media.kind.audio");
     default:
-      return "Photo";
+      return t("media.kind.photo");
   }
 }
 
@@ -93,17 +97,26 @@ function itemKey(item: ChatMediaItem): string {
   return `${item.message_id}:${item.kind}:${item.media_id ?? item.url ?? ""}`;
 }
 
-function itemTitle(item: ChatMediaItem): string {
+function itemTitle(
+  item: ChatMediaItem,
+  t: (key: TranslationKey) => string,
+): string {
   if (item.kind === "link") {
-    return item.label || (item.url ? linkHost(item.url) : "Link");
+    return (
+      item.label ||
+      (item.url ? linkHost(item.url) : t("media.kind.link"))
+    );
   }
-  if (item.kind === "file") return item.file_name || "File";
-  if (item.kind === "audio") return item.file_name || "Audio";
+  if (item.kind === "file") return item.file_name || t("media.kind.file");
+  if (item.kind === "audio") return item.file_name || t("media.kind.audio");
   const caption = item.text?.trim();
-  return caption || kindLabel(item.kind);
+  return caption || kindLabel(item.kind, t);
 }
 
-function itemDetail(item: ChatMediaItem): string {
+function itemDetail(
+  item: ChatMediaItem,
+  t: (key: TranslationKey) => string,
+): string {
   if (item.kind === "link") return item.text?.trim() || item.url || "";
   if (item.kind === "file") {
     return [formatBytes(item.size_bytes ?? 0), item.mime_type]
@@ -120,7 +133,7 @@ function itemDetail(item: ChatMediaItem): string {
       .join(" · ");
   }
   const parts: string[] = [];
-  if (item.text?.trim()) parts.push(kindLabel(item.kind));
+  if (item.text?.trim()) parts.push(kindLabel(item.kind, t));
   if (item.kind === "video" && item.duration_ms) {
     parts.push(formatDuration(item.duration_ms));
   }
@@ -185,6 +198,7 @@ export function ChatMediaTab({
   chatId: string;
   onOpenMessage: (messageId: string) => void;
 }) {
+  const { t } = useI18n();
   const [filter, setFilter] = useState<ChatMediaFilter>("all");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -210,7 +224,7 @@ export function ChatMediaTab({
   if (pageCounts) lastCounts.current = pageCounts;
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   const counts = pageCounts ?? lastCounts.current;
-  const empty = chatMediaEmptyCopy(filter);
+  const empty = chatMediaEmptyCopy(filter, t);
   const status =
     query.error &&
     typeof query.error === "object" &&
@@ -228,7 +242,7 @@ export function ChatMediaTab({
       try {
         await Linking.openURL(item.url);
       } catch {
-        setActionError("The link could not be opened.");
+        setActionError(t("media.linkOpenFailed"));
       }
       return;
     }
@@ -238,7 +252,7 @@ export function ChatMediaTab({
     }
     const media = chatMediaAsMediaRef(item);
     if (!media) {
-      setActionError("This file is no longer available.");
+      setActionError(t("media.fileUnavailable"));
       return;
     }
     if (busyKey !== null) return;
@@ -249,11 +263,13 @@ export function ChatMediaTab({
       if (item.kind === "audio") {
         await playMediaFile(uri, {
           mimeType: media.mime_type,
-          dialogTitle: "Open audio",
+          dialogTitle: t("media.openAudio"),
         });
       } else {
         await shareFile(uri, {
-          dialogTitle: `Share ${media.file_name ?? "file"}`,
+          dialogTitle: t("media.shareKind", {
+            kind: media.file_name ?? t("media.fileFallback"),
+          }),
           mimeType: media.mime_type,
         });
       }
@@ -262,8 +278,8 @@ export function ChatMediaTab({
         cause instanceof Error && cause.message
           ? cause.message
           : item.kind === "audio"
-            ? "The audio could not be opened."
-            : "The file could not be opened.",
+            ? t("media.audioOpenFailed")
+            : t("media.fileOpenFailed"),
       );
     } finally {
       setBusyKey(null);
@@ -290,9 +306,16 @@ export function ChatMediaTab({
               }}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
-              accessibilityLabel={`${entry.label}, ${count} ${
-                count === 1 ? "item" : "items"
-              }`}
+              accessibilityLabel={
+                count === 1
+                  ? t("media.chipLabelOne", {
+                      label: t(entry.labelKey),
+                    })
+                  : t("media.chipLabelOther", {
+                      label: t(entry.labelKey),
+                      count,
+                    })
+              }
               style={({ pressed }) => [
                 styles.chip,
                 active ? styles.chipActive : null,
@@ -304,7 +327,7 @@ export function ChatMediaTab({
                 color={active ? colors.paper : colors.text}
                 style={active ? styles.chipLabelActive : styles.chipLabel}
               >
-                {entry.label}
+                {t(entry.labelKey)}
               </AppText>
               <View
                 style={[
@@ -333,13 +356,13 @@ export function ChatMediaTab({
           action={
             unsupported ? undefined : (
               <TextButton onPress={() => void query.refetch()}>
-                Retry
+                {t("media.retry")}
               </TextButton>
             )
           }
         >
           {unsupported
-            ? "This server does not support the media tab yet."
+            ? t("media.tabUnsupported")
             : describeError(query.error)}
         </Notice>
       ) : null}
@@ -377,19 +400,19 @@ export function ChatMediaTab({
           {items.map((item) => {
             const key = itemKey(item);
             const busy = busyKey === key;
-            const title = itemTitle(item);
-            const detail = itemDetail(item);
+            const title = itemTitle(item, t);
+            const detail = itemDetail(item, t);
             const meta = itemMeta(item);
             const actionHint =
               item.kind === "link"
-                ? "Opens in the browser"
+                ? t("media.hint.openBrowser")
                 : item.kind === "photo" ||
                     item.kind === "video" ||
                     item.kind === "sticker"
-                  ? "Shows this message in the chat"
+                  ? t("media.hint.showInChat")
                   : item.kind === "audio"
-                    ? "Downloads and opens the audio"
-                    : "Downloads and shares the file";
+                    ? t("media.hint.downloadOpenAudio")
+                    : t("media.hint.downloadShareFile");
             return (
               <Pressable
                 key={key}
@@ -456,7 +479,9 @@ export function ChatMediaTab({
                 disabled={query.isFetchingNextPage}
                 color={colors.ink}
               >
-                {query.isFetchingNextPage ? "Loading…" : "Load more"}
+                {query.isFetchingNextPage
+                  ? t("media.loading")
+                  : t("media.loadMore")}
               </TextButton>
             </View>
           ) : null}

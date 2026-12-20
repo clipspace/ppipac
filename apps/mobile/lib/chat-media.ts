@@ -7,6 +7,7 @@
  * message bubble is the same link listed in the Media tab.
  */
 
+import { translate, type TranslationKey } from "./i18n/locales";
 import type {
   ChatMediaCounts,
   ChatMediaFilter,
@@ -19,15 +20,15 @@ import type {
 
 export const CHAT_MEDIA_FILTERS: ReadonlyArray<{
   id: ChatMediaFilter;
-  label: string;
+  labelKey: TranslationKey;
 }> = [
-  { id: "all", label: "All" },
-  { id: "photo", label: "Photos" },
-  { id: "video", label: "Videos" },
-  { id: "sticker", label: "Stickers" },
-  { id: "link", label: "Links" },
-  { id: "file", label: "Files" },
-  { id: "audio", label: "Audio" },
+  { id: "all", labelKey: "media.filter.all" },
+  { id: "photo", labelKey: "media.filter.photo" },
+  { id: "video", labelKey: "media.filter.video" },
+  { id: "sticker", labelKey: "media.filter.sticker" },
+  { id: "link", labelKey: "media.filter.link" },
+  { id: "file", labelKey: "media.filter.file" },
+  { id: "audio", labelKey: "media.filter.audio" },
 ];
 
 export const EMPTY_CHAT_MEDIA_COUNTS: ChatMediaCounts = {
@@ -117,47 +118,18 @@ export function extractChatLinks(text: string): ExtractedChatLink[] {
   return links;
 }
 
-export function chatMediaEmptyCopy(filter: ChatMediaFilter): {
+export function chatMediaEmptyCopy(
+  filter: ChatMediaFilter,
+  t: (key: TranslationKey) => string = (key) => translate("en", key),
+): {
   title: string;
   body: string;
 } {
-  switch (filter) {
-    case "photo":
-      return {
-        title: "No photos yet",
-        body: "Photos shared in this chat appear here.",
-      };
-    case "video":
-      return {
-        title: "No videos yet",
-        body: "Videos shared in this chat appear here.",
-      };
-    case "sticker":
-      return {
-        title: "No stickers yet",
-        body: "Stickers shared in this chat appear here.",
-      };
-    case "link":
-      return {
-        title: "No links yet",
-        body: "Messages containing web links appear here.",
-      };
-    case "file":
-      return {
-        title: "No files yet",
-        body: "Documents shared in this chat appear here.",
-      };
-    case "audio":
-      return {
-        title: "No audio yet",
-        body: "Voice notes and audio files appear here.",
-      };
-    default:
-      return {
-        title: "No media yet",
-        body: "Photos, videos, stickers, links, files and audio from this chat will show up here.",
-      };
-  }
+  const kind = filter === "all" ? "all" : filter;
+  return {
+    title: t(`media.empty.${kind}.title` as TranslationKey),
+    body: t(`media.empty.${kind}.body` as TranslationKey),
+  };
 }
 
 /** Build the MediaRef shape the existing download/share actions expect. */
