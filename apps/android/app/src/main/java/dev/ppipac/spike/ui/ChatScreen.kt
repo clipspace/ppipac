@@ -98,6 +98,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -146,7 +147,6 @@ import dev.ppipac.spike.data.formatFullTimestamp
 import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.isOfflineNotice
 import dev.ppipac.spike.data.ringFraction
-import dev.ppipac.spike.data.isWhatsAppPlaceholder
 import dev.ppipac.spike.data.mediaBoxSize
 import dev.ppipac.spike.data.mediaBoxWidth
 import dev.ppipac.spike.data.mediaKindLabel
@@ -704,8 +704,8 @@ private sealed interface Row {
         val sender: String?,
     ) : Row
 
-    /** A message that WhatsApp has not delivered yet: a wait, not a bubble. */
-    data class Missing(val message: Message) : Row
+    /** A centred system notice or WhatsApp wait, keyed by its message id. */
+    data class System(val key: String, val text: String) : Row
 
     data object Older : Row
 }
@@ -742,13 +742,27 @@ private fun buildRows(
             rows += Row.Day(day, dayLabel(message.timestamp))
             lastDay = day
         }
-        // WhatsApp's "Waiting for this message" stand-in was stored as a text
-        // row by older bridge builds. A full bubble (and a quote of it) would
-        // misrepresent someone as having said it.
-        if (message.media == null && isWhatsAppPlaceholder(message.text)) {
-            rows += Row.Missing(message)
-            index += 1
-            continue
+        // `message-row.tsx` returns early for system rows (dropping bridge
+        // noise) and for WhatsApp's "Waiting for this message" stand-in: both
+        // are a centred notice, never a bubble.
+        when (
+            val notice = systemRowDecision(
+                message.kind,
+                message.text,
+                message.media != null,
+                messageTime(message.timestamp),
+            )
+        ) {
+            is SystemRowDecision.Notice -> {
+                rows += Row.System(message.id, notice.text)
+                index += 1
+                continue
+            }
+            SystemRowDecision.Skip -> {
+                index += 1
+                continue
+            }
+            SystemRowDecision.NotSystem -> Unit
         }
         val album = albums[index]
         if (album != null) {
@@ -831,7 +845,7 @@ private fun MessageList(
                 is Row.Day -> "day-${row.key}"
                 is Row.Msg -> row.message.id
                 is Row.Album -> row.key
-                is Row.Missing -> row.message.id
+                is Row.System -> row.key
                 Row.Older -> "older"
             }
         }) { row ->
@@ -862,7 +876,7 @@ private fun MessageList(
                         onOpenSeenBy = onOpenSeenBy,
                     )
                 }
-                is Row.Missing -> MissingRow(row.message)
+                is Row.System -> SystemNotice(row.text)
                 Row.Older -> if (loadingOlder) {
                     LoadingBlock("Loading older messages…")
                 } else {
@@ -916,47 +930,125 @@ private fun MessageEntrance(animate: Boolean, content: @Composable () -> Unit) {
     }
 }
 
+/** Hex token from `lib/appearance.ts` as a Compose colour. */
+private fun tokenColor(hex: String): Color {
+    if (hex == "transparent") return Color.Transparent
+    val raw = hex.removePrefix("#")
+    val value = raw.toLong(16)
+    return Color(if (raw.length <= 6) 0xFF000000L or value else value)
+}
+
 /**
- * `formatDayLabel` between two hairline rules, as `chat/[id].tsx` draws it in
- * ppipac: the label is micro semibold in `moss`, never uppercased, and the
- * chip/text shapes belong to the appearance variants (row 34).
+ * `DaySeparator` in `chat/[id].tsx`: one variant key, three shapes — ppipac's
+ * centred label between hairline rules, WhatsApp's chip, Instagram's plain
+ * 12 sp text. No uppercase, no tracking.
  */
 @Composable
 private fun DaySeparator(label: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp,
-            ),
-            color = Ppipac.muted,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+    when (PPIPAC_VARIANT.separatorStyle) {
+        SeparatorStyle.Chip -> Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tokenColor(PPIPAC_BUBBLE_TOKENS.chipColor))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                    ),
+                    color = Ppipac.text,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        SeparatorStyle.Text -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = Ppipac.muted,
+                textAlign = TextAlign.Center,
+            )
+        }
+        SeparatorStyle.Rules -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp,
+                ),
+                color = Ppipac.muted,
+                textAlign = TextAlign.Center,
+            )
+            HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+        }
     }
 }
 
+/**
+ * `SystemNotice` in `message-row.tsx`: a system message or WhatsApp wait in
+ * the mode's separator shape (ppipac rules, WhatsApp chip, Instagram text).
+ */
 @Composable
-private fun MissingRow(message: Message) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
-        Text(
-            text = "A message hasn’t arrived from WhatsApp · ${messageTime(message.timestamp)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = Ppipac.muted,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+private fun SystemNotice(text: String) {
+    when (PPIPAC_VARIANT.separatorStyle) {
+        SeparatorStyle.Rules -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.muted,
+                textAlign = TextAlign.Center,
+            )
+            HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+        }
+        SeparatorStyle.Chip -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tokenColor(PPIPAC_BUBBLE_TOKENS.chipColor))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokenColor(PPIPAC_BUBBLE_TOKENS.chipText),
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        SeparatorStyle.Text -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = Ppipac.muted,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -980,22 +1072,26 @@ private fun AlbumRow(
     val oldest = messages.first()
     val newest = messages.last()
     val outgoing = oldest.direction == "outgoing"
+    val tokens = PPIPAC_BUBBLE_TOKENS
+    val variant = PPIPAC_VARIANT
+    val metaInk = tokenColor(bubbleMetaInk(tokens, outgoing))
+    val readInk = tokenColor(tickInk(variant, Ppipac.accentHex, "#53BDEB"))
     val gutter = if (!direct && !outgoing) GROUP_GUTTER else 0
     val screenWidth = LocalConfiguration.current.screenWidthDp
-    val cell = albumCellSize(screenWidth, 82, gutter)
+    val cell = albumCellSize(screenWidth, variant.bubbleMaxWidthPct, gutter)
     val shape = if (!row.lastOfGroup) bubbleCorner else if (outgoing) {
         RoundedCornerShape(
-            topStart = Ppipac.bubbleRadius,
-            topEnd = Ppipac.bubbleRadius,
-            bottomEnd = Ppipac.bubbleTail,
-            bottomStart = Ppipac.bubbleRadius,
+            topStart = variant.bubbleRadius.dp,
+            topEnd = variant.bubbleRadius.dp,
+            bottomEnd = variant.bubbleTailRadius.dp,
+            bottomStart = variant.bubbleRadius.dp,
         )
     } else {
         RoundedCornerShape(
-            topStart = Ppipac.bubbleRadius,
-            topEnd = Ppipac.bubbleRadius,
-            bottomEnd = Ppipac.bubbleRadius,
-            bottomStart = Ppipac.bubbleTail,
+            topStart = variant.bubbleRadius.dp,
+            topEnd = variant.bubbleRadius.dp,
+            bottomEnd = variant.bubbleRadius.dp,
+            bottomStart = variant.bubbleTailRadius.dp,
         )
     }
     Row(
@@ -1004,17 +1100,23 @@ private fun AlbumRow(
     ) {
         Column(horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
             if (row.sender != null) {
-                val senderInk = senderColor(oldest.senderId, SenderScheme.Dark, Ppipac.accentHex)
+                val senderInk = senderColor(
+                    oldest.senderId,
+                    SenderScheme.Dark,
+                    tokens.senderNameColor,
+                )
                 Text(
                     text = row.sender,
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(android.graphics.Color.parseColor(senderInk)),
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 11.dp, bottom = 2.dp),
+                    modifier = Modifier.padding(start = tokens.padX.dp, bottom = 2.dp),
                 )
             }
             Surface(
-                color = if (outgoing) Ppipac.bubbleOut else Ppipac.bubbleIn,
+                color = tokenColor(
+                    if (outgoing) tokens.outgoingColor else tokens.incomingColor,
+                ),
                 shape = shape,
             ) {
                 Column(Modifier.padding(4.dp)) {
@@ -1054,9 +1156,9 @@ private fun AlbumRow(
                         Text(
                             text = messageTime(newest.timestamp),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Ppipac.mutedStrong,
+                            color = metaInk,
                         )
-                        RowTokens(newest)
+                        RowTokens(newest, metaInk = metaInk, readInk = readInk)
                     }
                 }
             }
@@ -1082,6 +1184,9 @@ private fun Bubble(
     onOpenSeenBy: (Message) -> Unit,
 ) {
     val outgoing = message.direction == "outgoing"
+    val tokens = PPIPAC_BUBBLE_TOKENS
+    val variant = PPIPAC_VARIANT
+    val frame = bubbleFrame(tokens, variant)
     // `seenBy` in message-row.tsx: only our own group bubbles that were
     // actually read get a reader line. A 1:1 keeps the plain ticks, an incoming
     // bubble has nobody we could list, and a delivered-only bubble must never
@@ -1098,21 +1203,6 @@ private fun Bubble(
     }
     // `showPoll` in message-row.tsx: a poll is a card, not a line of text.
     val showPoll = message.poll != null && !message.deleted
-    val shape = if (!lastOfGroup) bubbleCorner else if (outgoing) {
-        RoundedCornerShape(
-            topStart = Ppipac.bubbleRadius,
-            topEnd = Ppipac.bubbleRadius,
-            bottomEnd = Ppipac.bubbleTail,
-            bottomStart = Ppipac.bubbleRadius,
-        )
-    } else {
-        RoundedCornerShape(
-            topStart = Ppipac.bubbleRadius,
-            topEnd = Ppipac.bubbleRadius,
-            bottomEnd = Ppipac.bubbleRadius,
-            bottomStart = Ppipac.bubbleTail,
-        )
-    }
     var confirmViewOnce by remember(message.id) { mutableStateOf(false) }
 
     // `timeInside` in message-row.tsx: ppipac stamps one bubble per run
@@ -1132,9 +1222,9 @@ private fun Bubble(
         null
     }
     val missingMedia = unavailableMedia != null
-    // `bareEmoji` in message-row.tsx: an emoji-only message keeps its box,
-    // padding and radius but drops the fill, so it sits on the wall. The
-    // preference behind it is row 34 and defaults to on.
+    // `bareEmoji` in message-row.tsx: an emoji-only message sits on the wall
+    // with no fill, box, padding or radius (`bubbleEmojiBare`). The preference
+    // behind it is row 34 and defaults to on.
     val bareEmoji = message.media == null &&
         !message.deleted &&
         !emojiOnlyBackground(message.text, enabled = true)
@@ -1143,10 +1233,35 @@ private fun Bubble(
     val bareSticker = message.kind == "sticker" &&
         message.media != null &&
         message.text.isNullOrEmpty()
+    val bare = bareEmoji || bareSticker
+    val shape = if (bare) {
+        RoundedCornerShape(0.dp)
+    } else if (!lastOfGroup) {
+        bubbleCorner
+    } else if (outgoing) {
+        RoundedCornerShape(
+            topStart = variant.bubbleRadius.dp,
+            topEnd = variant.bubbleRadius.dp,
+            bottomEnd = variant.bubbleTailRadius.dp,
+            bottomStart = variant.bubbleRadius.dp,
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = variant.bubbleRadius.dp,
+            topEnd = variant.bubbleRadius.dp,
+            bottomEnd = variant.bubbleRadius.dp,
+            bottomStart = variant.bubbleTailRadius.dp,
+        )
+    }
+    // Body, timestamp and link ink from the bubble tokens, as message-row.tsx.
+    // A bare emoji sits on the wall, so its stamp uses the wall-safe ink.
+    val bodyInk = tokenColor(bubbleTextInk(tokens, outgoing))
+    val metaInk = if (bareEmoji) Ppipac.mutedStrong else tokenColor(bubbleMetaInk(tokens, outgoing))
+    val readTick = tokenColor(tickInk(variant, Ppipac.accentHex, "#53BDEB"))
     val screenWidth = LocalConfiguration.current.screenWidthDp
     val gutter = if (!direct && !outgoing) GROUP_GUTTER else 0
     val mediaMaxWidth = if (message.media != null) {
-        (mediaBoxWidth(screenWidth, 82, gutter) + MEDIA_BUBBLE_PADDING * 2).dp
+        (mediaBoxWidth(screenWidth, variant.bubbleMaxWidthPct, gutter) + MEDIA_BUBBLE_PADDING * 2).dp
     } else {
         296.dp
     }
@@ -1270,36 +1385,52 @@ private fun Bubble(
         Surface(
             color = when {
                 bareEmoji || bareSticker -> Color.Transparent
-                outgoing -> Ppipac.bubbleOut
-                else -> Ppipac.bubbleIn
+                outgoing -> tokenColor(tokens.outgoingColor)
+                else -> tokenColor(tokens.incomingColor)
             },
             shape = shape,
-            // A poll takes the bubble column (82 % of the row, capped at the
-            // bubble max) instead of hugging its content, as message-row.tsx.
-            // A media bubble takes the fitted media box plus its 4 dp padding.
+            // A poll takes the bubble column (the variant's max-width share)
+            // instead of hugging its content, as message-row.tsx. A media
+            // bubble takes the fitted media box plus its 4 dp padding.
             modifier = if (showPoll) {
-                Modifier.fillMaxWidth(0.82f).widthIn(max = 296.dp)
+                Modifier.fillMaxWidth(variant.bubbleMaxWidthPct / 100f).widthIn(max = 296.dp)
             } else {
                 Modifier.widthIn(max = mediaMaxWidth)
             },
         ) {
             val mediaBubble = message.media != null && !bareSticker
             val horizontalPadding = when {
-                bareSticker -> 0.dp
-                mediaBubble -> 4.dp
-                else -> 12.dp
+                bare -> 0.dp
+                mediaBubble -> MEDIA_BUBBLE_PADDING.dp
+                else -> frame.paddingHorizontal.dp
             }
-            val verticalPadding = when {
-                bareSticker -> 0.dp
-                mediaBubble -> 4.dp
-                else -> 7.dp
+            val topPadding = when {
+                bare -> 0.dp
+                mediaBubble -> MEDIA_BUBBLE_PADDING.dp
+                else -> frame.paddingTop.dp
             }
-            Column(Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
+            val bottomPadding = when {
+                bare -> 0.dp
+                mediaBubble -> MEDIA_BUBBLE_PADDING.dp
+                else -> frame.paddingBottom.dp
+            }
+            Column(
+                Modifier.padding(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = topPadding,
+                    bottom = bottomPadding,
+                ),
+            ) {
                 if (sender != null) {
                     // `senderColor(message.sender_id, scheme, senderNameColor)`:
                     // one stable colour per group author; a 1:1 keeps the
                     // mode's single token.
-                    val senderInk = senderColor(message.senderId, SenderScheme.Dark, Ppipac.accentHex)
+                    val senderInk = senderColor(
+                        message.senderId,
+                        SenderScheme.Dark,
+                        tokens.senderNameColor,
+                    )
                     Text(
                         text = sender,
                         style = MaterialTheme.typography.labelSmall,
@@ -1333,7 +1464,7 @@ private fun Bubble(
                         Text(
                             text = body,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (message.deleted) Ppipac.muted else Ppipac.text,
+                            color = if (message.deleted) Ppipac.muted else bodyInk,
                             onTextLayout = measureText,
                         )
                         if (showMeta) {
@@ -1342,6 +1473,8 @@ private fun Bubble(
                                 onRetry = onRetry,
                                 seenBy = seenBy,
                                 onOpenSeenBy = openSeenBy,
+                                metaInk = metaInk,
+                                readInk = readTick,
                                 modifier = Modifier
                                     .align(Alignment.End)
                                     .onSizeChanged { metaWidth = it.width.toFloat() },
@@ -1352,7 +1485,7 @@ private fun Bubble(
                             Text(
                                 text = body,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = Ppipac.text,
+                                color = bodyInk,
                                 modifier = Modifier.padding(
                                     end = with(density) { reservedMeta.toDp() },
                                 ),
@@ -1363,6 +1496,8 @@ private fun Bubble(
                                 onRetry = onRetry,
                                 seenBy = seenBy,
                                 onOpenSeenBy = openSeenBy,
+                                metaInk = metaInk,
+                                readInk = readTick,
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .onSizeChanged { metaWidth = it.width.toFloat() },
@@ -1386,6 +1521,8 @@ private fun Bubble(
                             onRetry = onRetry,
                             seenBy = seenBy,
                             onOpenSeenBy = openSeenBy,
+                            metaInk = metaInk,
+                            readInk = readTick,
                             modifier = Modifier
                                 .align(Alignment.End)
                                 .onSizeChanged { metaWidth = it.width.toFloat() },
@@ -1496,8 +1633,18 @@ private fun MediaCard(
     }
 
     if (!unopened && canPreview) {
-        val box = mediaBoxSize(screenWidth, 82, gutter, media, cellWidth, fixedHeight)
-        val bubbleFill = if (message.direction == "outgoing") Ppipac.bubbleOut else Ppipac.raised
+        val tokens = PPIPAC_BUBBLE_TOKENS
+        val box = mediaBoxSize(
+            screenWidth,
+            PPIPAC_VARIANT.bubbleMaxWidthPct,
+            gutter,
+            media,
+            cellWidth,
+            fixedHeight,
+        )
+        val bubbleFill = tokenColor(
+            if (message.direction == "outgoing") tokens.outgoingColor else tokens.incomingColor,
+        )
         val boxShape = if (isSticker) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp)
         Box(
             modifier = Modifier
@@ -1984,6 +2131,8 @@ private fun DeliveryMeta(
     onRetry: () -> Unit,
     seenBy: String? = null,
     onOpenSeenBy: (() -> Unit)? = null,
+    metaInk: Color = Ppipac.muted,
+    readInk: Color = Ppipac.accent,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -2012,9 +2161,15 @@ private fun DeliveryMeta(
             Text(
                 text = messageTime(message.timestamp),
                 style = MaterialTheme.typography.labelSmall,
-                color = Ppipac.mutedStrong,
+                color = metaInk,
             )
-            RowTokens(message, seenBy = seenBy, onOpen = onOpenSeenBy)
+            RowTokens(
+                message,
+                seenBy = seenBy,
+                onOpen = onOpenSeenBy,
+                metaInk = metaInk,
+                readInk = readInk,
+            )
         }
     }
 }
@@ -2030,14 +2185,20 @@ private fun DeliveryMeta(
  * [seenBy]; without readers it stays a plain status glyph.
  */
 @Composable
-private fun RowTokens(message: Message, seenBy: String? = null, onOpen: (() -> Unit)? = null) {
+private fun RowTokens(
+    message: Message,
+    seenBy: String? = null,
+    onOpen: (() -> Unit)? = null,
+    metaInk: Color = Ppipac.muted,
+    readInk: Color = Ppipac.accent,
+) {
     if (message.direction != "outgoing") return
     val icon = when (message.status) {
         "read", "delivered" -> Tick.Double
         "sent" -> Tick.Single
         else -> null
     }
-    val tint = if (message.status == "read") Ppipac.accent else Ppipac.muted
+    val tint = if (message.status == "read") readInk else metaInk
     // `StatusTick` in message-row.tsx: a status change on the same message
     // fades and scales the glyph in; mounting or a new id lands at rest.
     val progress = remember { Animatable(1f) }
@@ -2074,7 +2235,7 @@ private fun RowTokens(message: Message, seenBy: String? = null, onOpen: (() -> U
             },
         ) {
             if (icon == null) {
-                Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
+                Box(Modifier.size(8.dp).background(metaInk.copy(alpha = 0.6f), RoundedCornerShape(50)))
             } else if (icon == Tick.Double) {
                 // material-icons-core has no DoneAll; two ticks read the same.
                 Row {
