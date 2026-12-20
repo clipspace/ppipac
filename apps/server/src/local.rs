@@ -91,6 +91,27 @@ pub struct PendingLocal {
     pub media: Option<PendingMedia>,
 }
 
+impl PendingLocal {
+    fn media_bytes(&self) -> usize {
+        self.media.as_ref().map_or(0, |media| media.bytes.len())
+    }
+
+    /// Give up the held attachment bytes when the per-user budget is full,
+    /// keeping the caption or a `[attachment]` marker in its place.
+    fn degrade_attachment(&mut self) {
+        if self.media.take().is_some() {
+            self.kind = MessageKind::Text;
+            if self
+                .text
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+            {
+                self.text = Some("[attachment]".to_owned());
+            }
+        }
+    }
+}
+
 /// A follow-up action that belongs to a copy already in the recipient's vault.
 #[derive(Debug, Clone)]
 pub enum LocalMutationAction {
@@ -129,16 +150,50 @@ pub struct PendingBridgeMessage {
 /// rather than eating the heap.
 const MAX_QUEUED: usize = 500;
 
+/// Per-user budget for plaintext media bytes held in the locked-vault queue.
+/// Attachments that would push a user's queue past this budget are degraded to
+/// the `[attachment]` text marker instead of keeping their bytes in memory.
+const MAX_QUEUED_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+
+/// Queued copies for one locked account plus the media bytes they currently
+/// account for.
+#[derive(Debug, Default)]
+struct QueuedCopies {
+    entries: VecDeque<PendingLocal>,
+    media_bytes: usize,
+    budget_logged: bool,
+}
+
 /// In-memory queue of copies for users whose vault is locked. At-least-once:
 /// insertion deduplicates by `remote_id`, so a replay cannot double-post.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LocalQueue {
-    pending: Mutex<HashMap<Uuid, VecDeque<PendingLocal>>>,
+    pending: Mutex<HashMap<Uuid, QueuedCopies>>,
     mutations: Mutex<HashMap<Uuid, Vec<PendingMutation>>>,
     bridge: Mutex<HashMap<Uuid, VecDeque<PendingBridgeMessage>>>,
+    media_budget: usize,
+}
+
+impl Default for LocalQueue {
+    fn default() -> Self {
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            mutations: Mutex::new(HashMap::new()),
+            bridge: Mutex::new(HashMap::new()),
+            media_budget: MAX_QUEUED_MEDIA_BYTES,
+        }
+    }
 }
 
 impl LocalQueue {
+    #[cfg(test)]
+    fn with_media_budget(media_budget: usize) -> Self {
+        Self {
+            media_budget,
+            ..Self::default()
+        }
+    }
+
     /// Hold one inbound bridge message for a locked vault.
     ///
     /// The queue keeps the newest [`MAX_QUEUED`] events. At capacity the oldest
@@ -186,11 +241,16 @@ impl LocalQueue {
             .collect()
     }
 
-    pub async fn push(&self, user_id: Uuid, item: PendingLocal) {
+    /// Hold a copy until the recipient's vault unlocks. Returns the stored
+    /// copy, which may have had its attachment degraded to text when the
+    /// per-user media byte budget was full.
+    pub async fn push(&self, user_id: Uuid, item: PendingLocal) -> PendingLocal {
         let mut pending = self.pending.lock().await;
-        let entries = pending.entry(user_id).or_default();
-        if entries.len() >= MAX_QUEUED {
-            entries.pop_front();
+        let queue = pending.entry(user_id).or_default();
+        if queue.entries.len() >= MAX_QUEUED {
+            if let Some(dropped) = queue.entries.pop_front() {
+                queue.media_bytes = queue.media_bytes.saturating_sub(dropped.media_bytes());
+            }
             tracing::warn!(
                 %user_id,
                 capacity = MAX_QUEUED,
@@ -199,16 +259,35 @@ impl LocalQueue {
                 "locked-vault queue is full — dropped the oldest queued copy"
             );
         }
-        entries.push_back(item);
+        let mut item = item;
+        let bytes = item.media_bytes();
+        if bytes > 0 && queue.media_bytes.saturating_add(bytes) > self.media_budget {
+            item.degrade_attachment();
+            if !queue.budget_logged {
+                queue.budget_logged = true;
+                tracing::warn!(
+                    %user_id,
+                    attachment_bytes = bytes,
+                    queued_media_bytes = queue.media_bytes,
+                    media_budget = self.media_budget,
+                    "locked-vault media queue budget exceeded — degraded queued attachment to text"
+                );
+            }
+        } else {
+            queue.media_bytes = queue.media_bytes.saturating_add(bytes);
+        }
+        queue.entries.push_back(item.clone());
+        item
     }
 
+    /// Take every queued copy for a user, freeing both the count slot and the
+    /// media bytes accounted to them.
     pub async fn take(&self, user_id: Uuid) -> Vec<PendingLocal> {
         let mut pending = self.pending.lock().await;
-        pending
-            .remove(&user_id)
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
+        match pending.remove(&user_id) {
+            Some(queue) => queue.entries.into_iter().collect(),
+            None => Vec::new(),
+        }
     }
 
     /// Queue an edit/delete/reaction for a locked vault. Repeated edits of the
@@ -415,10 +494,11 @@ pub async fn deliver_local_message_as(
                 // locked vault cannot be read, so the chat mute is unknown;
                 // the phone is still woken because the text is readable in the
                 // envelope. Replay after unlock passes `notify: false`.
-                if error.code() == "locked" {
-                    crate::api::notify_locked_local(state, &user, &pending).await;
+                let locked = error.code() == "locked";
+                let stored = state.local.push(user.id, pending).await;
+                if locked {
+                    crate::api::notify_locked_local(state, &user, &stored).await;
                 }
-                state.local.push(user.id, pending).await;
             }
         }
     }
@@ -461,9 +541,12 @@ async fn read_sender_media(
         width: media.width,
         height: media.height,
         duration_ms: media.duration_ms,
-        view_once: media.view_once,
-        ephemeral: media.ephemeral,
-        expires_at: media.expires_at,
+        // Local copies are always normal, persistent attachments: the sender's
+        // view-once/ephemeral flags and expiry must not leak into the
+        // recipient's row (local rooms do not support view-once).
+        view_once: false,
+        ephemeral: false,
+        expires_at: None,
         waveform: media.waveform,
         transcription: media.transcription,
         transcription_status: media.transcription_status,
@@ -486,9 +569,10 @@ async fn copy_media_into_storage(
         width: media.width,
         height: media.height,
         duration_ms: media.duration_ms,
-        view_once: media.view_once,
-        ephemeral: media.ephemeral,
-        expires_at: media.expires_at,
+        // Defense in depth: a copied media row is always normal and persistent.
+        view_once: false,
+        ephemeral: false,
+        expires_at: None,
         waveform: media.waveform.clone(),
         transcription: media.transcription.clone(),
         transcription_status: media.transcription_status.clone(),
@@ -530,46 +614,18 @@ async fn deliver_to_storage(
             account_id: None,
         })
         .await?;
-    let is_direct = kind == ChatKind::Direct;
-    let mut copy_kind = pending.kind;
-    let mut copy_text = pending.text.clone();
-    let mut media_id = None;
-    if let Some(media) = pending.media.as_ref() {
-        if let Some(copied) = copy_media_into_storage(storage, user, media).await {
-            media_id = Some(copied);
-        } else {
-            copy_kind = MessageKind::Text;
-            if copy_text
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                copy_text = Some("[attachment]".to_owned());
-            }
-        }
+    let remote_id = format!("ppipac:msg:{}", pending.source_message_id);
+    if storage
+        .find_message_by_remote_id(chat.id, &remote_id)
+        .await?
+        .is_some()
+    {
+        // At-least-once replay: the copy is already stored, so do not copy its
+        // media again (which would orphan the new row) or notify twice.
+        return Ok(());
     }
-    let copy = storage
-        .insert_message(NewMessage {
-            id: None,
-            chat_id: chat.id,
-            remote_id: Some(format!("ppipac:msg:{}", pending.source_message_id)),
-            sender_id: Some(pending.sender_id.to_string()),
-            sender_name: Some(pending.sender_name.clone()),
-            sender_avatar: None,
-            direction: Direction::Incoming,
-            kind: copy_kind,
-            text: copy_text,
-            media_id,
-            timestamp: pending.timestamp,
-            view_once: false,
-            reply_to: None,
-            status: crate::models::DeliveryStatus::Sent,
-            raw_metadata: None,
-            poll: None,
-            thread_id: None,
-            source: Source::Local,
-            account_id: None,
-        })
-        .await?;
+    let is_direct = kind == ChatKind::Direct;
+    let copy = insert_local_copy(storage, user, chat.id, pending, &remote_id).await?;
     crate::api::index_message(state, user.id, storage, &copy).await;
     crate::api::broadcast_message_event(state, user.id, "message.new", &copy);
     let chat_id = chat.id;
@@ -595,6 +651,83 @@ async fn deliver_to_storage(
         .await;
     }
     Ok(())
+}
+
+/// Copy an attachment (if any) and insert the recipient's message row. An
+/// attachment copied ahead of a failed or deduped insert is deleted again so
+/// a retry cannot leave an orphaned media row or file behind.
+async fn insert_local_copy(
+    storage: &UserStorage,
+    user: &User,
+    chat_id: Uuid,
+    pending: &PendingLocal,
+    remote_id: &str,
+) -> Result<Message, AppError> {
+    let mut copy_kind = pending.kind;
+    let mut copy_text = pending.text.clone();
+    let mut media_id = None;
+    if let Some(media) = pending.media.as_ref() {
+        if let Some(copied) = copy_media_into_storage(storage, user, media).await {
+            media_id = Some(copied);
+        } else {
+            copy_kind = MessageKind::Text;
+            if copy_text
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+            {
+                copy_text = Some("[attachment]".to_owned());
+            }
+        }
+    }
+    let copy = match storage
+        .insert_message(NewMessage {
+            id: None,
+            chat_id,
+            remote_id: Some(remote_id.to_owned()),
+            sender_id: Some(pending.sender_id.to_string()),
+            sender_name: Some(pending.sender_name.clone()),
+            sender_avatar: None,
+            direction: Direction::Incoming,
+            kind: copy_kind,
+            text: copy_text,
+            media_id,
+            timestamp: pending.timestamp,
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Sent,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Local,
+            account_id: None,
+        })
+        .await
+    {
+        Ok(copy) => copy,
+        Err(error) => {
+            if let Some(media_id) = media_id {
+                if let Err(cleanup) = storage.delete_unreferenced_media(media_id).await {
+                    tracing::debug!(
+                        code = cleanup.code(),
+                        "could not clean up orphaned local media copy"
+                    );
+                }
+            }
+            return Err(error);
+        }
+    };
+    if let Some(copied_media) = media_id {
+        if copy.media.as_ref().map(|media| media.id) != Some(copied_media) {
+            // A concurrent insert won the dedupe race; drop our unused copy.
+            if let Err(error) = storage.delete_unreferenced_media(copied_media).await {
+                tracing::debug!(
+                    code = error.code(),
+                    "could not clean up duplicate local media copy"
+                );
+            }
+        }
+    }
+    Ok(copy)
 }
 
 /// Copy a read receipt from the reader's side of a 1:1 room into the sender's
@@ -937,6 +1070,36 @@ async fn apply_mutation(
     Ok(())
 }
 
+/// Deliver queued copies one by one. On the first transient failure, put the
+/// failed item and every item after it back in order so none of the taken
+/// queue is lost.
+async fn flush_pending_items<F, Fut>(
+    queue: &LocalQueue,
+    user_id: Uuid,
+    pending: Vec<PendingLocal>,
+    mut deliver: F,
+) -> bool
+where
+    F: FnMut(PendingLocal) -> Fut,
+    Fut: std::future::Future<Output = Result<(), AppError>>,
+{
+    let mut items = pending.into_iter();
+    while let Some(item) = items.next() {
+        // The phone already saw a banner when this copy was queued; replaying
+        // it must not notify a second time.
+        let attempt = item.clone();
+        if let Err(error) = deliver(attempt).await {
+            tracing::debug!(code = error.code(), "could not replay a local message");
+            queue.push(user_id, item).await;
+            for remaining in items {
+                queue.push(user_id, remaining).await;
+            }
+            return false;
+        }
+    }
+    true
+}
+
 /// Deliver copies that waited for this user's vault to unlock.
 pub async fn flush_pending(state: &AppState, user: User) {
     let pending = state.local.take(user.id).await;
@@ -953,17 +1116,12 @@ pub async fn flush_pending(state: &AppState, user: User) {
         }
         return;
     };
-    let mut delivered = true;
-    for item in pending {
-        // The phone already saw a banner when this copy was queued; replaying
-        // it must not notify a second time.
-        if let Err(error) = deliver_to_storage(state, &user, &storage, &item, false).await {
-            tracing::debug!(code = error.code(), "could not replay a local message");
-            state.local.push(user.id, item).await;
-            delivered = false;
-            break;
-        }
-    }
+    let delivered = flush_pending_items(&state.local, user.id, pending, |item| {
+        let storage = Arc::clone(&storage);
+        let user = user.clone();
+        async move { deliver_to_storage(state, &user, &storage, &item, false).await }
+    })
+    .await;
     if !delivered {
         // Do not consume follow-ups whose message is still queued.
         for item in mutations {
@@ -973,11 +1131,35 @@ pub async fn flush_pending(state: &AppState, user: User) {
     }
     // A message is delivered before the edits and deletes that reference it,
     // so replaying the queues in order reproduces what the sender saw.
-    for item in mutations {
-        if let Err(error) = apply_mutation(state, &user, &storage, &item).await {
+    flush_pending_mutations(&state.local, user.id, mutations, |item| {
+        let storage = Arc::clone(&storage);
+        let user = user.clone();
+        async move { apply_mutation(state, &user, &storage, &item).await }
+    })
+    .await;
+}
+
+/// Apply queued follow-ups in order, re-queueing the failed action and every
+/// action after it on the first transient failure.
+async fn flush_pending_mutations<F, Fut>(
+    queue: &LocalQueue,
+    user_id: Uuid,
+    mutations: Vec<PendingMutation>,
+    mut apply: F,
+) where
+    F: FnMut(PendingMutation) -> Fut,
+    Fut: std::future::Future<Output = Result<(), AppError>>,
+{
+    let mut items = mutations.into_iter();
+    while let Some(item) = items.next() {
+        let attempt = item.clone();
+        if let Err(error) = apply(attempt).await {
             tracing::debug!(code = error.code(), "could not replay a local action");
-            state.local.push_mutation(user.id, item).await;
-            break;
+            queue.push_mutation(user_id, item).await;
+            for remaining in items {
+                queue.push_mutation(user_id, remaining).await;
+            }
+            return;
         }
     }
 }
@@ -1049,11 +1231,8 @@ mod tests {
         assert_eq!(queued.first().map(|item| item.timestamp_ms), Some(100));
     }
 
-    #[tokio::test]
-    async fn local_copy_queue_keeps_the_newest() {
-        let queue = LocalQueue::default();
-        let user = Uuid::new_v4();
-        let item = |index: usize| PendingLocal {
+    fn pending_copy(index: usize) -> PendingLocal {
+        PendingLocal {
             room: "ppipac:lobby".to_owned(),
             chat_title: LOBBY_TITLE.to_owned(),
             source_message_id: Uuid::new_v4(),
@@ -1063,7 +1242,161 @@ mod tests {
             kind: MessageKind::Text,
             timestamp: chrono::Utc::now(),
             media: None,
+        }
+    }
+
+    fn pending_photo(text: Option<&str>, bytes: usize) -> PendingLocal {
+        PendingLocal {
+            room: "ppipac:dm:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222".to_owned(),
+            chat_title: "sender".to_owned(),
+            source_message_id: Uuid::new_v4(),
+            sender_id: Uuid::new_v4(),
+            sender_name: "sender".to_owned(),
+            text: text.map(str::to_owned),
+            kind: MessageKind::Image,
+            timestamp: chrono::Utc::now(),
+            media: Some(PendingMedia {
+                kind: MediaKind::Image,
+                mime_type: "image/png".to_owned(),
+                file_name: Some("photo.png".to_owned()),
+                width: Some(1),
+                height: Some(1),
+                duration_ms: None,
+                view_once: false,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+                bytes: Arc::from(vec![7_u8; bytes]),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn local_copy_queue_media_budget_degrades_and_frees_bytes() {
+        let queue = LocalQueue::with_media_budget(10);
+        let user = Uuid::new_v4();
+
+        let first = queue.push(user, pending_photo(None, 6)).await;
+        assert!(first.media.is_some(), "first attachment fits the budget");
+
+        // 6 + 6 exceeds the 10-byte budget: bytes are not retained and the
+        // copy degrades to the text marker.
+        let overflow = queue.push(user, pending_photo(None, 6)).await;
+        assert!(overflow.media.is_none(), "overflowing bytes were dropped");
+        assert_eq!(overflow.kind, MessageKind::Text);
+        assert_eq!(overflow.text.as_deref(), Some("[attachment]"));
+        let overflow_id = overflow.source_message_id;
+
+        // A caption is preserved when its attachment is degraded.
+        let captioned = queue.push(user, pending_photo(Some("holiday"), 6)).await;
+        assert!(captioned.media.is_none());
+        assert_eq!(captioned.kind, MessageKind::Text);
+        assert_eq!(captioned.text.as_deref(), Some("holiday"));
+
+        // Remaining budget is still usable after the degraded items.
+        let last = queue.push(user, pending_photo(None, 4)).await;
+        assert!(last.media.is_some(), "remaining budget still fits");
+
+        let queued = queue.take(user).await;
+        assert_eq!(queued.len(), 4);
+        assert!(queued[0].media.is_some());
+        assert!(queued[1].media.is_none());
+        assert!(queued[2].media.is_none());
+        assert!(queued[3].media.is_some());
+
+        // The degraded copy delivers as an ordinary text message; taking the
+        // queue released the budget for the next locked stretch.
+        let delivered = flush_pending_items(&queue, user, queued, move |item| async move {
+            if item.source_message_id == overflow_id {
+                assert_eq!(item.kind, MessageKind::Text);
+                assert_eq!(item.text.as_deref(), Some("[attachment]"));
+                assert!(item.media.is_none());
+            }
+            Ok(())
+        })
+        .await;
+        assert!(delivered);
+        assert!(queue.take(user).await.is_empty());
+        let after_release = queue.push(user, pending_photo(None, 10)).await;
+        assert!(
+            after_release.media.is_some(),
+            "budget was released on flush"
+        );
+    }
+
+    #[tokio::test]
+    async fn flush_pending_items_requeues_failed_and_remaining_in_order() {
+        let queue = LocalQueue::default();
+        let user = Uuid::new_v4();
+        let items: Vec<PendingLocal> = (0..3).map(pending_copy).collect();
+        let fail_id = items[1].source_message_id;
+        let delivered = flush_pending_items(&queue, user, items, move |item| {
+            let failed = item.source_message_id == fail_id;
+            async move {
+                if failed {
+                    Err(AppError::internal("transient storage failure"))
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await;
+        assert!(!delivered);
+        let queued = queue.take(user).await;
+        let texts: Vec<&str> = queued
+            .iter()
+            .filter_map(|item| item.text.as_deref())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["copy 1", "copy 2"],
+            "failed item and everything after it stay queued in order"
+        );
+    }
+
+    #[tokio::test]
+    async fn flush_pending_mutations_requeues_failed_and_remaining_in_order() {
+        let queue = LocalQueue::default();
+        let user = Uuid::new_v4();
+        let make = |index: usize| {
+            PendingMutation {
+            room: "ppipac:dm:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222".to_owned(),
+            actor_id: Uuid::new_v4(),
+            target_id: Uuid::from_u128(index as u128 + 1),
+            action: LocalMutationAction::Edit {
+                text: format!("edit {index}"),
+            },
+        }
         };
+        let items: Vec<PendingMutation> = (0..3).map(make).collect();
+        let fail_id = items[1].target_id;
+        flush_pending_mutations(&queue, user, items, move |item| {
+            let failed = item.target_id == fail_id;
+            async move {
+                if failed {
+                    Err(AppError::internal("transient storage failure"))
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await;
+        let queued = queue.take_mutations(user).await;
+        let target_ids: Vec<Uuid> = queued.iter().map(|item| item.target_id).collect();
+        assert_eq!(
+            target_ids,
+            vec![Uuid::from_u128(2), Uuid::from_u128(3)],
+            "failed mutation and everything after it stay queued in order"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_copy_queue_keeps_the_newest() {
+        let queue = LocalQueue::default();
+        let user = Uuid::new_v4();
+        let item = pending_copy;
         for index in 0..=MAX_QUEUED {
             queue.push(user, item(index)).await;
         }

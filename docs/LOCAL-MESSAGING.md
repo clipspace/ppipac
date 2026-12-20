@@ -86,10 +86,9 @@ The sender's own row keeps its original direction, media reference, poll, reply
 and thread fields. Polls, replies and threads are still **not** copied to other
 accounts; a 1:1 room copies the media attachment itself.
 
-Known gap: the current server still serializes a local copy's `message.source`
-as `whatsapp`, because the underlying row uses the legacy `Source::Whatsapp`
-enum. Use the parent chat's `source` for capability decisions. Do not branch on
-`message.source` to decide whether a room is local.
+Local copies use `Source::Local`, so both the parent chat and the message
+serialize their `source` as `local` (`message.source` is `local`, not
+`whatsapp`).
 
 ## Encryption and delivery semantics
 
@@ -110,13 +109,19 @@ enum. Use the parent chat's `source` for capability decisions. Do not branch on
   UUID and their own bytes (plain for the assistant, encrypted with the
   recipient's DEK for people). The sender's media id/path is never exposed to
   the recipient and cannot be fetched through their token. Thumbnails are
-  regenerated in the recipient's vault. Only one attachment per message is
-  supported, matching `POST /api/v1/chats/{id}/messages`. If the sender's media
-  bytes cannot be read, the copy falls back to a `[attachment]` text marker
-  instead of failing delivery.
+  regenerated in the recipient's vault. Copied media is always a normal,
+  persistent attachment: the sender's view-once, ephemeral and expiry flags are
+  reset and not propagated. Only one attachment per message is supported,
+  matching `POST /api/v1/chats/{id}/messages`. If the sender's media bytes
+  cannot be read, the copy falls back to a `[attachment]` text marker instead
+  of failing delivery.
 - **Bounded hold queue.** The queue keeps at most **500** pending copies per
-  account. Further copies are silently dropped for that account. This is a
-  bound on an offline stretch, not durable storage.
+  account. At capacity the oldest queued copy is dropped with a warning log
+  (newest copies win). Queued media bytes also have a per-account budget of
+  **32 MiB**: when adding an attachment would exceed it, its bytes are not
+  retained and the queued copy degrades to a `[attachment]` text marker (with a
+  warning logged once per locked stretch). This is a bound on an offline
+  stretch, not durable storage.
 - **Lost on restart.** The hold queue is in memory only. If the process
   restarts while a vault is still locked, copies waiting for that vault are
   lost. Unlocked accounts already have their copies in storage and are
@@ -141,7 +146,9 @@ below.
   copied into the peer's vault as described above. The lobby rejects it with
   `409 unsupported_capability` and keeps `media: false`/`attachments: false`.
   Only one media item per message is accepted (albums are not supported).
-  View-once stays unavailable (it is a WhatsApp-only flag).
+  View-once stays unavailable (it is a WhatsApp-only flag); sender media that
+  carried a view-once/ephemeral flag or expiry arrives at the recipient as a
+  normal persistent photo.
 - **Replies and threads.** Rejected server-side. `replies` and `threads` are
   `false`; replies are not copied as quoted text.
 - **Private replies.** `private_reply` is `false`: a local room has no network

@@ -5,7 +5,8 @@
 // - scripts/clip-pal-agent.mjs polls the clip pal DM inbox as before.
 // - Each message is classified by scripts/lib/clip-pal-coder.mjs#classifyMessage:
 //   greetings/thanks and questions (ends with "?" or starts with a question
-//   word) stay on the normal chat model; everything else is a change request.
+//   word) stay on the normal chat model; explicit change requests run as jobs,
+//   while ambiguous chat verbs ("najdi mi film") need a clear code signal.
 // - A change request posts a short "On it: …" ack, then runs one
 //   non-interactive opencode session in this repo on branch beta. The prompt
 //   carries the chat text plus repo rules (AGENTS.md, tests, commit on beta,
@@ -297,12 +298,17 @@ function lastLine(text) {
   return lines.length ? lines[lines.length - 1] : "";
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
  * Run one code-change job from a clip pal message.
  *
  * `post(text, key)` posts into the DM via agent-notify and resolves to a
- * boolean. Returns true when the final chat reply was posted (so the cursor
- * can advance), false when posting failed and the message should be retried.
+ * boolean. `onJobDone` is awaited before the final reply is posted so the
+ * caller can persist completion (advance the cursor): a reply delivery
+ * failure then retries only the reply, never the finished opencode job.
+ * Returns false only when the job never ran (e.g. another job holds the lock);
+ * true once the job completed and its completion was persisted.
  */
 export async function runCoderJob({
   message,
@@ -311,6 +317,9 @@ export async function runCoderJob({
   log = () => {},
   post,
   runner = runOpencodeProcess,
+  onJobDone = () => {},
+  postAttempts = 3,
+  postRetryDelayMs = 1000,
 }) {
   const config = coderConfig(options);
   const genZ = options.genZ === true;
@@ -331,6 +340,7 @@ export async function runCoderJob({
     const prompt = buildCoderPrompt(message.text, {
       sender: message.sender_name || "Jachym",
       genZ,
+      attachments: message.attachments,
     });
     const args = opencodeArgs(prompt, {
       title: `clip pal: ${message.id}`,
@@ -422,12 +432,42 @@ export async function runCoderJob({
       );
     }
 
-    const posted = await post(reply, `ppipac:reply:${message.id}`);
+    // Persist job completion before posting the reply. If the reply POST
+    // fails, only the delivery is retried; the opencode job never re-runs.
+    try {
+      await onJobDone({ message, reply, commit, result });
+    } catch (error) {
+      log(`coder completion hook failed for ${message.id}: ${error.message}`);
+    }
+
+    const attempts = Math.max(1, Number(postAttempts) || 1);
+    let posted = false;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        posted = Boolean(await post(reply, `ppipac:reply:${message.id}`));
+      } catch (error) {
+        log(
+          `coder rowid ${message.rowid} (${message.id}): final reply attempt ` +
+            `${attempt}/${attempts} threw: ${error.message}`,
+        );
+        posted = false;
+      }
+      if (posted) break;
+      if (attempt < attempts) {
+        log(
+          `coder rowid ${message.rowid} (${message.id}): final reply attempt ` +
+            `${attempt}/${attempts} failed, retrying`,
+        );
+        if (postRetryDelayMs > 0) await sleep(postRetryDelayMs);
+      }
+    }
     log(
       `coder rowid ${message.rowid} (${message.id}): final reply ` +
-        `${posted ? "posted" : "failed"}`,
+        `${posted ? "posted" : "failed after retries"}`,
     );
-    return Boolean(posted);
+    // Completion already persisted above: even a gave-up reply delivery must
+    // not cause processBatch to retry and re-run the finished job.
+    return true;
   } finally {
     release();
   }

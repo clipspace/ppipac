@@ -12,7 +12,8 @@ RestartSec=5
 KillMode=control-group
 TimeoutStopSec=20
 Environment=HOME=/home/jachym
-Environment=PATH=/home/jachym/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=CLIP_PAL_OPENCODE_BIN=%h/.opencode/bin/opencode
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 [Install]
 WantedBy=default.target

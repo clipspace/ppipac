@@ -11,6 +11,7 @@ import {
   cleanCoderOutput,
   formatCoderReply,
   opencodeArgs,
+  routeMessage,
 } from "./lib/clip-pal-coder.mjs";
 import {
   coderConfig,
@@ -83,6 +84,71 @@ test("classifyMessage: explicit actionable coding tasks become coder jobs", () =
   ]) {
     assert.equal(classifyMessage(text), "coder", JSON.stringify(text));
   }
+});
+
+test("classifyMessage: ambiguous verbs in ordinary chat stay chat", () => {
+  for (const text of [
+    "najdi mi film",
+    "najdi mi dobrý film na večer",
+    "napiš básničku",
+    "napiš mi básničku o lásce",
+    "zkontroluj mi účtenku",
+    "zkontroluj mi účtenku prosím",
+    "find me a movie",
+    "write me a poem",
+    "run mi kávu",
+    "test jestli to chutná",
+    "add more sugar",
+    "check the weather",
+    "zkontroluj mi účtenku",
+    "najdi chybu v účtence",
+    "napiš básničku o funkci",
+    "find a testament",
+    "write about apple",
+    "napiš pozdrav babičce",
+  ]) {
+    assert.equal(classifyMessage(text), "chat", JSON.stringify(text));
+  }
+});
+
+test("classifyMessage: ambiguous verbs become coder jobs with a code signal", () => {
+  for (const text of [
+    "napiš test pro parser",
+    "napiš testy pro parser",
+    "napiš README pro endpoint",
+    "zkontroluj kód v repu",
+    "najdi v kódu kde se to volá",
+    "test the app",
+    "add a test for the parser",
+    "add typing indicator to the app",
+    "find the avatar code in the repo",
+    "write a test for the parser",
+  ]) {
+    assert.equal(classifyMessage(text), "coder", JSON.stringify(text));
+  }
+});
+
+test("routeMessage: explicit coding caption routes to coder even with media", () => {
+  const image = {
+    mediaId: "m1",
+    kind: "image",
+    fileName: "shot.png",
+    sizeBytes: 10,
+    width: 100,
+    height: 100,
+  };
+  assert.equal(routeMessage({ text: "oprav v kódu tohle", attachments: [image] }), "coder");
+  assert.equal(routeMessage({ text: "najdi mi film", attachments: [image] }), "chat");
+  assert.equal(routeMessage({ text: "", attachments: [image] }), "chat");
+  assert.equal(
+    routeMessage({ text: "oprav v kódu tohle" }, { coderEnabled: false }),
+    "chat",
+  );
+  const prompt = buildCoderPrompt("oprav v kódu tohle", { attachments: [image] });
+  assert.match(prompt, /oprav v kódu tohle/);
+  assert.match(prompt, /CANNOT see or open/);
+  assert.match(prompt, /Never claim you looked/);
+  assert.match(prompt, /shot\.png/);
 });
 
 test("resolveOpencodeBin: env override, PATH, ~/.opencode/bin fallback", () => {
@@ -207,7 +273,7 @@ test("formatCoderReply: timeout and failure are explicit, leftover reported", ()
 
 test("runCoderJob: mock runner posts ack then final reply, no real opencode", async () => {
   const { spawnSync } = await import("node:child_process");
-  const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { runCoderJob } = await import("./clip-pal-coder.mjs");
@@ -288,6 +354,84 @@ test("runCoderJob: mock runner posts ack then final reply, no real opencode", as
     assert.equal(tried.length, 2);
     assert.notEqual(tried[0], tried[1]);
     assert.match(calls[1].text, /^Hotovo: Opraveno\./);
+
+    // Reply POST failure: retry only delivery, never re-run the job; completion
+    // (cursor) is persisted before the first reply attempt.
+    calls.length = 0;
+    const events = [];
+    const cursorPath = join(dir, "cursor.json");
+    writeFileSync(cursorPath, JSON.stringify({ rowid: 0, failed: {} }));
+    let spawns = 0;
+    let replyAttempts = 0;
+    const flakyPost = async (text, key) => {
+      events.push(`post:${key}`);
+      if (key.startsWith("ppipac:reply:")) {
+        replyAttempts += 1;
+        return replyAttempts >= 3;
+      }
+      return true;
+    };
+    const retried = await runCoderJob({
+      message: { rowid: 11, id: "m-retry", text: "Oprav v kódu X", sender_name: "Jachym" },
+      repoRoot: dir,
+      options: { coderTimeoutMs: 5000, coderLockPath: lockPath },
+      log: () => {},
+      post: flakyPost,
+      postAttempts: 3,
+      postRetryDelayMs: 0,
+      onJobDone: () => {
+        events.push("job-done");
+        const cursor = JSON.parse(readFileSync(cursorPath, "utf8"));
+        cursor.rowid = 11;
+        delete cursor.failed["m-retry"];
+        writeFileSync(cursorPath, JSON.stringify(cursor));
+      },
+      runner: async () => {
+        spawns += 1;
+        return { timedOut: false, code: 0, signal: null, stdout: "Hotovo.", stderr: "", error: null };
+      },
+    });
+    assert.equal(retried, true);
+    assert.equal(spawns, 1);
+    assert.equal(replyAttempts, 3);
+    assert.equal(JSON.parse(readFileSync(cursorPath, "utf8")).rowid, 11);
+    assert.equal(
+      events.filter((event) => event === "post:ppipac:reply:m-retry").length,
+      3,
+    );
+    const doneIndex = events.indexOf("job-done");
+    assert.ok(doneIndex >= 0);
+    assert.ok(doneIndex < events.indexOf("post:ppipac:reply:m-retry"));
+
+    // Even when every reply attempt fails, the job ran once and is considered
+    // complete (cursor already persisted) instead of being re-executed.
+    let spawns2 = 0;
+    let attempts2 = 0;
+    const exhausted = await runCoderJob({
+      message: { rowid: 12, id: "m-dead", text: "Oprav v kódu Y", sender_name: "Jachym" },
+      repoRoot: dir,
+      options: { coderTimeoutMs: 5000, coderLockPath: lockPath },
+      log: () => {},
+      post: async (text, key) => {
+        if (key.startsWith("ppipac:reply:")) attempts2 += 1;
+        return false;
+      },
+      postAttempts: 2,
+      postRetryDelayMs: 0,
+      onJobDone: () => {
+        const cursor = JSON.parse(readFileSync(cursorPath, "utf8"));
+        cursor.rowid = 12;
+        writeFileSync(cursorPath, JSON.stringify(cursor));
+      },
+      runner: async () => {
+        spawns2 += 1;
+        return { timedOut: false, code: 0, signal: null, stdout: "Hotovo.", stderr: "", error: null };
+      },
+    });
+    assert.equal(exhausted, true);
+    assert.equal(spawns2, 1);
+    assert.equal(attempts2, 2);
+    assert.equal(JSON.parse(readFileSync(cursorPath, "utf8")).rowid, 12);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

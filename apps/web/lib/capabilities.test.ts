@@ -125,16 +125,25 @@ describe("resolveChatCapabilities", () => {
     expect(notice).not.toContain("Threads");
   });
 
-  it("enables typing and photos for a 1:1 local room", () => {
+  it("enables typing, photos and mentions for a 1:1 local room", () => {
     expect(LOCAL_CAPABILITIES.typing).toBe(false);
     expect(LOCAL_CAPABILITIES.media).toBe(false);
     expect(LOCAL_CAPABILITIES.attachments).toBe(false);
+    expect(LOCAL_CAPABILITIES.mentions).toBe(false);
     expect(LOCAL_DIRECT_CAPABILITIES.text).toBe(true);
     expect(LOCAL_DIRECT_CAPABILITIES.typing).toBe(true);
     expect(LOCAL_DIRECT_CAPABILITIES.media).toBe(true);
     expect(LOCAL_DIRECT_CAPABILITIES.attachments).toBe(true);
     expect(LOCAL_DIRECT_CAPABILITIES.reactions).toBe(true);
+    expect(LOCAL_DIRECT_CAPABILITIES.mentions).toBe(true);
     expect(LOCAL_DIRECT_CAPABILITIES.local_polls).toBe(false);
+  });
+
+  it("describes copied photos for a 1:1 local room instead of text-only", () => {
+    const notice = capabilityNotice(LOCAL_DIRECT_CAPABILITIES, "local");
+    expect(notice).toContain("Photos are copied to the other account's vault.");
+    expect(notice).not.toContain("copy text only");
+    expect(notice).not.toContain("Threads");
   });
 });
 

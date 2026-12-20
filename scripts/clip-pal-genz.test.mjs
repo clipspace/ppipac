@@ -8,6 +8,7 @@ import {
   AGENT_SYSTEM,
   GEN_Z_PREFERENCE_KEY,
   GEN_Z_STYLE,
+  GEN_Z_STYLE_NO_CODER,
   buildPrompt,
   buildSystemPrompt,
   genZEnabledFromRows,
@@ -44,6 +45,39 @@ test("system prompt: Gen Z block only when the preference is on", () => {
   assert.ok(!normal.includes("no tools"));
   assert.match(normal, /opencode/);
   assert.match(normal, /can start[\s\S]*coding tasks/);
+});
+
+test("system prompt: coder capability is only promised when coder is enabled", () => {
+  const enabled = buildSystemPrompt(false, { coderEnabled: true });
+  assert.match(enabled, /opencode/);
+  assert.match(enabled, /can start[\s\S]*coding tasks/);
+  const disabled = buildSystemPrompt(false, { coderEnabled: false });
+  assert.ok(!/opencode/i.test(disabled));
+  assert.ok(!/can start[\s\S]*coding/i.test(disabled));
+  assert.match(disabled, /coding is turned off/i);
+  assert.equal(buildSystemPrompt(false), enabled);
+
+  const disabledGenZ = buildSystemPrompt(true, { coderEnabled: false });
+  assert.match(disabledGenZ, /Gen Z mode is ON/);
+  assert.ok(!/opencode/i.test(disabledGenZ));
+  assert.ok(!/\bcoder\b/i.test(disabledGenZ));
+  assert.ok(!/commit je/i.test(disabledGenZ));
+
+  const normalTailDisabled = buildPrompt(
+    [],
+    { text: "oprav to" },
+    "Jachym",
+    { coderEnabled: false },
+  );
+  assert.ok(!/start app coding tasks/i.test(normalTailDisabled));
+  assert.match(normalTailDisabled, /coding is disabled/i);
+});
+
+test("Gen Z examples stay positive and never contradict the no-tools rule", () => {
+  assert.ok(!/nemám\s+tooly|nemám\s+nástroje/i.test(GEN_Z_STYLE));
+  assert.ok(!/nemám\s+tooly|nemám\s+nástroje/i.test(GEN_Z_STYLE_NO_CODER));
+  assert.match(GEN_Z_STYLE, /V chatu ti poradím/);
+  assert.match(GEN_Z_STYLE, /oprav v kódu/);
 });
 
 test("buildPrompt keeps untrusted chat data separate from rules", () => {

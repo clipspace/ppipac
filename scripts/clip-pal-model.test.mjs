@@ -20,7 +20,9 @@ import {
   credentialKey,
   decodeCatalog,
   isRetryable,
+  loadModelChains,
   loadModels,
+  loadVisionModels,
   modelChain,
   modelSupportsVision,
   nextModel,
@@ -115,6 +117,15 @@ test("isRetryable: every unusable status, and the non-retryable ones", () => {
   }
 });
 
+test("isRetryable: request-level 400/415/422 fall through only for image requests", () => {
+  for (const status of [400, 415, 422]) {
+    assert.equal(isRetryable({ status }, { hasImages: true }), true, `image ${status}`);
+    assert.equal(isRetryable({ status }, true), true, `image bool ${status}`);
+    assert.equal(isRetryable({ status }), false, `text ${status}`);
+  }
+  assert.equal(isRetryable({ status: 404 }, { hasImages: true }), false);
+});
+
 test("isRetryable: auth/rate-limit/overload types and transport failures", () => {
   assert.equal(isRetryable({ type: "provider.overloaded" }), true);
   assert.equal(isRetryable({ type: "AI.Error.Authentication" }), true);
@@ -131,6 +142,7 @@ test("nextModel: keeps the order and stops at exhaustion or a final error", () =
   assert.equal(nextModel(models, 1, { status: 503 }), 2);
   assert.equal(nextModel(models, 2, { status: 429 }), null);
   assert.equal(nextModel(models, 0, { status: 400 }), null);
+  assert.equal(nextModel(models, 0, { status: 400 }, { hasImages: true }), 1);
 });
 
 /* ------------------------------------------------------------------------- */
@@ -189,6 +201,25 @@ test("runChain: stops on a non-retryable status", async () => {
   const result = await runChain([entry("a"), entry("b")], { prompt: "p" }, { delayMs: 0, call });
   assert.deepEqual(calls, ["a"]);
   assert.equal(result.ok, false);
+});
+
+test("runChain: image requests fall through on 400/415/422 to the next model", async () => {
+  for (const status of [400, 415, 422]) {
+    const calls = [];
+    const call = async (model) => {
+      calls.push(model.provider);
+      return model.provider === "a"
+        ? { ok: false, status }
+        : { ok: true, status: 200, text: "vision ok" };
+    };
+    const result = await runChain(
+      [entry("a"), entry("b")],
+      { prompt: "what is on the photo?", images: [{ mimeType: "image/png", base64: "AA" }] },
+      { delayMs: 0, call },
+    );
+    assert.equal(result.ok, true, `status ${status}`);
+    assert.deepEqual(calls, ["a", "b"], `status ${status}`);
+  }
 });
 
 test("runChain: exhaustion reports every failed provider", async () => {
@@ -479,7 +510,7 @@ test("modelSupportsVision: catalog capabilities and unknown metadata", () => {
   );
 });
 
-test("loadModels: reads v9 catalog vision flags and CLIP_PAL_VISION_MODEL override", () => {
+test("loadModels: reads v9 catalog vision flags and keeps CLIP_PAL_VISION_MODEL out of the text chain", () => {
   const dir = mkdtempSync(join(tmpdir(), "clip-pal-model-"));
   const config = join(dir, "opencode.jsonc");
   const auth = join(dir, "auth.json");
@@ -535,24 +566,58 @@ test("loadModels: reads v9 catalog vision flags and CLIP_PAL_VISION_MODEL overri
   const built = spawnSync("python3", ["-c", script, db, encoded], { encoding: "utf8" });
   assert.equal(built.status, 0, built.stderr);
 
-  const models = loadModels({
-    env: {
-      HOME: dir,
-      OPENCODE_CONFIG: config,
-      OPENCODE_AUTH: auth,
-      OPENCODE_DB: db,
-      CLIP_PAL_VISION_MODEL: "opencode/subq-vision",
-    },
-  });
+  const env = {
+    HOME: dir,
+    OPENCODE_CONFIG: config,
+    OPENCODE_AUTH: auth,
+    OPENCODE_DB: db,
+    CLIP_PAL_VISION_MODEL: "opencode/subq-vision",
+  };
+  const { models, visionModels } = loadModelChains({ env });
+  // Text requests keep the normal chain, with the normal primary first and
+  // without the vision override promoted.
   assert.deepEqual(
     models.map((model) => `${model.provider}/${model.model}`),
-    ["opencode/subq-vision", "tokenrouter/deepseek/text", "tokenrouter/deepseek/vision"],
+    ["tokenrouter/deepseek/text", "tokenrouter/deepseek/vision", "opencode/subq-vision"],
   );
   assert.deepEqual(
     models.map((model) => model.vision),
-    [true, false, true],
+    [false, true, true],
   );
-  assert.equal(models[0].kind, "responses");
+  // Image requests try the override first, then the vision-capable rest.
+  assert.deepEqual(
+    visionModels.map((model) => `${model.provider}/${model.model}`),
+    ["opencode/subq-vision", "tokenrouter/deepseek/vision"],
+  );
+  assert.deepEqual(
+    visionModels.map((model) => model.vision),
+    [true, true],
+  );
+  assert.equal(visionModels[0].kind, "responses");
+  // An explicit override is tried first even when the catalog marks it
+  // text-only, and the rest of the vision chain still filters text-only models.
+  const forced = loadModelChains({
+    env: { ...env, CLIP_PAL_VISION_MODEL: "tokenrouter/deepseek/text" },
+  });
+  assert.deepEqual(
+    forced.visionModels.map((model) => `${model.provider}/${model.model}`),
+    ["tokenrouter/deepseek/text", "tokenrouter/deepseek/vision", "opencode/subq-vision"],
+  );
+  assert.deepEqual(
+    loadModels({ env }).map((model) => `${model.provider}/${model.model}`),
+    models.map((model) => `${model.provider}/${model.model}`),
+  );
+  assert.deepEqual(
+    loadVisionModels({ env }).map((model) => `${model.provider}/${model.model}`),
+    visionModels.map((model) => `${model.provider}/${model.model}`),
+  );
+  // Without the override the vision chain is only the vision-capable models.
+  const plain = loadModelChains({ env: { ...env, CLIP_PAL_VISION_MODEL: "" } });
+  assert.deepEqual(
+    plain.visionModels.map((model) => `${model.provider}/${model.model}`),
+    ["tokenrouter/deepseek/vision", "opencode/subq-vision"],
+  );
+  assert.ok(!plain.visionModels.some((model) => model.vision === false));
 });
 
 test("loadModels: a provider without a credential is skipped later, not silently dropped", () => {

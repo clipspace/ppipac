@@ -24,8 +24,8 @@
 // --dry-run queries the database and prints what it would answer, but starts
 // no model call, posts nothing and never advances the cursor.
 //
-// Coder mode: a DM that is not a greeting/question (see
-// scripts/lib/clip-pal-coder.mjs#classifyMessage) is a change request and runs
+// Coder mode: a DM classified as an explicit change request (see
+// scripts/lib/clip-pal-coder.mjs#classifyMessage) runs
 // scripts/clip-pal-coder.mjs: posts "On it: …", runs one non-interactive
 // opencode session in this repo (agent general, --auto, timeout), then replies
 // with summary + exact commit hash. CLIP_PAL_CODER=0 disables it (everything
@@ -45,7 +45,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  loadModels,
+  loadModelChains,
   runChain,
   sqliteQuery,
   visionCapableModels,
@@ -59,14 +59,20 @@ import {
   parseImageHeader,
   parseMessageRow,
 } from "./lib/clip-pal-media.mjs";
-import { classifyMessage, buildCoderPrompt } from "./lib/clip-pal-coder.mjs";
+import {
+  buildCoderPrompt,
+  routeMessage,
+} from "./lib/clip-pal-coder.mjs";
 import {
   buildPrompt,
   buildSystemPrompt,
   GEN_Z_PREFERENCE_KEY,
   genZEnabledFromRows,
 } from "./lib/clip-pal-prompt.mjs";
-import { buildTypingRequest } from "./lib/clip-pal-typing.mjs";
+import {
+  postTypingIndicator,
+  withTypingIndicator,
+} from "./lib/clip-pal-typing.mjs";
 import { runCoderJob } from "./clip-pal-coder.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -279,19 +285,7 @@ function typingTarget() {
 async function postTyping(isTyping, target) {
   try {
     const { token, baseUrl } = typingTarget();
-    if (!token || !baseUrl) return;
-    const { url, init } = buildTypingRequest({
-      baseUrl,
-      token,
-      target,
-      isTyping,
-    });
-    const response = await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(1500),
-    });
-    // Drain without parsing; 404 and other statuses are intentionally ignored.
-    await response.arrayBuffer().catch(() => {});
+    await postTypingIndicator({ baseUrl, token, target, isTyping });
   } catch {
     // Typing is cosmetic: an older server or network hiccup must not matter.
   }
@@ -387,21 +381,24 @@ function visionPayload(attachments) {
     }));
 }
 
-async function handleMessage(options, message, target) {
+async function handleMessage(
+  options,
+  message,
+  target,
+  { onCoderDone = () => {} } = {},
+) {
   const genZ = genZForUser(options, target);
-  const attachments = resolveAttachments(options.db, message);
-  const mediaMessage = attachments.length > 0;
-  // Messages with photos/files always go to the chat model: a caption like
-  // "oprav to" over a screenshot is still a chat reply, not a coder job.
-  if (
-    !mediaMessage &&
-    options.coderEnabled &&
-    classifyMessage(message.text) === "coder"
-  ) {
+  // A media message whose caption is a clear coding task still goes to the
+  // coder worker (it sees the text caption, never the pixels); media-only and
+  // ordinary chat captions stay on the chat model. Route before resolving
+  // image bytes so coder jobs don't hold media buffers during opencode runs.
+  const route = routeMessage(message, { coderEnabled: options.coderEnabled });
+  if (route === "coder") {
     if (options.dryRun) {
       const coderPrompt = buildCoderPrompt(message.text, {
         sender: message.sender_name || "user",
         genZ,
+        attachments: message.attachments,
       });
       log(
         `dry-run: would code rowid ${message.rowid} (${message.id}) ` +
@@ -412,19 +409,20 @@ async function handleMessage(options, message, target) {
       return true;
     }
     options.genZ = genZ;
-    void postTyping(true, target);
-    try {
-      return await runCoderJob({
-        message,
-        options,
-        log,
-        post: (text, key) => postReply(options, target, key, text),
-      });
-    } finally {
-      void postTyping(false, target);
-    }
+    return await withTypingIndicator(
+      (isTyping) => postTyping(isTyping, target),
+      () =>
+        runCoderJob({
+          message,
+          options,
+          log,
+          post: (text, key) => postReply(options, target, key, text),
+          onJobDone: onCoderDone,
+        }),
+    );
   }
 
+  const attachments = resolveAttachments(options.db, message);
   const context = sqliteQuery(options.db, CONTEXT_SQL, [
     message.chat_id,
     options.context,
@@ -433,7 +431,7 @@ async function handleMessage(options, message, target) {
     .map(parseMessageRow);
   const current = { ...message, attachments };
   const images = visionPayload(attachments);
-  const visionModels = visionCapableModels(options.models);
+  const visionModels = options.visionModels || visionCapableModels(options.models);
   const visionEnabled = process.env.CLIP_PAL_VISION !== "0";
   const canTryVision =
     !options.dryRun && visionEnabled && images.length > 0 && visionModels.length > 0;
@@ -441,7 +439,7 @@ async function handleMessage(options, message, target) {
     context,
     current,
     message.sender_name || "user",
-    { genZ, canSeeImages: false },
+    { genZ, canSeeImages: false, coderEnabled: options.coderEnabled },
   );
 
   if (options.dryRun) {
@@ -454,54 +452,60 @@ async function handleMessage(options, message, target) {
     return true;
   }
 
-  void postTyping(true, target);
-  try {
-    const system = buildSystemPrompt(genZ);
-    let answer = { ok: false, error: "not attempted" };
-    if (canTryVision) {
-      const visionPrompt = buildPrompt(
-        context,
-        current,
-        message.sender_name || "user",
-        { genZ, canSeeImages: true },
-      );
-      answer = await runChain(
-        visionModels,
-        { system, prompt: visionPrompt, images },
-        { log, timeoutMs: options.timeoutMs },
-      );
+  return await withTypingIndicator(
+    (isTyping) => postTyping(isTyping, target),
+    async () => {
+      const system = buildSystemPrompt(genZ, {
+        coderEnabled: options.coderEnabled,
+      });
+      let answer = { ok: false, error: "not attempted" };
+      if (canTryVision) {
+        const visionPrompt = buildPrompt(
+          context,
+          current,
+          message.sender_name || "user",
+          {
+            genZ,
+            canSeeImages: true,
+            coderEnabled: options.coderEnabled,
+          },
+        );
+        answer = await runChain(
+          visionModels,
+          { system, prompt: visionPrompt, images },
+          { log, timeoutMs: options.timeoutMs },
+        );
+        if (!answer.ok) {
+          log(
+            `vision request failed for ${message.id}, falling back to text: ${answer.error}`,
+          );
+        }
+      }
       if (!answer.ok) {
-        log(
-          `vision request failed for ${message.id}, falling back to text: ${answer.error}`,
+        // Text-only request: same honest prompt with metadata + "can't see"
+        // wording, no image parts and no base64 overhead.
+        answer = await runChain(
+          options.models,
+          { system, prompt },
+          { log, timeoutMs: options.timeoutMs },
         );
       }
-    }
-    if (!answer.ok) {
-      // Text-only request: same honest prompt with metadata + "can't see"
-      // wording, no image parts and no base64 overhead.
-      answer = await runChain(
-        options.models,
-        { system, prompt },
-        { log, timeoutMs: options.timeoutMs },
-      );
-    }
-    if (!answer.ok) {
-      log(`model failed for ${message.id}: ${answer.error}`);
-      return false;
-    }
-    const reply = cleanReply(answer.text);
-    if (!reply) {
-      log(`model returned an empty answer for ${message.id}`);
-      return false;
-    }
+      if (!answer.ok) {
+        log(`model failed for ${message.id}: ${answer.error}`);
+        return false;
+      }
+      const reply = cleanReply(answer.text);
+      if (!reply) {
+        log(`model returned an empty answer for ${message.id}`);
+        return false;
+      }
 
-    const posted = postReply(options, target, `ppipac:reply:${message.id}`, reply);
-    if (!posted) return false;
-    log(`replied rowid ${message.rowid} (${message.id}) in chat`);
-    return true;
-  } finally {
-    void postTyping(false, target);
-  }
+      const posted = postReply(options, target, `ppipac:reply:${message.id}`, reply);
+      if (!posted) return false;
+      log(`replied rowid ${message.rowid} (${message.id}) in chat`);
+      return true;
+    },
+  );
 }
 
 /* ------------------------------------------------------------------------- */
@@ -550,7 +554,14 @@ async function processBatch(options, cursor) {
   let handled = 0;
   for (const message of messages) {
     const target = targetFor(message.room, users, assistantId);
-    const ok = await handleMessage(options, message, target);
+    const markDone = () => {
+      delete cursor.failed[message.id];
+      cursor.rowid = message.rowid;
+      if (!options.dryRun) saveCursor(options.cursor, cursor);
+    };
+    const ok = await handleMessage(options, message, target, {
+      onCoderDone: markDone,
+    });
     if (!ok) {
       const attempts = (cursor.failed[message.id] || 0) + 1;
       if (attempts >= MAX_ATTEMPTS) {
@@ -593,7 +604,14 @@ async function main() {
   const cursor = readCursor(options.cursor);
   options.coderEnabled = process.env.CLIP_PAL_CODER !== "0";
   // --dry-run never calls a model, so it never touches the provider config.
-  options.models = options.dryRun ? [] : loadModels();
+  if (options.dryRun) {
+    options.models = [];
+    options.visionModels = [];
+  } else {
+    const chains = loadModelChains();
+    options.models = chains.models;
+    options.visionModels = chains.visionModels;
+  }
   log(
     `clip pal agent starting (${options.dryRun ? "dry-run" : "live"}, ` +
       `cursor rowid ${cursor.rowid}, coder ${options.coderEnabled ? "on" : "off"})`,
@@ -604,6 +622,14 @@ async function main() {
         .map((entry) => `${entry.provider}/${entry.model}`)
         .join(" -> ")}`,
     );
+    const visionFirst = options.visionModels?.[0];
+    if (
+      visionFirst &&
+      `${visionFirst.provider}/${visionFirst.model}` !==
+        `${options.models[0]?.provider}/${options.models[0]?.model}`
+    ) {
+      log(`vision model: ${visionFirst.provider}/${visionFirst.model}`);
+    }
   }
 
   let stopping = false;
