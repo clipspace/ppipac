@@ -430,6 +430,8 @@ export const fr: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Ouvrir Comptes",
   "experimental.openSettings": "Ouvrir les réglages expérimentaux",
   "experimental.retry": "Réessayer",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Charger plus",
   "experimental.feed.loading": "Chargement du fil Instagram",
   "experimental.feed.loadingMore": "Chargement…",

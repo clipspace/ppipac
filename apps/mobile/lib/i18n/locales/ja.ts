@@ -412,6 +412,8 @@ export const ja: Record<TranslationKey, string> = {
   "experimental.openAccounts": "アカウントを開く",
   "experimental.openSettings": "実験的機能の設定を開く",
   "experimental.retry": "再試行",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "さらに読み込む",
   "experimental.feed.loading": "Instagram フィードを読み込んでいます",
   "experimental.feed.loadingMore": "さらに読み込んでいます…",

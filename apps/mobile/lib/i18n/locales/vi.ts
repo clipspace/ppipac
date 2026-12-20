@@ -412,6 +412,8 @@ export const vi: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Mở Tài khoản",
   "experimental.openSettings": "Mở cài đặt Thử nghiệm",
   "experimental.retry": "Thử lại",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Tải thêm",
   "experimental.feed.loading": "Đang tải bảng tin Instagram",
   "experimental.feed.loadingMore": "Đang tải thêm…",

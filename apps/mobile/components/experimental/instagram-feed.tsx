@@ -36,7 +36,7 @@ import {
   feedMediaAspect,
   instagramFeedError,
   instagramRelativeTime,
-  mergeInstagramPage,
+  walkInstagramNextPage,
 } from "@/lib/experimental-instagram";
 import { formatDuration, initials } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -715,18 +715,18 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
     setLoadingMore(true);
     setLoadMoreError(null);
     try {
-      const page = await api.instagramFeed(
-        accountId,
+      const merged = await walkInstagramNextPage(
+        itemsRef.current,
         cursor,
-        controller.signal,
+        (nextCursor) =>
+          api.instagramFeed(accountId, nextCursor, controller.signal),
+        {
+          maxEmptyPageHops: MAX_EMPTY_PAGE_HOPS,
+          isCancelled: () =>
+            requestRef.current !== request || controller.signal.aborted,
+        },
       );
       if (requestRef.current !== request) return;
-      const merged = mergeInstagramPage(
-        itemsRef.current,
-        page.items,
-        cursor,
-        page.next_cursor,
-      );
       itemsRef.current = merged.items;
       setItems(merged.items);
       setNextCursor(merged.nextCursor);
@@ -744,9 +744,17 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
   }, [accountId, beginRequest, loading, nextCursor, refreshing]);
 
   const handleEndReached = useCallback(() => {
-    if (loadMoreError !== null) return;
+    if (
+      loadMoreError !== null ||
+      nextCursor === null ||
+      loading ||
+      refreshing ||
+      loadingMoreRef.current
+    ) {
+      return;
+    }
     void loadMore();
-  }, [loadMore, loadMoreError]);
+  }, [loadMore, loadMoreError, nextCursor, loading, refreshing]);
 
   const retryLoadMore = useCallback(() => {
     if (loadingMoreRef.current) return;

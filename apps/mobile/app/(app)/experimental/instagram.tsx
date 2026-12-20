@@ -2,6 +2,7 @@ import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 
+import { InstagramErrorBoundary } from "@/components/experimental/instagram-error-boundary";
 import { InstagramFeedView } from "@/components/experimental/instagram-feed";
 import { InstagramReelsView } from "@/components/experimental/instagram-reels";
 import { AppText } from "@/components/ui/app-text";
@@ -32,6 +33,10 @@ export default function ExperimentalInstagramScreen() {
     { value: "feed", label: t("experimental.tabFeed") },
     { value: "reels", label: t("experimental.tabReels") },
   ];
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace("/(app)/settings");
+  };
 
   return (
     <Screen edges={["top"]}>
@@ -39,10 +44,7 @@ export default function ExperimentalInstagramScreen() {
         <IconButton
           icon="back"
           label={t("common.back")}
-          onPress={() => {
-            if (router.canGoBack()) router.back();
-            else router.replace("/(app)/settings");
-          }}
+          onPress={goBack}
         />
         <View style={styles.headerCopy}>
           <AppText variant="section">{t("experimental.title")}</AppText>
@@ -53,6 +55,14 @@ export default function ExperimentalInstagramScreen() {
       </View>
       <Rule />
 
+      <InstagramErrorBoundary
+        resetKey={`${gate.account?.id ?? "none"}:${tab}`}
+        title={t("experimental.error.title")}
+        body={t("experimental.error.body")}
+        retryLabel={t("experimental.retry")}
+        backLabel={t("common.back")}
+        onBack={goBack}
+      >
       {!gate.enabled ? (
         <View style={styles.blocked}>
           <EmptyState
@@ -106,6 +116,7 @@ export default function ExperimentalInstagramScreen() {
           </View>
         </>
       )}
+      </InstagramErrorBoundary>
     </Screen>
   );
 }

@@ -24,6 +24,8 @@ export const INSTAGRAM_SESSION_EXPIRED =
   "Instagram session expired — reconnect in Accounts";
 export const INSTAGRAM_FEED_UNAVAILABLE =
   "Experimental feed isn't available yet";
+export const INSTAGRAM_REELS_UNAVAILABLE =
+  "Instagram reels aren't available yet";
 export const INSTAGRAM_PERSONAL_SESSION_REQUIRED =
   "Instagram feed needs a personal Instagram login — sign in to Instagram in Accounts.";
 export const INSTAGRAM_RATE_LIMITED =
@@ -310,6 +312,7 @@ export function mergeInstagramPage<T extends { id: string }>(
 
 /** A disconnected account is no longer linked; error/connecting still are. */
 export function isLinkedInstagramAccount(account: BridgeAccount): boolean {
+  if (!account || typeof account !== "object") return false;
   return account.source === "instagram" && account.status !== "disconnected";
 }
 
@@ -325,18 +328,29 @@ export function isPersonalInstagramAccount(account: BridgeAccount): boolean {
   if (!isLinkedInstagramAccount(account)) return false;
   if (account.mode === "user") return true;
   if (account.mode === "bot") return false;
+  const capabilities = account.capabilities as
+    | BridgeAccount["capabilities"]
+    | null
+    | undefined;
+  // A cached account from an older app build (or a stale hydration) may not
+  // carry a capabilities object at all. Missing/unknown capabilities must not
+  // crash the settings screen, and there is no evidence it is a bot account:
+  // treat it as a personal session and let the bridge answer 409 honestly.
+  if (!capabilities || typeof capabilities !== "object") return true;
   const userShape =
-    !account.capabilities.local_polls &&
-    !account.capabilities.replies &&
-    !account.capabilities.typing;
+    !capabilities.local_polls &&
+    !capabilities.replies &&
+    !capabilities.typing;
   if (userShape) return true;
-  // The capability fallback is ambiguous while a personal account is still
-  // connecting/errored before the bridge reports its user-session shape. Only
-  // reject the Graph-shaped capability set once the account is actually
-  // connected (or explicitly tagged bot above), so a stale personal account
-  // is not falsely blocked; the 409 error copy still covers a Graph account
-  // that slips through.
-  return account.status !== "connected";
+  // Source-default/bot-shaped capabilities are not proof of a Graph account:
+  // older servers omit `mode`, and the mobile normalizer fills missing
+  // capabilities from SOURCE_META.instagram (which advertises local_polls,
+  // replies and typing: true), which used to disable "Open feed" forever for
+  // a connected personal account. An explicitly tagged bot was rejected
+  // above; a linked non-bot Instagram account passes here, and a real Graph
+  // account still gets the honest 409 personal-session error from the bridge.
+  // Non-Instagram sources never reach this branch (see isLinked above).
+  return true;
 }
 
 /** Prefer a connected personal Instagram account, otherwise the first one. */
@@ -384,12 +398,100 @@ export function instagramFeatureGate(
   return { enabled, toggleOn, account, reason };
 }
 
+export const INSTAGRAM_MAX_EMPTY_PAGE_HOPS = 10;
+
+export interface InstagramPageWalkResult<T extends { id: string }>
+  extends InstagramPageMerge<T> {
+  /** How many requests this walk made, including empty pages hopped over. */
+  hops: number;
+}
+
+/**
+ * Fetch the next page from `cursor`, hopping over empty pages with a budget.
+ *
+ * `mergeInstagramPage` keeps a fresh cursor on an empty page so a manual
+ * "Load more" can walk past a gap. That is only safe when the walk is bounded:
+ * a server that keeps returning empty pages with shifting cursors would
+ * otherwise make `onEndReached` request forever (and re-render on every page).
+ * This helper stops when a page adds new items, the cursor ends or repeats,
+ * the request is cancelled, or `maxEmptyPageHops` pages were fetched. The final
+ * cursor is always null when the walk could not make progress, so auto-loading
+ * ends instead of spinning.
+ */
+export async function walkInstagramNextPage<
+  T extends { id: string },
+  P extends { items: T[]; next_cursor: string | null },
+>(
+  existing: readonly T[],
+  cursor: string | null,
+  fetchPage: (cursor: string) => Promise<P>,
+  options: {
+    maxEmptyPageHops?: number;
+    isCancelled?: () => boolean;
+  } = {},
+): Promise<InstagramPageWalkResult<T>> {
+  const maxHops = Math.max(
+    1,
+    Math.floor(
+      options.maxEmptyPageHops ?? INSTAGRAM_MAX_EMPTY_PAGE_HOPS,
+    ),
+  );
+  let current = normalizeCursor(cursor);
+  let merged: InstagramPageMerge<T> = {
+    items: [...existing],
+    added: 0,
+    nextCursor: null,
+  };
+  let hops = 0;
+  if (current === null) return { ...merged, hops };
+  const seen = new Set<string>([current]);
+  for (;;) {
+    if (options.isCancelled?.()) {
+      return { ...merged, nextCursor: null, hops };
+    }
+    const page = await fetchPage(current);
+    hops += 1;
+    if (options.isCancelled?.()) {
+      return { ...merged, nextCursor: null, hops };
+    }
+    const step = mergeInstagramPage(
+      merged.items,
+      page.items,
+      current,
+      page.next_cursor,
+    );
+    merged = {
+      items: step.items,
+      added: merged.added + step.added,
+      nextCursor: step.nextCursor,
+    };
+    if (step.added > 0) return { ...merged, hops };
+    const next = normalizeCursor(page.next_cursor);
+    if (
+      next === null ||
+      seen.has(next) ||
+      merged.nextCursor === null ||
+      hops >= maxHops
+    ) {
+      return { ...merged, nextCursor: null, hops };
+    }
+    seen.add(next);
+    current = next;
+  }
+}
+
+export type InstagramFeedKind = "feed" | "reels";
+
 /**
  * Turn any failure from the feed/reels endpoints into one honest sentence.
  * 401 means the stored Instagram session is gone; 404/502 (and 405/501) mean
  * this server or its bridge cannot provide the experimental endpoint yet.
+ * `kind` keeps the unavailable copy specific to the tab that failed.
  */
-export function instagramFeedError(error: unknown): string {
+export function instagramFeedError(
+  error: unknown,
+  kind: InstagramFeedKind = "feed",
+): string {
   const record = asRecord(error);
   const status =
     record && typeof record.status === "number" ? record.status : null;
@@ -427,7 +529,9 @@ export function instagramFeedError(error: unknown): string {
     code === "not_implemented" ||
     code === "bridge_unavailable"
   ) {
-    return INSTAGRAM_FEED_UNAVAILABLE;
+    return kind === "reels"
+      ? INSTAGRAM_REELS_UNAVAILABLE
+      : INSTAGRAM_FEED_UNAVAILABLE;
   }
   if (status === 0) return INSTAGRAM_OFFLINE;
   return INSTAGRAM_GENERIC_ERROR;

@@ -355,6 +355,8 @@ export const ko: Record<TranslationKey, string> = {
   "experimental.openAccounts": "계정 열기",
   "experimental.openSettings": "실험적 기능 설정 열기",
   "experimental.retry": "다시 시도",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "더 불러오기",
   "experimental.feed.loading": "Instagram 피드 불러오는 중",
   "experimental.feed.loadingMore": "더 불러오는 중…",

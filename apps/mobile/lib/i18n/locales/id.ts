@@ -412,6 +412,8 @@ export const id: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Buka Akun",
   "experimental.openSettings": "Buka pengaturan Eksperimental",
   "experimental.retry": "Coba lagi",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Muat lebih banyak",
   "experimental.feed.loading": "Memuat feed Instagram",
   "experimental.feed.loadingMore": "Memuat lebih banyak…",

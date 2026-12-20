@@ -8,6 +8,7 @@ import {
   INSTAGRAM_GENERIC_ERROR,
   INSTAGRAM_OFFLINE,
   INSTAGRAM_RATE_LIMITED,
+  INSTAGRAM_REELS_UNAVAILABLE,
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeatureGate,
   instagramFeedError,
@@ -21,6 +22,7 @@ import {
   normalizeInstagramReelsPage,
   pickInstagramAccount,
   reelShouldPlay,
+  walkInstagramNextPage,
 } from "./experimental-instagram";
 import type { BridgeAccount } from "./types";
 
@@ -422,6 +424,89 @@ describe("cursor and pagination helpers", () => {
   });
 });
 
+describe("empty-page pagination walk", () => {
+  it("caps empty pages instead of requesting forever", async () => {
+    let calls = 0;
+    const seenCursors: string[] = [];
+    const merged = await walkInstagramNextPage(
+      [{ id: "existing" }],
+      "cursor-0",
+      async (cursor) => {
+        calls += 1;
+        seenCursors.push(cursor);
+        return { items: [], next_cursor: `cursor-${calls}` };
+      },
+      { maxEmptyPageHops: 4 },
+    );
+    expect(calls).toBe(4);
+    expect(seenCursors).toEqual([
+      "cursor-0",
+      "cursor-1",
+      "cursor-2",
+      "cursor-3",
+    ]);
+    expect(merged.added).toBe(0);
+    expect(merged.hops).toBe(4);
+    expect(merged.nextCursor).toBeNull();
+    expect(merged.items.map((item) => item.id)).toEqual(["existing"]);
+  });
+
+  it("stops on a repeated cursor even before the hop budget", async () => {
+    let calls = 0;
+    const merged = await walkInstagramNextPage(
+      [],
+      "loop",
+      async () => {
+        calls += 1;
+        return { items: [], next_cursor: "loop" };
+      },
+      { maxEmptyPageHops: 10 },
+    );
+    expect(calls).toBe(1);
+    expect(merged.nextCursor).toBeNull();
+  });
+
+  it("hops past empty gaps and merges the first page with new items", async () => {
+    const pages = [
+      { items: [], next_cursor: "c1" },
+      { items: [], next_cursor: "c2" },
+      { items: [{ id: "new" }], next_cursor: "c3" },
+    ];
+    let index = 0;
+    const merged = await walkInstagramNextPage([{ id: "old" }], "c0", async () => {
+      const page = pages[Math.min(index, pages.length - 1)]!;
+      index += 1;
+      return page;
+    });
+    expect(index).toBe(3);
+    expect(merged.hops).toBe(3);
+    expect(merged.added).toBe(1);
+    expect(merged.items.map((item) => item.id)).toEqual(["old", "new"]);
+    expect(merged.nextCursor).toBe("c3");
+  });
+
+  it("stops auto-loading when a page only repeats existing ids", async () => {
+    const merged = await walkInstagramNextPage([{ id: "a" }], "c0", async () => ({
+      items: [{ id: "a" }],
+      next_cursor: "c1",
+    }));
+    expect(merged.added).toBe(0);
+    expect(merged.nextCursor).toBeNull();
+  });
+
+  it("stops without merging after cancellation", async () => {
+    const merged = await walkInstagramNextPage(
+      [{ id: "a" }],
+      "c0",
+      async () => ({ items: [{ id: "b" }], next_cursor: "c1" }),
+      { isCancelled: () => true },
+    );
+    expect(merged.items.map((item) => item.id)).toEqual(["a"]);
+    expect(merged.nextCursor).toBeNull();
+    expect(merged.hops).toBe(0);
+  });
+});
+
 describe("experimental gating", () => {
   it("is disabled when the toggle is off even with a linked account", () => {
     const gate = instagramFeatureGate(false, [account()]);
@@ -495,17 +580,24 @@ describe("experimental gating", () => {
       },
     });
     expect(isPersonalInstagramAccount(graph)).toBe(false);
-    expect(isPersonalInstagramAccount(graphLegacy)).toBe(false);
+    // An older server does not tag `mode`; a connected account whose cached
+    // capabilities are the source defaults must not be hard-blocked forever.
+    // A real Graph account still gets the honest 409 from the bridge.
+    expect(isPersonalInstagramAccount(graphLegacy)).toBe(true);
     expect(isPersonalInstagramAccount(personal)).toBe(true);
     expect(isPersonalInstagramAccount(taggedUserGraphCaps)).toBe(true);
     expect(isPersonalInstagramAccount(staleConnecting)).toBe(true);
-    expect(pickInstagramAccount([graph, graphLegacy])).toBeNull();
+    expect(pickInstagramAccount([graph, graphLegacy])?.id).toBe("graph-legacy");
     expect(pickInstagramAccount([graph, personal])?.id).toBe("personal");
 
     const noPersonal = instagramFeatureGate(true, [graph]);
     expect(noPersonal.enabled).toBe(false);
     expect(noPersonal.reason).toBe("personal-session-required");
     expect(noPersonal.account).toBeNull();
+
+    const legacyGate = instagramFeatureGate(true, [graphLegacy]);
+    expect(legacyGate.enabled).toBe(true);
+    expect(legacyGate.reason).toBe("enabled");
 
     const both = instagramFeatureGate(true, [graph, personal]);
     expect(both.enabled).toBe(true);
@@ -516,6 +608,41 @@ describe("experimental gating", () => {
     const off = instagramFeatureGate(false, [graph]);
     expect(off.enabled).toBe(false);
     expect(off.reason).toBe("toggle-off");
+  });
+
+  it("treats a cached account with missing capabilities as a personal session", () => {
+    const legacyCache = account({
+      id: "cached",
+      capabilities: undefined as unknown as BridgeAccount["capabilities"],
+    });
+    expect(() => isPersonalInstagramAccount(legacyCache)).not.toThrow();
+    expect(isPersonalInstagramAccount(legacyCache)).toBe(true);
+    const gate = instagramFeatureGate(true, [legacyCache]);
+    expect(gate.enabled).toBe(true);
+    expect(gate.reason).toBe("enabled");
+
+    const nullCaps = account({
+      id: "null-caps",
+      capabilities: null as unknown as BridgeAccount["capabilities"],
+    });
+    expect(isPersonalInstagramAccount(nullCaps)).toBe(true);
+  });
+
+  it("never weakens the gate for non-Instagram sources", () => {
+    const botCaps = {
+      ...account().capabilities,
+      local_polls: true,
+      replies: true,
+      typing: true,
+    };
+    const facebook = account({
+      id: "fb",
+      source: "facebook",
+      capabilities: botCaps,
+    });
+    expect(isPersonalInstagramAccount(facebook)).toBe(false);
+    expect(instagramFeatureGate(true, [facebook]).enabled).toBe(false);
+    expect(instagramFeatureGate(true, [facebook]).reason).toBe("no-account");
   });
 });
 
@@ -621,6 +748,30 @@ describe("honest error copy", () => {
     expect(instagramFeedError({ status: 404 })).toBe(
       INSTAGRAM_FEED_UNAVAILABLE,
     );
+    expect(instagramFeedError({ status: 502 }, "reels")).toBe(
+      INSTAGRAM_REELS_UNAVAILABLE,
+    );
+    expect(instagramFeedError({ status: 404 }, "reels")).toBe(
+      INSTAGRAM_REELS_UNAVAILABLE,
+    );
+    expect(
+      instagramFeedError(
+        {
+          status: 502,
+          code: "bridge_unavailable",
+          message: "Instagram reels are unavailable right now.",
+        },
+        "reels",
+      ),
+    ).toBe(INSTAGRAM_REELS_UNAVAILABLE);
+    // Session/rate-limit copy is shared between feed and reels.
+    expect(instagramFeedError({ status: 401 }, "reels")).toBe(
+      INSTAGRAM_SESSION_EXPIRED,
+    );
+    expect(instagramFeedError({ status: 429 }, "reels")).toBe(
+      INSTAGRAM_RATE_LIMITED,
+    );
+    expect(instagramFeedError({ status: 0 }, "reels")).toBe(INSTAGRAM_OFFLINE);
   });
 });
 
