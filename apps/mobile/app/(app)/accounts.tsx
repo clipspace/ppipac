@@ -932,7 +932,7 @@ export default function AccountsScreen() {
                     disabled={loginBusy || loginCode.length > 0}
                     color={colors.moss}
                   >
-                    Paste code from clipboard
+                    {t("accounts.pasteCode")}
                   </TextButton>
                 </Reveal>
               ) : null}
@@ -958,7 +958,7 @@ export default function AccountsScreen() {
               loading={loginBusy}
             >
               <AppText variant="button" color={colors.accentInk}>
-                Solve captcha
+                {t("accounts.solveCaptcha")}
               </AppText>
             </Button>
           ) : login.phase === "error" && captchaPendingGone(loginError) ? (
@@ -968,7 +968,7 @@ export default function AccountsScreen() {
               loading={loginBusy}
             >
               <AppText variant="button" color={colors.accentInk}>
-                Sign in again
+                {t("accounts.signInAgain")}
               </AppText>
             </Button>
           ) : failureNote && failureNote !== loginError ? (

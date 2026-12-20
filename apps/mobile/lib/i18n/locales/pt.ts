@@ -679,4 +679,6 @@ export const pt: Record<TranslationKey, string> = {
   "updates.resume": "Resume",
   "updates.allowInstalls": "Allow installs",
   "updates.openInstallerAgain": "Open installer again",
+  "accounts.pasteCode": "Paste code from clipboard",
+  "accounts.solveCaptcha": "Solve captcha",
 };
