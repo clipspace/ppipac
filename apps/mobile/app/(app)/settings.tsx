@@ -95,7 +95,7 @@ export default function SettingsScreen() {
   };
 
   const rows = sections(state, t);
-  const visibleRows = filterSettingsSections(rows, query);
+  const visibleRows = filterSettingsSections(rows, query, t);
   const visibleGroups = SETTINGS_GROUPS.map((group) => ({
     group,
     rows: visibleRows.filter((row) => row.group === group.id),
