@@ -971,6 +971,8 @@ private fun Bubble(
     // A one-line bubble has no slack to measure: it has to grow for the time,
     // and that switch can re-wrap the line, so latch it and never flip back.
     var timeJoinsLine by remember(message.id) { mutableStateOf(cached?.timeJoinsLine ?: false) }
+    // The meta reserve wrapped the line once; stay stacked at this width.
+    var timeRowWrapped by remember(message.id) { mutableStateOf(cached?.timeRowWrapped ?: false) }
 
     // Write through only once the row has real geometry: the first render's
     // empty measure must not overwrite a good cached entry.
@@ -982,6 +984,7 @@ private fun Bubble(
         textBoxWidth,
         metaWidth,
         timeJoinsLine,
+        timeRowWrapped,
     ) {
         if (textBoxWidth <= 0f) return@LaunchedEffect
         measureCache.set(
@@ -991,25 +994,49 @@ private fun Bubble(
                 textBoxWidth = textBoxWidth,
                 metaWidth = metaWidth,
                 timeJoinsLine = timeJoinsLine,
+                timeRowWrapped = timeRowWrapped,
             ),
         )
     }
 
     val measureText: (TextLayoutResult) -> Unit = { result ->
         val width = result.size.width.toFloat()
-        if (textBoxWidth > 0f && textBoxWidth != width) {
+        val resized = textBoxWidth > 0f && textBoxWidth != width
+        if (resized) {
             // A measurement from another width (rotation, split screen) is not
-            // valid here: drop the latch, as `message-row.tsx` drops the line.
+            // valid here: drop the line, the latch and the wrapped flag.
+            lineCount = 0
+            lastLineWidth = 0f
+            lastLineX = 0f
             timeJoinsLine = false
+            timeRowWrapped = false
         }
-        lineCount = result.lineCount
-        val last = result.lineCount - 1
-        if (last >= 0) {
-            lastLineWidth = result.getLineRight(last) - result.getLineLeft(last)
-            lastLineX = result.getLineLeft(last)
-        }
+        // Latch only when the measurement was taken with the meta reserve
+        // applied: a pre-reserve one-line measurement is just a trial. If the
+        // reserve wraps the line, reject the row and keep the text readable.
+        val decision = nextTimeRowDecision(
+            lineCount = result.lineCount,
+            previousJoinsLine = timeJoinsLine,
+            previouslyWrapped = timeRowWrapped,
+            metaWidth = metaWidth,
+        )
+        val rejected = decision.timeRowWrapped && !decision.timeJoinsLine
+        timeJoinsLine = decision.timeJoinsLine
+        timeRowWrapped = decision.timeRowWrapped
         textBoxWidth = width
-        if (result.lineCount == 1) timeJoinsLine = true
+        if (rejected) {
+            // `lastLine: null` in message-row.tsx: stay stacked at this width.
+            lineCount = 0
+            lastLineWidth = 0f
+            lastLineX = 0f
+        } else {
+            lineCount = result.lineCount
+            val last = result.lineCount - 1
+            if (last >= 0) {
+                lastLineWidth = result.getLineRight(last) - result.getLineLeft(last)
+                lastLineX = result.getLineLeft(last)
+            }
+        }
     }
 
     val placement = when {

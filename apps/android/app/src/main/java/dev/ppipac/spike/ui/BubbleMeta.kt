@@ -2,7 +2,7 @@ package dev.ppipac.spike.ui
 
 /**
  * Where the time/tick row can sit inside a text bubble, after
- * `apps/mobile/lib/bubble-meta.ts` at beta c139c30.
+ * `apps/mobile/lib/bubble-meta.ts` at beta 9fe2edc.
  *
  * WhatsApp hugs the text with the timestamp: when the last line of a message is
  * short, the time is drawn on that same line, right aligned. RN has no CSS
@@ -53,6 +53,53 @@ fun metaFitsOnLastLine(
 }
 
 /**
+ * The outcome of one text layout pass for the single-line time row, after
+ * `TimeRowDecision` in `lib/bubble-meta.ts`.
+ */
+data class TimeRowDecision(
+    val timeJoinsLine: Boolean,
+    val timeRowWrapped: Boolean,
+)
+
+/**
+ * Decide whether the time may share the text line from one layout pass, after
+ * `nextTimeRowDecision()` in `lib/bubble-meta.ts`.
+ *
+ * A one-line measurement taken without the reserve is only a trial: the next
+ * pass lays the text out with the reserve applied. It latches only when that
+ * second measurement is still one line. If the reserve wraps the text onto a
+ * second line, the row is rejected and the bubble stays stacked (with the full
+ * text and no right padding) at this width. A garbage line count keeps the
+ * previous decision.
+ */
+fun nextTimeRowDecision(
+    lineCount: Int,
+    previousJoinsLine: Boolean,
+    previouslyWrapped: Boolean,
+    metaWidth: Float,
+): TimeRowDecision {
+    if (lineCount <= 0) {
+        return TimeRowDecision(previousJoinsLine, previouslyWrapped)
+    }
+    val reserveApplied = previousJoinsLine && metaWidth > 0f
+    if (lineCount > 1) {
+        if (reserveApplied) {
+            return TimeRowDecision(timeJoinsLine = false, timeRowWrapped = true)
+        }
+        return TimeRowDecision(previousJoinsLine, previouslyWrapped)
+    }
+    if (previouslyWrapped) {
+        return TimeRowDecision(timeJoinsLine = false, timeRowWrapped = true)
+    }
+    if (previousJoinsLine) {
+        // Keep waiting until the meta width is known and the reserve is applied.
+        return TimeRowDecision(timeJoinsLine = true, timeRowWrapped = previouslyWrapped)
+    }
+    // A one-line bubble tries the row once; the next pass has the reserve.
+    return TimeRowDecision(timeJoinsLine = true, timeRowWrapped = false)
+}
+
+/**
  * Right padding a single-line bubble reserves once the time joins its line, so
  * the text is laid out against the final width in one pass instead of
  * re-wrapping after the meta mounts.
@@ -76,6 +123,11 @@ data class CachedBubbleMeasure(
     val metaWidth: Float,
     /** Latched: a bubble with a single text line widens for the time. */
     val timeJoinsLine: Boolean,
+    /**
+     * The single line wrapped once the meta reserve was applied. Kept so the
+     * bubble stays stacked instead of flipping back to a one-line trial forever.
+     */
+    val timeRowWrapped: Boolean = false,
 )
 
 /**
