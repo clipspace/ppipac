@@ -610,33 +610,56 @@ export function mergeMessages(data: MessagePages, incoming: BetaMessage[]): Mess
   return next;
 }
 
+/** How long a cached row may be missing from a fetched page before dropping it. */
+export const PRESERVE_RECENT_WINDOW_MS = 5 * 60_000;
+
+function isRecentRow(message: BetaMessage, now: number): boolean {
+  const at = timeValue(message.timestamp);
+  if (!Number.isFinite(new Date(message.timestamp).getTime())) return false;
+  return Math.abs(now - at) <= PRESERVE_RECENT_WINDOW_MS;
+}
+
+function shouldPreserveCachedRow(message: BetaMessage, now: number): boolean {
+  if (isOptimisticId(message.id)) return true;
+  if (message.status === "pending" || message.status === "failed") return true;
+  if (messageClientId(message) !== null) return true;
+  return isRecentRow(message, now);
+}
+
 /**
- * Keep any unmatched `local:*` optimistic rows when the first server page
- * resolves, so an in-flight initial load cannot wipe a bubble that was just
- * sent. Rows the page already contains by id/client_id supersede the temp.
+ * Keep cached rows the first server page does not know about yet, so an
+ * in-flight initial load/refetch cannot wipe a bubble that was just sent or
+ * reconciled onto a server id before the page caught up (`local:*` rows,
+ * pending/failed sends, and recent or keyed saved rows). Rows the page already
+ * contains by id/client_id supersede cached copies, matching `insertMessage`.
  */
 export function preserveOptimisticOnPage(
   page: BetaMessagePageData,
   cached: MessagePages | undefined,
+  now: number = Date.now(),
 ): BetaMessagePageData {
   if (!cached) return page;
-  const pending = cached.pages
-    .flatMap((entry) => entry.messages)
-    .filter((message) => isOptimisticId(message.id));
-  if (pending.length === 0) return page;
-  const unmatched = pending.filter(
-    (temporary) =>
-      !page.messages.some(
-        (saved) =>
-          saved.id === temporary.id ||
-          (messageClientId(temporary) !== null &&
-            messageClientId(saved) === messageClientId(temporary)),
-      ),
+  const candidates = cached.pages.flatMap((entry, pageIndex) =>
+    pageIndex === 0
+      ? entry.messages
+      : entry.messages.filter((message) => isOptimisticId(message.id)),
   );
-  if (unmatched.length === 0) return page;
+  const covered = (message: BetaMessage, saved: BetaMessage): boolean => {
+    if (saved.id === message.id) return true;
+    const clientId = messageClientId(message);
+    return clientId !== null && messageClientId(saved) === clientId;
+  };
+  const preserved: BetaMessage[] = [];
+  for (const candidate of candidates) {
+    if (!shouldPreserveCachedRow(candidate, now)) continue;
+    if (page.messages.some((saved) => covered(candidate, saved))) continue;
+    if (preserved.some((kept) => covered(candidate, kept))) continue;
+    preserved.push(candidate);
+  }
+  if (preserved.length === 0) return page;
   return {
     ...page,
-    messages: sortNewestFirst([...page.messages, ...unmatched]),
+    messages: sortNewestFirst([...page.messages, ...preserved]),
   };
 }
 

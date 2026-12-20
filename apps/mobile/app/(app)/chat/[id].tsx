@@ -638,10 +638,10 @@ export default function ConversationScreen() {
     queryFn: async ({ pageParam }) => {
       const page = await api.messages(chatId, { before: pageParam, limit: 50 });
       if (pageParam !== null) return page;
-      // A send may have inserted an optimistic row while the first page was
-      // in flight; keep any unmatched `local:*` placeholder in the returned
-      // page so the resolve cannot wipe a bubble just before its saved row
-      // arrives.
+      // A send may have inserted an optimistic row, or reconciled it onto a
+      // server id, while the first page was in flight; keep any unmatched
+      // placeholder or recent/pending row in the returned page so the resolve
+      // cannot wipe a bubble just before its saved row arrives.
       return preserveOptimisticOnPage(
         page,
         readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId))),

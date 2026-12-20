@@ -590,4 +590,66 @@ describe("preserveOptimisticOnPage", () => {
     expect(merged.messages).toHaveLength(1);
     expect(merged.messages[0]!.id).toBe("server-1");
   });
+
+  it("keeps a row reconciled mid-flight when the refetched page omits it", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      text: "mine",
+      timestamp: "2026-12-20T10:00:00.000Z",
+    });
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "mine",
+      timestamp: "2026-12-20T10:00:00.000Z",
+    });
+    const cached = replaceOptimistic(insertMessage(pages(null), temp), temp.id, saved);
+    const page = {
+      messages: [
+        outgoing("server-0", {
+          status: "delivered",
+          timestamp: "2026-12-20T09:59:00.000Z",
+        }),
+      ],
+      has_more: false,
+      next_cursor: null,
+    };
+    const merged = preserveOptimisticOnPage(page, cached, Date.parse("2026-12-20T10:00:05.000Z"));
+    expect(merged.messages.map((row) => row.id)).toEqual([
+      "server-1",
+      "server-0",
+    ]);
+  });
+
+  it("does not resurrect an old cached row the refetched page no longer has", () => {
+    const old = outgoing("server-old", {
+      status: "delivered",
+      timestamp: "2026-12-20T08:00:00.000Z",
+    });
+    const cached = insertMessage(pages(null), old);
+    const page = {
+      messages: [outgoing("server-0", { status: "delivered" })],
+      has_more: false,
+      next_cursor: null,
+    };
+    const merged = preserveOptimisticOnPage(page, cached, Date.parse("2026-12-20T10:00:00.000Z"));
+    expect(merged.messages.map((row) => row.id)).toEqual(["server-0"]);
+  });
+
+  it("does not duplicate a preserved row that the page already contains by id", () => {
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "mine",
+      timestamp: "2026-12-20T10:00:00.000Z",
+    });
+    const cached = insertMessage(pages(null), saved);
+    const page = {
+      messages: [outgoing("server-1", { ...saved })],
+      has_more: false,
+      next_cursor: null,
+    };
+    const merged = preserveOptimisticOnPage(page, cached, Date.parse("2026-12-20T10:00:05.000Z"));
+    expect(merged.messages).toHaveLength(1);
+  });
 });
