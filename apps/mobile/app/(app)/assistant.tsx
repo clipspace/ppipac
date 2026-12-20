@@ -9,6 +9,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { describeError } from "@/lib/api";
 import { openAssistantChat } from "@/lib/assistant";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 
 /**
@@ -22,6 +23,7 @@ import { colors } from "@/lib/theme";
  */
 export default function AssistantScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
   const started = useRef(false);
@@ -47,11 +49,11 @@ export default function AssistantScreen() {
   return (
     <Screen edges={["top"]}>
       <View style={styles.header}>
-        <IconButton icon="back" label="Back" onPress={() => router.back()} />
+        <IconButton icon="back" label={t("common.back")} onPress={() => router.back()} />
         <View style={styles.headerCopy}>
           <AppText variant="section">clip pal</AppText>
           <AppText variant="micro" color={colors.moss}>
-            {error ? "The conversation did not open." : "Opening the conversation…"}
+            {error ? t("assistant.failed") : t("assistant.opening")}
           </AppText>
         </View>
       </View>
@@ -63,7 +65,7 @@ export default function AssistantScreen() {
           <>
             <Notice tone="danger">{error}</Notice>
             <Button variant="signal" onPress={() => void open()}>
-              Try again
+              {t("common.tryAgain")}
             </Button>
           </>
         ) : null}

@@ -4,6 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
 import { tapLight } from "@/lib/haptics";
+import { useI18n } from "@/lib/i18n";
 import { senderProfile } from "@/lib/sender-label";
 import { colors, radius } from "@/lib/theme";
 import type { BetaMessage } from "@/lib/types";
@@ -38,9 +39,9 @@ function findContact(
 
 function adminLabel(admin: ChatParticipant["admin"]): string {
   return admin === "superadmin"
-    ? "Super admin"
+    ? "contact.superAdmin"
     : admin
-      ? "Group admin"
+      ? "contact.groupAdmin"
       : "";
 }
 
@@ -68,6 +69,7 @@ export function ContactProfileSheet({
   contacts: readonly Contact[];
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   // The Sheet animates out after `sender` is cleared, so the last person stays
   // on screen for that frame instead of flashing a placeholder.
   const lastSender = useRef<BetaMessage | null>(null);
@@ -87,7 +89,10 @@ export function ContactProfileSheet({
     contactName: contact?.name,
     contactPhone: contact?.phone_number,
   });
-  const role = adminLabel(profile.admin);
+  const roleKey = adminLabel(profile.admin);
+  const role = roleKey
+    ? t(roleKey as "contact.superAdmin" | "contact.groupAdmin")
+    : "";
   const phone = profile.phone;
 
   function copy() {
@@ -103,7 +108,7 @@ export function ContactProfileSheet({
         <View style={styles.topBar}>
           <IconButton
             icon="close"
-            label="Close profile"
+            label={t("contact.closeProfile")}
             color={colors.mutedStrong}
             onPress={onClose}
           />
@@ -140,7 +145,7 @@ export function ContactProfileSheet({
           <View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Copy number"
+              accessibilityLabel={t("contact.copyNumber")}
               onPress={copy}
               style={({ pressed }) => [
                 styles.action,
@@ -148,13 +153,13 @@ export function ContactProfileSheet({
               ]}
             >
               <Icon name="copy" size={19} color={colors.ink} />
-              <AppText variant="body">Copy number</AppText>
+              <AppText variant="body">{t("contact.copyNumber")}</AppText>
             </Pressable>
             <Rule />
           </View>
         ) : (
           <AppText variant="micro" style={styles.note}>
-            Number not shared with this group.
+            {t("contact.numberNotShared")}
           </AppText>
         )}
       </View>

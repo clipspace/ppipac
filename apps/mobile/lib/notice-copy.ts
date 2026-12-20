@@ -1,6 +1,6 @@
 import { messageSnippet } from "./format";
 import { translateCurrent } from "./i18n/locales";
-import { senderLabel, UNKNOWN_MEMBER } from "./sender-label";
+import { senderLabel } from "./sender-label";
 import type { BetaMessage, ChatRow } from "./types";
 
 /** The fields the heads-up needs from the realtime notice. */
@@ -35,7 +35,9 @@ export function noticeMessageLine(
   if (!last || last.direction !== "incoming") return notice.body;
   if (messageSnippet(last) !== notice.body) return notice.body;
   const sender = senderLabel(last, { chatTitle: row.chat.title, direct: false });
-  if (sender === "" || sender === UNKNOWN_MEMBER) return notice.body;
+  if (sender === "" || sender === translateCurrent("beta.unknownMember")) {
+    return notice.body;
+  }
   return `${sender}: ${notice.body}`;
 }
 

@@ -8,6 +8,7 @@
 
 import { VaultUnlockError, isApiError } from "@ppipac/client-core";
 
+import { translateCurrent } from "./i18n/locales";
 import { offlineCopy } from "./offline";
 // The same UTC stamp the update screen uses, so a screenshot reads the same
 // everywhere instead of depending on the device locale.
@@ -29,14 +30,19 @@ export const SIGN_IN_STEPS: readonly SignInStep[] = [
   "unlocking_server",
 ] as const;
 
-const STEP_LABELS: Record<SignInStep, string> = {
-  signing_in: "Signing in…",
-  opening_vault: "Opening your vault…",
-  unlocking_server: "Unlocking on the server…",
-};
+function stepLabel(step: SignInStep): string {
+  switch (step) {
+    case "opening_vault":
+      return translateCurrent("signIn.stepOpeningVault");
+    case "unlocking_server":
+      return translateCurrent("signIn.stepUnlockingServer");
+    default:
+      return translateCurrent("signIn.stepSigning");
+  }
+}
 
 export function signInStepLabel(step: SignInStep | null): string {
-  return step ? STEP_LABELS[step] : STEP_LABELS.signing_in;
+  return stepLabel(step ?? "signing_in");
 }
 
 /**
@@ -98,19 +104,17 @@ function vaultFailure(error: unknown, at: number): SignInFailure {
     const details = `vault · ${error.code} · ${formatStamp(at)}`;
     if (error.code === "wrong_pin" || error.code === "verifier_mismatch") {
       return {
-        message:
-          "Signed in, but this password does not open the vault. Check the password, or ask the server owner.",
+        message: translateCurrent("signIn.vaultWrongPassword"),
         details,
       };
     }
     return {
-      message:
-        "Signed in, but the vault could not be opened on this device. Ask the server owner to check it.",
+      message: translateCurrent("signIn.vaultOpenFailed"),
       details,
     };
   }
   return {
-    message: "Signed in, but the vault did not open on this device.",
+    message: translateCurrent("signIn.vaultDidNotOpen"),
     details: `vault · unexpected error · ${formatStamp(at)}`,
   };
 }
@@ -123,20 +127,23 @@ function serverFailure(error: unknown, at: number): SignInFailure {
     }
     if (error.status >= 500) {
       return {
-        message: `The server could not unlock the vault (HTTP ${error.status}). Try again; if it keeps failing, tell the server owner.`,
+        message: translateCurrent("signIn.server500", { status: error.status }),
         details,
       };
     }
     const reason = error.message
       ? trimPeriod(error.message)
-      : "the server refused the unlock";
+      : translateCurrent("signIn.refusedFallback");
     return {
-      message: `Could not unlock the vault: ${reason} (HTTP ${error.status}).`,
+      message: translateCurrent("signIn.couldNotUnlockReason", {
+        reason,
+        status: error.status,
+      }),
       details,
     };
   }
   return {
-    message: "Could not unlock the vault. Try again.",
+    message: translateCurrent("signIn.couldNotUnlock"),
     details: `unlock · ${formatStamp(at)}`,
   };
 }

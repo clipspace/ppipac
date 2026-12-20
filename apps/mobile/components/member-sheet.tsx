@@ -5,6 +5,7 @@ import * as Clipboard from "expo-clipboard";
 import type { ChatParticipant } from "@ppipac/contracts";
 
 import { formatPhone } from "@/lib/format";
+import { translateCurrent, useI18n } from "@/lib/i18n";
 import { tapLight } from "@/lib/haptics";
 import { colors, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -30,10 +31,10 @@ export function memberRoleLabel(
   admin: ChatParticipant["admin"],
 ): string {
   return admin === "superadmin"
-    ? "Super admin"
+    ? translateCurrent("contact.superAdmin")
     : admin
-      ? "Group admin"
-      : "Member";
+      ? translateCurrent("contact.groupAdmin")
+      : translateCurrent("contact.member");
 }
 
 /**
@@ -88,6 +89,7 @@ export function MemberSheet({
   participant: ChatParticipant | null;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   // The Sheet animates out after `participant` is cleared, so the last person
   // stays on screen for that frame instead of flashing a placeholder.
   const lastParticipant = useRef<ChatParticipant | null>(null);
@@ -112,7 +114,7 @@ export function MemberSheet({
         <View style={styles.topBar}>
           <IconButton
             icon="close"
-            label="Close member"
+            label={t("member.close")}
             color={colors.mutedStrong}
             onPress={onClose}
           />
@@ -155,7 +157,9 @@ export function MemberSheet({
                 color={colors.mutedStrong}
               />
               <AppText variant="micro" color={colors.mutedStrong}>
-                {network ? "WhatsApp contact" : "ppipac account"}
+                {network
+                  ? t("member.whatsappContact")
+                  : t("member.ppipacAccount")}
               </AppText>
             </View>
           </View>
@@ -166,7 +170,7 @@ export function MemberSheet({
         {phone ? (
           <ActionRow
             icon="copy"
-            label="Copy number"
+            label={t("contact.copyNumber")}
             onPress={() => copy(phone)}
           />
         ) : null}
@@ -174,20 +178,20 @@ export function MemberSheet({
         {network ? null : (
           <ActionRow
             icon="copy"
-            label="Copy handle"
+            label={t("member.copyHandle")}
             onPress={() => copy(active.id)}
           />
         )}
 
         {!phone ? (
           <AppText variant="micro" style={styles.note}>
-            This member has not shared a number with the group.
+            {t("member.noNumber")}
           </AppText>
         ) : null}
 
         {network ? (
           <AppText variant="micro" style={styles.note}>
-            A new 1:1 WhatsApp chat cannot be started from ppipac yet.
+            {t("member.noDirect")}
           </AppText>
         ) : null}
       </View>

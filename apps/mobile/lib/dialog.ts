@@ -7,6 +7,8 @@
  * and the second must wait instead of replacing it.
  */
 
+import { translateCurrent } from "./i18n/locales";
+
 export type DialogAction = {
   label: string;
   onPress?: () => void;
@@ -55,7 +57,7 @@ export function dialogReducer(
 export function dialogActions(dialog: DialogRequest): DialogAction[] {
   return dialog.actions.length > 0
     ? dialog.actions
-    : [{ label: "OK", cancel: true }];
+    : [{ label: translateCurrent("common.ok"), cancel: true }];
 }
 
 export type DialogTone = "cancel" | "danger" | "primary";

@@ -66,6 +66,7 @@ import {
   type GallerySelection,
 } from "@/lib/media-picker";
 import { takePickerResult } from "@/lib/media-picker-route";
+import { useI18n } from "@/lib/i18n";
 import { colors, layout, radius, space } from "@/lib/theme";
 import type { UploadAsset } from "@/lib/types";
 
@@ -78,6 +79,7 @@ const ALBUM_LIMIT = 48;
 export default function DeviceGalleryScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { t } = useI18n();
   const { width } = useWindowDimensions();
   const params = useLocalSearchParams<{ limit?: string }>();
   const limit = Math.max(1, Number.parseInt(params.limit ?? "10", 10) || 10);
@@ -116,8 +118,8 @@ export default function DeviceGalleryScreen() {
 
   const albumTitle =
     albumId === null
-      ? "Recents"
-      : (albums.find((album) => album.id === albumId)?.title ?? "Album");
+      ? t("picker.recents")
+      : (albums.find((album) => album.id === albumId)?.title ?? t("picker.album"));
 
   /* ---------------------------------------------------------------------- */
   /* Permission                                                              */
@@ -232,7 +234,9 @@ export default function DeviceGalleryScreen() {
       })
       .catch((cause: unknown) => {
         if (token !== requestId.current) return;
-        setError(cause instanceof Error ? cause.message : "The gallery could not be read.");
+        setError(
+          cause instanceof Error ? cause.message : t("media.picker.galleryReadFailed"),
+        );
       })
       .finally(() => {
         if (token === requestId.current) setLoading(false);
@@ -252,7 +256,7 @@ export default function DeviceGalleryScreen() {
       setHasNext(page.hasNext);
     } catch (cause) {
       if (token !== requestId.current) return;
-      setError(cause instanceof Error ? cause.message : "More photos could not be read.");
+      setError(cause instanceof Error ? cause.message : t("picker.moreReadFailed"));
       setHasNext(false);
     } finally {
       if (token === requestId.current) setLoadingMore(false);
@@ -303,7 +307,7 @@ export default function DeviceGalleryScreen() {
       .catch((cause: unknown) => {
         if (!active) return;
         setAlbumsError(
-          cause instanceof Error ? cause.message : "Albums could not be read.",
+          cause instanceof Error ? cause.message : t("picker.albumsReadFailed"),
         );
       })
       .finally(() => {
@@ -342,8 +346,8 @@ export default function DeviceGalleryScreen() {
     if (selection.length >= limit) {
       setHint(
         limit === 1
-          ? "This message can carry one photo. Remove one to pick another."
-          : `You can attach up to ${limit} photos here. Remove one to pick another.`,
+          ? t("picker.limitOne")
+          : t("picker.limitOther", { limit }),
       );
       return;
     }
@@ -414,9 +418,11 @@ export default function DeviceGalleryScreen() {
             delayLongPress={260}
             accessibilityRole="button"
             accessibilityState={{ selected: chosen }}
-            accessibilityLabel={`${chosen ? "Deselect" : "Select"} ${
-              item.kind === "video" ? "video" : "photo"
-            } from ${quickScrollLabel(item.creationTime, Date.now()) || "the gallery"}`}
+            accessibilityLabel={t("picker.tileA11y", {
+              action: chosen ? t("picker.deselect") : t("picker.select"),
+              kind: item.kind === "video" ? t("picker.video") : t("picker.photo"),
+              date: quickScrollLabel(item.creationTime, Date.now()) || t("picker.theGallery"),
+            })}
             style={({ pressed }) => [
               styles.tile,
               chosen ? styles.tileChosen : null,
@@ -466,7 +472,7 @@ export default function DeviceGalleryScreen() {
       );
     },
     // `pick` closes over `selection`/`limit`; the tile must repaint when they move.
-    [cell, selection, limit],
+    [cell, selection, limit, t],
   );
 
   const skeleton = (
@@ -509,11 +515,15 @@ export default function DeviceGalleryScreen() {
             <View style={{ paddingTop: headerHeight }}>{skeleton}</View>
           ) : access === "granted" && !error ? (
             <EmptyState
-              title={albumId === null ? "No photos on this phone" : "This album is empty"}
+              title={
+                albumId === null
+                  ? t("picker.noPhotosTitle")
+                  : t("picker.albumEmptyTitle")
+              }
               body={
                 albumId === null
-                  ? "Photos and videos that appear in the phone's gallery will show up here."
-                  : "Pick another album, or the Recents row, to see the rest of the library."
+                  ? t("picker.noPhotosBody")
+                  : t("picker.albumEmptyBody")
               }
             />
           ) : null
@@ -533,13 +543,17 @@ export default function DeviceGalleryScreen() {
         pointerEvents="box-none"
       >
         <View style={styles.headerSide}>
-          <IconButton icon="close" label="Close the gallery" onPress={close} />
+          <IconButton
+            icon="close"
+            label={t("picker.closeGallery")}
+            onPress={close}
+          />
         </View>
         <Pressable
           onPress={() => setAlbumsOpen(true)}
           disabled={access !== "granted"}
           accessibilityRole="button"
-          accessibilityLabel={`Album: ${albumTitle}. Open the album chooser`}
+          accessibilityLabel={t("picker.albumA11y", { album: albumTitle })}
           style={({ pressed }) => [
             styles.titleButton,
             pressed ? { opacity: 0.7 } : null,
@@ -590,7 +604,7 @@ export default function DeviceGalleryScreen() {
                 onPress={() => setReloadKey((key) => key + 1)}
                 color={colors.text}
               >
-                Retry
+                {t("common.retry")}
               </TextButton>
             }
           >
@@ -616,33 +630,33 @@ export default function DeviceGalleryScreen() {
           <EmptyState
             title={
               access === "unsupported"
-                ? "The gallery needs a phone"
+                ? t("picker.unsupportedTitle")
                 : access === "blocked"
-                  ? "Photo access is off"
-                  : "Your photos, in the app"
+                  ? t("picker.blockedTitle")
+                  : t("picker.requestTitle")
             }
             body={
               access === "unsupported"
-                ? "On the web build the system file picker is used instead."
+                ? t("picker.unsupportedBody")
                 : access === "blocked"
-                  ? "ppipac can only read what the phone allows. Allow Photos for ppipac in the system settings, then come back."
-                  : "ppipac reads only the photos you pick. It never uploads anything until you press send."
+                  ? t("picker.blockedBody")
+                  : t("picker.requestBody")
             }
             action={
               access === "blocked" ? (
                 <Button variant="signal" onPress={() => void Linking.openSettings()}>
-                  Open settings
+                  {t("picker.openSettings")}
                 </Button>
               ) : access === "request" ? (
                 <Button variant="signal" onPress={() => void requestAccess()}>
-                  Allow access
+                  {t("picker.allowAccess")}
                 </Button>
               ) : null
             }
           />
           <View style={styles.stateActions}>
             <TextButton onPress={close} color={colors.muted}>
-              Not now
+              {t("picker.notNow")}
             </TextButton>
           </View>
         </View>

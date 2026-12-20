@@ -7,6 +7,7 @@ import { ApiError } from "@ppipac/client-core";
 
 import { reportNetworkContact, reportNetworkFailure } from "./api";
 import { kv } from "./kv";
+import { translateCurrent } from "./i18n/locales";
 import {
   checksumFailureCopy,
   safeApkFileVersion,
@@ -125,7 +126,11 @@ export async function latestApkRelease(
     reportNetworkFailure(
       error instanceof ApiError
         ? error
-        : new ApiError(0, "network_error", "The update server could not be reached."),
+        : new ApiError(
+            0,
+            "network_error",
+            translateCurrent("updates.serverUnreachable"),
+          ),
     );
     throw error;
   }
@@ -401,7 +406,7 @@ export function downloadAndInstall(
       await clearPartial(target);
       throw new UpdateFailureError(
         "download",
-        "The downloaded update looks incomplete. It was deleted; try again.",
+        translateCurrent("updates.incompleteDownload"),
       );
     }
 
@@ -451,7 +456,7 @@ export function downloadAndInstall(
           ? cause.reason
           : cause instanceof Error && cause.message.trim()
             ? cause.message.trim()
-            : "Android could not open the package installer.";
+            : translateCurrent("updates.packageInstallerFailed");
       if (
         /unknown apps|install unknown|permission|not allowed|REQUEST_INSTALL_PACKAGES/i.test(
           reason,
@@ -485,7 +490,7 @@ export function downloadAndInstall(
     if (!isStandaloneAndroid()) {
       throw new UpdateFailureError(
         "manifest",
-        "Self-update is available in the Android app only.",
+        translateCurrent("updates.selfUpdateAndroidOnly"),
       );
     }
 
@@ -621,7 +626,11 @@ export function downloadAndInstall(
       if (looksLikeNetworkError(cause)) {
         await rememberPartial(update, written, total);
         reportNetworkFailure(
-          new ApiError(0, "network_error", "The download lost its connection."),
+          new ApiError(
+            0,
+            "network_error",
+            translateCurrent("updates.downloadLost"),
+          ),
         );
         return paused("offline");
       }
@@ -630,7 +639,7 @@ export function downloadAndInstall(
       await clearPartial(target);
       throw new UpdateFailureError(
         "download",
-        "The update download failed. Try again.",
+        translateCurrent("updates.downloadFailed"),
       );
     }
     current = null;
@@ -736,7 +745,7 @@ export async function openPackageInstaller(uri: string): Promise<void> {
   if (installPermission() === "denied") {
     throw new UpdateFailureError(
       "installer",
-      "Android has not allowed ppipac to install unknown apps.",
+      translateCurrent("updates.unknownAppsBlocked"),
     );
   }
   try {
@@ -746,7 +755,7 @@ export async function openPackageInstaller(uri: string): Promise<void> {
     const reason =
       cause instanceof Error && cause.message.trim()
         ? cause.message.trim()
-        : "Android could not open the package installer.";
+        : translateCurrent("updates.packageInstallerFailed");
     throw new UpdateFailureError("installer", reason);
   }
 }

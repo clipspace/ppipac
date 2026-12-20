@@ -29,6 +29,7 @@ import { useEvent, useEventListener } from "expo";
 import { useIsFocused } from "expo-router";
 
 import { colors, fonts } from "@/lib/theme";
+import { useI18n } from "@/lib/i18n";
 import { type ViewerDirection } from "@/lib/media-viewer-queue";
 import {
   clampPlaybackTime,
@@ -103,6 +104,7 @@ export interface FullscreenVideoProps {
 }
 
 export function FullscreenVideo(props: FullscreenVideoProps) {
+  const { t } = useI18n();
   if (!videoModule) {
     return (
       <ViewerSwipeSurface
@@ -120,11 +122,11 @@ export function FullscreenVideo(props: FullscreenVideoProps) {
         <View style={styles.fallback}>
           <Icon name="video" size={24} color={colors.text} />
           <AppText variant="body" color={colors.text}>
-            This build has no video player.
+            {t("a11y.noVideoPlayer")}
           </AppText>
           {props.onOpenExternal ? (
             <TextButton color={colors.text} onPress={props.onOpenExternal}>
-              Open in player
+              {t("a11y.openExternalPlayer")}
             </TextButton>
           ) : null}
         </View>
@@ -155,6 +157,7 @@ function FullscreenVideoBody({
   swipeHasNext = false,
   onSwipe,
 }: FullscreenVideoProps & { module: VideoModule }) {
+  const { t } = useI18n();
   const player = module.useVideoPlayer(uri, (instance) => {
     instance.loop = false;
     instance.muted = false;
@@ -369,12 +372,12 @@ function FullscreenVideoBody({
           <View style={styles.failureBody} pointerEvents="none">
             <Icon name="video" size={24} color={colors.text} />
             <AppText variant="micro" color={colors.text} numberOfLines={3}>
-              {error?.message ?? "This video could not be played."}
+              {error?.message ?? t("a11y.videoCouldNotPlay")}
             </AppText>
           </View>
           {onOpenExternal ? (
             <TextButton color={colors.text} onPress={onOpenExternal}>
-              Open in player
+              {t("a11y.openExternalPlayer")}
             </TextButton>
           ) : null}
         </View>
@@ -384,12 +387,14 @@ function FullscreenVideoBody({
         <View
           style={[styles.controls, { bottom: controlsBottom }]}
           pointerEvents="box-none"
-          accessibilityLabel="Video controls"
+          accessibilityLabel={t("a11y.videoControls")}
         >
           <Pressable
             onPress={togglePlayback}
             accessibilityRole="button"
-            accessibilityLabel={isPlaying ? "Pause video" : "Play video"}
+            accessibilityLabel={
+              isPlaying ? t("a11y.pauseVideo") : t("a11y.playVideoButton")
+            }
             hitSlop={8}
             style={styles.controlButton}
           >
@@ -412,7 +417,7 @@ function FullscreenVideoBody({
           <VideoScrubber
             position={shownTime}
             duration={duration}
-            label={`Seek ${label}`}
+            label={t("a11y.seekLabel", { label })}
             onScrubStart={beginScrub}
             onScrubChange={setScrubSeconds}
             onSeek={seekTo}
@@ -421,7 +426,7 @@ function FullscreenVideoBody({
           <Pressable
             onPress={toggleMute}
             accessibilityRole="button"
-            accessibilityLabel={muted ? "Unmute video" : "Mute video"}
+            accessibilityLabel={muted ? t("a11y.unmuteVideo") : t("a11y.muteVideo")}
             hitSlop={8}
             style={styles.controlButton}
           >

@@ -2,6 +2,7 @@
 import type { ChatParticipant } from "@ppipac/contracts";
 
 import { formatPhone } from "./format";
+import { translate, translateCurrent } from "./i18n/locales";
 import type { BetaMessage } from "./types";
 
 /**
@@ -15,7 +16,7 @@ import type { BetaMessage } from "./types";
  * shows an honest placeholder instead of repeating the group title on every
  * bubble and stacking unrelated people into one sender block.
  */
-export const UNKNOWN_MEMBER = "Unknown member";
+export const UNKNOWN_MEMBER = translate("en", "beta.unknownMember");
 
 const GROUP_JID = /@(g\.us|newsletter)$/i;
 const PERSON_JID = /@(s\.whatsapp\.net|lid|hosted\.lid|hosted|c\.us)$/i;
@@ -96,7 +97,7 @@ export function senderLabel(
   message: BetaMessage,
   context: SenderContext,
 ): string {
-  if (message.direction === "outgoing") return "You";
+  if (message.direction === "outgoing") return translateCurrent("chat.you");
   const senderId = message.sender_id?.trim() ?? "";
   const known = context.names?.get(senderId)?.trim() ?? "";
   if (known !== "") return known;
@@ -104,7 +105,7 @@ export function senderLabel(
   if (stored !== "") return stored;
   const phone = context.phones?.get(senderId)?.trim() ?? "";
   if (phone !== "") return phone;
-  return context.direct ? context.chatTitle : UNKNOWN_MEMBER;
+  return context.direct ? context.chatTitle : translateCurrent("beta.unknownMember");
 }
 
 /** Digits only, so `+420 606…` and `420606…` compare equal. */

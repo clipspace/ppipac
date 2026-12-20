@@ -12,6 +12,7 @@
  */
 
 import type { UploadAsset } from "./types";
+import { translateCurrent } from "./i18n/locales";
 
 /** Just the fields the grid reads; a `MediaLibrary.Asset` is assignable. */
 export interface DeviceAsset {
@@ -331,15 +332,18 @@ export function pickerSendActionCopy(count: number): PickerSendActionCopy {
     return {
       count: 0,
       canSend: false,
-      label: "Send",
-      accessibilityLabel: "Send photos",
+      label: translateCurrent("picker.send"),
+      accessibilityLabel: translateCurrent("picker.sendPhotos"),
     };
   }
   return {
     count: n,
     canSend: true,
-    label: `Send ${n}`,
-    accessibilityLabel: `Send ${n} ${n === 1 ? "item" : "items"}`,
+    label: translateCurrent("picker.sendCount", { count: n }),
+    accessibilityLabel: translateCurrent(
+      n === 1 ? "picker.sendItemOne" : "picker.sendItemOther",
+      { count: n },
+    ),
   };
 }
 
@@ -439,12 +443,12 @@ export function quickScrollLabel(
   if (!creationTime || !Number.isFinite(creationTime)) return "";
   const day = startOfDay(creationTime);
   const today = startOfDay(now);
-  if (day === today) return "Today";
+  if (day === today) return translateCurrent("picker.today");
   // Local date arithmetic, not `- 86_400_000`: a DST change makes the day 23
   // or 25 hours long and would turn a real yesterday into "Oct 2025".
   const previous = new Date(today);
   previous.setDate(previous.getDate() - 1);
-  if (day === previous.getTime()) return "Yesterday";
+  if (day === previous.getTime()) return translateCurrent("picker.yesterday");
   const date = new Date(creationTime);
   return `${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
 }

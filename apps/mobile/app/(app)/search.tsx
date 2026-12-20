@@ -13,6 +13,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
 import type { BetaMessage, SearchResponse } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
@@ -67,10 +68,11 @@ function ResultRow({
   snippet: string;
   onPress: () => void;
 }) {
+  const { t } = useI18n();
   const meta = [
     title,
-    message.deleted ? "Deleted" : null,
-    message.starred ? "Saved" : null,
+    message.deleted ? t("search.deleted") : null,
+    message.starred ? t("search.saved") : null,
     formatRelativeTime(message.timestamp),
   ]
     .filter(Boolean)
@@ -80,8 +82,11 @@ function ResultRow({
     <PressableScale
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${meta}. ${message.text ?? "Message"}`}
-      accessibilityHint="Opens the conversation at this message"
+      accessibilityLabel={t("search.rowA11y", {
+        meta,
+        text: message.text ?? t("search.messageFallback"),
+      })}
+      accessibilityHint={t("search.rowHint")}
       containerStyle={styles.rowWrap}
       style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
     >
@@ -93,7 +98,9 @@ function ResultRow({
           <Snippet value={snippet} />
         ) : (
           <AppText variant="meta" numberOfLines={2}>
-            {message.deleted ? "Deleted message" : "No preview available"}
+            {message.deleted
+              ? t("search.deletedMessage")
+              : t("search.noPreview")}
           </AppText>
         )}
       </View>
@@ -104,6 +111,7 @@ function ResultRow({
 
 export default function SearchScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const keyboardInset = useKeyboardInset();
   const [query, setQuery] = useState("");
   const [response, setResponse] = useState<SearchResponse | null>(null);
@@ -187,9 +195,13 @@ export default function SearchScreen() {
   const empty = () => {
     if (loading) {
       return (
-        <View style={styles.empty} accessibilityLabel="Searching messages" accessibilityRole="progressbar">
+        <View
+          style={styles.empty}
+          accessibilityLabel={t("search.searchingA11y")}
+          accessibilityRole="progressbar"
+        >
           <AppText variant="meta" color={colors.moss}>
-            Searching…
+            {t("search.searching")}
           </AppText>
         </View>
       );
@@ -197,7 +209,7 @@ export default function SearchScreen() {
     if (error) {
       return (
         <View style={styles.empty}>
-          <EmptyState title="Search failed." body={error} />
+          <EmptyState title={t("search.failedTitle")} body={error} />
           <Notice tone="danger">{error}</Notice>
         </View>
       );
@@ -206,8 +218,8 @@ export default function SearchScreen() {
       return (
         <View style={styles.empty}>
           <EmptyState
-            title="No messages match."
-            body="Try a shorter or different search. Deleted messages stay hidden."
+            title={t("search.noMatchTitle")}
+            body={t("search.noMatchBody")}
           />
         </View>
       );
@@ -215,8 +227,8 @@ export default function SearchScreen() {
     return (
       <View style={styles.empty}>
         <EmptyState
-          title="Search every conversation."
-          body="Type at least two characters. Results open the conversation at the matching message."
+          title={t("search.startTitle")}
+          body={t("search.startBody")}
         />
       </View>
     );
@@ -227,14 +239,14 @@ export default function SearchScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
           }}
         />
         <AppText variant="section" style={styles.title}>
-          Search
+          {t("search.title")}
         </AppText>
       </View>
       <Rule />
@@ -244,9 +256,9 @@ export default function SearchScreen() {
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="Search all messages"
+          placeholder={t("search.placeholder")}
           placeholderTextColor={colors.moss}
-          accessibilityLabel="Search all messages"
+          accessibilityLabel={t("search.placeholder")}
           autoFocus
           autoCapitalize="none"
           autoCorrect={false}
@@ -258,7 +270,7 @@ export default function SearchScreen() {
         {query.length > 0 ? (
           <IconButton
             icon="close"
-            label="Clear search"
+            label={t("search.clear")}
             size={15}
             color={colors.moss}
             onPress={() => setQuery("")}
@@ -270,16 +282,21 @@ export default function SearchScreen() {
       <View style={styles.resultMeta}>
         <AppText variant="micro" color={colors.moss} accessibilityLiveRegion="polite">
           {loading
-            ? "Searching…"
+            ? t("search.searching")
             : response
-              ? `${response.messages.length}${response.has_more ? "+" : ""} ${
-                  response.messages.length === 1 ? "message" : "messages"
-                }`
-              : "Searches all messages you can read"}
+              ? t(
+                  response.messages.length === 1
+                    ? "search.resultCountOne"
+                    : "search.resultCountOther",
+                  {
+                    count: `${response.messages.length}${response.has_more ? "+" : ""}`,
+                  },
+                )
+              : t("search.scansAll")}
         </AppText>
         {response ? (
           <AppText variant="micro" color={colors.moss}>
-            {response.mode === "index" ? "Indexed" : "Scanned"}
+            {response.mode === "index" ? t("search.indexed") : t("search.scanned")}
           </AppText>
         ) : null}
       </View>
@@ -290,7 +307,7 @@ export default function SearchScreen() {
         renderItem={({ item }) => (
           <ResultRow
             message={item}
-            title={response?.chats[item.chat_id]?.title ?? "Conversation"}
+            title={response?.chats[item.chat_id]?.title ?? t("chat.conversationFallback")}
             snippet={response?.snippets[item.id] ?? ""}
             onPress={() => open(item)}
           />
@@ -301,13 +318,13 @@ export default function SearchScreen() {
           loadingMore ? (
             <View style={styles.footer}>
               <AppText variant="micro" color={colors.moss}>
-                Loading more…
+                {t("common.loadingMore")}
               </AppText>
             </View>
           ) : response?.has_more ? (
             <View style={styles.footer}>
               <AppText variant="micro" color={colors.moss}>
-                Scroll for more
+                {t("search.scrollMore")}
               </AppText>
             </View>
           ) : (
@@ -328,7 +345,7 @@ export default function SearchScreen() {
             ? { paddingBottom: LIST_PADDING_BOTTOM + keyboardInset }
             : null,
         ]}
-        accessibilityLabel="Message search results"
+        accessibilityLabel={t("search.resultsA11y")}
       />
     </Screen>
   );

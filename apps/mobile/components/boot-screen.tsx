@@ -1,10 +1,12 @@
 import { StyleSheet, View } from "react-native";
 
+import { translateCurrent } from "@/lib/i18n/locales";
 import { colors } from "@/lib/theme";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
 
-export function BootScreen({ message = "Reaching your server…" }: { message?: string }) {
+export function BootScreen({ message }: { message?: string }) {
+  const shown = message ?? translateCurrent("boot.reaching");
   return (
     <Screen edges={["top", "bottom"]}>
       <View style={styles.wrap}>
@@ -13,11 +15,11 @@ export function BootScreen({ message = "Reaching your server…" }: { message?: 
             ppipac
           </AppText>
           <AppText variant="statement" style={styles.statement}>
-            A control room for conversations that live on your machine.
+            {translateCurrent("boot.statement")}
           </AppText>
         </View>
         <AppText variant="meta" color={colors.moss}>
-          {message}
+          {shown}
         </AppText>
       </View>
     </Screen>

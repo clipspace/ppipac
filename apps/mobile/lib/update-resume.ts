@@ -16,6 +16,7 @@
  * module would append it to the partial and produce a corrupt APK.
  */
 
+import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import { isNetworkFailure } from "./offline";
 import {
   bytesPair,
@@ -207,7 +208,7 @@ export function pausedLine(progress: DownloadProgress): string {
   const pair = progress.measurable
     ? bytesPair(progress)
     : formatBytes(progress.written);
-  return `${pair} · paused`;
+  return translateCurrent("updates.pausedLine", { pair });
 }
 
 /** Why a download stopped without being finished or failing. */
@@ -220,18 +221,18 @@ export type PauseReason =
   | "manual"
   | "unknown";
 
-const PAUSE_COPY: Record<PauseReason, string> = {
-  offline: "You're offline. Resume when you're back.",
-  wifi: "Paused. Updates download on Wi-Fi only. Resume on Wi-Fi.",
-  background: "Paused while ppipac was in the background. Resume when you're ready.",
-  stalled: "The download stopped responding. Resume when the connection is back.",
-  restart: "The download is still on this device. Resume where it stopped.",
-  manual: "Paused. Resume to continue from here.",
-  unknown: "The download is paused. Resume where it stopped.",
+const PAUSE_COPY: Record<PauseReason, TranslationKey> = {
+  offline: "updates.pauseOffline",
+  wifi: "updates.pauseWifi",
+  background: "updates.pauseBackground",
+  stalled: "updates.pauseStalled",
+  restart: "updates.pauseRestart",
+  manual: "updates.pauseManual",
+  unknown: "updates.pauseUnknown",
 };
 
 export function pausedCopy(reason: PauseReason): string {
-  return PAUSE_COPY[reason];
+  return translateCurrent(PAUSE_COPY[reason]);
 }
 
 /**

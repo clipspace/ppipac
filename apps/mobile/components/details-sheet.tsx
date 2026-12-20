@@ -21,6 +21,7 @@ import {
 } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
 import { useCachedData, queryClient, queryKeys } from "@/lib/query";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
@@ -113,6 +114,7 @@ function InlineEditor({
   accessibilityLabel: string;
   multiline?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <View style={styles.editor}>
       <TextInput
@@ -126,9 +128,9 @@ function InlineEditor({
         style={[styles.field, multiline ? styles.fieldMultiline : null]}
       />
       <View style={styles.inlineWrap}>
-        <TextButton onPress={onSave}>Save</TextButton>
+        <TextButton onPress={onSave}>{t("details.save")}</TextButton>
         <TextButton onPress={onCancel} color={colors.moss}>
-          Cancel
+          {t("common.cancel")}
         </TextButton>
       </View>
     </View>
@@ -164,6 +166,7 @@ export function DetailsSheet({
   const realtime = useRealtime();
   const router = useRouter();
   const dialog = useDialog();
+  const { t } = useI18n();
   const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
   const { accounts } = useCachedAccounts();
   const account = accountForChat(chat, accounts);
@@ -239,12 +242,12 @@ export function DetailsSheet({
         asset,
         local.wallpaper ?? null,
       );
-      if (!saved) setWallpaperError("The image could not be saved on this device.");
+      if (!saved) setWallpaperError(t("details.wallpaperSaveFailed"));
     } catch (cause) {
       setWallpaperError(
         cause instanceof Error && cause.message
           ? cause.message
-          : "The image could not be picked.",
+          : t("details.wallpaperPickFailed"),
       );
     } finally {
       setWallpaperBusy(false);
@@ -261,31 +264,31 @@ export function DetailsSheet({
       )
     : undefined;
 
-  const source = chat ? sourceLabel(chat.source) : "Conversation";
+  const source = chat ? sourceLabel(chat.source) : t("details.conversation");
   const accountStatus = account
     ? accountStatusLabel(account.status)
     : chat?.source === "whatsapp"
       ? (realtime.whatsapp?.state ?? "unknown")
-      : "Not linked to an account";
+      : t("details.notLinked");
   const storageLabel =
     auth.storageMode === "plain"
-      ? "Plain storage"
+      ? t("details.plainStorage")
       : auth.status === "unlocked"
-        ? "Encrypted at rest · unlocked"
-        : "Encrypted at rest · locked";
+        ? t("details.encryptedUnlocked")
+        : t("details.encryptedLocked");
 
   const isGroup = chat?.kind === "group";
   const memberCount = participants.length;
   const showMembers = Boolean(isGroup && memberCount > 0);
   const tabItems: Array<[DetailsTab, string]> = showMembers
     ? [
-        ["members", `Members ${memberCount}`],
-        ["info", "Info"],
-        ["media", "Media"],
+        ["members", t("details.membersTab", { count: memberCount })],
+        ["info", t("details.infoTab")],
+        ["media", t("details.mediaTab")],
       ]
     : [
-        ["info", "Info"],
-        ["media", "Media"],
+        ["info", t("details.infoTab")],
+        ["media", t("details.mediaTab")],
       ];
   const activeTab: DetailsTab = showMembers
     ? tab
@@ -308,9 +311,9 @@ export function DetailsSheet({
     ? [
         isGroup
           ? memberCount > 0
-            ? `${memberCount} members`
-            : "Group"
-          : "Direct chat",
+            ? t("chat.memberOther", { count: memberCount })
+            : t("details.group")
+          : t("details.directChat"),
         source,
         account?.display_name,
         account && account.status !== "connected" ? accountStatus : null,
@@ -390,7 +393,7 @@ export function DetailsSheet({
     if (!chat || nameDraft === null) return;
     const subject = nameDraft.trim();
     if (subject.length === 0) {
-      setGroupError("A group name cannot be empty.");
+      setGroupError(t("details.groupNameEmpty"));
       return;
     }
     if (await runGroupAction("subject", () => api.updateGroupSubject(chat.id, subject))) {
@@ -413,7 +416,7 @@ export function DetailsSheet({
     if (!chat) return;
     const target = addTarget.trim();
     if (!/^\+?[\d\s()-]{6,}$/.test(target)) {
-      setGroupError("Enter a phone number with the country code.");
+      setGroupError(t("details.phoneInvalid"));
       return;
     }
     if (
@@ -436,11 +439,11 @@ export function DetailsSheet({
     setMemberMenu(null);
     if (action === "remove") {
       dialog.show({
-        title: `Remove ${name}?`,
-        message: "They lose access to this group's new messages. You can add them back later.",
+        title: t("details.removeMemberTitle", { name }),
+        message: t("details.removeMemberBody"),
         actions: [
-          { label: "Cancel", cancel: true },
-          { label: "Remove", destructive: true, onPress: run },
+          { label: t("common.cancel"), cancel: true },
+          { label: t("details.remove"), destructive: true, onPress: run },
         ],
       });
       return;
@@ -451,12 +454,12 @@ export function DetailsSheet({
   function confirmLeave() {
     if (!chat) return;
     dialog.show({
-      title: "Leave this group?",
-      message: "You stop receiving its messages. An admin would have to add you back.",
+      title: t("details.leaveTitle"),
+      message: t("details.leaveBody"),
       actions: [
-        { label: "Cancel", cancel: true },
+        { label: t("common.cancel"), cancel: true },
         {
-          label: "Leave",
+          label: t("details.leave"),
           destructive: true,
           onPress: () => {
             void runGroupAction("leave", async () => {
@@ -489,12 +492,12 @@ export function DetailsSheet({
         <View style={styles.topBar}>
           <IconButton
             icon="close"
-            label="Close chat info"
+            label={t("details.closeInfo")}
             color={colors.mutedStrong}
             onPress={onClose}
           />
           <AppText variant="section" style={styles.headerTitle} numberOfLines={1}>
-            {chat?.title ?? "Chat info"}
+            {chat?.title ?? t("details.chatInfo")}
           </AppText>
         </View>
       }
@@ -513,16 +516,24 @@ export function DetailsSheet({
 
         <View style={styles.actions}>
           {onSearch ? (
-            <ProfileAction icon="search" label="Search" onPress={onSearch} />
+            <ProfileAction
+              icon="search"
+              label={t("details.search")}
+              onPress={onSearch}
+            />
           ) : null}
           <ProfileAction
             icon="bell"
-            label={chat?.muted ? "Unmute" : "Mute"}
+            label={chat?.muted ? t("details.unmute") : t("details.mute")}
             tone={chat?.muted ? colors.accent : colors.text}
             onPress={toggleMute}
           />
           {onExport ? (
-            <ProfileAction icon="download" label="Export" onPress={onExport} />
+            <ProfileAction
+              icon="download"
+              label={t("details.export")}
+              onPress={onExport}
+            />
           ) : null}
         </View>
 
@@ -579,7 +590,10 @@ export function DetailsSheet({
                     <Pressable
                       onPress={() => setMember(participant)}
                       accessibilityRole="button"
-                      accessibilityLabel={`${name}, ${role.toLowerCase()}. Opens contact actions.`}
+                      accessibilityLabel={t("details.memberA11y", {
+                        name,
+                        role: role.toLowerCase(),
+                      })}
                       style={({ pressed }) => [
                         styles.memberRow,
                         pressed ? { backgroundColor: colors.wash } : null,
@@ -612,7 +626,7 @@ export function DetailsSheet({
                       {actions.length > 0 ? (
                         <IconButton
                           icon="more"
-                          label={`Admin actions for ${name}`}
+                          label={t("details.adminActionsFor", { name })}
                           size={18}
                           color={colors.moss}
                           onPress={() =>
@@ -652,14 +666,14 @@ export function DetailsSheet({
                       setAddOpen(false);
                       setAddTarget("");
                     }}
-                    placeholder="+420 777 123 456"
-                    accessibilityLabel="Phone number of the member to add"
+                    placeholder={t("details.addMemberPlaceholder")}
+                    accessibilityLabel={t("details.addMemberPhoneA11y")}
                   />
                 ) : (
                   <RowList>
                     <SettingsRow
                       icon="user"
-                      label="Add member"
+                      label={t("details.addMember")}
                       onPress={() => setAddOpen(true)}
                     />
                   </RowList>
@@ -675,12 +689,12 @@ export function DetailsSheet({
         ) : (
           <>
             {isAdmin && chat ? (
-              <Section title="Admin">
+              <Section title={t("details.sectionAdmin")}>
                 {groupQuery.isLoading && !group ? (
-                  <InfoLine>Loading group settings…</InfoLine>
+                  <InfoLine>{t("details.loadingGroupSettings")}</InfoLine>
                 ) : null}
                 {groupQuery.isError ? (
-                  <InfoLine>Group settings could not be loaded.</InfoLine>
+                  <InfoLine>{t("details.groupSettingsFailed")}</InfoLine>
                 ) : null}
                 {nameDraft !== null ? (
                   <InlineEditor
@@ -688,22 +702,22 @@ export function DetailsSheet({
                     onChange={setNameDraft}
                     onSave={() => void saveSubject()}
                     onCancel={() => setNameDraft(null)}
-                    placeholder="Group name"
-                    accessibilityLabel="Group name"
+                    placeholder={t("details.groupNamePlaceholder")}
+                    accessibilityLabel={t("details.groupName")}
                   />
                 ) : (
                   <RowList>
                     <SettingsRow
                       icon="chat"
-                      label="Group name"
+                      label={t("details.groupName")}
                       value={group?.subject ?? chat.title}
                       onPress={() => setNameDraft(group?.subject ?? chat.title)}
                     />
                     {descriptionDraft === null ? (
                       <SettingsRow
                         icon="edit"
-                        label="Description"
-                        value={group?.description?.trim() || "Add one"}
+                        label={t("details.description")}
+                        value={group?.description?.trim() || t("details.addOne")}
                         onPress={() =>
                           setDescriptionDraft(group?.description ?? "")
                         }
@@ -711,8 +725,8 @@ export function DetailsSheet({
                     ) : null}
                     <SettingsSwitchRow
                       icon="bellOff"
-                      label="Announcement only"
-                      hint="Only admins can send messages"
+                      label={t("details.announcementOnly")}
+                      hint={t("details.announcementOnlyHint")}
                       value={group?.announce === true}
                       disabled={!group || groupBusy !== null}
                       onValueChange={(next) =>
@@ -721,16 +735,16 @@ export function DetailsSheet({
                     />
                     <SettingsSwitchRow
                       icon="lock"
-                      label="Locked group"
-                      hint="Only admins can change name, photo and description"
+                      label={t("details.lockedGroup")}
+                      hint={t("details.lockedGroupHint")}
                       value={group?.locked === true}
                       disabled={!group || groupBusy !== null}
                       onValueChange={(next) => toggleGroupSetting("locked", next)}
                     />
                     <SettingsSwitchRow
                       icon="user"
-                      label="Approve new members"
-                      hint="An admin accepts each join request"
+                      label={t("details.approveNewMembers")}
+                      hint={t("details.approveNewMembersHint")}
                       value={group?.approval_required === true}
                       disabled={!group || groupBusy !== null}
                       onValueChange={(next) =>
@@ -745,8 +759,8 @@ export function DetailsSheet({
                     onChange={setDescriptionDraft}
                     onSave={() => void saveDescription()}
                     onCancel={() => setDescriptionDraft(null)}
-                    placeholder="What is this group for?"
-                    accessibilityLabel="Group description"
+                    placeholder={t("details.groupDescriptionPlaceholder")}
+                    accessibilityLabel={t("details.groupDescriptionA11y")}
                     multiline
                   />
                 ) : null}
@@ -754,7 +768,7 @@ export function DetailsSheet({
                   <RowList>
                     <SettingsRow
                       icon="logout"
-                      label="Leave group"
+                      label={t("details.leaveGroup")}
                       danger
                       onPress={confirmLeave}
                     />
@@ -770,19 +784,19 @@ export function DetailsSheet({
             ) : null}
 
             {!isGroup ? (
-              <Section title="Contact">
+              <Section title={t("details.sectionContact")}>
                 <InfoLine>{contact?.name ?? chat?.title ?? "—"}</InfoLine>
                 {contact?.phone_number ? (
                   <InfoLine>{formatPhone(contact.phone_number)}</InfoLine>
                 ) : chat?.title.match(/^\+?\d[\d\s()-]{6,}$/) ? (
                   <InfoLine>{formatPhone(chat.title)}</InfoLine>
                 ) : (
-                  <InfoLine>No phone number on this contact.</InfoLine>
+                  <InfoLine>{t("details.noPhone")}</InfoLine>
                 )}
               </Section>
             ) : null}
 
-            <Section title="Source">
+            <Section title={t("details.sectionSource")}>
               <View style={styles.inline}>
                 <Icon
                   name={
@@ -816,7 +830,7 @@ export function DetailsSheet({
               <RowList>
                 <SettingsRow
                   icon="server"
-                  label="Manage accounts"
+                  label={t("details.manageAccounts")}
                   onPress={() => {
                     onClose();
                     router.push("/(app)/accounts");
@@ -825,28 +839,26 @@ export function DetailsSheet({
               </RowList>
             </Section>
 
-            <Section title="Vault">
+            <Section title={t("details.sectionVault")}>
               <InfoLine>{storageLabel}</InfoLine>
               {auth.storageMode === "plain" ? (
-                <InfoLine>
-                  Anyone who can read the server files can read these messages.
-                </InfoLine>
+                <InfoLine>{t("details.plainWarning")}</InfoLine>
               ) : null}
               {auth.storageMode === "encrypted" &&
               auth.status === "unlocked" ? (
                 <RowList>
                   <SettingsRow
                     icon="lock"
-                    label="Lock now"
+                    label={t("details.lockNow")}
                     danger
                     onPress={() => {
                       dialog.show({
-                        title: "Lock the vault now?",
-                        message: "Messages stay unreadable until you unlock again.",
+                        title: t("details.lockTitle"),
+                        message: t("details.lockBody"),
                         actions: [
-                          { label: "Cancel", cancel: true },
+                          { label: t("common.cancel"), cancel: true },
                           {
-                            label: "Lock",
+                            label: t("details.lock"),
                             destructive: true,
                             onPress: () => {
                               onClose();
@@ -862,26 +874,31 @@ export function DetailsSheet({
               ) : null}
             </Section>
 
-            <Section title="This conversation">
+            <Section title={t("details.sectionConversation")}>
               <InfoLine>
                 {chat?.last_message_at
-                  ? `Last activity ${formatFullTimestamp(chat.last_message_at)}`
-                  : "No activity recorded."}
+                  ? t("details.lastActivity", {
+                      time: formatFullTimestamp(chat.last_message_at),
+                    })
+                  : t("details.noActivity")}
               </InfoLine>
               <InfoLine>
                 {chat && chat.unread_count > 0
-                  ? `${chat.unread_count} unread ${
-                      chat.unread_count === 1 ? "message" : "messages"
-                    }`
-                  : "No unread messages"}
-                {chat?.muted ? " · muted" : ""}
-                {chat?.archived ? " · archived" : ""}
+                  ? t(
+                      chat.unread_count === 1
+                        ? "details.unreadOne"
+                        : "details.unreadOther",
+                      { count: chat.unread_count },
+                    )
+                  : t("details.noUnread")}
+                {chat?.muted ? t("details.mutedSuffix") : ""}
+                {chat?.archived ? t("details.archivedSuffix") : ""}
               </InfoLine>
               <RowList>
                 {chat && chat.unread_count > 0 ? (
                   <SettingsRow
                     icon="checks"
-                    label="Mark as read"
+                    label={t("details.markAsRead")}
                     onPress={() => {
                       onMarkRead();
                       onClose();
@@ -891,25 +908,25 @@ export function DetailsSheet({
                 {onExport ? (
                   <SettingsRow
                     icon="download"
-                    label="Export loaded messages"
+                    label={t("details.exportLoaded")}
                     onPress={onExport}
                   />
                 ) : null}
               </RowList>
             </Section>
 
-            <Section title="Chat actions">
+            <Section title={t("details.sectionChatActions")}>
               <RowList>
                 <SettingsRow
                   icon="star"
-                  label={local.starred ? "Unstar" : "Star"}
+                  label={local.starred ? t("details.unstar") : t("details.star")}
                   onPress={() => {
                     if (chat) toggleStar(chat.id);
                   }}
                 />
                 <SettingsRow
                   icon="pin"
-                  label={pinned ? "Unpin" : "Pin"}
+                  label={pinned ? t("details.unpin") : t("details.pin")}
                   onPress={() => {
                     if (!chat) return;
                     setPin(chat.id, !pinned);
@@ -925,13 +942,15 @@ export function DetailsSheet({
                 <View style={styles.labels}>
                   <InfoLine>
                     {local.labels && local.labels.length > 0
-                      ? `Labels: ${local.labels.join(", ")}`
-                      : "No labels."}
+                      ? t("details.labelsPrefix", {
+                          labels: local.labels.join(", "),
+                        })
+                      : t("details.noLabels")}
                   </InfoLine>
                   <RowList>
                     <SettingsRow
                       icon="edit"
-                      label="Edit labels"
+                      label={t("details.editLabels")}
                       onPress={() =>
                         setLabelDraft((local.labels ?? []).join(", "))
                       }
@@ -942,8 +961,8 @@ export function DetailsSheet({
                 <InlineEditor
                   value={labelDraft}
                   onChange={setLabelDraft}
-                  placeholder="work, family, beta"
-                  accessibilityLabel="Labels, comma separated"
+                  placeholder={t("details.labelsPlaceholder")}
+                  accessibilityLabel={t("details.labelsA11y")}
                   onSave={() => {
                     if (chat) {
                       setLabels(
@@ -962,22 +981,26 @@ export function DetailsSheet({
             </Section>
 
             {chat ? (
-              <Section title="Wallpaper">
+              <Section title={t("details.sectionWallpaper")}>
                 <InfoLine>
                   {local.wallpaper
-                    ? "This chat uses its own image."
-                    : "Using the default wallpaper."}
+                    ? t("details.ownWallpaper")
+                    : t("details.defaultWallpaper")}
                 </InfoLine>
                 <RowList>
                   <SettingsRow
                     icon="image"
-                    label={local.wallpaper ? "Change image" : "Choose image"}
+                    label={
+                      local.wallpaper
+                        ? t("details.changeImage")
+                        : t("details.chooseImage")
+                    }
                     onPress={() => void pickWallpaper()}
                   />
                   {local.wallpaper ? (
                     <SettingsRow
                       icon="close"
-                      label="Use default"
+                      label={t("details.useDefault")}
                       onPress={() =>
                         void clearChatWallpaper(chat.id, local.wallpaper ?? null)
                       }
@@ -992,11 +1015,11 @@ export function DetailsSheet({
               </Section>
             ) : null}
 
-            <Section title="Settings">
+            <Section title={t("details.sectionSettings")}>
               <RowList>
                 <SettingsRow
                   icon="settings"
-                  label="Open settings"
+                  label={t("details.openSettings")}
                   onPress={() => {
                     onClose();
                     router.push("/(app)/settings");

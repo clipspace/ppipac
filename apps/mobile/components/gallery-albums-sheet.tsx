@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 
 import { colors, fonts } from "@/lib/theme";
 import type { AlbumSummary } from "@/lib/media-picker";
+import { useI18n } from "@/lib/i18n";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { Notice } from "./ui/notice";
@@ -36,21 +37,20 @@ export function GalleryAlbumsSheet({
   onClose: () => void;
   onPick: (albumId: string | null) => void;
 }) {
+  const { t } = useI18n();
   return (
     <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.7}>
       <View style={styles.heading}>
-        <AppText variant="title">Albums</AppText>
-        <AppText variant="micro">
-          Most recent first. Cameras, downloads and screenshots each count once.
-        </AppText>
+        <AppText variant="title">{t("gallery.albums")}</AppText>
+        <AppText variant="micro">{t("gallery.albumsIntro")}</AppText>
       </View>
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
 
       <View style={styles.list}>
         <Row
-          title="Recents"
-          subtitle="Everything on this phone"
+          title={t("gallery.recents")}
+          subtitle={t("gallery.everything")}
           count={recentCount}
           selected={selectedAlbumId === null}
           onPress={() => onPick(null)}
@@ -81,7 +81,7 @@ export function GalleryAlbumsSheet({
 
       {!loading && !error && albums.length === 0 ? (
         <AppText variant="meta" color={colors.muted}>
-          No albums on this phone besides the main library.
+          {t("gallery.none")}
         </AppText>
       ) : null}
     </Sheet>
@@ -101,12 +101,13 @@ function Row({
   selected: boolean;
   onPress: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected }}
-      accessibilityLabel={`${title} album`}
+      accessibilityLabel={t("gallery.albumA11y", { title })}
       style={({ pressed }) => [
         styles.row,
         selected ? styles.rowSelected : null,

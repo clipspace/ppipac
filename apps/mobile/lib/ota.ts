@@ -1,6 +1,7 @@
 import * as Updates from "expo-updates";
 import { Platform } from "react-native";
 
+import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
 import { decideJsUpdate } from "./ota-decision";
 import type { OtaFacts } from "./ota-state";
@@ -196,7 +197,7 @@ export async function downloadJsUpdate(
     const message =
       cause instanceof Error && cause.message
         ? cause.message
-        : "The JavaScript update manifest could not be read.";
+        : translateCurrent("updates.manifestReadFailed");
     await rememberCheck(null, message);
     throw new UpdateFailureError("manifest", message);
   }
@@ -220,7 +221,7 @@ export async function downloadJsUpdate(
     const message =
       cause instanceof Error && cause.message
         ? cause.message
-        : "The JavaScript update could not be downloaded.";
+        : translateCurrent("updates.jsDownloadFailed");
     await rememberCheck(null, message);
     throw new UpdateFailureError("download", message);
   }
@@ -258,7 +259,7 @@ export async function manualOtaCheck(
     const message =
       cause instanceof Error && cause.message
         ? cause.message
-        : "The JavaScript update manifest could not be read.";
+        : translateCurrent("updates.manifestReadFailed");
     await rememberCheck(null, message);
     return { status: "error", message, stage: "manifest" };
   }
@@ -275,7 +276,7 @@ export async function manualOtaCheck(
     const message =
       cause instanceof Error && cause.message
         ? cause.message
-        : "The JavaScript update could not be downloaded.";
+        : translateCurrent("updates.jsDownloadFailed");
     await rememberCheck(null, message);
     return { status: "error", message, stage: "download" };
   }
@@ -289,7 +290,7 @@ export async function applyJsUpdate(): Promise<void> {
     const message =
       cause instanceof Error && cause.message
         ? cause.message
-        : "Restarting into the downloaded update failed.";
+        : translateCurrent("updates.restartFailed");
     throw new UpdateFailureError("apply", message);
   }
 }

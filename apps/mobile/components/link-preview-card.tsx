@@ -13,6 +13,7 @@ import {
   linkPreviewImageSource,
 } from "@/lib/link-preview-client";
 import { colors, fonts, radius, rules } from "@/lib/theme";
+import { useI18n } from "@/lib/i18n";
 
 const CARD_WIDTH = 236;
 const IMAGE_ASPECT_RATIO = 16 / 9;
@@ -37,10 +38,11 @@ function hostLabel(preview: LinkPreview): string {
 }
 
 function PreviewSkeleton({ width }: { width: number }) {
+  const { t } = useI18n();
   return (
     <View
       style={[styles.card, { width }]}
-      accessibilityLabel="Loading link preview"
+      accessibilityLabel={t("a11y.closeLinkPreview")}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
@@ -60,6 +62,7 @@ function LinkPreviewCardInner({
   maxWidth,
   onLongPress,
 }: LinkPreviewCardProps) {
+  const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
@@ -144,8 +147,8 @@ function LinkPreviewCardInner({
       onLongPress={onLongPress}
       delayLongPress={350}
       accessibilityRole="link"
-      accessibilityLabel={`Open link preview: ${title}`}
-      accessibilityHint="Opens the link in your browser. Long press for message actions."
+      accessibilityLabel={t("a11y.linkPreviewOpen", { title })}
+      accessibilityHint={t("a11y.linkPreviewHint")}
       style={({ pressed }) => [styles.card, { width }, pressed ? styles.pressed : null]}
     >
       {imageSource ? (

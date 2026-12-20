@@ -19,6 +19,7 @@
  * drags a device module into a test run.
  */
 import { formatPairingCode } from "./pairing";
+import { translate, translateCurrent } from "./i18n/locales";
 
 export type PairingPlatform = "android" | "ios" | "web";
 
@@ -26,7 +27,7 @@ export type PairingPlatform = "android" | "ios" | "web";
 export const PAIRING_NOTICE_ID = "ppipac.pairing-code";
 
 /** The Beeper wording; the code stays out of it because Android truncates it. */
-export const PAIRING_NOTICE_TITLE = "Finish connecting WhatsApp";
+export const PAIRING_NOTICE_TITLE = translate("en", "pairing.noticeTitle");
 
 /** Its own channel so this never inherits the message channel's `blub` sound. */
 export const PAIRING_NOTIFICATION_CHANNEL = "pairing";
@@ -47,35 +48,37 @@ export function pairingPlatform(os: string): PairingPlatform {
 export function pairingSteps(platform: PairingPlatform): string[] {
   if (platform === "android") {
     return [
-      "Open WhatsApp",
-      "Tap ⋮, then Linked devices",
-      "Tap Link a device",
-      "Tap Link with phone number instead",
-      "Type the code above",
+      translateCurrent("pairing.stepOpen"),
+      translateCurrent("pairing.stepAndroidLinked"),
+      translateCurrent("pairing.stepLinkDevice"),
+      translateCurrent("pairing.stepPhoneInstead"),
+      translateCurrent("pairing.stepTypeCode"),
     ];
   }
   if (platform === "ios") {
     return [
-      "Open WhatsApp",
-      "Tap Settings, then Linked devices",
-      "Tap Link a device",
-      "Tap Link with phone number instead",
-      "Type the code above",
+      translateCurrent("pairing.stepOpen"),
+      translateCurrent("pairing.stepIosLinked"),
+      translateCurrent("pairing.stepLinkDevice"),
+      translateCurrent("pairing.stepPhoneInstead"),
+      translateCurrent("pairing.stepTypeCode"),
     ];
   }
   // The web build has no WhatsApp of its own: the code is typed on the phone.
   return [
-    "Open WhatsApp on the phone with this number",
-    "Tap Settings, then Linked devices",
-    "Tap Link a device",
-    "Tap Link with phone number instead",
-    "Type the code above",
+    translateCurrent("pairing.stepOpenWeb"),
+    translateCurrent("pairing.stepIosLinked"),
+    translateCurrent("pairing.stepLinkDevice"),
+    translateCurrent("pairing.stepPhoneInstead"),
+    translateCurrent("pairing.stepTypeCode"),
   ];
 }
 
 /** The one line the collapsed heads-up shows, matching WhatsApp's dash. */
 export function pairingCodeLine(code: string): string {
-  return `Your code: ${formatPairingCode(code.trim().toUpperCase())}`;
+  return translateCurrent("pairing.codeLine", {
+    code: formatPairingCode(code.trim().toUpperCase()),
+  });
 }
 
 export function pairingStepsBody(platform: PairingPlatform): string {
@@ -108,7 +111,7 @@ export function pairingNoticeContent(input: {
   const codeLine = pairingCodeLine(code);
   return {
     id: PAIRING_NOTICE_ID,
-    title: PAIRING_NOTICE_TITLE,
+    title: translateCurrent("pairing.noticeTitle"),
     body: `${codeLine}\n\n${pairingStepsBody(input.platform)}`,
     code,
     shownCode: formatPairingCode(code),
@@ -220,7 +223,7 @@ export async function postPairingNotice(
       await Notifications.setNotificationChannelAsync(
         PAIRING_NOTIFICATION_CHANNEL,
         {
-          name: "Linking a device",
+          name: translateCurrent("pairing.channelName"),
           importance: Notifications.AndroidImportance.HIGH,
           // Heads-up matters here, sound and buzz do not: this is read while
           // WhatsApp is in the foreground, and a refresh replaces it silently.

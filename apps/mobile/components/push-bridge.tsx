@@ -7,6 +7,7 @@ import * as Notifications from "expo-notifications";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { saveDraft } from "@/lib/local-prefs";
 import { upsertChatRow } from "@/lib/message-cache";
 import {
@@ -44,13 +45,15 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
         );
       }
       await dismissChatNotification(chatId);
-      notice("Chat muted");
+      notice(translateCurrent("push.chatMuted"));
     }
   } catch {
     notice(
-      action === NOTIFICATION_ACTIONS.mute
-        ? "Could not mute the chat"
-        : "Could not mark the chat as read",
+      translateCurrent(
+        action === NOTIFICATION_ACTIONS.mute
+          ? "push.muteFailed"
+          : "push.markReadFailed",
+      ),
     );
   }
 }
@@ -174,7 +177,7 @@ export function PushBridge() {
             try {
               await api.markAllRead();
             } catch {
-              notice("Could not mark all chats as read");
+              notice(translateCurrent("push.markAllReadFailed"));
             }
             break;
           case "queue-open-chat":
@@ -232,7 +235,7 @@ export function PushBridge() {
           try {
             await api.markAllRead();
           } catch {
-            notice("Could not mark all chats as read");
+            notice(translateCurrent("push.markAllReadFailed"));
           }
         }
       }

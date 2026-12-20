@@ -12,6 +12,7 @@ import * as Sharing from "expo-sharing";
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { api } from "./api";
+import { translateCurrent } from "./i18n/locales";
 import type { UploadAsset } from "./types";
 
 export function kindForMime(mime: string): MediaKind {
@@ -42,7 +43,7 @@ function extensionFor(mime: string): string {
 export async function pickImages(limit = 10): Promise<UploadAsset[]> {
   const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!permission.granted) {
-    throw new Error("Photo access is off. Enable it in system settings to attach a photo.");
+    throw new Error(translateCurrent("media.photoAccessOff"));
   }
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images", "livePhotos"],
@@ -69,7 +70,7 @@ export async function pickImages(limit = 10): Promise<UploadAsset[]> {
 export async function pickCameraImage(): Promise<UploadAsset | null> {
   const permission = await ImagePicker.requestCameraPermissionsAsync();
   if (!permission.granted) {
-    throw new Error("Camera access is off. Enable it in system settings to take a photo.");
+    throw new Error(translateCurrent("media.cameraAccessOff"));
   }
   const result = await ImagePicker.launchCameraAsync({
     mediaTypes: ["images"],
@@ -181,8 +182,8 @@ export async function fetchMediaObjectUrl(
   if (!response.ok) {
     throw new Error(
       response.status === 410
-        ? "This view-once media has already been opened."
-        : "The media could not be loaded.",
+        ? translateCurrent("err.viewOnceOpened")
+        : translateCurrent("media.loadFailed"),
     );
   }
   const blob = await response.blob();
@@ -329,7 +330,7 @@ export async function downloadMedia(
   const ephemeral =
     options.open === true || (Boolean(media.view_once) && !options.reveal);
   const directory = cacheDirectoryFor(ephemeral ? "once" : "media");
-  if (!directory) throw new Error("This device has no cache directory.");
+  if (!directory) throw new Error(translateCurrent("media.noCacheDir"));
   await ensureCacheDirectory(directory);
   const safeName = (media.file_name ?? `${media.id}.${extensionFor(media.mime_type)}`)
     .replace(/[^a-zA-Z0-9._-]/g, "_")
@@ -372,7 +373,7 @@ export async function downloadMedia(
         const info = await FileSystem.getInfoAsync(target);
         if (info.exists) {
           if (epoch !== mediaCacheEpoch) {
-            throw new Error("The media cache was cleared.");
+            throw new Error(translateCurrent("media.cacheCleared"));
           }
           emitProgress(1);
           return target;
@@ -402,17 +403,17 @@ export async function downloadMedia(
         activeMediaDownloads.delete(resumable);
       }
       if (!result) {
-        throw new Error("The download was interrupted.");
+        throw new Error(translateCurrent("media.downloadInterrupted"));
       }
       if (result.status !== 200) {
         throw new Error(
           result.status === 410
-            ? "This view-once media has already been opened."
-            : "The media could not be downloaded.",
+            ? translateCurrent("err.viewOnceOpened")
+            : translateCurrent("media.downloadFailed"),
         );
       }
       if (epoch !== mediaCacheEpoch) {
-        throw new Error("The media cache was cleared.");
+        throw new Error(translateCurrent("media.cacheCleared"));
       }
       emitProgress(1);
       taintedMediaTargets.delete(target);
@@ -464,8 +465,8 @@ export async function downloadAuthenticatedFile(
     if (!response.ok) {
       throw new Error(
         response.status === 404
-          ? "This photo is not available."
-          : "The photo could not be downloaded.",
+          ? translateCurrent("media.photoNotAvailable")
+          : translateCurrent("media.photoDownloadFailed"),
       );
     }
     const blob = await response.blob();
@@ -474,7 +475,7 @@ export async function downloadAuthenticatedFile(
   }
 
   const directory = cacheDirectoryFor("media");
-  if (!directory) throw new Error("This device has no cache directory.");
+  if (!directory) throw new Error(translateCurrent("media.noCacheDir"));
   await ensureCacheDirectory(directory);
   const safeName = fileName
     .replace(/[^a-zA-Z0-9._-]/g, "_")
@@ -507,12 +508,12 @@ export async function downloadAuthenticatedFile(
   );
 
   const result = await resumable.downloadAsync();
-  if (!result) throw new Error("The download was interrupted.");
+  if (!result) throw new Error(translateCurrent("media.downloadInterrupted"));
   if (result.status !== 200) {
     throw new Error(
       result.status === 404
-        ? "This photo is not available."
-        : "The photo could not be downloaded.",
+        ? translateCurrent("media.photoNotAvailable")
+        : translateCurrent("media.photoDownloadFailed"),
     );
   }
   options.onProgress?.(1);

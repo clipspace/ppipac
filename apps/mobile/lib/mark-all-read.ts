@@ -11,6 +11,7 @@
  */
 
 import type { DialogRequest } from "./dialog";
+import { translateCurrent } from "./i18n/locales";
 import { upsertChatRow } from "./message-cache";
 import type { BetaChat, ChatRow } from "./types";
 
@@ -21,12 +22,11 @@ import type { BetaChat, ChatRow } from "./types";
  */
 export function planMarkAllRead(onConfirm: () => void): DialogRequest {
   return {
-    title: "Mark all as read?",
-    message:
-      "This clears the unread count on every chat in ppipac. Nothing is marked read on the other side.",
+    title: translateCurrent("markAllRead.title"),
+    message: translateCurrent("markAllRead.message"),
     actions: [
-      { label: "Cancel", cancel: true },
-      { label: "Mark all read", onPress: onConfirm },
+      { label: translateCurrent("common.cancel"), cancel: true },
+      { label: translateCurrent("markAllRead.confirm"), onPress: onConfirm },
     ],
   };
 }

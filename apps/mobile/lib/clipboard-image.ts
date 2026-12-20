@@ -18,6 +18,7 @@
  */
 
 import type { UploadAsset } from "./types";
+import { translateCurrent } from "./i18n/locales";
 
 /**
  * Ceiling for one pasted photo, in bytes of the decoded image.
@@ -273,7 +274,7 @@ export function clipboardPaste(
     return {
       kind: "refuse",
       reason: "empty",
-      message: "The clipboard has no image.",
+      message: translateCurrent("clipboard.noImage"),
     };
   }
 
@@ -282,7 +283,7 @@ export function clipboardPaste(
       return {
         kind: "refuse",
         reason: "empty",
-        message: "The clipboard has no image.",
+        message: translateCurrent("clipboard.noImage"),
       };
     }
     const uri = clipboardUriFromText(payload.text);
@@ -291,13 +292,13 @@ export function clipboardPaste(
         kind: "refuse",
         reason: "uri",
         message:
-          "Android put a file link on the clipboard, not an image ppipac can read. Attach it with File instead.",
+          translateCurrent("clipboard.uriLink"),
       };
     }
     return {
       kind: "refuse",
       reason: "empty",
-      message: "The clipboard has no image — only text.",
+      message: translateCurrent("clipboard.noImageText"),
     };
   }
 
@@ -306,7 +307,7 @@ export function clipboardPaste(
       kind: "refuse",
       reason: "denied",
       message:
-        "Android did not let ppipac read the clipboard. Try again, or attach the photo from the gallery.",
+        translateCurrent("clipboard.denied"),
     };
   }
 
@@ -315,7 +316,7 @@ export function clipboardPaste(
       kind: "refuse",
       reason: "unreadable",
       message:
-        "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+        translateCurrent("clipboard.unreadable"),
     };
   }
 
@@ -325,7 +326,7 @@ export function clipboardPaste(
       kind: "refuse",
       reason: "unreadable",
       message:
-        "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+        translateCurrent("clipboard.unreadable"),
     };
   }
 
@@ -334,14 +335,17 @@ export function clipboardPaste(
     return {
       kind: "refuse",
       reason: "empty",
-      message: "The clipboard has no image.",
+      message: translateCurrent("clipboard.noImage"),
     };
   }
   if (byteLength > maxBytes) {
     return {
       kind: "refuse",
       reason: "too-large",
-      message: `That clipboard image is ${megabytes(byteLength)}; ppipac pastes up to ${megabytes(maxBytes)}. Use Photo instead.`,
+      message: translateCurrent("clipboard.tooLarge", {
+        size: megabytes(byteLength),
+        max: megabytes(maxBytes),
+      }),
     };
   }
 
@@ -373,7 +377,7 @@ export function clipboardNativeResult(
         kind: "refuse",
         reason: "unreadable",
         message:
-          "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+          translateCurrent("clipboard.unreadable"),
       };
     }
     const size = typeof result.size === "number" && Number.isFinite(result.size) ? result.size : 0;
@@ -381,7 +385,10 @@ export function clipboardNativeResult(
       return {
         kind: "refuse",
         reason: "too-large",
-        message: `That clipboard image is ${megabytes(size)}; ppipac pastes up to ${megabytes(maxBytes)}. Use Photo instead.`,
+        message: translateCurrent("clipboard.tooLarge", {
+          size: megabytes(size),
+          max: megabytes(maxBytes),
+        }),
       };
     }
     const declared = (result.mimeType ?? "").toLowerCase();
@@ -401,20 +408,20 @@ export function clipboardNativeResult(
   if (result.state === "text") {
     const text = result.text ?? "";
     if (text.trim().length === 0) {
-      return { kind: "refuse", reason: "empty", message: "The clipboard has no image." };
+      return { kind: "refuse", reason: "empty", message: translateCurrent("clipboard.noImage") };
     }
     if (clipboardUriFromText(text)) {
       return {
         kind: "refuse",
         reason: "uri",
         message:
-          "Android put a file link on the clipboard, not an image ppipac can read. Attach it with File instead.",
+          translateCurrent("clipboard.uriLink"),
       };
     }
     return {
       kind: "refuse",
       reason: "empty",
-      message: "The clipboard has no image — only text.",
+      message: translateCurrent("clipboard.noImageText"),
     };
   }
 
@@ -423,7 +430,7 @@ export function clipboardNativeResult(
       kind: "refuse",
       reason: "uri",
       message:
-        "Android put a file link on the clipboard, not an image ppipac can read. Attach it with File instead.",
+        translateCurrent("clipboard.uriLink"),
     };
   }
 
@@ -432,7 +439,10 @@ export function clipboardNativeResult(
     return {
       kind: "refuse",
       reason: "too-large",
-      message: `That clipboard image is ${megabytes(size)}; ppipac pastes up to ${megabytes(maxBytes)}. Use Photo instead.`,
+      message: translateCurrent("clipboard.tooLarge", {
+        size: megabytes(size),
+        max: megabytes(maxBytes),
+      }),
     };
   }
 
@@ -441,7 +451,7 @@ export function clipboardNativeResult(
       kind: "refuse",
       reason: "denied",
       message:
-        "Android did not let ppipac read the clipboard. Try again, or attach the photo from the gallery.",
+        translateCurrent("clipboard.denied"),
     };
   }
 
@@ -450,11 +460,11 @@ export function clipboardNativeResult(
       kind: "refuse",
       reason: "unreadable",
       message:
-        "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+        translateCurrent("clipboard.unreadable"),
     };
   }
 
-  return { kind: "refuse", reason: "empty", message: "The clipboard has no image." };
+  return { kind: "refuse", reason: "empty", message: translateCurrent("clipboard.noImage") };
 }
 
 /* ------------------------------------------------------------------------- *

@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 
 import { api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
 import { canFetchSenderAvatar } from "@/lib/avatars";
@@ -41,6 +42,7 @@ function Avatar({
   enabled: boolean;
   enlarge?: boolean;
 }) {
+  const { t } = useI18n();
   const viewer = useAvatarViewer();
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
@@ -131,8 +133,8 @@ function Avatar({
   return (
     <Pressable
       accessibilityRole="imagebutton"
-      accessibilityLabel={`${title}. Profile photo`}
-      accessibilityHint="Opens the photo full screen"
+      accessibilityLabel={t("a11y.profilePhotoLabel", { title })}
+      accessibilityHint={t("a11y.opensPhotoFullScreen")}
       onPress={openPhoto}
       hitSlop={4}
     >
@@ -206,6 +208,7 @@ export const SenderAvatar = memo(function SenderAvatar({
   /** Tapping the avatar opens the sender's profile instead of the photo. */
   onPress?: () => void;
 }) {
+  const { t } = useI18n();
   const photo = (
     <Avatar
       cacheKey={`sender:${chatId}:${senderId}`}
@@ -221,8 +224,8 @@ export const SenderAvatar = memo(function SenderAvatar({
   return (
     <Pressable
       accessibilityRole="imagebutton"
-      accessibilityLabel={`${title}. Open profile`}
-      accessibilityHint="Opens this member's profile and number"
+      accessibilityLabel={t("a11y.openProfileLabel", { title })}
+      accessibilityHint={t("a11y.opensMemberProfile")}
       onPress={onPress}
       hitSlop={4}
     >

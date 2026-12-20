@@ -11,6 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatDueTime, relativeDueTime } from "@/lib/scheduling";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { colors } from "@/lib/theme";
@@ -18,6 +19,7 @@ import { colors } from "@/lib/theme";
 export default function RemindersScreen() {
   const router = useRouter();
   const dialog = useDialog();
+  const { t } = useI18n();
   const cached = useCachedData<Reminder[]>(queryKeys.reminders);
   const [loading, setLoading] = useState(cached === undefined);
   const [refreshing, setRefreshing] = useState(false);
@@ -69,12 +71,12 @@ export default function RemindersScreen() {
     return (
       <View key={reminder.id} style={styles.item}>
         <AppText variant="body" numberOfLines={2}>
-          {reminder.note ?? "Message reminder"}
+          {reminder.note ?? t("reminders.defaultNote")}
         </AppText>
         <AppText variant="meta">
           {reminder.done_at
-            ? `Done ${formatDueTime(reminder.done_at)}`
-            : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}${reminder.fired_at ? " · Missed" : ""}`}
+            ? t("reminders.doneAt", { time: formatDueTime(reminder.done_at) })
+            : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}${reminder.fired_at ? t("reminders.missed") : ""}`}
         </AppText>
         <View style={styles.itemActions}>
           {!reminder.done_at ? (
@@ -85,7 +87,7 @@ export default function RemindersScreen() {
                 )
               }
             >
-              Done
+              {t("common.done")}
             </TextButton>
           ) : (
             <TextButton
@@ -95,7 +97,7 @@ export default function RemindersScreen() {
                 )
               }
             >
-              Reopen
+              {t("reminders.reopen")}
             </TextButton>
           )}
           <TextButton
@@ -106,18 +108,18 @@ export default function RemindersScreen() {
               })
             }
           >
-            Open chat
+            {t("reminders.openChat")}
           </TextButton>
           <TextButton
             color={colors.danger}
             onPress={() =>
               dialog.show({
-                title: "Delete reminder?",
-                message: "This cannot be undone.",
+                title: t("reminders.deleteTitle"),
+                message: t("reminders.deleteBody"),
                 actions: [
-                  { label: "Keep", cancel: true },
+                  { label: t("common.keep"), cancel: true },
                   {
-                    label: "Delete",
+                    label: t("common.delete"),
                     destructive: true,
                     onPress: () =>
                       void replace(reminder.id, async () => {
@@ -129,12 +131,12 @@ export default function RemindersScreen() {
               })
             }
           >
-            Delete
+            {t("common.delete")}
           </TextButton>
         </View>
         {busyId === reminder.id ? (
           <AppText variant="micro" color={colors.moss}>
-            Updating…
+            {t("common.updating")}
           </AppText>
         ) : null}
       </View>
@@ -146,17 +148,17 @@ export default function RemindersScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
           }}
         />
         <AppText variant="section" style={styles.headerTitle}>
-          Reminders
+          {t("reminders.title")}
         </AppText>
         <TextButton onPress={() => void load(true)} disabled={refreshing}>
-          Refresh
+          {t("common.refresh")}
         </TextButton>
       </View>
       <Rule />
@@ -174,31 +176,28 @@ export default function RemindersScreen() {
         }
         showsVerticalScrollIndicator={false}
       >
-        <AppText variant="meta">
-          Reminders stay on this server and fire as an in-app notice. They never
-          send a message to the source network.
-        </AppText>
+        <AppText variant="meta">{t("reminders.intro")}</AppText>
 
         {error ? <Notice tone="danger">{error}</Notice> : null}
 
         {loading && items.length === 0 ? (
-          <AppText variant="meta">Loading reminders…</AppText>
+          <AppText variant="meta">{t("reminders.loading")}</AppText>
         ) : items.length === 0 ? (
           <EmptyState
-            title="No reminders."
-            body="Long-press a message and pick Remind me to add one."
+            title={t("reminders.emptyTitle")}
+            body={t("reminders.emptyBody")}
           />
         ) : (
           <>
             {open.length > 0 ? (
               <View style={styles.group}>
-                <AppText variant="label">Upcoming</AppText>
+                <AppText variant="label">{t("reminders.upcoming")}</AppText>
                 {open.map(renderItem)}
               </View>
             ) : null}
             {done.length > 0 ? (
               <View style={styles.group}>
-                <AppText variant="label">Done</AppText>
+                <AppText variant="label">{t("common.done")}</AppText>
                 {done.map(renderItem)}
               </View>
             ) : null}

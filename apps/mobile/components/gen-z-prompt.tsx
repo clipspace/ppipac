@@ -15,10 +15,12 @@ import {
   answerGenZPrompt,
   useGenZState,
 } from "@/lib/gen-z";
+import { useI18n } from "@/lib/i18n";
 import { shouldAskGenZ } from "@/lib/gen-z-mode";
 import { colors, radius, space } from "@/lib/theme";
 
 export function GenZPrompt() {
+  const { t } = useI18n();
   const { state, loaded } = useGenZState();
   const visible = loaded && shouldAskGenZ(state);
 
@@ -41,19 +43,18 @@ export function GenZPrompt() {
           style={styles.card}
           accessibilityViewIsModal
           accessibilityRole="alert"
-          accessibilityLabel="Gen Z mode?"
+          accessibilityLabel={t("genz.promptTitle")}
         >
           <View style={styles.copy}>
-            <AppText variant="section">Gen Z mode?</AppText>
+            <AppText variant="section">{t("genz.promptTitle")}</AppText>
             <AppText variant="body" color={colors.moss}>
-              Emoji reactions and the emoji picker use the Gen Z set. You can
-              turn it off in Settings.
+              {t("genz.promptBody")}
             </AppText>
           </View>
           <View style={styles.actions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Yes, fire 🔥"
+              accessibilityLabel={t("genz.yes")}
               onPress={() => answer(true)}
               style={({ pressed }) => [
                 styles.action,
@@ -62,12 +63,12 @@ export function GenZPrompt() {
               ]}
             >
               <AppText variant="button" color={colors.paper}>
-                Yes, fire 🔥
+                {t("genz.yes")}
               </AppText>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="No thanks"
+              accessibilityLabel={t("genz.no")}
               onPress={() => answer(false)}
               style={({ pressed }) => [
                 styles.action,
@@ -76,7 +77,7 @@ export function GenZPrompt() {
               ]}
             >
               <AppText variant="button" color={colors.ink}>
-                No thanks
+                {t("genz.no")}
               </AppText>
             </Pressable>
           </View>

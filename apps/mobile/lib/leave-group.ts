@@ -7,6 +7,7 @@
 
 import { isClipPalChat } from "./app-dock";
 import type { DialogRequest } from "./dialog";
+import { translateCurrent } from "./i18n/locales";
 import type { ChatRow } from "./types";
 
 export interface LeaveGroupChatLike {
@@ -43,11 +44,17 @@ export function planLeaveGroup(
 ): DialogRequest {
   const title = chat.title?.trim();
   return {
-    title: title ? `Leave ${title}?` : "Leave this group?",
-    message: "You will stop receiving messages from this group.",
+    title: title
+      ? translateCurrent("leaveGroup.named", { title })
+      : translateCurrent("leaveGroup.generic"),
+    message: translateCurrent("leaveGroup.message"),
     actions: [
-      { label: "Cancel", cancel: true },
-      { label: "Leave", destructive: true, onPress: onConfirm },
+      { label: translateCurrent("common.cancel"), cancel: true },
+      {
+        label: translateCurrent("details.leave"),
+        destructive: true,
+        onPress: onConfirm,
+      },
     ],
   };
 }

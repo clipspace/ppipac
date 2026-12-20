@@ -46,6 +46,7 @@ import {
 } from "@/lib/experimental-instagram";
 import { initials, truncate } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { colors, fonts, radius, space } from "@/lib/theme";
 import type { InstagramReelItem } from "@/lib/types";
 import { createPlaybackArbiter } from "@/lib/video-playback";
@@ -72,8 +73,8 @@ function reelLabel(item: InstagramReelItem): string {
     item.author.username.trim().replace(/^@+/, "") || "instagram";
   const caption = truncate(item.caption.trim(), 160);
   return caption
-    ? `Instagram reel by @${username}: ${caption}`
-    : `Instagram reel by @${username}`;
+    ? translateCurrent("experimental.reelBy", { username, caption })
+    : translateCurrent("experimental.reelByShort", { username });
 }
 
 interface ReelViewToken {

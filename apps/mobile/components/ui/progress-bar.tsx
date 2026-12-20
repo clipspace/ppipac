@@ -11,6 +11,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { colors } from "@/lib/theme";
 
 /**
@@ -94,7 +95,7 @@ export function ProgressBar({
     <View
       style={[styles.track, { height, borderRadius: height / 2 }]}
       accessibilityRole="progressbar"
-      accessibilityLabel={label ?? "Progress"}
+      accessibilityLabel={label ?? translateCurrent("a11y.progress")}
       accessibilityValue={{ min: 0, max: 100, now: percent }}
       onLayout={(event) => {
         const next = event.nativeEvent.layout.width;

@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 
 import { offlineBanner } from "@/lib/offline";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 import { TextButton } from "./ui/button";
@@ -16,6 +17,7 @@ import { Notice } from "./ui/notice";
  * it where the action was attempted, with `offlineCopy`.
  */
 export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
+  const { t } = useI18n();
   const { offline, lastContactAt, retry } = useOffline();
   const [checking, setChecking] = useState(false);
 
@@ -35,9 +37,9 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
             onPress={check}
             disabled={checking}
             color={colors.ink}
-            accessibilityLabel="Try the server again"
+            accessibilityLabel={t("offline.tryAgainA11y")}
           >
-            {checking ? "Checking…" : "Retry"}
+            {checking ? t("offline.checking") : t("common.retry")}
           </TextButton>
         }
       >

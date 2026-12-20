@@ -23,6 +23,7 @@ import {
   shouldIssueAuthRedirect,
 } from "@/lib/auth-route";
 import { reloadBundle } from "@/lib/palettes";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { colors, space } from "@/lib/theme";
 
 /**
@@ -62,18 +63,18 @@ export class AppErrorBoundary extends Component<
               ppipac
             </AppText>
             <AppText variant="title" style={styles.title}>
-              Something broke
+              {translateCurrent("error.title")}
             </AppText>
             <AppText variant="meta" color={colors.moss} style={styles.message}>
-              {error.message || "The screen could not be drawn."}
+              {error.message || translateCurrent("a11y.screenDrawFailed")}
             </AppText>
           </View>
           <Button
             variant="signal"
             onPress={this.reload}
-            accessibilityLabel="Reload the app"
+            accessibilityLabel={translateCurrent("a11y.reloadApp")}
           >
-            Reload
+            {translateCurrent("error.reload")}
           </Button>
         </View>
       </Screen>

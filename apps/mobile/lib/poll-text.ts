@@ -14,6 +14,7 @@ import {
   pollTotals,
   pollVoteCount,
 } from "./beta";
+import { translateCurrent } from "./i18n/locales";
 import type { Capabilities, ChatSource, Poll, PollTotal } from "./types";
 
 /**
@@ -39,8 +40,10 @@ export function pollVoteAffordance(
 
 /** The instruction is only honest while the ballot accepts a vote. */
 export function pollPrompt(poll: Poll): string {
-  const choice = poll.multiple ? "Select one or more" : "Select one option";
-  return poll.anonymous ? `${choice} · anonymous` : choice;
+  const choice = translateCurrent(
+    poll.multiple ? "poll.selectOneMore" : "poll.selectOne",
+  );
+  return poll.anonymous ? `${choice}${translateCurrent("poll.anonymousSuffix")}` : choice;
 }
 
 export interface PollTally {
@@ -95,10 +98,11 @@ export function pollFooter(
   now = Date.now(),
 ): string {
   const votes = tally.known
-    ? `${tally.total} ${tally.total === 1 ? "vote" : "votes"}${
-        tally.partial ? " · partial" : ""
-      }`
-    : "No votes seen on this device";
+    ? `${translateCurrent(
+        tally.total === 1 ? "poll.voteOne" : "poll.voteOther",
+        { count: tally.total },
+      )}${tally.partial ? translateCurrent("poll.partialSuffix") : ""}`
+    : translateCurrent("poll.noVotesSeen");
   const expiry = poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
   return expiry ? `${votes} · ${expiry}` : votes;
 }
@@ -113,7 +117,9 @@ export function pollHint(
   affordance: PollVoteAffordance,
   now = Date.now(),
 ): string | null {
-  if (affordance === "settled") return "You voted";
-  if (affordance === "read_only" && pollIsOpen(poll, now)) return "Results only";
+  if (affordance === "settled") return translateCurrent("poll.youVoted");
+  if (affordance === "read_only" && pollIsOpen(poll, now)) {
+    return translateCurrent("poll.resultsOnly");
+  }
   return null;
 }

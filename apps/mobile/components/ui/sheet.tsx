@@ -33,6 +33,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { motion } from "@/lib/motion";
+import { useI18n } from "@/lib/i18n";
 import { tapLight } from "@/lib/haptics";
 import {
   effectiveHandleOnlyDrag,
@@ -106,6 +107,7 @@ export function Sheet({
    */
   dragFromHandleOnly?: boolean;
 }) {
+  const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { height: screenHeight } = useWindowDimensions();
   const reduced = useReducedMotion();
@@ -447,7 +449,7 @@ export function Sheet({
         panelStyle,
       ]}
       accessibilityViewIsModal
-      accessibilityLabel="Sheet"
+      accessibilityLabel={t("a11y.sheet")}
     >
       {handleOnly ? (
         <GestureDetector gesture={pan}>
@@ -536,7 +538,7 @@ export function Sheet({
               style={styles.backdropPress}
               onPress={onClose}
               accessibilityRole="button"
-              accessibilityLabel="Close sheet"
+              accessibilityLabel={t("a11y.closeSheet")}
             />
           ) : (
             <View style={styles.backdropPress} pointerEvents="auto" />

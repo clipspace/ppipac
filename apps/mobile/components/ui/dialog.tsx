@@ -24,6 +24,7 @@ import {
   type DialogRequest,
 } from "@/lib/dialog";
 import { tapLight } from "@/lib/haptics";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { colors, radius, space } from "@/lib/theme";
 
@@ -42,6 +43,7 @@ const DialogContext = createContext<DialogApi | null>(null);
  * sheet can call `useDialog()`; the Modal makes it paint above sheets.
  */
 export function DialogProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [state, dispatch] = useReducer(dialogReducer, emptyDialogState);
 
   const dismiss = useCallback(() => dispatch({ type: "dismiss" }), []);
@@ -94,7 +96,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
               style={[StyleSheet.absoluteFill, styles.backdrop]}
               onPress={dismiss}
               accessibilityRole="button"
-              accessibilityLabel="Dismiss dialog"
+              accessibilityLabel={t("a11y.dismissDialog")}
             />
             <Animated.View
               style={[styles.card, cardStyle]}

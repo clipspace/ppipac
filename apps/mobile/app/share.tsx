@@ -127,13 +127,13 @@ export default function ShareScreen() {
           cause instanceof Error
             ? cause.message
             : plan.text !== null
-              ? "The shared text could not be sent."
-              : "The shared file could not be prepared.",
+              ? t("share.textFailed")
+              : t("share.fileFailed"),
         );
         setBusyChatId(null);
       }
     },
-    [busyChatId, plan, resetShareIntent, router],
+    [busyChatId, plan, resetShareIntent, router, t],
   );
 
   const openChat = useCallback(
@@ -151,9 +151,9 @@ export default function ShareScreen() {
   );
 
   const decision = decideAuthRoute(status, "app");
-  if (decision.kind === "boot") return <BootScreen message="Opening…" />;
+  if (decision.kind === "boot") return <BootScreen message={t("boot.opening")} />;
   if (decision.kind === "pending-share") {
-    return <BootScreen message="Opening your share…" />;
+    return <BootScreen message={t("boot.openingShare")} />;
   }
   if (decision.kind === "redirect") return <AuthRedirect href={decision.href} />;
 
@@ -161,16 +161,17 @@ export default function ShareScreen() {
   const busyTitle = busyChatId
     ? (rows ?? []).find((row) => row.chat.id === busyChatId)?.chat.title
     : null;
-  const fileCountLabel = `${plan.assets.length} ${
-    plan.assets.length === 1 ? "file" : "files"
-  }`;
+  const fileCountLabel = t(
+    plan.assets.length === 1 ? "share.fileOne" : "share.fileOther",
+    { count: plan.assets.length },
+  );
   const summary = !canSend
-    ? "Nothing to send"
+    ? t("share.nothingToSend")
     : plan.text !== null && plan.assets.length > 0
-      ? `Text + ${fileCountLabel} · pick a chat`
+      ? t("share.textFilesPickChat", { files: fileCountLabel })
       : plan.text !== null
-        ? "Text · pick a chat"
-        : `${fileCountLabel} · pick a chat`;
+        ? t("share.textPickChat")
+        : t("share.filesPickChat", { files: fileCountLabel });
   const textPreview =
     plan.text === null
       ? null
@@ -182,19 +183,16 @@ export default function ShareScreen() {
     <Screen edges={["top", "bottom"]} style={styles.screen}>
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <AppText variant="title">Share to ppipac</AppText>
+          <AppText variant="title">{t("share.title")}</AppText>
           <AppText variant="micro">{summary}</AppText>
         </View>
-        <IconButton icon="close" label="Cancel share" onPress={close} />
+        <IconButton icon="close" label={t("share.cancel")} onPress={close} />
       </View>
 
       {!shareIntentAvailable || error || pickError ? (
         <View style={styles.notices}>
           {!shareIntentAvailable ? (
-            <Notice tone="plain">
-              This app build cannot receive shares yet. Update ppipac, then
-              share again.
-            </Notice>
+            <Notice tone="plain">{t("share.unavailable")}</Notice>
           ) : null}
           {error ? <Notice tone="danger">{error}</Notice> : null}
           {pickError ? <Notice tone="danger">{pickError}</Notice> : null}
@@ -203,7 +201,9 @@ export default function ShareScreen() {
 
       {textPreview !== null ? (
         <View style={styles.textPreview}>
-          <Notice tone="plain">{`Shared text: ${textPreview}`}</Notice>
+          <Notice tone="plain">
+            {t("share.sharedText", { text: textPreview })}
+          </Notice>
         </View>
       ) : null}
 
@@ -241,11 +241,11 @@ export default function ShareScreen() {
       {!canSend ? (
         <View style={styles.empty}>
           <EmptyState
-            title="Nothing was shared"
-            body="Open another app, share text or a file, and choose ppipac."
+            title={t("share.nothingSharedTitle")}
+            body={t("share.nothingSharedBody")}
             action={
               <TextButton onPress={close} color={colors.moss}>
-                Back to ppipac
+                {t("share.backToPpipac")}
               </TextButton>
             }
           />
@@ -256,22 +256,22 @@ export default function ShareScreen() {
         <AppText variant="micro" style={styles.busy}>
           {busyTitle
             ? plan.text !== null
-              ? `Sending to ${busyTitle}…`
-              : `Preparing for ${busyTitle}…`
+              ? t("share.sendingTo", { title: busyTitle })
+              : t("share.preparingFor", { title: busyTitle })
             : plan.text !== null
-              ? "Sending…"
-              : "Preparing the file…"}
+              ? t("share.sending")
+              : t("share.preparingFile")}
         </AppText>
       ) : null}
 
       {canSend ? (
         <View style={styles.listArea}>
           <AppText variant="section" style={styles.section}>
-            Send to
+            {t("share.sendTo")}
           </AppText>
           {rows === undefined ? (
             <AppText variant="micro" style={styles.loading}>
-              Loading chats…
+              {t("share.loadingChats")}
             </AppText>
           ) : (
             <>
@@ -297,13 +297,13 @@ export default function ShareScreen() {
                 ListEmptyComponent={
                   needle ? (
                     <EmptyState
-                      title={`No chats match “${needle}”`}
-                      body="Try a different name or clear the search."
+                      title={t("share.noMatchTitle", { query: needle })}
+                      body={t("share.noMatchBody")}
                     />
                   ) : (
                     <EmptyState
-                      title="No chats yet"
-                      body="Connect a source or start a direct chat first."
+                      title={t("share.noChatsTitle")}
+                      body={t("share.noChatsBody")}
                     />
                   )
                 }

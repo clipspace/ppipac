@@ -13,6 +13,7 @@ import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
+import { useI18n } from "@/lib/i18n";
 import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides, rowFrame, showsSourceBadge, tickInk, WHATSAPP_GREEN } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
@@ -58,6 +59,7 @@ export const ChatRowItem = memo(function ChatRowItem({
   entrance,
   entranceIndex = 0,
 }: ChatRowItemProps) {
+  const { t } = useI18n();
   const { chat, last_message } = row;
   const muted = Boolean(chat.muted);
   // A muted chat reveals nothing missed: no unread styling, badge, dot, count
@@ -97,13 +99,15 @@ export const ChatRowItem = memo(function ChatRowItem({
   // WhatsApp prefixes your own last message too, so the row reads tick,
   // "You:", glyph, text. The sender prefix only exists on incoming groups.
   const youPrefix =
-    !muted && whatsapp && last_message?.direction === "outgoing" ? "You: " : "";
+    !muted && whatsapp && last_message?.direction === "outgoing"
+      ? t("chat.youPrefix")
+      : "";
   // A draft is the row's subject; a sender prefix would read "You: Draft:".
   const textPrefix = draft ? "" : youPrefix || senderPrefix;
   const previewBody = draft
-    ? truncate(`Draft: ${draft}`, 90)
+    ? truncate(t("chat.draftPrefix", { draft }), 90)
     : muted
-      ? "Muted"
+      ? t("chat.muted")
       : truncate(chatPreview(chat.last_message_preview, last_message), 90);
   const preview = `${textPrefix}${previewBody}`;
   const time = formatRelativeTime(chat.last_message_at ?? last_message?.timestamp ?? "");
@@ -116,11 +120,11 @@ export const ChatRowItem = memo(function ChatRowItem({
     semantics.receipt === "read" ? tickInk(variant, colors.accent) : colors.muted;
   const context = [
     accountName ?? null,
-    chat.kind === "channel" ? "Channel" : null,
-    chat.archived ? "Archived" : null,
-    chat.muted ? "Muted" : null,
+    chat.kind === "channel" ? t("chat.channel") : null,
+    chat.archived ? t("chat.archived") : null,
+    chat.muted ? t("chat.muted") : null,
     snoozed && chat.snoozed_until
-      ? `Snoozed until ${formatDueTime(chat.snoozed_until)}`
+      ? t("chat.snoozedUntil", { time: formatDueTime(chat.snoozed_until) })
       : null,
   ]
     .filter(Boolean)
@@ -139,12 +143,16 @@ export const ChatRowItem = memo(function ChatRowItem({
           muted
             ? `${chat.title}.${context ? ` ${context}.` : ""}${
                 draft ? ` ${preview}.` : ""
-              }${time ? ` ${time}.` : ""}${starred ? " Starred." : ""}`
+              }${time ? ` ${time}.` : ""}${starred ? t("chat.starredSuffix") : ""}`
             : `${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
-                unread ? " Unread." : ""
-              }${starred ? " Starred." : ""}`
+                unread ? t("chat.unreadSuffix") : ""
+              }${starred ? t("chat.starredSuffix") : ""}`
         }
-        accessibilityHint={onLongPress ? "Opens this conversation. Long press for actions." : "Opens this conversation"}
+        accessibilityHint={
+          onLongPress
+            ? t("chat.a11yOpensConversationLongPress")
+            : t("chat.a11yOpensConversation")
+        }
         containerStyle={styles.rowWrap}
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
       >

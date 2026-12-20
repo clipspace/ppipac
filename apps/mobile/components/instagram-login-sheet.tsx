@@ -29,18 +29,13 @@ import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import {
-  INSTAGRAM_BROWSER_STOPPED_HINT,
-  INSTAGRAM_FINISH_SIGN_IN_HINT,
   INSTAGRAM_LOGIN_CLICK_SCRIPT,
   INSTAGRAM_LOGIN_RECOVERY_INITIAL,
   INSTAGRAM_LOGIN_URL,
   INSTAGRAM_MOBILE_USER_AGENT,
-  INSTAGRAM_NOT_SIGNED_IN,
   INSTAGRAM_PAGE_PROBE_SCRIPT,
   INSTAGRAM_PAGE_PROBE_TYPE,
-  INSTAGRAM_PASSKEY_BLOCKED_HINT,
   INSTAGRAM_PASSKEY_BLOCKED_SCRIPT,
-  INSTAGRAM_PASSWORD_ONLY_HINT,
   INSTAGRAM_WEB_ORIGIN,
   instagramFloatingBackVisible,
   instagramHostAllowed,
@@ -505,8 +500,8 @@ export function InstagramLoginSheet({
       if (!ready.ready) {
         setError(
           ready.needsPageSignIn
-            ? INSTAGRAM_FINISH_SIGN_IN_HINT
-            : INSTAGRAM_NOT_SIGNED_IN,
+            ? t("instagram.finishSignInHint")
+            : t("instagram.notSignedIn"),
         );
         return;
       }
@@ -517,7 +512,7 @@ export function InstagramLoginSheet({
         setError(
           result.missing.includes("csrftoken")
             ? t("instagram.finishingSignIn")
-            : INSTAGRAM_NOT_SIGNED_IN,
+            : t("instagram.notSignedIn"),
         );
         return;
       }
@@ -539,7 +534,7 @@ export function InstagramLoginSheet({
   const hideChrome = !instagramLoginChromeVisible(chromeHidden);
   const showFloatingBack = instagramFloatingBackVisible(chromeHidden, phase);
   const collapsedIssue = recovery.stopped
-    ? INSTAGRAM_BROWSER_STOPPED_HINT
+    ? t("instagram.browserStoppedHint")
     : error;
   const showFloatingNotice =
     chromeHidden && phase === "signingIn" && Boolean(collapsedIssue);
@@ -595,13 +590,13 @@ export function InstagramLoginSheet({
                   passkey surface so the page offers its password form instead.
                 */}
                 <AppText variant="micro" style={styles.hint}>
-                  {INSTAGRAM_PASSWORD_ONLY_HINT}
+                  {t("instagram.passwordOnlyHint")}
                 </AppText>
                 {passkeyBlocked ? (
-                  <Notice tone="warn">{INSTAGRAM_PASSKEY_BLOCKED_HINT}</Notice>
+                  <Notice tone="warn">{t("instagram.passkeyBlockedHint")}</Notice>
                 ) : null}
                 {readiness.needsPageSignIn ? (
-                  <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
+                  <Notice tone="warn">{t("instagram.finishSignInHint")}</Notice>
                 ) : null}
                 {recovery.stopped ? (
                   <Notice
@@ -610,7 +605,7 @@ export function InstagramLoginSheet({
                       <TextButton onPress={reloadBrowser}>{t("instagram.reload")}</TextButton>
                     }
                   >
-                    {INSTAGRAM_BROWSER_STOPPED_HINT}
+                    {t("instagram.browserStoppedHint")}
                   </Notice>
                 ) : null}
                 {error ? <Notice tone="danger">{error}</Notice> : null}

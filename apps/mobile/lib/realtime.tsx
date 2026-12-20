@@ -23,6 +23,7 @@ import {
 import type { ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
 
 import { api } from "./api";
+import { translateCurrent } from "./i18n/locales";
 import { useAuth } from "./auth";
 import {
   mergePollUpdate,
@@ -163,7 +164,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       setPhase(clientRef.current?.isOpen() ? "live" : "offline");
     } catch {
       setPhase("offline");
-      setLastError("The delta sync could not complete. It will retry when the connection returns.");
+      setLastError(translateCurrent("sync.deltaFailed"));
     } finally {
       syncInFlight.current = false;
     }
@@ -267,7 +268,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           ) {
             setNotice({
               chatId: message.chat_id,
-              title: chat?.title ?? "New message",
+              title: chat?.title ?? translateCurrent("chat.newMessage"),
               body: messageSnippet(message),
               at: Date.now(),
             });
@@ -334,7 +335,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               row.last_message?.id === event.message_id
                 ? {
                     ...row,
-                    chat: { ...row.chat, last_message_preview: "Message deleted" },
+                    chat: {
+                      ...row.chat,
+                      last_message_preview: translateCurrent("format.messageDeleted"),
+                    },
                     last_message: row.last_message
                       ? {
                           ...row.last_message,
@@ -557,8 +561,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const chat = rows.find((row) => row.chat.id === event.chat_id)?.chat;
           setNotice({
             chatId: event.chat_id,
-            title: chat?.title ?? "Reminder",
-            body: "A reminder is due. Nothing was sent.",
+            title: chat?.title ?? translateCurrent("notices.reminderTitle"),
+            body: translateCurrent("notices.reminderBody"),
             at: Date.now(),
           });
           return;
@@ -731,7 +735,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         bootOkRef.current = false;
         setPhase("offline");
-        setLastError("The first sync failed. The app will use the cached view and retry.");
+        setLastError(translateCurrent("sync.firstFailed"));
       }
     })();
 

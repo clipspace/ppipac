@@ -1,19 +1,23 @@
+import { translate, translateCurrent } from "./i18n/locales";
 import type { BridgeAccount } from "./types";
 
 /** What the account list says instead of the bridge's internal error text. */
-export const SIGN_IN_AGAIN_SENTENCE = "Sign in again to finish connecting.";
+export const SIGN_IN_AGAIN_SENTENCE = translate("en", "accounts.signInAgainFinish");
 
 /** Discord's remote-auth QR endpoint answers 401; password sign-in still works. */
-export const DISCORD_QR_REFUSED_NOTE =
-  "QR sign-in is currently refused by Discord. Sign in with your email and password instead.";
+export const DISCORD_QR_REFUSED_NOTE = translate("en", "accounts.discordQrRefused");
 
 /** The Discord form's primary path is email + password, with a captcha if asked. */
-export const DISCORD_PASSWORD_SIGN_IN_HINT =
-  "Sign in with your email and password; Discord may ask for a captcha. QR sign-in is currently refused by Discord.";
+export const DISCORD_PASSWORD_SIGN_IN_HINT = translate(
+  "en",
+  "accounts.discordPasswordHint",
+);
 
 /** The fallback line when the QR sheet cannot start or finish a handshake. */
-export const DISCORD_QR_FALLBACK_SENTENCE =
-  "Discord currently refuses QR sign-in. Sign in with your email and password instead.";
+export const DISCORD_QR_FALLBACK_SENTENCE = translate(
+  "en",
+  "accounts.discordQrFallback",
+);
 
 /** True when the request hit the client-side timeout (status 0, code timeout). */
 export function isTimeoutFailure(error: unknown): boolean {
@@ -26,8 +30,10 @@ export function isTimeoutFailure(error: unknown): boolean {
  * Honest sentence when a login call timed out: the server may already have
  * finished or be finishing the sign-in in the background.
  */
-export const STILL_CONNECTING_SENTENCE =
-  "Still connecting — check Accounts in a moment.";
+export const STILL_CONNECTING_SENTENCE = translate(
+  "en",
+  "accounts.stillConnecting",
+);
 
 function lastError(account: Pick<BridgeAccount, "last_error">): string {
   return (account.last_error ?? "").trim();
@@ -86,13 +92,15 @@ export function accountDisplayError(
   const raw = lastError(account);
   if (!raw) return null;
   if (account.source !== "discord" || account.mode !== "bot") {
-    if (isIncompleteCredentialsError(raw)) return SIGN_IN_AGAIN_SENTENCE;
+    if (isIncompleteCredentialsError(raw)) {
+      return translateCurrent("accounts.signInAgainFinish");
+    }
   }
   if (
     account.source === "instagram" &&
     isInstagramSignInRequiredError(raw)
   ) {
-    return SIGN_IN_AGAIN_SENTENCE;
+    return translateCurrent("accounts.signInAgainFinish");
   }
   return raw;
 }
@@ -114,14 +122,22 @@ export function accountRowAction(
   account: Pick<BridgeAccount, "source" | "status" | "mode" | "last_error">,
 ): AccountRowAction {
   if (account.status === "connected") {
-    return { kind: "logout", label: "Log out", disabled: false };
+    return {
+      kind: "logout",
+      label: translateCurrent("accounts.logOut"),
+      disabled: false,
+    };
   }
   if (accountNeedsSignInAgain(account)) {
-    return { kind: "sign_in_again", label: "Sign in again", disabled: false };
+    return {
+      kind: "sign_in_again",
+      label: translateCurrent("accounts.signInAgain"),
+      disabled: false,
+    };
   }
   return {
     kind: "reconnect",
-    label: "Reconnect",
+    label: translateCurrent("connect.reconnect"),
     disabled: account.status === "connecting",
   };
 }
@@ -129,13 +145,13 @@ export function accountRowAction(
 /** An honest sentence for a failed QR start; unknown failures stay as sent. */
 export function qrFailureCopy(detail: string | null | undefined): string {
   const raw = (detail ?? "").trim();
-  if (!raw) return DISCORD_QR_FALLBACK_SENTENCE;
+  if (!raw) return translateCurrent("accounts.discordQrFallback");
   if (
     /refused|401|unauthori[sz]ed|remote[- ]?auth|user_token|qr sign-in request/i.test(
       raw,
     )
   ) {
-    return DISCORD_QR_FALLBACK_SENTENCE;
+    return translateCurrent("accounts.discordQrFallback");
   }
   return raw;
 }

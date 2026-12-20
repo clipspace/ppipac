@@ -13,17 +13,18 @@ import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { formatDueTime, relativeDueTime } from "@/lib/scheduling";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { colors } from "@/lib/theme";
 
-const STATUS_COPY: Record<ScheduledMessage["status"], string> = {
-  pending: "Pending",
-  sending: "Sending",
-  blocked_locked: "Will send when unlocked",
-  sent: "Sent",
-  failed: "Failed",
-  canceled: "Canceled",
+const STATUS_COPY: Record<ScheduledMessage["status"], TranslationKey> = {
+  pending: "scheduled.status.pending",
+  sending: "scheduled.status.sending",
+  blocked_locked: "scheduled.status.blocked_locked",
+  sent: "scheduled.status.sent",
+  failed: "scheduled.status.failed",
+  canceled: "scheduled.status.canceled",
 };
 
 const ACTIVE_STATUSES: ScheduledMessage["status"][] = [
@@ -36,6 +37,7 @@ const ACTIVE_STATUSES: ScheduledMessage["status"][] = [
 export default function ScheduledScreen() {
   const router = useRouter();
   const dialog = useDialog();
+  const { t } = useI18n();
   const cached = useCachedData<ScheduledMessage[]>(queryKeys.scheduled);
   const [loading, setLoading] = useState(cached === undefined);
   const [refreshing, setRefreshing] = useState(false);
@@ -100,11 +102,11 @@ export default function ScheduledScreen() {
         style={styles.item}
       >
         <AppText variant="body" numberOfLines={2}>
-          {item.text ?? "Attachment"}
+          {item.text ?? t("common.attachment")}
         </AppText>
         <AppText variant="meta">
           {formatDueTime(item.send_at)} · {relativeDueTime(item.send_at)} ·{" "}
-          {STATUS_COPY[item.status]}
+          {t(STATUS_COPY[item.status])}
         </AppText>
         {item.last_error ? (
           <AppText variant="micro" color={colors.danger}>
@@ -114,16 +116,18 @@ export default function ScheduledScreen() {
         <View style={styles.itemActions}>
           {manageable ? (
             <>
-              <TextButton onPress={() => setRescheduleId(item.id)}>Reschedule</TextButton>
+              <TextButton onPress={() => setRescheduleId(item.id)}>
+                {t("scheduled.reschedule")}
+              </TextButton>
               <TextButton
                 onPress={() =>
                   dialog.show({
-                    title: "Cancel scheduled message?",
-                    message: "The text will be discarded.",
+                    title: t("scheduled.cancelTitle"),
+                    message: t("scheduled.cancelBody"),
                     actions: [
-                      { label: "Keep", cancel: true },
+                      { label: t("common.keep"), cancel: true },
                       {
-                        label: "Cancel message",
+                        label: t("scheduled.cancelMessage"),
                         destructive: true,
                         onPress: () =>
                           void mutate(item.id, () => api.cancelScheduled(item.id)),
@@ -133,13 +137,15 @@ export default function ScheduledScreen() {
                 }
                 color={colors.danger}
               >
-                Cancel
+                {t("common.cancel")}
               </TextButton>
             </>
           ) : null}
           {item.status === "failed" ? (
-            <TextButton onPress={() => void mutate(item.id, () => api.retryScheduled(item.id))}>
-              Retry now
+            <TextButton
+              onPress={() => void mutate(item.id, () => api.retryScheduled(item.id))}
+            >
+              {t("scheduled.retryNow")}
             </TextButton>
           ) : null}
           <TextButton
@@ -150,12 +156,12 @@ export default function ScheduledScreen() {
               })
             }
           >
-            Open chat
+            {t("scheduled.openChat")}
           </TextButton>
         </View>
         {busyId === item.id ? (
           <AppText variant="micro" color={colors.moss}>
-            Updating…
+            {t("common.updating")}
           </AppText>
         ) : null}
       </Reveal>
@@ -169,17 +175,17 @@ export default function ScheduledScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
           }}
         />
         <AppText variant="section" style={styles.headerTitle}>
-          Scheduled
+          {t("scheduled.title")}
         </AppText>
         <TextButton onPress={() => void load(true)} disabled={refreshing}>
-          Refresh
+          {t("common.refresh")}
         </TextButton>
       </View>
       <Rule />
@@ -197,31 +203,28 @@ export default function ScheduledScreen() {
         }
         showsVerticalScrollIndicator={false}
       >
-        <AppText variant="meta">
-          Queued messages wait encrypted on the server. The bridge sends them only
-          while your vault is unlocked.
-        </AppText>
+        <AppText variant="meta">{t("scheduled.intro")}</AppText>
 
         {error ? <Notice tone="danger">{error}</Notice> : null}
 
         {loading && items.length === 0 ? (
-          <AppText variant="meta">Loading scheduled messages…</AppText>
+          <AppText variant="meta">{t("scheduled.loading")}</AppText>
         ) : active.length === 0 && past.length === 0 ? (
           <EmptyState
-            title="Nothing scheduled."
-            body="Use the clock next to Send in a conversation to queue a message for later."
+            title={t("scheduled.emptyTitle")}
+            body={t("scheduled.emptyBody")}
           />
         ) : (
           <>
             {active.length > 0 ? (
               <View style={styles.group}>
-                <AppText variant="label">Waiting</AppText>
+                <AppText variant="label">{t("scheduled.waiting")}</AppText>
                 {active.map(renderItem)}
               </View>
             ) : null}
             {past.length > 0 ? (
               <View style={styles.group}>
-                <AppText variant="label">History</AppText>
+                <AppText variant="label">{t("scheduled.history")}</AppText>
                 {past.map(renderItem)}
               </View>
             ) : null}
@@ -232,10 +235,10 @@ export default function ScheduledScreen() {
       <ScheduleSheet
         visible={Boolean(rescheduleId)}
         onClose={() => setRescheduleId(null)}
-        title="Reschedule send"
+        title={t("scheduled.rescheduleTitle")}
         subtitle={
           rescheduleItem
-            ? `${rescheduleItem.text ?? "Attachment"} · ${STATUS_COPY[rescheduleItem.status]}`
+            ? `${rescheduleItem.text ?? t("common.attachment")} · ${t(STATUS_COPY[rescheduleItem.status])}`
             : undefined
         }
         onPick={(at) => {
