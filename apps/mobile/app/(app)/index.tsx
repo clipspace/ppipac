@@ -65,7 +65,9 @@ import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/
 import { modeChromeOverrides, showsSourceTag } from "@/lib/variant-style";
 import { motion } from "@/lib/motion";
 import type { ChatRow, Source } from "@/lib/types";
-import type { WhatsAppStatus } from "@ppipac/contracts";
+import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
+import { chatMatchesQuery } from "@/lib/chat-search";
+import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { isSnoozed } from "@/lib/scheduling";
 
 type Filter = "all" | "unread" | "archived" | "starred" | "snoozed";
@@ -137,6 +139,7 @@ export default function ChatListScreen() {
   const realtime = useRealtime();
   const { offline, retry: probeConnection } = useOffline();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const contactsQuery = useCachedData<Contact[]>(queryKeys.contacts);
   const { accounts, supported, refetch: refetchAccounts } = useAccounts();
   const { sources } = useSources();
   const { prefs, setPin } = useChatPrefs();
@@ -256,6 +259,7 @@ export default function ChatListScreen() {
 
   const visible = useMemo(() => {
     const source = rows ?? [];
+    const contacts = contactsQuery ?? [];
     const needle = query.trim().toLowerCase();
     const matching = source.filter((row) => {
       const snoozed = isSnoozed(row.chat, nowMs);
@@ -274,18 +278,24 @@ export default function ChatListScreen() {
       if (filter === "archived" && !row.chat.archived) return false;
       if (filter === "starred" && !prefs[row.chat.id]?.starred) return false;
       if (!needle) return true;
-      const haystack = [
-        row.chat.title,
-        // Search must not expose what arrived in a muted conversation.
-        row.chat.muted ? "" : (row.chat.last_message_preview ?? ""),
-        row.chat.muted ? "" : (row.last_message?.text ?? ""),
+      if (
+        chatMatchesQuery(row, query, {
+          contacts,
+          prefs,
+          deviceContacts: cachedDeviceContacts(),
+        })
+      ) {
+        return true;
+      }
+      // Keep matching the source and connected account names as before; the
+      // contact matcher covers identity, labels, contacts and previews.
+      const fallback = [
         row.chat.source,
         row.chat.account_id ? (accountNames.get(row.chat.account_id) ?? "") : "",
-        ...(prefs[row.chat.id]?.labels ?? []),
       ]
         .join(" ")
         .toLowerCase();
-      return haystack.includes(needle);
+      return fallback.includes(needle);
     });
 
     // Pinned chats stay on top; everything else follows the inbox order
@@ -302,6 +312,7 @@ export default function ChatListScreen() {
     });
   }, [
     accountNames,
+    contactsQuery,
     filter,
     nowMs,
     prefs,

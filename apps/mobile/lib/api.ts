@@ -103,6 +103,7 @@ import type {
   MessageContext,
   Poll,
   PollCreate,
+  SearchChatRef,
   SearchOptions,
   SearchResponse,
   SourcesResponse,
@@ -823,10 +824,25 @@ export const api = {
     if (options.include_deleted) query.include_deleted = "1";
 
     const response = await guarded(() =>
-      requireClient().get<SearchResponse>(`${API}/search`, { query }),
+      requireClient().get<SearchResponse>(`${API}/search`, {
+        query,
+        signal: options.signal,
+      }),
     );
+    // Older servers used `chats` as the chat-ref map; newer ones split it into
+    // `chats` (identity hits) and `chat_refs` (message metadata).
+    const rawChats = (response as { chats?: unknown }).chats;
+    const chats = Array.isArray(rawChats) ? rawChats : [];
+    const chatRefs =
+      response.chat_refs ??
+      (rawChats && typeof rawChats === "object" && !Array.isArray(rawChats)
+        ? (rawChats as Record<string, SearchChatRef>)
+        : {});
     return {
       ...response,
+      chats,
+      chat_refs: chatRefs,
+      snippets: response.snippets ?? {},
       messages: response.messages.flatMap((message) => {
         const normalized = normalizeMessage(message);
         return normalized ? [normalized] : [];

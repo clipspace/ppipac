@@ -49,7 +49,7 @@ use crate::models::{
     ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
     InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
     NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, PollTotal, PollVoter, Reminder,
-    ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole, Vault,
+    ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
     WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
@@ -232,7 +232,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/whatsapp/status", get(whatsapp_status))
         .route("/whatsapp/stop", post(stop_whatsapp))
         .route("/whatsapp/logout", post(logout_whatsapp))
-        .route("/whatsapp/contacts", get(whatsapp_contacts));
+        .route("/whatsapp/contacts", get(whatsapp_contacts))
+        .route("/contacts/{id}/nickname", patch(set_contact_nickname));
 
     let bridge_internal = Router::new()
         .route("/bridge/events", post(bridge_events))
@@ -5707,8 +5708,11 @@ struct SearchResponse {
     messages: Vec<Message>,
     /// Snippets keyed by message id, with `\u0001`/`\u0002` highlight markers.
     snippets: std::collections::HashMap<String, String>,
-    /// Chat metadata keyed by chat id, so results can render without a chat list.
-    chats: std::collections::HashMap<String, SearchChatRef>,
+    /// Chat/contact identity hits, ranked ahead of message results.
+    chats: Vec<SearchChatHit>,
+    /// Chat metadata keyed by chat id, so message results can render without a
+    /// chat list.
+    chat_refs: std::collections::HashMap<String, SearchChatRef>,
     /// `index` for the in-memory FTS5 index, `scan` for the decrypt fallback.
     mode: &'static str,
     indexed_messages: usize,
@@ -5777,6 +5781,13 @@ async fn search_messages(
     }
 
     let storage = state.storage_for(&session.user).await?;
+    let chat_hits = if offset == 0 {
+        storage
+            .search_chat_hits(&needle, &filters, limit.min(25))
+            .await?
+    } else {
+        Vec::new()
+    };
 
     // Trigram FTS cannot match fewer than three characters; use the bounded
     // decrypt scan for those queries and whenever the index is unavailable.
@@ -5802,7 +5813,7 @@ async fn search_messages(
                         let indexed_messages = index.document_count();
                         let mut messages = Vec::with_capacity(limit_rows);
                         let mut snippets = std::collections::HashMap::new();
-                        let mut chats = std::collections::HashMap::new();
+                        let mut chat_refs = std::collections::HashMap::new();
                         for hit in &hits {
                             let Some(message) = storage.get_message(hit.message_id).await? else {
                                 continue;
@@ -5820,22 +5831,23 @@ async fn search_messages(
                             }
                             let message = messages.last().expect("just pushed");
                             snippets.insert(message.id.to_string(), hit.snippet.clone());
-                            chats.entry(message.chat_id.to_string()).or_insert_with(|| {
-                                SearchChatRef {
+                            chat_refs
+                                .entry(message.chat_id.to_string())
+                                .or_insert_with(|| SearchChatRef {
                                     id: hit.chat_id,
                                     title: hit.chat_title.clone(),
                                     kind: hit.chat_kind,
                                     source: message.source.as_str(),
                                     account_id: message.account_id,
-                                }
-                            });
+                                });
                         }
                         let has_more = messages.len() > limit_rows;
                         messages.truncate(limit_rows);
                         return Ok(Json(SearchResponse {
                             messages,
                             snippets,
-                            chats,
+                            chats: chat_hits.clone(),
+                            chat_refs,
                             mode: "index",
                             indexed_messages,
                             has_more,
@@ -5866,7 +5878,7 @@ async fn search_messages(
     let has_more = messages.len() > usize::try_from(limit).unwrap_or(usize::MAX);
     messages.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let mut snippets = std::collections::HashMap::new();
-    let mut chats = std::collections::HashMap::new();
+    let mut chat_refs = std::collections::HashMap::new();
     for message in &messages {
         if let Some(text) = &message.text {
             snippets.insert(
@@ -5875,7 +5887,7 @@ async fn search_messages(
             );
         }
         let chat_key = message.chat_id.to_string();
-        if let std::collections::hash_map::Entry::Vacant(entry) = chats.entry(chat_key) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = chat_refs.entry(chat_key) {
             if let Some(chat) = storage.get_chat(message.chat_id).await? {
                 entry.insert(SearchChatRef {
                     id: chat.id,
@@ -5890,7 +5902,8 @@ async fn search_messages(
     Ok(Json(SearchResponse {
         messages,
         snippets,
-        chats,
+        chats: chat_hits,
+        chat_refs,
         mode: "scan",
         indexed_messages: 0,
         has_more,
@@ -7976,6 +7989,44 @@ async fn whatsapp_contacts(
     let storage = state.storage_for(&session.user).await?;
     let contacts = storage.list_contacts().await?;
     Ok(Json(json!({"contacts": contacts})))
+}
+
+#[derive(Debug, Deserialize)]
+struct ContactNicknameInput {
+    #[serde(default)]
+    nickname: Option<String>,
+}
+
+/// Set or clear a contact's user nickname. `null` or an empty string clears
+/// it. Nicknames are local to the owner and survive later contact syncs.
+async fn set_contact_nickname(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<String>,
+    Json(input): Json<ContactNicknameInput>,
+) -> Result<Json<Value>, AppError> {
+    let nickname = input
+        .nickname
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(value) = nickname.as_deref() {
+        if value.chars().count() > 80 {
+            return Err(AppError::bad_request(
+                "nickname must be 80 characters or fewer",
+            ));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(AppError::bad_request(
+                "nickname cannot contain control characters",
+            ));
+        }
+    }
+    let storage = state.storage_for(&session.user).await?;
+    let contact = storage
+        .set_contact_nickname(&id, nickname.as_deref())
+        .await?
+        .ok_or_else(|| AppError::not_found("contact not found"))?;
+    Ok(Json(json!({"contact": contact})))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -20160,9 +20211,10 @@ mod tests {
             .as_str()
             .expect("snippet");
         assert!(snippet.contains("\u{1}budget\u{2}"), "{snippet}");
-        assert_eq!(body["chats"][direct.id.to_string()]["title"], "Alice");
-        assert_eq!(body["chats"][group.id.to_string()]["title"], "Team");
-        assert_eq!(body["chats"][group.id.to_string()]["kind"], "group");
+        assert_eq!(body["chats"].as_array().expect("chat hits").len(), 0);
+        assert_eq!(body["chat_refs"][direct.id.to_string()]["title"], "Alice");
+        assert_eq!(body["chat_refs"][group.id.to_string()]["title"], "Team");
+        assert_eq!(body["chat_refs"][group.id.to_string()]["kind"], "group");
 
         let (status, body) = server
             .json(get_request(
@@ -20458,6 +20510,275 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["mode"], "index", "{body}");
         assert_eq!(body["messages"][0]["id"], message.id.to_string());
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn search_chat_hits_cover_titles_contacts_participants_aliases_and_phones() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "chat-hits").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        let direct = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420777123456@s.whatsapp.net".to_owned()),
+                title: "Project Alpha".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("direct");
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("420777123456@s.whatsapp.net".to_owned()),
+                name: Some("Marie Nováková".to_owned()),
+                phone_number: Some("+420 777 123 456".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/contacts/420777123456%40s.whatsapp.net/nickname",
+                &json!({"nickname": "Mamka"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("group-77@g.us".to_owned()),
+                title: "Weekend Crew".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[ChatParticipant {
+                    id: "bob@lid".to_owned(),
+                    name: Some("Bob Builder".to_owned()),
+                    phone_number: Some("+420 111 222 333".to_owned()),
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+
+        let alias_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420555666777@s.whatsapp.net".to_owned()),
+                title: "Alias Only".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("alias chat");
+        assert!(storage
+            .upsert_chat_alias("111222333444@lid", "420555666777@s.whatsapp.net", None)
+            .await
+            .expect("alias"));
+
+        let cases = [
+            ("alpha", direct.id, "title", None),
+            ("NOV", direct.id, "contact_name", Some("Marie Nováková")),
+            ("mamka", direct.id, "nickname", Some("Mamka")),
+            (
+                "420777123456@",
+                direct.id,
+                "username",
+                Some("420777123456@s.whatsapp.net"),
+            ),
+            ("777 123", direct.id, "phone", Some("+420 777 123 456")),
+            ("builder", group.id, "participant", Some("Bob Builder")),
+            ("111222", group.id, "phone", Some("+420 111 222 333")),
+            (
+                "333444@lid",
+                alias_chat.id,
+                "alias",
+                Some("111222333444@lid"),
+            ),
+        ];
+        for (query, chat_id, field, subtitle) in cases {
+            let uri = format!("/api/v1/search?q={}", query.replace(' ', "%20"));
+            let (status, body) = server.json(get_request(&uri, &token)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let hits = body["chats"].as_array().expect("chat hits");
+            let hit = hits
+                .iter()
+                .find(|hit| hit["chat_id"] == chat_id.to_string())
+                .unwrap_or_else(|| panic!("missing hit for {query}: {body}"));
+            assert_eq!(hit["matched_field"], field, "{body}");
+            match subtitle {
+                Some(value) => assert_eq!(hit["subtitle"], value, "{body}"),
+                None => assert!(hit["subtitle"].is_null(), "{body}"),
+            }
+            assert_eq!(hit["source"], "whatsapp", "{body}");
+        }
+
+        // Chat hits respect the normal source, group and chat filters.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/search?q=alpha&chat_id={}", group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["chats"].as_array().expect("chats").is_empty(),
+            "{body}"
+        );
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/search?q=alpha&source=telegram",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["chats"].as_array().expect("chats").is_empty(),
+            "{body}"
+        );
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn search_matches_message_sender_name_and_nickname_endpoint_roundtrips() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sender-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Sender chat", Source::Whatsapp).await;
+        storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("s-1".to_owned()),
+                sender_id: Some("zdenka".to_owned()),
+                sender_name: Some("Zdenka Sender".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Text,
+                text: Some("hello there".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        // Long query goes through the in-memory trigram index.
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=zdenka", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "index", "{body}");
+        assert_eq!(
+            body["messages"].as_array().expect("messages").len(),
+            1,
+            "{body}"
+        );
+
+        // Short query exercises the decrypt scan fallback.
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=zd", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "scan", "{body}");
+        assert_eq!(
+            body["messages"].as_array().expect("messages").len(),
+            1,
+            "{body}"
+        );
+
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("peer@lid".to_owned()),
+                name: Some("Peer Name".to_owned()),
+                phone_number: Some("+420 700 800 900".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/contacts/peer%40lid/nickname",
+                &json!({"nickname": "  Buddy  "}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["contact"]["nickname"], "Buddy", "{body}");
+
+        // A later contact sync keeps the nickname.
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("peer@lid".to_owned()),
+                name: Some("Peer Renamed".to_owned()),
+                phone_number: Some("+420 700 800 900".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("resync");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/contacts", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["contacts"][0]["name"], "Peer Renamed", "{body}");
+        assert_eq!(body["contacts"][0]["nickname"], "Buddy", "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/contacts/peer%40lid/nickname",
+                &json!({"nickname": null}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["contact"]["nickname"].is_null(), "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/contacts/peer%40lid/nickname",
+                &json!({"nickname": "x".repeat(81)}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/contacts/missing%40lid/nickname",
+                &json!({"nickname": "Nobody"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
 
     #[allow(clippy::too_many_lines)]

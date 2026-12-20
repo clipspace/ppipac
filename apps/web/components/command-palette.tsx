@@ -246,7 +246,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
         key: `message:${message.id}`,
         chatId: message.chat_id,
         messageId: message.id,
-        title: results.chats[message.chat_id]?.title ?? "Conversation",
+        title: results.chat_refs[message.chat_id]?.title ?? "Conversation",
         snippet:
           results.snippets[message.id] ??
           (message.deleted ? "Deleted message" : messageSnippet(message)),

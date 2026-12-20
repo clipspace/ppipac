@@ -243,14 +243,37 @@ export interface SearchChatRef {
   account_id: string | null;
 }
 
+/** Which chat or contact field matched a chat search hit. */
+export type SearchChatHitField =
+  | "title"
+  | "contact_name"
+  | "nickname"
+  | "username"
+  | "phone"
+  | "participant"
+  | "alias";
+
+/** A chat or contact identity hit, listed ahead of message results. */
+export interface SearchChatHit {
+  chat_id: string;
+  title: string;
+  source: ChatSource;
+  account_id: string | null;
+  matched_field: SearchChatHitField;
+  /** The matched value when it adds context beyond the title. */
+  subtitle: string | null;
+}
+
 /**
- * Message search response. `snippets` contain `\u0001`/`\u0002` highlight
- * markers, not HTML.
+ * Search response. `snippets` contain `\u0001`/`\u0002` highlight markers, not
+ * HTML; `chat_refs` maps message chat ids to display metadata. `chats` holds
+ * chat/contact identity hits on the first page.
  */
 export interface SearchResponse {
   messages: BetaMessage[];
   snippets: Record<string, string>;
-  chats: Record<string, SearchChatRef>;
+  chats: SearchChatHit[];
+  chat_refs: Record<string, SearchChatRef>;
   mode: "index" | "scan";
   indexed_messages: number;
   has_more: boolean;
@@ -271,6 +294,7 @@ export interface SearchOptions {
   limit?: number;
   offset?: number;
   include_deleted?: boolean;
+  signal?: AbortSignal;
 }
 
 /** A message plus its nearest neighbours, used to open a chat at a search hit. */

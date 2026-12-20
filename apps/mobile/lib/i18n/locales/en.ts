@@ -1489,6 +1489,8 @@ export const en = {
   "search.clear": "Clear search",
   "search.resultCountOne": "{count} message",
   "search.resultCountOther": "{count} messages",
+  "search.chatCountOne": "{count} chat",
+  "search.chatCountOther": "{count} chats",
   "search.scansAll": "Searches all messages you can read",
   "search.indexed": "Indexed",
   "search.scanned": "Scanned",

@@ -143,6 +143,7 @@ import type {
   PollCreate,
 } from "@/lib/types";
 import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { mergeSearchMessages, messageMatchesQuery } from "@/lib/message-search";
 import { buildViewerQueue } from "@/lib/media-viewer-queue";
 import { MediaViewerQueueProvider } from "@/lib/media-viewer-queue-context";
 import { buildMentionIndex, type MentionSource } from "@/lib/mentions";
@@ -460,6 +461,12 @@ export default function ConversationScreen() {
   const [threadError, setThreadError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [serverSearch, setServerSearch] = useState<{
+    query: string;
+    messages: BetaMessage[];
+  } | null>(null);
+  const searchRequestRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [jumpMessages, setJumpMessages] = useState<BetaMessage[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -735,16 +742,65 @@ export default function ConversationScreen() {
   // stable when a message arrives and `MessageRow`'s memo survives.
   const mergedMessagesRef = useRef(mergedMessages);
   mergedMessagesRef.current = mergedMessages;
+
+  // In-chat search queries the full history on the server (debounced, one
+  // in-flight request at a time) and keeps the local loaded hits immediately.
+  useEffect(() => {
+    const needle = search.trim();
+    const generation = ++searchRequestRef.current;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    if (!needle || !chatId) {
+      setServerSearch(null);
+      return;
+    }
+    const handle = setTimeout(() => {
+      if (generation !== searchRequestRef.current) return;
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      void api
+        .search({
+          q: needle,
+          chat_id: chatId,
+          limit: 30,
+          signal: controller.signal,
+        })
+        .then((result) => {
+          if (
+            generation !== searchRequestRef.current ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+          setServerSearch({ query: needle, messages: result.messages });
+        })
+        .catch(() => {
+          // Local hits remain visible when the server search fails.
+        });
+    }, 250);
+    return () => clearTimeout(handle);
+  }, [chatId, search]);
+
+  useEffect(
+    () => () => {
+      searchRequestRef.current += 1;
+      searchAbortRef.current?.abort();
+    },
+    [],
+  );
+
   const visibleMessages = useMemo(() => {
-    const needle = search.trim().toLowerCase();
+    const needle = search.trim();
     if (!needle) return mergedMessages;
-    return mergedMessages.filter((message) =>
-      [message.text ?? "", messageSnippet(message), message.transcript ?? ""]
-        .join(" ")
-        .toLowerCase()
-        .includes(needle),
+    const local = mergedMessages.filter((message) =>
+      messageMatchesQuery(message, needle, messageSnippet(message)),
     );
-  }, [mergedMessages, search]);
+    const remote =
+      serverSearch && serverSearch.query === needle
+        ? serverSearch.messages
+        : [];
+    return mergeSearchMessages(local, remote);
+  }, [mergedMessages, search, serverSearch]);
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
   /**
    * Which genuinely new message ids should play the bubble entrance. The plan
@@ -2178,11 +2234,11 @@ export default function ConversationScreen() {
         />
       );
     }
-    if (search.trim() && flatMessages.length > 0) {
+    if (search.trim()) {
       return (
         <EmptyState
           title={t("chat.searchNoMatches")}
-          body={t("chat.searchNoMatchesBody", { query: search.trim() })}
+          body={t("search.noMatchBody")}
         />
       );
     }
@@ -2270,7 +2326,7 @@ export default function ConversationScreen() {
         </Pressable>
         <IconButton
           icon="search"
-          label={t("chat.searchLoaded")}
+          label={t("chat.searchAllMessages")}
           onPress={() => {
             setSearchOpen((value) => !value);
             if (searchOpen) setSearch("");
@@ -2299,9 +2355,9 @@ export default function ConversationScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder={t("chat.searchLoaded")}
+            placeholder={t("chat.searchAllMessages")}
             placeholderTextColor={colors.moss}
-            accessibilityLabel={t("chat.searchLoaded")}
+            accessibilityLabel={t("chat.searchAllMessages")}
             autoCapitalize="none"
             autoCorrect={false}
             selectionColor={colors.signal}

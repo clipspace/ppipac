@@ -46,6 +46,7 @@ pub struct SearchDocument {
     pub account_id: Option<Uuid>,
     pub kind: MessageKind,
     pub text: String,
+    pub sender_name: String,
     pub has_media: bool,
     pub starred: bool,
     pub deleted: bool,
@@ -61,8 +62,9 @@ impl SearchDocument {
         if message.view_once {
             return None;
         }
-        let text = message.text.clone()?;
-        if text.trim().is_empty() {
+        let text = message.text.clone().unwrap_or_default();
+        let sender_name = message.sender_name.clone().unwrap_or_default();
+        if text.trim().is_empty() && sender_name.trim().is_empty() {
             return None;
         }
         Some(Self {
@@ -74,6 +76,7 @@ impl SearchDocument {
             account_id: message.account_id,
             kind: message.kind,
             text,
+            sender_name,
             has_media: message.media.is_some(),
             starred: message.starred,
             deleted: message.deleted,
@@ -196,6 +199,7 @@ impl UserSearchIndex {
                 starred UNINDEXED,
                 deleted UNINDEXED,
                 timestamp UNINDEXED,
+                sender_name,
                 text,
                 tokenize = 'trigram'
             )",
@@ -270,14 +274,14 @@ impl UserSearchIndex {
         for chunk in documents.chunks(INSERT_CHUNK) {
             let mut sql = String::from(
                 "INSERT INTO search_docs (rowid, message_id, chat_id, chat_title, chat_kind, \
-                 is_group, source, account_id, kind, has_media, starred, deleted, timestamp, text) \
-                 VALUES ",
+                 is_group, source, account_id, kind, has_media, starred, deleted, timestamp, \
+                 sender_name, text) VALUES ",
             );
             for index in 0..chunk.len() {
                 if index > 0 {
                     sql.push(',');
                 }
-                sql.push_str("(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                sql.push_str("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             }
             let mut query = sqlx::query(&sql);
             for document in chunk {
@@ -297,8 +301,8 @@ impl UserSearchIndex {
         let mut query = sqlx::query(
             "INSERT INTO search_docs \
              (rowid, message_id, chat_id, chat_title, chat_kind, is_group, source, account_id, \
-              kind, has_media, starred, deleted, timestamp, text) \
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              kind, has_media, starred, deleted, timestamp, sender_name, text) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         );
         query = bind_document(query, document);
         query.execute(&self.pool).await?;
@@ -354,7 +358,7 @@ impl UserSearchIndex {
             .min(2000);
         let match_query = format!("\"{}\"", needle.replace('"', "\"\""));
         let mut sql = String::from(
-            "SELECT message_id, chat_id, chat_title, chat_kind, timestamp, text \
+            "SELECT message_id, chat_id, chat_title, chat_kind, timestamp, text, sender_name \
              FROM search_docs WHERE search_docs MATCH ?",
         );
         if !include_deleted {
@@ -430,7 +434,8 @@ impl UserSearchIndex {
             .iter()
             .map(|row| {
                 let text: String = row.try_get("text")?;
-                Ok(ranked_hit(row, &text, &needle_lower))
+                let sender_name: String = row.try_get("sender_name").unwrap_or_default();
+                Ok(ranked_hit(row, &text, &sender_name, &needle_lower))
             })
             .collect::<Result<Vec<_>, AppError>>()?;
         hits.sort_by(|left, right| {
@@ -458,7 +463,12 @@ struct RankedHit {
     occurrences: usize,
 }
 
-fn ranked_hit(row: &sqlx::sqlite::SqliteRow, text: &str, needle_lower: &str) -> RankedHit {
+fn ranked_hit(
+    row: &sqlx::sqlite::SqliteRow,
+    text: &str,
+    sender_name: &str,
+    needle_lower: &str,
+) -> RankedHit {
     let message_id = row
         .try_get::<String, _>("message_id")
         .ok()
@@ -477,7 +487,9 @@ fn ranked_hit(row: &sqlx::sqlite::SqliteRow, text: &str, needle_lower: &str) -> 
         .unwrap_or(ChatKind::Unknown);
     let timestamp: i64 = row.try_get("timestamp").unwrap_or_default();
     let lower = text.to_lowercase();
-    let occurrences = lower.matches(needle_lower).count();
+    let sender_lower = sender_name.to_lowercase();
+    let occurrences =
+        lower.matches(needle_lower).count() + sender_lower.matches(needle_lower).count();
     let trimmed = lower.trim();
     let rank_class = if trimmed == needle_lower {
         3
@@ -518,6 +530,7 @@ fn bind_document<'q>(
         .bind(i64::from(document.starred))
         .bind(i64::from(document.deleted))
         .bind(document.timestamp)
+        .bind(document.sender_name.clone())
         .bind(document.text.clone())
 }
 
