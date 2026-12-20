@@ -973,6 +973,12 @@ private fun Bubble(
     var timeJoinsLine by remember(message.id) { mutableStateOf(cached?.timeJoinsLine ?: false) }
     // The meta reserve wrapped the line once; stay stacked at this width.
     var timeRowWrapped by remember(message.id) { mutableStateOf(cached?.timeRowWrapped ?: false) }
+    // The screen width the current numbers were measured at. The reserve
+    // changes the Text's own layout width, so only an external width change
+    // (rotation, split screen) drops the latch.
+    var layoutScreenWidth by remember(message.id) {
+        mutableStateOf(cached?.layoutScreenWidth ?: 0)
+    }
 
     // Write through only once the row has real geometry: the first render's
     // empty measure must not overwrite a good cached entry.
@@ -985,6 +991,7 @@ private fun Bubble(
         metaWidth,
         timeJoinsLine,
         timeRowWrapped,
+        layoutScreenWidth,
     ) {
         if (textBoxWidth <= 0f) return@LaunchedEffect
         measureCache.set(
@@ -995,14 +1002,14 @@ private fun Bubble(
                 metaWidth = metaWidth,
                 timeJoinsLine = timeJoinsLine,
                 timeRowWrapped = timeRowWrapped,
+                layoutScreenWidth = layoutScreenWidth,
             ),
         )
     }
 
     val measureText: (TextLayoutResult) -> Unit = { result ->
         val width = result.size.width.toFloat()
-        val resized = textBoxWidth > 0f && textBoxWidth != width
-        if (resized) {
+        if (layoutScreenWidth > 0 && layoutScreenWidth != screenWidth) {
             // A measurement from another width (rotation, split screen) is not
             // valid here: drop the line, the latch and the wrapped flag.
             lineCount = 0
@@ -1011,6 +1018,7 @@ private fun Bubble(
             timeJoinsLine = false
             timeRowWrapped = false
         }
+        layoutScreenWidth = screenWidth
         // Latch only when the measurement was taken with the meta reserve
         // applied: a pre-reserve one-line measurement is just a trial. If the
         // reserve wraps the line, reject the row and keep the text readable.

@@ -10,25 +10,34 @@ import org.junit.Test
 /** The measure cache from `lib/bubble-meta.ts`. */
 class MeasureCacheTest {
 
-    private fun measure(width: Float, timeJoinsLine: Boolean = false, timeRowWrapped: Boolean = false) =
-        CachedBubbleMeasure(
-            lastLine = LastLine(count = 2, width = width, x = 0f),
-            textBoxWidth = width,
-            metaWidth = 40f,
-            timeJoinsLine = timeJoinsLine,
-            timeRowWrapped = timeRowWrapped,
-        )
+    private fun measure(
+        width: Float,
+        timeJoinsLine: Boolean = false,
+        timeRowWrapped: Boolean = false,
+        layoutScreenWidth: Int = 393,
+    ) = CachedBubbleMeasure(
+        lastLine = LastLine(count = 2, width = width, x = 0f),
+        textBoxWidth = width,
+        metaWidth = 40f,
+        timeJoinsLine = timeJoinsLine,
+        timeRowWrapped = timeRowWrapped,
+        layoutScreenWidth = layoutScreenWidth,
+    )
 
     @Test
     fun `a measure round trips through the cache`() {
         val cache = MeasureCache()
-        cache.set("m1", measure(257f, timeJoinsLine = true, timeRowWrapped = true))
+        cache.set(
+            "m1",
+            measure(257f, timeJoinsLine = true, timeRowWrapped = true, layoutScreenWidth = 360),
+        )
         val hit = cache.get("m1")
         assertEquals(257f, hit?.textBoxWidth ?: 0f, 0.001f)
         assertEquals(2, hit?.lastLine?.count)
         assertEquals(40f, hit?.metaWidth ?: 0f, 0.001f)
         assertEquals(true, hit?.timeJoinsLine)
         assertEquals(true, hit?.timeRowWrapped)
+        assertEquals(360, hit?.layoutScreenWidth)
         assertNull(cache.get("m2"))
     }
 

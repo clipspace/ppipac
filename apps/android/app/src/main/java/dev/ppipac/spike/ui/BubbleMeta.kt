@@ -2,7 +2,8 @@ package dev.ppipac.spike.ui
 
 /**
  * Where the time/tick row can sit inside a text bubble, after
- * `apps/mobile/lib/bubble-meta.ts` at beta 9fe2edc.
+ * `apps/mobile/lib/bubble-meta.ts` (`nextTimeRowDecision` unchanged since beta
+ * 9fe2edc, synced at beta 9357a6d).
  *
  * WhatsApp hugs the text with the timestamp: when the last line of a message is
  * short, the time is drawn on that same line, right aligned. RN has no CSS
@@ -128,6 +129,13 @@ data class CachedBubbleMeasure(
      * bubble stays stacked instead of flipping back to a one-line trial forever.
      */
     val timeRowWrapped: Boolean = false,
+    /**
+     * Screen width (dp) this measure was taken at. An entry from another width
+     * (rotation, split screen) is dropped, as RN drops a measurement taken at
+     * another `textBoxWidth`. The layout width cannot be used for that check
+     * here because the meta reserve itself changes the Text's measured width.
+     */
+    val layoutScreenWidth: Int = 0,
 )
 
 /**
