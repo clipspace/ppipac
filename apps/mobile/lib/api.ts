@@ -1603,7 +1603,7 @@ export const api = {
     if (!media) {
       throw new ApiError(
         404,
-        "not_found",
+        "instagram_media_not_playable",
         translateCurrent("reels.unavailable"),
       );
     }

@@ -402,7 +402,8 @@ export function InstagramReelCard({
   let overlayCopy: string | null = null;
   if (phase === "loading") overlayCopy = t("reels.loading");
   else if (phase === "error" && errorText) overlayCopy = errorText;
-  else if (playbackFailed || !videoModule) overlayCopy = t("reels.playbackFailed");
+  else if (playbackFailed) overlayCopy = t("reels.playbackFailed");
+  else if (!videoModule) overlayCopy = t("reels.openLink");
 
   let posterLabel = t("reels.play");
   if (phase === "loading") posterLabel = t("reels.loading");

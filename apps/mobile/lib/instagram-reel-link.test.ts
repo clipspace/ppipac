@@ -175,6 +175,9 @@ describe("instagramReelErrorKind", () => {
     expect(instagramReelErrorKind({ status: 404, code: "not_found" })).toBe(
       "not-found",
     );
+    expect(
+      instagramReelErrorKind({ status: 404, code: "instagram_media_not_playable" }),
+    ).toBe("unavailable");
     expect(instagramReelErrorKind({ status: 0 })).toBe("offline");
     expect(instagramReelErrorKind(new Error("boom"))).toBe("unavailable");
   });

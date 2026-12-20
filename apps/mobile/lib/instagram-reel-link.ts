@@ -146,6 +146,7 @@ export function instagramReelErrorKind(error: unknown): InstagramReelErrorKind {
     return "personal-session";
   }
   if (status === 429 || code === "too_many_requests") return "rate-limited";
+  if (code === "instagram_media_not_playable") return "unavailable";
   if (status === 404 || code === "not_found") return "not-found";
   if (status === 0) return "offline";
   return "unavailable";

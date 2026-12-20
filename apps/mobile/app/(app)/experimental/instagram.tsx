@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
@@ -32,6 +32,9 @@ export default function ExperimentalInstagramScreen() {
   const [tab, setTab] = useState<InstagramTab>(() =>
     parseInstagramTab(params.tab),
   );
+  useEffect(() => {
+    if (params.tab !== undefined) setTab(parseInstagramTab(params.tab));
+  }, [params.tab]);
   const gate = instagramFeatureGate(device.experimentalInstagramFeed, accounts);
   const tabOptions: { value: InstagramTab; label: string }[] = [
     { value: "feed", label: t("experimental.tabFeed") },
