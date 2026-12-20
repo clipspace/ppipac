@@ -65,7 +65,7 @@ export default function SettingsSectionScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)/settings");

@@ -9,11 +9,7 @@ import {
   SettingsRow,
   SettingsSwitchRow,
 } from "@/components/ui/settings-row";
-import {
-  INSTAGRAM_PERSONAL_SESSION_REQUIRED,
-  INSTAGRAM_SESSION_EXPIRED,
-  instagramFeatureGate,
-} from "@/lib/experimental-instagram";
+import { instagramFeatureGate } from "@/lib/experimental-instagram";
 import { useI18n } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
@@ -31,7 +27,7 @@ export function ExperimentalSection() {
     gate.reason === "no-account"
       ? t("settings.experimental.noAccountCopy")
       : gate.reason === "personal-session-required"
-        ? INSTAGRAM_PERSONAL_SESSION_REQUIRED
+        ? t("settings.experimental.personalSessionRequired")
         : gate.reason === "toggle-off"
           ? t("settings.experimental.toggleOffCopy")
           : gate.account?.status === "error"
@@ -85,7 +81,7 @@ export function ExperimentalSection() {
         >
           {gate.reason === "no-account"
             ? t("settings.experimental.noAccountNotice")
-            : INSTAGRAM_PERSONAL_SESSION_REQUIRED}
+            : t("settings.experimental.personalSessionRequired")}
         </Notice>
       ) : null}
 
@@ -98,7 +94,7 @@ export function ExperimentalSection() {
             </TextButton>
           }
         >
-          {INSTAGRAM_SESSION_EXPIRED}
+          {t("settings.experimental.sessionExpired")}
         </Notice>
       ) : null}
     </View>

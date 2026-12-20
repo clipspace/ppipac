@@ -58,6 +58,7 @@ import {
 } from "@/lib/bubble-meta";
 import { quoteHighlightTiming } from "@/lib/chat-scroll";
 import { createDoubleTapDetector } from "@/lib/double-tap";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import {
   REPLY_SWIPE_GIVE,
@@ -231,6 +232,7 @@ function ReplyAction({
   offset: SharedValue<number>;
   side: 1 | -1;
 }) {
+  const { t } = useI18n();
   const style = useAnimatedStyle(() => {
     // `offset` is already clamped to the reply side, so the arrow can never
     // fade in for a drag in the other direction.
@@ -255,7 +257,7 @@ function ReplyAction({
     >
       <Icon name="reply" size={20} color={colors.text} />
       <AppText variant="micro" color={colors.text}>
-        Reply
+        {t("chat.action.reply")}
       </AppText>
     </Animated.View>
   );
@@ -613,6 +615,7 @@ export const MessageRow = memo(function MessageRow({
   onToggleReaction,
 }: MessageRowProps) {
   const reduced = useReducedMotion();
+  const { t } = useI18n();
   const { width: screenWidth } = useWindowDimensions();
   /** Appearance extras are live: a toggle repaints without a bundle reload. */
   const emojiOnlyEnabled = useEmojiOnlyBackground();
@@ -892,7 +895,7 @@ export const MessageRow = memo(function MessageRow({
     if (!message.text || isReactionOnlyText(message.text)) return null;
     return (
       <SystemNotice
-        text={`${message.text ?? "System notice"} · ${formatTime(message.timestamp)}`}
+        text={`${message.text ?? t("message.systemNotice")} · ${formatTime(message.timestamp)}`}
       />
     );
   }
@@ -903,7 +906,7 @@ export const MessageRow = memo(function MessageRow({
   if (!message.media && isWhatsAppPlaceholder(message.text)) {
     return (
       <SystemNotice
-        text={`A message hasn’t arrived from WhatsApp · ${formatTime(message.timestamp)}`}
+        text={`${t("message.whatsappWaitingNotice")} · ${formatTime(message.timestamp)}`}
       />
     );
   }
@@ -919,17 +922,17 @@ export const MessageRow = memo(function MessageRow({
   };
   const replyAuthor = replyMessage
     ? replyMessage.direction === "outgoing"
-      ? "You"
+      ? t("chat.you")
       : direct
         ? chatTitle
         : senderLabel(replyMessage, senderContext)
-    : "Earlier message";
+    : t("message.earlierMessage");
   const replySnippet = message.reply_to
     ? replyMessage
       ? replyMessage.text
         ? mentionSnippet(replyMessage.text, mentionNames)
         : messageSnippet(replyMessage)
-      : "This reply points to a message outside the loaded history."
+      : t("message.replyOutsideHistory")
     : "";
   const quoteLayout = message.reply_to
     ? replyQuoteLayout({
@@ -943,7 +946,7 @@ export const MessageRow = memo(function MessageRow({
   // is never an author, so a row the bridge could not attribute reads as an
   // unknown member instead of labelling every bubble with the group's name.
   const senderName = outgoing
-    ? "You"
+    ? t("chat.you")
     : senderLabel(message, senderContext);
   /**
    * One colour per person, so a group reads as several authors instead of one
@@ -976,8 +979,10 @@ export const MessageRow = memo(function MessageRow({
     senderName,
     formatTime(message.timestamp),
     message.text ??
-      (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
-    message.edited_at ? "edited" : "",
+      (message.media || message.poll
+        ? messageSnippet(message)
+        : t("message.messageDeleted")),
+    message.edited_at ? t("message.edited") : "",
     deliveryLabel(message.status),
     seenByLine ?? "",
   ]
@@ -1067,8 +1072,8 @@ export const MessageRow = memo(function MessageRow({
         onPress={openSeenBy}
         hitSlop={8}
         accessibilityRole="button"
-        accessibilityLabel={seenBy ?? "Delivery status"}
-        accessibilityHint="Opens the list of people who read this message"
+        accessibilityLabel={seenBy ?? t("message.deliveryStatus")}
+        accessibilityHint={t("message.openReadersHint")}
       >
         {delivery}
       </Pressable>
@@ -1095,23 +1100,23 @@ export const MessageRow = memo(function MessageRow({
     >
       {message.edited_at ? (
         <AppText variant="micro" color={metaInk}>
-          edited
+          {t("message.edited")}
         </AppText>
       ) : null}
       {message.deleted && (message.text || message.media) ? (
         <AppText variant="micro" color={colors.accent}>
-          archived
+          {t("message.archived")}
         </AppText>
       ) : null}
       {message.status === "failed" ? (
         <>
           <View style={styles.failedDot} />
           <AppText variant="micro" color={colors.danger}>
-            Not sent
+            {t("message.notSent")}
           </AppText>
           {message.id.startsWith("local:") ? (
             <TextButton onPress={() => onRetry(message)} color={colors.danger}>
-              Try again
+              {t("common.tryAgain")}
             </TextButton>
           ) : null}
         </>
@@ -1138,25 +1143,37 @@ export const MessageRow = memo(function MessageRow({
       accessibilityHint={
         canQuickReact
           ? canReply
-            ? `Use the React action to add a heart. Swipe ${side === 1 ? "right" : "left"} to reply. Long press for message actions.`
-            : "Use the React action to add a heart. Long press for message actions."
+            ? t("message.a11y.reactHeartWithReply", {
+                direction:
+                  side === 1
+                    ? t("message.directionRight")
+                    : t("message.directionLeft"),
+              })
+            : t("message.a11y.reactHeart")
           : canReply
-            ? `Swipe ${side === 1 ? "right" : "left"} to reply. Long press for message actions.`
-            : "Long press for message actions."
+            ? t("message.a11y.swipeToReply", {
+                direction:
+                  side === 1
+                    ? t("message.directionRight")
+                    : t("message.directionLeft"),
+              })
+            : t("message.a11y.longPressActions")
       }
       accessibilityActions={[
-        ...(canReply ? [{ name: "activate", label: "Reply" }] : []),
+        ...(canReply
+          ? [{ name: "activate", label: t("chat.action.reply") }]
+          : []),
         ...(canQuickReact
           ? [
               {
                 name: "react",
                 label: hearted
-                  ? "Remove heart"
-                  : `React with ${QUICK_REACTION_EMOJI}`,
+                  ? t("message.removeHeart")
+                  : t("chat.action.reactWith", { emoji: QUICK_REACTION_EMOJI }),
               },
             ]
           : []),
-        { name: "actions", label: "Message actions" },
+        { name: "actions", label: t("message.messageActions") },
       ]}
       onAccessibilityAction={(event) => {
         if (event.nativeEvent.actionName === "activate" && canReply) onReply(message);
@@ -1256,8 +1273,8 @@ export const MessageRow = memo(function MessageRow({
           {message.reply_to ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Jump to the replied message"
-              accessibilityHint="Scrolls to the message this replies to"
+              accessibilityLabel={t("message.jumpToReplied")}
+              accessibilityHint={t("message.jumpToRepliedHint")}
               onPress={() => {
                 if (message.reply_to) onQuotePress?.(message.reply_to);
               }}
@@ -1341,24 +1358,24 @@ export const MessageRow = memo(function MessageRow({
           {hidden ? (
             <View style={styles.deleted}>
               <AppText variant="body" color={colors.muted}>
-                Message deleted
+                {t("message.messageDeleted")}
               </AppText>
               <AppText variant="micro">
                 {message.deleted_reason === "deleted_for_everyone"
-                  ? "Deleted for everyone. A copy stays encrypted on your server."
-                  : "Hidden here. A copy stays encrypted on your server."}
+                  ? t("message.deletedForEveryoneBody")
+                  : t("message.deletedHereBody")}
               </AppText>
               <TextButton
                 onPress={() => onReveal(message)}
                 color={colors.muted}
-                accessibilityLabel="Reveal archived copy"
+                accessibilityLabel={t("message.revealArchivedCopy")}
               >
-                Reveal archived copy
+                {t("message.revealArchivedCopy")}
               </TextButton>
             </View>
           ) : !message.text && !message.media && message.status === "pending" ? (
             <AppText variant="reading" color={colors.muted} style={styles.text}>
-              Sending attachment…
+              {t("message.sendingAttachment")}
             </AppText>
           ) : message.text && !showPoll && emojiAwaitingGenZ ? (
             // Gen Z preference read is in flight: reserve the single-emoji box
@@ -1479,13 +1496,17 @@ export const MessageRow = memo(function MessageRow({
               style={styles.threadLink}
               accessibilityLabel={
                 threadCount > 0
-                  ? `Open thread, ${threadCount} replies`
-                  : "Open thread"
+                  ? threadCount === 1
+                    ? t("message.openThreadReplyOne", { count: threadCount })
+                    : t("message.openThreadReplies", { count: threadCount })
+                  : t("message.openThread")
               }
             >
               {threadCount > 0
-                ? `${threadCount} ${threadCount === 1 ? "reply" : "replies"}`
-                : "Open thread"}
+                ? threadCount === 1
+                  ? t("message.replyCountOne", { count: threadCount })
+                  : t("message.replyCountOther", { count: threadCount })
+                : t("message.openThread")}
             </TextButton>
           ) : null}
 
@@ -1505,6 +1526,17 @@ export const MessageRow = memo(function MessageRow({
             {groupReactions(message.reactions, userId).map((group) => {
               const interactive =
                 supports(capabilities, "reactions") && Boolean(onToggleReaction);
+              const reactionLabel =
+                group.names.length > 0
+                  ? t("message.reactionLabelFrom", {
+                      emoji: group.emoji,
+                      count: group.count,
+                      names: group.names.join(", "),
+                    })
+                  : t("message.reactionLabel", {
+                      emoji: group.emoji,
+                      count: group.count,
+                    });
               return (
                 <Animated.View
                   key={group.emoji}
@@ -1517,13 +1549,11 @@ export const MessageRow = memo(function MessageRow({
                       onToggleReaction?.(message, group.emoji);
                     }}
                     accessibilityRole={interactive ? "button" : "text"}
-                    accessibilityLabel={`${group.emoji} ${group.count}${
-                      group.names.length > 0
-                        ? ` from ${group.names.join(", ")}`
-                        : ""
-                    }`}
+                    accessibilityLabel={reactionLabel}
                     accessibilityHint={
-                      interactive ? "Adds or removes your reaction" : undefined
+                      interactive
+                        ? t("message.addsOrRemovesReaction")
+                        : undefined
                     }
                     style={({ pressed }) => [
                       styles.reaction,
@@ -1550,9 +1580,7 @@ export const MessageRow = memo(function MessageRow({
             accessibilityRole={openSeenBy ? "button" : "text"}
             accessibilityLabel={seenByLine}
             accessibilityHint={
-              openSeenBy
-                ? "Opens the list of people who read this message"
-                : undefined
+              openSeenBy ? t("message.openReadersHint") : undefined
             }
             style={styles.seenBy}
           >

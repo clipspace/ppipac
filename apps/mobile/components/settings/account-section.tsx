@@ -21,11 +21,28 @@ import { colors, fonts } from "@/lib/theme";
 export function AccountSection() {
   const auth = useAuth();
   const { t } = useI18n();
+
+  /** The native helper names the enrolled lock in English; map it to copy. */
+  function deviceUnlockLabel(raw: string): string {
+    switch (raw) {
+      case "Fingerprint unlock":
+        return t("settings.account.fingerprintUnlock");
+      case "Face unlock":
+        return t("settings.account.faceUnlock");
+      case "Device PIN":
+        return t("settings.account.devicePin");
+      case "device unlock":
+      case "Device unlock":
+        return t("settings.account.deviceUnlock");
+      default:
+        return raw;
+    }
+  }
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [deviceUnlock, setDeviceUnlock] = useState<DeviceUnlock>({
     available: false,
-    label: "Device unlock",
+    label: t("settings.account.deviceUnlock"),
   });
   const [quickSheetOpen, setQuickSheetOpen] = useState(false);
   const [quickPin, setQuickPin] = useState("");
@@ -52,11 +69,11 @@ export function AccountSection() {
   async function saveQuickPin() {
     if (quickBusy) return;
     if (!QUICK_PIN_PATTERN.test(quickPin)) {
-      setQuickError("Use 4 to 12 digits.");
+      setQuickError(t("settings.account.pinLengthError"));
       return;
     }
     if (quickPin !== quickPinConfirm) {
-      setQuickError("The two PINs do not match.");
+      setQuickError(t("settings.account.pinMismatch"));
       return;
     }
     setQuickBusy("pin");
@@ -68,7 +85,7 @@ export function AccountSection() {
       setQuickPinConfirm("");
     } catch (cause) {
       setQuickError(
-        cause instanceof Error ? cause.message : "The quick PIN could not be saved.",
+        cause instanceof Error ? cause.message : t("settings.account.pinSaveFailed"),
       );
     } finally {
       setQuickBusy(null);
@@ -86,7 +103,7 @@ export function AccountSection() {
       setQuickError(
         cause instanceof Error
           ? cause.message
-          : "Automatic unlock could not be changed.",
+          : t("settings.account.autoUnlockChangeFailed"),
       );
     } finally {
       setQuickBusy(null);
@@ -102,7 +119,9 @@ export function AccountSection() {
       else await auth.enableQuickBio();
     } catch (cause) {
       setQuickError(
-        cause instanceof Error ? cause.message : "Device unlock could not be set up.",
+        cause instanceof Error
+          ? cause.message
+          : t("settings.account.deviceUnlockSetupFailed"),
       );
     } finally {
       setQuickBusy(null);
@@ -123,12 +142,12 @@ export function AccountSection() {
   /** One line under the quick-unlock rows; only says what is not obvious. */
   const quickStatus =
     quick === null
-      ? "Checking this device…"
+      ? t("settings.account.quickChecking")
       : quick.auto
         ? quick.device
-          ? "The vault key is saved on this device."
-          : "The vault key is saved after your next unlock."
-        : "The account password is needed after every lock.";
+          ? t("settings.account.quickSavedDevice")
+          : t("settings.account.quickSavedAfterUnlock")
+        : t("settings.account.quickPasswordEveryLock");
 
   return (
     <View style={styles.body}>
@@ -137,62 +156,68 @@ export function AccountSection() {
       </AppText>
       <AppText variant="meta">
         {auth.user?.created_at
-          ? `Created ${formatFullTimestamp(auth.user.created_at)}`
-          : "Account details are not available."}
+          ? t("settings.account.created", {
+              time: formatFullTimestamp(auth.user.created_at),
+            })
+          : t("settings.account.detailsUnavailable")}
       </AppText>
 
       <View style={styles.preferenceGroup}>
         <AppText variant="label">{t("auth.storageHeading")}</AppText>
         {plain ? (
           <>
-            <AppText variant="body">Plain storage</AppText>
+            <AppText variant="body">{t("settings.value.plainStorage")}</AppText>
             <AppText variant="meta">
-              Anyone who can read the server files can read your messages.
+              {t("settings.account.plainWarning")}
             </AppText>
             <Notice tone="warn">
-              Plain mode is a deliberate choice. Moving to encrypted storage is
-              not offered in this build.
+              {t("settings.account.plainNotice")}
             </Notice>
           </>
         ) : auth.status === "unlocked" ? (
           <RowList>
-            <SettingsRow label="Lock now" onPress={() => void lockNow()} />
+            <SettingsRow
+              label={t("settings.account.lockNow")}
+              onPress={() => void lockNow()}
+            />
           </RowList>
         ) : (
           <AppText variant="body">
-            Locked. The PIN never leaves this device.
+            {t("settings.account.lockedNote")}
           </AppText>
         )}
       </View>
 
       {auth.storageMode === "encrypted" ? (
         <View style={styles.preferenceGroup}>
-          <AppText variant="label">Quick unlock</AppText>
+          <AppText variant="label">{t("settings.account.quickUnlock")}</AppText>
           <AppText variant="micro" color={colors.moss}>
             {quickStatus}
           </AppText>
           <RowList>
             <SettingsRow
-              label="Automatic unlock"
+              label={t("settings.account.automaticUnlock")}
               value={
                 quickBusy === "device"
-                  ? "Saving…"
+                  ? t("settings.value.saving")
                   : quick === null
                     ? undefined
                     : quick.auto
-                      ? "On"
-                      : "Off"
+                      ? t("settings.value.on")
+                      : t("settings.value.off")
               }
               onPress={() => void toggleAutomaticUnlock()}
             />
             <SettingsRow
-              label="Quick PIN"
-              value={quick?.pin ? "On" : "Off"}
+              label={t("settings.account.quickPin")}
+              value={
+                quick?.pin ? t("settings.value.on") : t("settings.value.off")
+              }
               onPress={openQuickPinSheet}
             />
             {quick?.pin ? (
               <SettingsRow
-                label="Turn off quick PIN"
+                label={t("settings.account.turnOffQuickPin")}
                 danger
                 onPress={() => {
                   if (quickBusy) return;
@@ -201,7 +226,7 @@ export function AccountSection() {
                     setQuickError(
                       cause instanceof Error
                         ? cause.message
-                        : "Could not remove the PIN.",
+                        : t("settings.account.removePinFailed"),
                     );
                   });
                 }}
@@ -209,9 +234,13 @@ export function AccountSection() {
             ) : null}
             {deviceUnlock.available ? (
               <SettingsRow
-                label={deviceUnlock.label}
+                label={deviceUnlockLabel(deviceUnlock.label)}
                 value={
-                  quickBusy === "bio" ? "Waiting…" : quick?.bio ? "On" : "Off"
+                  quickBusy === "bio"
+                    ? t("settings.value.waiting")
+                    : quick?.bio
+                      ? t("settings.value.on")
+                      : t("settings.value.off")
                 }
                 onPress={() => void toggleDeviceUnlock()}
               />
@@ -219,8 +248,7 @@ export function AccountSection() {
           </RowList>
           {deviceUnlock.available ? null : (
             <AppText variant="micro" color={colors.moss}>
-              Set a screen lock (PIN, pattern, fingerprint or face) to use device
-              unlock. The quick PIN works without one.
+              {t("settings.account.deviceUnlockHint")}
             </AppText>
           )}
           {quickError && !quickSheetOpen ? (
@@ -242,14 +270,12 @@ export function AccountSection() {
           setQuickSheetOpen(false);
         }}
       >
-        <AppText variant="section">Quick PIN</AppText>
+        <AppText variant="section">{t("settings.account.quickPin")}</AppText>
         <AppText variant="meta">
-          4 to 12 digits. It seals the vault key on this device, so you do not
-          type the account password after every lock. Choose a PIN you do not
-          use for the phone itself.
+          {t("settings.account.quickPinSheetBody")}
         </AppText>
         <Field
-          label="New quick PIN"
+          label={t("settings.account.newQuickPin")}
           value={quickPin}
           onChangeText={setQuickPin}
           secureTextEntry
@@ -259,7 +285,7 @@ export function AccountSection() {
           editable={quickBusy === null}
         />
         <Field
-          label="Confirm quick PIN"
+          label={t("settings.account.confirmQuickPin")}
           value={quickPinConfirm}
           onChangeText={setQuickPinConfirm}
           secureTextEntry
@@ -275,14 +301,14 @@ export function AccountSection() {
           onPress={() => void saveQuickPin()}
           loading={quickBusy === "pin"}
         >
-          Save quick PIN
+          {t("settings.account.saveQuickPin")}
         </Button>
         <TextButton
           color={colors.moss}
           disabled={quickBusy !== null}
           onPress={() => setQuickSheetOpen(false)}
         >
-          Cancel
+          {t("common.cancel")}
         </TextButton>
       </Sheet>
     </View>

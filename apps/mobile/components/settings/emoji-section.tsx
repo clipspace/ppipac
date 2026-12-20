@@ -12,24 +12,28 @@ import {
 } from "@/components/settings/appearance-options";
 import { AppText } from "@/components/ui/app-text";
 import { setGenZEmojiMemes, useGenZState } from "@/lib/gen-z";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 
 /** Gen Z single-emoji memes: on by default when Gen Z mode is enabled. */
 export function GenZEmojiMemesSetting() {
+  const { t } = useI18n();
   const { state } = useGenZState();
   return (
     <View style={styles.row}>
       <View style={styles.copy}>
-        <AppText variant="body">Gen Z emoji memes</AppText>
+        <AppText variant="body">
+          {t("settings.appearance.genZEmojiMemes")}
+        </AppText>
         <AppText variant="micro" color={colors.moss}>
           {state.enabled
-            ? "A single emoji becomes a big animated sticker with a caption."
-            : "On by default only while Gen Z mode is on; they start on."}
+            ? t("settings.appearance.genZEmojiMemesEnabledHint")
+            : t("settings.appearance.genZEmojiMemesDisabledHint")}
         </AppText>
       </View>
       <Switch
-        accessibilityLabel="Gen Z emoji memes"
-        accessibilityHint="Uses big animated stickers for single-emoji messages in Gen Z mode"
+        accessibilityLabel={t("settings.appearance.genZEmojiMemes")}
+        accessibilityHint={t("settings.appearance.genZEmojiMemesA11yHint")}
         disabled={!state.enabled}
         value={state.enabled && state.singleEmojiMemes}
         onValueChange={(next) => void setGenZEmojiMemes(next)}

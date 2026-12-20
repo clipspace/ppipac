@@ -162,8 +162,25 @@ describe("settings sections", () => {
     expect(rows.find((row) => row.id === "notifications")?.title).toBe(
       "[prefs.group.notifications]",
     );
-    expect(rows.find((row) => row.id === "chats")?.title).toBe("Chats");
-    expect(rows.find((row) => row.id === "device")?.title).toBe("This device");
+    expect(rows.find((row) => row.id === "chats")?.title).toBe(
+      "[settings.section.chats.title]",
+    );
+    expect(rows.find((row) => row.id === "device")?.title).toBe(
+      "[settings.section.device.title]",
+    );
+  });
+
+  it("translates values through the same translator", () => {
+    const keys: string[] = [];
+    const rows = sections(state({ accountCount: 2 }), (key, params) => {
+      keys.push(key);
+      return params ? `${key}:${JSON.stringify(params)}` : `[${key}]`;
+    });
+    expect(rows.find((row) => row.id === "chats")?.value).toBe(
+      'settings.value.accounts:{"count":2}',
+    );
+    expect(keys).toContain("settings.action.logOut");
+    expect(keys).toContain("settings.action.emailAuthor");
   });
 
   it("resolves a header title for every section", () => {

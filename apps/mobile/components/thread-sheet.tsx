@@ -4,6 +4,7 @@ import { StyleSheet, TextInput, View } from "react-native";
 import type { BetaMessage } from "@/lib/types";
 import { formatFullTimestamp } from "@/lib/format";
 import { messageSnippet } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Button, TextButton } from "./ui/button";
@@ -32,6 +33,7 @@ export function ThreadSheet({
   onClose,
   onSend,
 }: ThreadSheetProps) {
+  const { t } = useI18n();
   const [text, setText] = useState("");
 
   useEffect(() => {
@@ -52,47 +54,47 @@ export function ThreadSheet({
       <View style={styles.content}>
         <View style={styles.header}>
           <View style={styles.headerBody}>
-            <AppText variant="section">Thread</AppText>
+            <AppText variant="section">{t("thread.title")}</AppText>
             <AppText variant="micro">
-              {replies.length} {replies.length === 1 ? "reply" : "replies"} ·{" "}
-              {chatTitle}
+              {replies.length === 1
+                ? t("thread.replyCountOne", {
+                    count: replies.length,
+                    chatTitle,
+                  })
+                : t("thread.replyCountOther", {
+                    count: replies.length,
+                    chatTitle,
+                  })}
             </AppText>
           </View>
           <TextButton onPress={onClose} color={colors.moss}>
-            Close
+            {t("common.close")}
           </TextButton>
         </View>
         <Rule />
 
         <View style={styles.root}>
           <AppText variant="micro" color={colors.ink} style={styles.author}>
-            {root.direction === "outgoing" ? "You" : chatTitle} ·{" "}
+            {root.direction === "outgoing" ? t("chat.you") : chatTitle} ·{" "}
             {formatFullTimestamp(root.timestamp)}
           </AppText>
           <AppText variant="reading" style={styles.rootText}>
             {messageSnippet(root)}
           </AppText>
           {root.text ? null : (
-            <AppText variant="micro">
-              This thread starts from a media or poll message. Open it in the
-              conversation for full context.
-            </AppText>
+            <AppText variant="micro">{t("thread.mediaRootNote")}</AppText>
           )}
         </View>
 
         <Rule />
 
         {replies.length === 0 ? (
-          <AppText variant="meta">
-            No replies are loaded yet. Thread history is read from the server's
-            message list filtered by thread id; replies sent here still go to the
-            source.
-          </AppText>
+          <AppText variant="meta">{t("thread.emptyNote")}</AppText>
         ) : (
           replies.map((reply) => (
             <View key={reply.id} style={styles.reply}>
               <AppText variant="micro" color={colors.ink} style={styles.author}>
-                {reply.direction === "outgoing" ? "You" : chatTitle} ·{" "}
+                {reply.direction === "outgoing" ? t("chat.you") : chatTitle} ·{" "}
                 {formatFullTimestamp(reply.timestamp)}
               </AppText>
               <AppText variant="reading" style={styles.replyText}>
@@ -109,9 +111,9 @@ export function ThreadSheet({
           <TextInput
             value={text}
             onChangeText={setText}
-            placeholder="Reply in thread"
+            placeholder={t("thread.replyPlaceholder")}
             placeholderTextColor={colors.moss}
-            accessibilityLabel="Thread reply text"
+            accessibilityLabel={t("thread.replyInputA11y")}
             multiline
             maxLength={8000}
             selectionColor={colors.signal}
@@ -123,14 +125,13 @@ export function ThreadSheet({
             onPress={submit}
             loading={sending}
             disabled={text.trim().length === 0}
-            accessibilityLabel="Send thread reply"
+            accessibilityLabel={t("thread.sendReplyA11y")}
           >
-            Reply
+            {t("chat.action.reply")}
           </Button>
         </View>
         <AppText variant="micro" color={colors.moss}>
-          Threads are available on Discord, Slack and Matrix. Reply history loads
-          from the server when a thread exists.
+          {t("thread.footerNote")}
         </AppText>
       </View>
     </Sheet>

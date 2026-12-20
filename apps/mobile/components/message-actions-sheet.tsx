@@ -199,14 +199,18 @@ export function MessageActionsSheet({
     if (!active) return;
     const target = active;
     dialog.show({
-      title: forEveryone ? "Delete for everyone?" : "Delete for me?",
+      title: forEveryone
+        ? t("chat.action.deleteForEveryoneTitle")
+        : t("chat.action.deleteForMeTitle"),
       message: forEveryone
-        ? "It disappears for other people too. A copy stays encrypted on your server."
-        : "It is hidden from your view here. A copy stays encrypted on your server.",
+        ? t("chat.action.deleteForEveryoneBody")
+        : t("chat.action.deleteForMeBody"),
       actions: [
-        { label: "Cancel", cancel: true },
+        { label: t("common.cancel"), cancel: true },
         {
-          label: forEveryone ? "Delete for everyone" : "Delete for me",
+          label: forEveryone
+            ? t("chat.action.deleteForEveryone")
+            : t("chat.action.deleteForMe"),
           destructive: true,
           onPress: () => {
             void (async () => {
@@ -217,7 +221,9 @@ export function MessageActionsSheet({
                 onClose();
               } catch (cause) {
                 setError(
-                  cause instanceof Error ? cause.message : "The message was not deleted.",
+                  cause instanceof Error
+                    ? cause.message
+                    : t("chat.action.deleteFailed"),
                 );
               } finally {
                 setBusy(false);
@@ -237,7 +243,11 @@ export function MessageActionsSheet({
       await onReveal(active);
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message could not be revealed.");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t("chat.action.revealFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -253,7 +263,9 @@ export function MessageActionsSheet({
       onClose();
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "The message was not saved.",
+        cause instanceof Error
+          ? cause.message
+          : t("chat.action.saveFailed"),
       );
     } finally {
       setBusy(false);
@@ -270,7 +282,9 @@ export function MessageActionsSheet({
       onClose();
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "The reaction was not sent.",
+        cause instanceof Error
+          ? cause.message
+          : t("chat.action.reactFailed"),
       );
     } finally {
       setBusy(false);
@@ -285,7 +299,9 @@ export function MessageActionsSheet({
       header={
         <View style={styles.header}>
           <AppText variant="micro" numberOfLines={2}>
-            {active.deleted ? "Deleted message" : messageSnippet(active)}
+            {active.deleted
+              ? t("chat.action.deletedMessage")
+              : messageSnippet(active)}
           </AppText>
         </View>
       }
@@ -298,7 +314,7 @@ export function MessageActionsSheet({
             <Animated.View
               entering={reduced ? undefined : REACTION_POP}
               style={styles.reactionRow}
-              accessibilityLabel="Quick reactions"
+              accessibilityLabel={t("chat.action.quickReactions")}
             >
               {quickReactions.map((emoji) => {
                 const choice = reactionChoice(active.reactions, userId, emoji);
@@ -313,8 +329,8 @@ export function MessageActionsSheet({
                     accessibilityState={{ selected: choice.selected }}
                     accessibilityLabel={
                       choice.selected
-                        ? `Remove reaction ${emoji}`
-                        : `React with ${emoji}`
+                        ? t("chat.action.removeReaction", { emoji })
+                        : t("chat.action.reactWith", { emoji })
                     }
                     style={({ pressed }) => [
                       styles.reactionButton,
@@ -334,8 +350,8 @@ export function MessageActionsSheet({
                 accessibilityRole="button"
                 accessibilityLabel={
                   galleryOpen
-                    ? "Close emoji gallery"
-                    : "Choose another emoji"
+                    ? t("chat.action.closeGallery")
+                    : t("chat.action.chooseEmoji")
                 }
                 accessibilityState={{ expanded: galleryOpen }}
                 style={({ pressed }) => [
@@ -364,7 +380,7 @@ export function MessageActionsSheet({
         {canReply ? (
           <ActionRow
             icon="reply"
-            label="Reply"
+            label={t("chat.action.reply")}
             index={0}
             onPress={() => {
               onReply(active);
@@ -387,13 +403,20 @@ export function MessageActionsSheet({
         ) : null}
 
         {active.text ? (
-          <ActionRow icon="copy" label="Copy" index={1} onPress={() => void copy()} />
+          <ActionRow
+            icon="copy"
+            label={t("chat.action.copy")}
+            index={1}
+            onPress={() => void copy()}
+          />
         ) : null}
 
         {onStar ? (
           <ActionRow
             icon="star"
-            label={active.starred ? "Saved" : "Save"}
+            label={
+              active.starred ? t("chat.action.saved") : t("chat.action.save")
+            }
             index={2}
             onPress={() => void star()}
           />
@@ -402,7 +425,7 @@ export function MessageActionsSheet({
         {canMore ? (
           <ActionRow
             icon="more"
-            label={moreOpen ? "Less" : "More"}
+            label={moreOpen ? t("chat.action.less") : t("chat.action.more")}
             index={3}
             onPress={() => setMoreOpen((open) => !open)}
           />
@@ -413,7 +436,7 @@ export function MessageActionsSheet({
             {canThread ? (
               <ActionRow
                 icon="thread"
-                label="Thread"
+                label={t("chat.action.thread")}
                 index={4}
                 onPress={() => {
                   onThread?.(active);
@@ -424,7 +447,7 @@ export function MessageActionsSheet({
             {canEdit ? (
               <ActionRow
                 icon="edit"
-                label="Edit"
+                label={t("chat.action.edit")}
                 index={5}
                 onPress={() => {
                   onEdit(active);
@@ -435,7 +458,7 @@ export function MessageActionsSheet({
             {onRemind && !active.deleted ? (
               <ActionRow
                 icon="bell"
-                label="Remind"
+                label={t("chat.action.remind")}
                 index={6}
                 onPress={() => {
                   onRemind(active);
@@ -446,7 +469,7 @@ export function MessageActionsSheet({
             {canReveal ? (
               <ActionRow
                 icon="eye"
-                label={busy ? "Revealing…" : "Reveal"}
+                label={busy ? t("chat.action.revealing") : t("chat.reveal")}
                 index={7}
                 onPress={() => void reveal()}
               />
@@ -457,7 +480,7 @@ export function MessageActionsSheet({
         {canDelete ? (
           <ActionRow
             icon="trash"
-            label="Delete for me"
+            label={t("chat.action.deleteForMe")}
             index={8}
             onPress={() => askDelete(false)}
           />
@@ -465,7 +488,7 @@ export function MessageActionsSheet({
         {canDeleteForEveryone && active.direction === "outgoing" ? (
           <ActionRow
             icon="trash"
-            label="Delete for everyone"
+            label={t("chat.action.deleteForEveryone")}
             danger
             index={9}
             onPress={() => askDelete(true)}

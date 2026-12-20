@@ -6,6 +6,52 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Post-0.6.28 fixes batch (in progress, 2026-12-20)
+
+committed on `beta`; partial OTA `eaa493e0` published for avatar `6ab091f`
+only; server/bridges not deployed, combined OTA for later commits pending;
+working tree has uncommitted i18n WIP. The full request checklist with statuses lives in
+[TODO.md](TODO.md#post-0628--jáchyms-requests-checklist-2026-12-20).
+
+- **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
+  createAccount/startAccountLogin/verifyAccountLogin/accountAction(start),
+  an honest `accounts.stillConnecting` state and a refetch on timeout
+  (`7d394f2`). Bridge-meta `start()` returns after connect and runs
+  `initialSync` in the background with guards, `INSTAGRAM_REQUEST_TIMEOUT_MS`
+  defaults to 15 s, and events serialize with concurrency 1, 425 retry and
+  409 body logging (`553783b`; bridge-meta 132, bridge-chat 123 tests). Server
+  detaches IG login start, uses `BRIDGE_START_TIMEOUT=60s` and
+  `BRIDGE_LOGIN_TIMEOUT=30s`, and makes `upsert_chat` race-safe with
+  idempotent `insert_message` (`c87090e`; cargo test 407 passed, 1 ignored,
+  clippy no new lints). Live diagnosis: Jáchym's IG account (`bfa5cd65…`,
+  Jáchym Šolta) is connected with 60 chats and 542 messages; the timeout was
+  the server's 10 s bridge start vs 14–17 s IG sync.
+- **Clip pal avatar matches clipspace-web.** `brand/assistant/clip-pal.png`
+  and `apps/mobile/assets/clip-pal.png` (512×512; `6ab091f`), OTA republished
+  id `eaa493e0-e637-5f27-a33c-818601cfc0e1`; server-served avatar updates on
+  next restart.
+- **Attach sheet cleanup.** Removed the „Paste photo from clipboard" and
+  „Voice note" tiles; the composer-bar mic and native/Gboard paste stay, dead
+  clipboard code removed (`708494b`).
+- **Send later on empty composer.** The clock tile is enabled and an empty
+  draft shows inline `composer.nothingToSchedule` in all 19 locales
+  (`0919502`).
+- **Gen Z locale.** `nav.conversations` is „DMs 💬" and emoji were added to
+  ~300 values across mobile and web (`329a3c5`).
+- **Quick PIN 4 digits.** `QUICK_PIN_MIN_LENGTH = 4`, `wrapDekForPin` allows
+  4–12, vault PIN stays 6; docs updated (`3925c10`).
+- **Settings search.** Indexes 88 section-row entries translated, adds
+  synonyms and priority ordering, and fixes the „language" no-match
+  (`404631c`, `f753d5c`).
+- **i18n sweep started.** Localized auth/onboarding/accounts/connections/
+  update-gate (~228 new keys across 19 mobile locales, English placeholders
+  for non-en pending translation; non-hook `translateCurrent()`)
+  (`ef95be1`, `31ede01`); settings index/sections/rows and components
+  (~228 keys) with cold-start locale flash fixed via sync `kv.getItemSync`
+  (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`). Remaining
+  screens and translation of new keys into 18 non-English locales are still
+  pending, as are the other open items in the TODO checklist.
+
 ### 0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 (2026-12-20)
 
 Mobile **125 files / 1644 tests** and `tsc --noEmit` clean; web **20 files / 223 tests** and typecheck clean; client-core **36**; scripts **31**; bot scripts **61**; WhatsApp bridge **210**, Meta bridge **116**, chat bridge **119**; contracts build/typecheck; i18n **19 locales** parity (mobile 365 / web 359). Server **403 passed / 1 ignored** (`cargo test -p ppipac-server`, ignored `push::tests::sends_a_real_notification`), `cargo fmt` clean, clippy 177 pre-existing baseline lints (0 new in batch code). On `beta` at release commit `6ad7462` (`release(mobile): 0.6.28 (versionCode 57)`). `runtimeVersion` stays `0.6.0` (JS-compatible with existing APKs); `versionCode` is **57**. APK `ppipac-mobile-0.6.28-beta.apk`: **43,080,892 bytes (41.09 MB)**, sha256 `8bc37d30eef37b94c24f35ce6c968bda97ec4beb159e2d4b69fee9b08c83658d`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`, package `dev.ppipac.mobile`, versionName 0.6.28, versionCode 57, arm64-v8a only. GitHub release `mobile-v0.6.28-beta` targets `6ad7462`. OTA runtime `0.6.0`: update id `423490c0-7c60-5aac-acb8-1c0930d44379`, createdAt `2026-12-20T01:29:47.732Z`, launch asset `_expo/static/js/android/index-425dcc8ff7036e091bc69a4956346546.hbc` (7,857,872 bytes), 49 assets / 50 entries, total ~9.87 MB, published to `~/web/site/downloads/ota/0.6.0/android/` (backup `/tmp/opencode/ota-0.6.0-android-backup/`); manifest, launch asset and web homepage all answer 200 publicly.

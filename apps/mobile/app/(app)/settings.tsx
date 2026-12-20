@@ -119,7 +119,7 @@ export default function SettingsScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
@@ -141,10 +141,10 @@ export default function SettingsScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search settings"
+            placeholder={t("settings.searchPlaceholder")}
             placeholderTextColor={colors.moss}
-            accessibilityLabel="Search settings"
-            accessibilityHint="Filters the settings list as you type"
+            accessibilityLabel={t("settings.searchPlaceholder")}
+            accessibilityHint={t("settings.searchHint")}
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
@@ -154,7 +154,7 @@ export default function SettingsScreen() {
           {query.length > 0 ? (
             <IconButton
               icon="close"
-              label="Clear settings search"
+              label={t("settings.searchClear")}
               size={16}
               color={colors.moss}
               onPress={() => setQuery("")}
@@ -173,15 +173,15 @@ export default function SettingsScreen() {
         {visibleGroups.length === 0 ? (
           <View accessibilityLiveRegion="polite">
             <EmptyState
-              title="No settings match"
-              body={`Nothing in Settings matches “${trimmedQuery}”. Try a shorter or different word.`}
+              title={t("settings.searchNoMatchTitle")}
+              body={t("settings.searchNoMatchBody", { query: trimmedQuery })}
             />
           </View>
         ) : (
           visibleGroups.map(({ group, rows: groupRows }, index) => (
             <View key={group.id} style={styles.group}>
               {index > 0 ? <Rule /> : null}
-              <Section title={group.title}>
+              <Section title={t(group.titleKey)}>
                 <RowList>
                   {groupRows.map((row) => (
                     <SettingsRow

@@ -738,6 +738,7 @@ mod test_hooks {
     use tokio::sync::Barrier;
 
     static GATE: Mutex<Option<(&'static str, Arc<Barrier>)>> = Mutex::new(None);
+    static CHAT_UPSERT_GATE: Mutex<Option<(&'static str, Arc<Barrier>)>> = Mutex::new(None);
     static OPENS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     /// Make the next two `open` calls for `username` meet.
@@ -755,6 +756,31 @@ mod test_hooks {
             let gate = GATE.lock().expect("open gate");
             match gate.as_ref() {
                 Some((armed, barrier)) if *armed == username => Arc::clone(barrier),
+                _ => return,
+            }
+        };
+        barrier.wait().await;
+    }
+
+    /// Make the next two `upsert_chat` calls for `remote_id` meet after their
+    /// SELECT and before their INSERT, so both take the check-then-act race.
+    pub(super) fn arm_chat_upsert(remote_id: &'static str) {
+        *CHAT_UPSERT_GATE.lock().expect("chat upsert gate") =
+            Some((remote_id, Arc::new(Barrier::new(2))));
+    }
+
+    pub(super) fn disarm_chat_upsert() {
+        *CHAT_UPSERT_GATE.lock().expect("chat upsert gate") = None;
+    }
+
+    pub(super) async fn wait_chat_upsert(remote_id: Option<&str>) {
+        let Some(remote_id) = remote_id else {
+            return;
+        };
+        let barrier = {
+            let gate = CHAT_UPSERT_GATE.lock().expect("chat upsert gate");
+            match gate.as_ref() {
+                Some((armed, barrier)) if *armed == remote_id => Arc::clone(barrier),
                 _ => return,
             }
         };
@@ -983,83 +1009,100 @@ impl UserStorage {
     /* --------------------------------------------------------------------- */
 
     pub async fn upsert_chat(&self, new: NewChat) -> Result<Chat, AppError> {
-        let mut existing_title: Option<String> = None;
-        let id = if let Some(remote_id) = &new.remote_id {
-            let row = sqlx::query(
-                "SELECT id, title FROM chats WHERE remote_id = ? \
-                 AND COALESCE(account_id, '') = COALESCE(?, '')",
-            )
-            .bind(remote_id)
-            .bind(new.account_id.map(|id| id.to_string()))
-            .fetch_optional(&self.pool)
-            .await?;
-            match row {
-                Some(row) => {
-                    let id: String = row.try_get("id")?;
-                    existing_title = row.try_get("title")?;
-                    Uuid::parse_str(&id).map_err(|error| {
-                        AppError::internal(format_args!("invalid chat id: {error}"))
-                    })?
+        for attempt in 0..2 {
+            let (id, existing_title) = if let Some(remote_id) = &new.remote_id {
+                let row = sqlx::query(
+                    "SELECT id, title FROM chats WHERE remote_id = ? \
+                     AND COALESCE(account_id, '') = COALESCE(?, '')",
+                )
+                .bind(remote_id)
+                .bind(new.account_id.map(|id| id.to_string()))
+                .fetch_optional(&self.pool)
+                .await?;
+                match row {
+                    Some(row) => {
+                        let id: String = row.try_get("id")?;
+                        let existing_title: Option<String> = row.try_get("title")?;
+                        let id = Uuid::parse_str(&id).map_err(|error| {
+                            AppError::internal(format_args!("invalid chat id: {error}"))
+                        })?;
+                        (id, existing_title)
+                    }
+                    None => (new.id.unwrap_or_else(Uuid::new_v4), None),
                 }
-                None => new.id.unwrap_or_else(Uuid::new_v4),
+            } else {
+                (new.id.unwrap_or_else(Uuid::new_v4), None)
+            };
+
+            // A bridge that has not learned the name yet sends an empty title for
+            // groups or a phone number for direct chats. That must not overwrite a
+            // real name the inbox already had.
+            let title = preserve_known_title(
+                &new.title,
+                existing_title.as_deref(),
+                new.remote_id.as_deref(),
+                new.kind,
+            );
+
+            let now = now_ms();
+            #[cfg(test)]
+            if attempt == 0 {
+                test_hooks::wait_chat_upsert(new.remote_id.as_deref()).await;
             }
-        } else {
-            new.id.unwrap_or_else(Uuid::new_v4)
-        };
+            let result = sqlx::query(
+                "INSERT INTO chats \
+                 (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, muted, \
+                  source, account_id, pinned, labels, draft, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?, 0, '[]', NULL, ?, ?) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                   remote_id = COALESCE(excluded.remote_id, chats.remote_id), \
+                   title = CASE \
+                     WHEN excluded.title = '' THEN chats.title \
+                     WHEN excluded.title = COALESCE(excluded.remote_id, chats.remote_id) \
+                       AND chats.title != COALESCE(chats.remote_id, '') \
+                     THEN chats.title \
+                     ELSE excluded.title \
+                   END, \
+                   kind = excluded.kind, \
+                   avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url), \
+                   source = excluded.source, \
+                   account_id = COALESCE(excluded.account_id, chats.account_id), \
+                   updated_at = excluded.updated_at",
+            )
+            .bind(id.to_string())
+            .bind(new.remote_id.as_deref())
+            .bind(&title)
+            .bind(new.kind.as_str())
+            .bind(new.avatar_url.as_deref())
+            .bind(new.source.as_str())
+            .bind(new.account_id.map(|id| id.to_string()))
+            .bind(now)
+            .bind(now)
+            .execute(&self.pool)
+            .await;
 
-        // A bridge that has not learned the name yet sends an empty title for
-        // groups or a phone number for direct chats. That must not overwrite a
-        // real name the inbox already had.
-        let title = preserve_known_title(
-            &new.title,
-            existing_title.as_deref(),
-            new.remote_id.as_deref(),
-            new.kind,
-        );
-
-        let now = now_ms();
-        let result = sqlx::query(
-            "INSERT INTO chats \
-             (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, muted, \
-              source, account_id, pinned, labels, draft, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?, 0, '[]', NULL, ?, ?) \
-             ON CONFLICT(id) DO UPDATE SET \
-               remote_id = COALESCE(excluded.remote_id, chats.remote_id), \
-               title = CASE \
-                 WHEN excluded.title = '' THEN chats.title \
-                 WHEN excluded.title = COALESCE(excluded.remote_id, chats.remote_id) \
-                   AND chats.title != COALESCE(chats.remote_id, '') \
-                 THEN chats.title \
-                 ELSE excluded.title \
-               END, \
-               kind = excluded.kind, \
-               avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url), \
-               source = excluded.source, \
-               account_id = COALESCE(excluded.account_id, chats.account_id), \
-               updated_at = excluded.updated_at",
-        )
-        .bind(id.to_string())
-        .bind(new.remote_id.as_deref())
-        .bind(&title)
-        .bind(new.kind.as_str())
-        .bind(new.avatar_url.as_deref())
-        .bind(new.source.as_str())
-        .bind(new.account_id.map(|id| id.to_string()))
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await;
-
-        if let Err(error) = result {
-            if is_unique_violation(&error) {
-                return Err(AppError::conflict("chat remote id is already in use"));
+            match result {
+                Ok(_) => {
+                    return self
+                        .get_chat(id)
+                        .await?
+                        .ok_or_else(|| AppError::internal("chat disappeared after upsert"));
+                }
+                Err(error)
+                    if is_unique_violation(&error) && attempt == 0 && new.remote_id.is_some() =>
+                {
+                    // Another writer inserted the same (account_id, remote_id) between
+                    // our SELECT and INSERT. The loop retries once: the SELECT now
+                    // finds the winner, so the INSERT ... ON CONFLICT(id) merges into
+                    // that row instead of rejecting the event with 409.
+                }
+                Err(error) if is_unique_violation(&error) => {
+                    return Err(AppError::conflict("chat remote id is already in use"));
+                }
+                Err(error) => return Err(error.into()),
             }
-            return Err(error.into());
         }
-
-        self.get_chat(id)
-            .await?
-            .ok_or_else(|| AppError::internal("chat disappeared after upsert"))
+        unreachable!("upsert_chat returns within two attempts")
     }
 
     pub async fn get_chat(&self, id: Uuid) -> Result<Option<Chat>, AppError> {
@@ -6453,6 +6496,70 @@ mod tests {
         assert_eq!(updated.unread_count, 1);
         let read = storage.mark_read(chat.id).await.expect("read");
         assert_eq!(read.unread_count, 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_upsert_chat_for_the_same_remote_id_returns_one_chat() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let account_id = Uuid::new_v4();
+        let remote_id = "race-chat@s.whatsapp.net";
+        let new_chat = || NewChat {
+            id: None,
+            remote_id: Some(remote_id.to_owned()),
+            title: "Race".to_owned(),
+            kind: ChatKind::Direct,
+            avatar_url: None,
+            source: Source::Whatsapp,
+            account_id: Some(account_id),
+        };
+
+        // Both tasks pass the SELECT before either INSERTs, exactly the window
+        // the unique index on (account_id, remote_id) used to turn into 409.
+        test_hooks::arm_chat_upsert(remote_id);
+        let (first, second) = tokio::join!(
+            storage.upsert_chat(new_chat()),
+            storage.upsert_chat(new_chat()),
+        );
+        test_hooks::disarm_chat_upsert();
+
+        let first = first.expect("first upsert");
+        let second = second.expect("second upsert");
+        assert_eq!(first.id, second.id, "both callers must share the winner");
+        assert_eq!(first.remote_id.as_deref(), Some(remote_id));
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM chats WHERE remote_id = ? AND account_id = ?")
+                .bind(remote_id)
+                .bind(account_id.to_string())
+                .fetch_one(&storage.pool)
+                .await
+                .expect("count");
+        assert_eq!(rows, 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_duplicate_message_insert_is_idempotent() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "race-chat-messages", "Race").await;
+        let mut message = new_message(chat.id, "hello", 1_000);
+        message.remote_id = Some("race-message".to_owned());
+
+        let (first, second) = tokio::join!(
+            storage.insert_message(message.clone()),
+            storage.insert_message(message.clone()),
+        );
+
+        let first = first.expect("first insert");
+        let second = second.expect("second insert");
+        assert_eq!(first.id, second.id, "the loser must return the winner");
+        assert_eq!(first.text.as_deref(), Some("hello"));
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = ? AND remote_id = ?")
+                .bind(chat.id.to_string())
+                .bind("race-message")
+                .fetch_one(&storage.pool)
+                .await
+                .expect("count");
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]
