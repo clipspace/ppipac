@@ -1,5 +1,6 @@
 //Co-created by ai DeepSeek V4.1 Flash 1214
 import type { InstagramClient } from "./client.js";
+import { BadRequestError, NotFoundError } from "../errors.js";
 import type {
   InstagramBrowseAuthor,
   InstagramFeedItem,
@@ -332,6 +333,58 @@ export function normalizeInstagramReel(
     height,
     duration_ms: durationMs(media) ?? 0,
   };
+}
+
+const SHORTCODE_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const SHORTCODE_PATTERN = /^[A-Za-z0-9_-]{5,32}$/;
+
+/**
+ * Instagram media URLs carry a base64url-like shortcode. Decode it into the
+ * decimal media pk the private API expects (`/api/v1/media/<pk>/info/`).
+ * Returns null for malformed input.
+ */
+export function shortcodeToMediaPk(shortcode: string): string | null {
+  if (!SHORTCODE_PATTERN.test(shortcode)) return null;
+  let pk = 0n;
+  for (const char of shortcode) {
+    const digit = SHORTCODE_ALPHABET.indexOf(char);
+    if (digit < 0) return null;
+    pk = pk * 64n + BigInt(digit);
+  }
+  return pk.toString();
+}
+
+/**
+ * Resolve a single reel/post shortcode via `GET /api/v1/media/<pk>/info/`.
+ * Normalized through the same reel normalizer so it matches `/reels` items.
+ */
+export async function resolveInstagramMedia(
+  ig: InstagramClient,
+  shortcode: string,
+): Promise<InstagramReelItem> {
+  const pk = shortcodeToMediaPk(shortcode);
+  if (pk === null) {
+    throw new BadRequestError("shortcode is not a valid Instagram media code");
+  }
+  const body = await ig.media.info(pk);
+  const root = asRecord(body);
+  const items = asArray(root?.["items"]);
+  if (items.length === 0) {
+    throw new NotFoundError("Instagram media not found.");
+  }
+  const raw = asRecord(items[0]);
+  if (raw === null) {
+    throw new Error("Instagram returned an unexpected media response");
+  }
+  const fallbackAuthor = { pk: "0", username: "", full_name: "" };
+  const reel =
+    normalizeInstagramReel(raw) ??
+    normalizeInstagramReel(raw, fallbackAuthor);
+  if (reel === null) {
+    throw new Error("Instagram returned an unexpected media response");
+  }
+  return reel;
 }
 
 function nextCursor(

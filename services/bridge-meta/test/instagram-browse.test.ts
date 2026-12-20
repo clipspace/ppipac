@@ -10,6 +10,8 @@ import {
   fetchInstagramReels,
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
+  resolveInstagramMedia,
+  shortcodeToMediaPk,
 } from "../src/instagram-user/browse.js";
 import { InstagramUserSession } from "../src/instagram-user/session.js";
 import { parseCredentials } from "../src/credentials.js";
@@ -114,6 +116,10 @@ class FakeInstagram {
       moreAvailable: false,
       items: async () => [],
     }),
+  };
+
+  readonly media = {
+    info: vi.fn(async (_pk: string): Promise<unknown> => ({ items: [] })),
   };
 
   asClient(): InstagramClient {
@@ -378,6 +384,172 @@ describe("Instagram reels normalization", () => {
         full_name: "Erin E",
       },
     });
+  });
+});
+
+describe("Instagram media shortcode lookup", () => {
+  it("decodes shortcodes into media pks with known vectors", () => {
+    expect(shortcodeToMediaPk("Dd1gQBsCWE8")).toBe("3996242083173720380");
+    expect(shortcodeToMediaPk("Ceyjk2WuKsZ")).toBe("2860505177225997081");
+    expect(shortcodeToMediaPk("DH3tWudxIKB")).toBe("3600545900919030401");
+    expect(shortcodeToMediaPk("DEiyb48AeB9")).toBe("3540614075954356349");
+    expect(shortcodeToMediaPk("DF5s0duxDts")).toBe("3565077699422862188");
+    expect(shortcodeToMediaPk("BjNLpA1AhXM")).toBe("1787135824035452364");
+  });
+
+  it("rejects malformed shortcodes", () => {
+    expect(shortcodeToMediaPk("")).toBeNull();
+    expect(shortcodeToMediaPk("abcd")).toBeNull();
+    expect(shortcodeToMediaPk("bad!")).toBeNull();
+    expect(shortcodeToMediaPk("abc def")).toBeNull();
+    expect(shortcodeToMediaPk("a".repeat(33))).toBeNull();
+  });
+
+  it("resolves media info into the reels item shape", async () => {
+    const fake = new FakeInstagram();
+    const media = (fixture("instagram-reels.json").items as Json[])[0]!.media;
+    fake.media.info.mockResolvedValueOnce({ items: [media] });
+    const session = await startedSession(fake);
+
+    const item = await session.instagramMedia("Dd1gQBsCWE8");
+    expect(fake.media.info).toHaveBeenCalledWith("3996242083173720380");
+    expect(item).toMatchObject({
+      id: "5001_42",
+      caption: "reel one",
+      video_url: "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4",
+      thumbnail_url:
+        "https://scontent-lhr.cdninstagram.com/v/t51/reel_thumb.jpg?stp=dst-jpg_s640x640",
+      width: 1080,
+      height: 1920,
+      duration_ms: 15_200,
+      author: { pk: "42", username: "alice" },
+    });
+    await session.stop();
+  });
+
+  it("tolerates a missing author on media info responses", async () => {
+    const fake = new FakeInstagram();
+    fake.media.info.mockResolvedValueOnce({
+      items: [
+        {
+          id: "7001_99",
+          media_type: 2,
+          taken_at: 1700002000,
+          video_versions: [
+            {
+              url: "https://cdn.example/no_user.mp4",
+              width: 720,
+              height: 1280,
+            },
+          ],
+          video_duration: 4,
+        },
+      ],
+    });
+    const session = await startedSession(fake);
+
+    const item = await session.instagramMedia("Ceyjk2WuKsZ");
+    expect(item).toMatchObject({
+      id: "7001_99",
+      video_url: "https://cdn.example/no_user.mp4",
+      author: { pk: "0", username: "", full_name: "", avatar_url: null },
+    });
+    await session.stop();
+  });
+
+  it("maps missing items and 404 responses to 404 not_found", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+
+    fake.media.info.mockResolvedValueOnce({ items: [] });
+    await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+      name: "NotFoundError",
+      code: "not_found",
+      statusCode: 404,
+      message: "Instagram media not found.",
+    });
+
+    fake.media.info.mockRejectedValueOnce(igError(404, "not found"));
+    await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+      name: "NotFoundError",
+      code: "not_found",
+      statusCode: 404,
+    });
+    await session.stop();
+  });
+
+  it("rejects malformed shortcodes before calling Instagram", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+    fake.media.info.mockClear();
+
+    await expect(session.instagramMedia("bad!")).rejects.toMatchObject({
+      name: "BadRequestError",
+      code: "bad_request",
+      statusCode: 400,
+    });
+    expect(fake.media.info).not.toHaveBeenCalled();
+    await session.stop();
+  });
+
+  it("maps 401 to unauthorized and 429 to rate limiting", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+
+    fake.media.info.mockRejectedValueOnce(igError(429, "rate limited"));
+    await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+      name: "BridgeUnavailableError",
+      code: "bridge_unavailable",
+      statusCode: 429,
+      message: "Instagram is rate limiting requests; try again shortly.",
+    });
+
+    fake.media.info.mockRejectedValueOnce(igError(401, "login_required"));
+    await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+      name: "UnauthorizedError",
+      code: "unauthorized",
+      statusCode: 401,
+      message: "Instagram signed this session out. Sign in again to reconnect.",
+    });
+    expect(session.status()).toMatchObject({
+      state: "error",
+      connected: false,
+    });
+  });
+
+  it("maps unexpected media payloads and failures to 502", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+
+    fake.media.info.mockResolvedValueOnce({ items: [{ id: "1_2" }] });
+    await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+      name: "BridgeUnavailableError",
+      code: "bridge_unavailable",
+      statusCode: 502,
+      message: "Instagram media is unavailable right now.",
+    });
+
+    fake.media.info.mockRejectedValueOnce(igError(500, "boom"));
+    await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+      statusCode: 502,
+      message: "Instagram media is unavailable right now.",
+    });
+    await session.stop();
+  });
+
+  it("resolves directly through resolveInstagramMedia", async () => {
+    const fake = new FakeInstagram();
+    const media = (fixture("instagram-reels.json").items as Json[])[1]!.media;
+    fake.media.info.mockResolvedValueOnce({ items: [media] });
+    const item = await resolveInstagramMedia(
+      fake.asClient(),
+      "Dd4130dzCrh",
+    );
+    expect(fake.media.info).toHaveBeenCalledTimes(1);
+    expect(item.id).toBe("5002_43");
+    expect(item.video_url).toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51/dave_reel.mp4",
+    );
   });
 });
 
