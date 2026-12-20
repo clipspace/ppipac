@@ -22,6 +22,14 @@ Jáchym unlocks). OTA runtime 0.6.0 published on top of `eaa493e0`: id
 unchanged (0.6.28/57). The full request checklist with statuses lives in
 [TODO.md](TODO.md#post-0628--jáchyms-requests-checklist-2026-12-20).
 
+**Status of later commits `f7d9ac3`…`7a0a236`:** committed on `beta` but **not
+deployed yet** — deploy (server + bridge-meta dist rebuild, bridge-chat,
+whatsapp-bridge, web), new OTA, final full test matrix, verification and final
+checklist tick are pending. Still in progress: mobile WhatsApp call button,
+call message rows and `call.*` keys; mobile inline Instagram reel playback and
+Reels entry from home action menu; delta translation of the new `call.*` /
+reel keys in the 18 locales.
+
 - **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
   createAccount/startAccountLogin/verifyAccountLogin/accountAction(start),
   an honest `accounts.stillConnecting` state and a refetch on timeout
@@ -58,9 +66,15 @@ unchanged (0.6.28/57). The full request checklist with statuses lives in
   (~228 keys) with cold-start locale flash fixed via sync `kv.getItemSync`
   (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`); rules,
   details, search and error copy (+824 keys, all 19 locales English
-  placeholders; mobile 1652 tests) (`c97fc11`). Translation of ~1650
-  English-placeholder keys per locale into all 18 non-English locales is in
-  progress in parallel.
+  placeholders; mobile 1652 tests) (`c97fc11`).
+- **All 18 non-English mobile locales translated.** Replaced ~1600–1660
+  English-placeholder keys per locale with real translations; 2007 keys per
+  locale and parity tests passing. Commits: `f7d9ac3` ru, `882420b` sk,
+  `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es,
+  `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja,
+  `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz.
+  Delta translation of the new `call.*` / reel keys added afterwards is still
+  pending (English placeholders in the 18 locales).
 - **Voice recording controls and voice notes.** Trash/pause-play/stop icons
   replace words, real pause via `recorder.pause()`, timer freeze, and
   `voice_note=true` on recording uploads including staged uploads
@@ -78,19 +92,31 @@ unchanged (0.6.28/57). The full request checklist with statuses lives in
 - **Idempotent sends, cache and entrance polish.** `client_id` contracts /
   server / DB / echo, optimistic reconcile by `client_id`, stable row key,
   Reanimated send animation and typing-bar ghost fix (mobile 1683, server 410)
-  (`8db7700`). Independent review passed with follow-ups still in progress:
-  atomic `client_id` claim race, failed-row retry, minor reconcile/animation
-  details.
+  (`8db7700`). Review follow-ups shipped: `4699d8b` atomic `client_id` claim +
+  failed-row retry (server 416→420 tests, clippy 0 new), `2f62763` reconcile
+  row preservation on page refetch, `7c9c8c8` send entrance only for local
+  sends.
+- **WhatsApp calls backend.** Bridge call events become one `kind:"call"`
+  message per call (missed/declined/answered, video flag, dedupe by `call_id`,
+  unknown caller chat upsert, locked-vault replay silent, call notification
+  copy; server 419 tests, WA bridge 212 tests) (`7157e90`). Mobile Call button,
+  call message rows and `call.*` keys remain in progress.
+- **Instagram reels backend.** Bridge-meta `GET /accounts/:id/instagram/media?shortcode=`
+  resolves shortcode→pk (149 tests, `be1f662`); server
+  `GET /api/v1/accounts/{id}/instagram/media?url=` plus contract wrapper
+  (420 tests, clippy 0 new, `7a0a236`). Mobile inline reel playback in chat
+  (`LinkPreviewCard` + `expo-video`) and Reels entry from the home action menu
+  are pending.
 - **Contact and full chat-history search.** Server metadata search by phone,
   username, nickname, name plus nickname and `sender_name` match;
   `SearchResponse.chats` hits; mobile `lib/contact-search.ts` wired into inbox
   filter and share picker, global search chat hits, in-chat debounced server
   search merged with local; server 412 passed, mobile 1697, clippy 0 new
-  (`d065b6a`). Remaining: inline Instagram reel playback in chat (bridge-meta
-  single-media endpoint + server route + `LinkPreviewCard` inline `expo-video`
-  player) and Reels entry from the home action menu (design done),
-  WhatsApp-calls fallback decision, and translation of the ~1650 placeholder
-  keys into 18 locales.
+  (`d065b6a`).
+- **Not deployed yet.** Commits after `d065b6a` through `7a0a236` (translations,
+  send follow-ups, calls backend, reels backend) are on `beta` only; final full
+  test matrix, deploy (server + bridge-meta dist rebuild, bridge-chat,
+  whatsapp-bridge, web), new OTA and verification are pending.
 
 ### 0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 (2026-12-20)
 
