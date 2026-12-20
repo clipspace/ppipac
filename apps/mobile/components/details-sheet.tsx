@@ -20,6 +20,8 @@ import {
   type GroupMemberAction,
 } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
+import { tapLight } from "@/lib/haptics";
+import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useCachedData, queryClient, queryKeys } from "@/lib/query";
@@ -263,6 +265,8 @@ export function DetailsSheet({
               item.phone_number.replace(/[\s()-]/g, "")),
       )
     : undefined;
+
+  const callPhone = whatsappCallPhone({ chat, participants, contacts });
 
   const source = chat ? sourceLabel(chat.source) : t("details.conversation");
   const accountStatus = account
@@ -793,6 +797,23 @@ export function DetailsSheet({
                 ) : (
                   <InfoLine>{t("details.noPhone")}</InfoLine>
                 )}
+                {callPhone ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("call.button")}
+                    onPress={() => {
+                      tapLight();
+                      void openWhatsAppCall(callPhone);
+                    }}
+                    style={({ pressed }) => [
+                      styles.callRow,
+                      pressed ? { opacity: 0.7 } : null,
+                    ]}
+                  >
+                    <Icon name="phone" size={17} color={colors.accent} />
+                    <AppText variant="body">{t("call.button")}</AppText>
+                  </Pressable>
+                ) : null}
               </Section>
             ) : null}
 
@@ -1096,6 +1117,14 @@ const styles = StyleSheet.create({
     backgroundColor: colors.highlight,
   },
   section: { gap: 5 },
+  callRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    alignSelf: "flex-start",
+    paddingVertical: 6,
+    paddingRight: 10,
+  },
   adminDanger: { paddingTop: 6 },
   inline: { flexDirection: "row", alignItems: "center", gap: 7 },
   inlineWrap: {

@@ -41,6 +41,7 @@ import { useGenZState } from "@/lib/gen-z";
 import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { useVideoInViewport } from "@/components/video-visibility";
+import { callMessageInfo, callMessageLabelKey } from "@/lib/call-message";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
 import { sameReactionEmoji } from "@/lib/reaction-emoji";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
@@ -224,6 +225,47 @@ function SystemNotice({ text }: { text: string }) {
       <AppText variant="micro" style={styles.systemText}>
         {text}
       </AppText>
+      <View style={styles.systemRule} />
+    </View>
+  );
+}
+
+/** A call event in the timeline: icon, caller (when known), label and time. */
+function CallNotice({
+  text,
+  video,
+  unanswered,
+}: {
+  text: string;
+  video: boolean;
+  unanswered: boolean;
+}) {
+  const tint = unanswered ? colors.signal : colors.muted;
+  const content = (
+    <View style={styles.callLabel}>
+      <Icon name={video ? "video" : "phone"} size={14} color={tint} />
+      <AppText
+        variant="micro"
+        style={[styles.callText, unanswered ? styles.callUnansweredText : null]}
+      >
+        {text}
+      </AppText>
+    </View>
+  );
+  if (separatorStyle === "text") {
+    return <View style={styles.systemTextRow}>{content}</View>;
+  }
+  if (separatorStyle === "chip") {
+    return (
+      <View style={styles.systemChipRow}>
+        <View style={styles.systemChip}>{content}</View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.systemRow}>
+      <View style={styles.systemRule} />
+      {content}
       <View style={styles.systemRule} />
     </View>
   );
@@ -915,6 +957,20 @@ export const MessageRow = memo(function MessageRow({
   const rowStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: replyOffset.value }],
   }));
+
+  if (message.kind === "call") {
+    const info = callMessageInfo(message);
+    const label = t(callMessageLabelKey(info));
+    const caller = message.sender_name?.trim() ?? "";
+    const head = caller !== "" ? `${caller} · ${label}` : label;
+    return (
+      <CallNotice
+        text={`${head} · ${formatTime(message.timestamp)}`}
+        video={info.isVideo}
+        unanswered={info.status !== "answered"}
+      />
+    );
+  }
 
   if (message.kind === "system") {
     // Old bridge builds stored encrypted add-ons as empty system rows, and
@@ -2117,6 +2173,15 @@ const styles = StyleSheet.create({
     backgroundColor: bubbleTokens.chipColor,
   },
   systemChipText: { textAlign: "center", color: bubbleTokens.chipText },
+  callLabel: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    flexShrink: 1,
+  },
+  callText: { textAlign: "center", color: colors.muted },
+  callUnansweredText: { color: colors.signal },
   swipeContainer: { backgroundColor: bubbleTokens.wallColor, overflow: "hidden" },
   swipeContainerBare: { backgroundColor: "transparent" },
   // The cue sits under the bubble, aligned to the side the reply comes from.

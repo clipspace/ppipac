@@ -5,6 +5,7 @@
 
 import type { MediaKind } from "@ppipac/contracts";
 
+import { callMessageInfo, callMessageLabelKey } from "./call-message";
 import { translateCurrent } from "./i18n/locales";
 import {
   mentionIndexFromRefs,
@@ -274,6 +275,9 @@ export function isWhatsAppPlaceholder(text: string | null | undefined): boolean 
 export function messageSnippet(message: BetaMessage | null | undefined): string {
   if (!message) return "";
   if (message.deleted) return translateCurrent("format.messageDeleted");
+  if (message.kind === "call") {
+    return translateCurrent(callMessageLabelKey(callMessageInfo(message)));
+  }
   if (message.kind === "system") {
     if (!message.text) return "";
     if (isReactionOnlyText(message.text)) return "";

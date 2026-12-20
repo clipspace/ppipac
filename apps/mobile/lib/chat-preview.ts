@@ -1,3 +1,4 @@
+import { callMessageInfo } from "./call-message";
 import type { BetaMessage } from "./types";
 
 /**
@@ -16,6 +17,7 @@ export type PreviewGlyph =
   | "document"
   | "sticker"
   | "poll"
+  | "phone"
   | null;
 
 /** `sent` draws one check; `delivered` and `read` draw the double check. */
@@ -40,11 +42,16 @@ export function previewSemantics(
   if (!message || message.kind === "system") {
     return { glyph: null, receipt: null };
   }
-  const glyph: PreviewGlyph = message.poll
-    ? "poll"
-    : message.media
-      ? (MEDIA_GLYPHS[message.media.kind] ?? null)
-      : null;
+  const glyph: PreviewGlyph =
+    message.kind === "call"
+      ? callMessageInfo(message).isVideo
+        ? "video"
+        : "phone"
+      : message.poll
+        ? "poll"
+        : message.media
+          ? (MEDIA_GLYPHS[message.media.kind] ?? null)
+          : null;
   let receipt: PreviewReceipt = null;
   if (message.direction === "outgoing") {
     if (message.status === "read") receipt = "read";

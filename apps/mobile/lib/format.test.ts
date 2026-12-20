@@ -10,6 +10,7 @@ import {
   mentionToken,
   messageSnippet,
 } from "./format";
+import type { BetaMessage } from "./types";
 
 describe("isReactionOnlyText", () => {
   it("recognises the loose emoji rows old bridges stored", () => {
@@ -147,6 +148,55 @@ describe("WhatsApp placeholders", () => {
       reactions: [],
     } as unknown as Parameters<typeof messageSnippet>[0];
     expect(messageSnippet(placeholder)).toBe("Message hasn't arrived");
+  });
+});
+
+describe("call snippets", () => {
+  const base = {
+    id: "c1",
+    chat_id: "chat-1",
+    sender_id: "bob",
+    timestamp: "2026-12-14T14:10:00.000Z",
+    direction: "incoming",
+    kind: "call" as const,
+    text: null,
+    media: null,
+    poll: null,
+    status: "delivered",
+    raw_metadata: null,
+  };
+
+  it("reports a missed call", () => {
+    expect(
+      messageSnippet({ ...base, raw_metadata: { status: "missed" } } as unknown as BetaMessage),
+    ).toBe("Missed call");
+  });
+
+  it("reports a declined call", () => {
+    expect(
+      messageSnippet({ ...base, raw_metadata: { status: "declined" } } as unknown as BetaMessage),
+    ).toBe("Declined call");
+  });
+
+  it("reports an answered call", () => {
+    expect(
+      messageSnippet({ ...base, raw_metadata: { status: "answered" } } as unknown as BetaMessage),
+    ).toBe("Call");
+  });
+
+  it("uses video variants when is_video is set", () => {
+    expect(
+      messageSnippet({
+        ...base,
+        raw_metadata: { status: "missed", is_video: true },
+      } as unknown as BetaMessage),
+    ).toBe("Missed video call");
+    expect(
+      messageSnippet({
+        ...base,
+        raw_metadata: { status: "answered", is_video: true },
+      } as unknown as BetaMessage),
+    ).toBe("Video call");
   });
 });
 
