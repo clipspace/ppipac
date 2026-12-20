@@ -11,6 +11,7 @@ import {
 
 import {
   detectDeviceLocale,
+  LOCALE_STORAGE_KEY,
   LOCALES,
   normalizeLocale,
   resolveLocale,
@@ -22,6 +23,7 @@ import {
   type TranslationParams,
 } from "./locales";
 import { readLocale, writeLocale } from "../settings";
+import { kv } from "../kv";
 
 export interface I18nValue {
   locale: Locale;
@@ -32,6 +34,16 @@ export interface I18nValue {
 
 const I18nContext = createContext<I18nValue | null>(null);
 
+/** Native kv-store offers getItemSync; web storage has no synchronous read. */
+function readStoredLocaleSync(): Locale | null {
+  try {
+    const store = kv as { getItemSync?: (key: string) => string | null };
+    return normalizeLocale(store.getItemSync?.(LOCALE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
 export function I18nProvider({
   children,
   initialLocale = "en",
@@ -40,7 +52,9 @@ export function I18nProvider({
   /** Keeps the first render deterministic while the stored choice loads. */
   initialLocale?: Locale;
 }) {
-  const [locale, setLocaleState] = useState<Locale>(initialLocale);
+  const [locale, setLocaleState] = useState<Locale>(
+    () => readStoredLocaleSync() ?? initialLocale,
+  );
   setActiveLocale(locale);
 
   useEffect(() => {

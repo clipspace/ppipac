@@ -5,11 +5,18 @@
  * same state its section screen reads. Keeping the mapping here (and pure)
  * means a row cannot disagree with the screen it opens.
  *
- * Titles are English literals unless a translation key already existed for
- * that string; adding new translations is a separate change.
+ * Titles and values are translation keys with English fallbacks, so the index
+ * and every section header name the same destination in the active language.
  */
 
-import type { TranslationKey } from "./i18n";
+type Translate = (key: TranslationKey, params?: TranslationParams) => string;
+
+function translateEnglishDefault(key: TranslationKey, params?: TranslationParams): string {
+  return translateEnglish("en", key, params);
+}
+
+import type { TranslationKey, TranslationParams } from "./i18n";
+import { translate as translateEnglish } from "./i18n/locales";
 
 export type SettingsSectionId =
   | "account"
@@ -29,13 +36,14 @@ export type SettingsGroupId = "personal" | "app" | "advanced";
 export interface SettingsGroup {
   id: SettingsGroupId;
   title: string;
+  titleKey: TranslationKey;
 }
 
 /** Beeper's three clusters: the person, the app, the plumbing. */
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  { id: "personal", title: "Personal" },
-  { id: "app", title: "App" },
-  { id: "advanced", title: "Advanced" },
+  { id: "personal", title: "Personal", titleKey: "settings.group.personal" },
+  { id: "app", title: "App", titleKey: "settings.group.app" },
+  { id: "advanced", title: "Advanced", titleKey: "settings.group.advanced" },
 ];
 
 export interface SettingsSectionDefinition {
@@ -54,8 +62,18 @@ export const SETTINGS_SECTION_DEFINITIONS: readonly SettingsSectionDefinition[] 
     title: "Account",
     titleKey: "settings.account",
   },
-  { id: "chats", group: "personal", title: "Chats" },
-  { id: "appearance", group: "app", title: "Appearance" },
+  {
+    id: "chats",
+    group: "personal",
+    title: "Chats",
+    titleKey: "settings.section.chats.title",
+  },
+  {
+    id: "appearance",
+    group: "app",
+    title: "Appearance",
+    titleKey: "settings.section.appearance.title",
+  },
   {
     id: "notifications",
     group: "app",
@@ -68,11 +86,31 @@ export const SETTINGS_SECTION_DEFINITIONS: readonly SettingsSectionDefinition[] 
     title: "Preferences",
     titleKey: "settings.preferences.title",
   },
-  { id: "automation", group: "app", title: "Automation" },
-  { id: "backup", group: "app", title: "Backup" },
-  { id: "feedback", group: "app", title: "Feedback" },
+  {
+    id: "automation",
+    group: "app",
+    title: "Automation",
+    titleKey: "settings.section.automation.title",
+  },
+  {
+    id: "backup",
+    group: "app",
+    title: "Backup",
+    titleKey: "settings.section.backup.title",
+  },
+  {
+    id: "feedback",
+    group: "app",
+    title: "Feedback",
+    titleKey: "settings.section.feedback.title",
+  },
   { id: "experimental", group: "advanced", title: "Experimental", titleKey: "settings.experimental.title" },
-  { id: "device", group: "advanced", title: "This device" },
+  {
+    id: "device",
+    group: "advanced",
+    title: "This device",
+    titleKey: "settings.section.device.title",
+  },
   {
     id: "danger",
     group: "advanced",
@@ -123,7 +161,7 @@ export function settingsSection(
 
 export function sectionTitle(
   id: SettingsSectionId,
-  translate?: (key: TranslationKey) => string,
+  translate?: Translate,
 ): string {
   const definition = settingsSection(id);
   return translate && definition.titleKey
@@ -131,17 +169,17 @@ export function sectionTitle(
     : definition.title;
 }
 
-function accountValue(state: SettingsSectionState): string {
-  if (state.storageMode === "plain") return "Plain storage";
-  if (state.accountStatus === "unlocked") return "Unlocked";
-  if (state.accountStatus === "locked") return "Locked";
+function accountValue(state: SettingsSectionState, translate: Translate): string {
+  if (state.storageMode === "plain") return translate("settings.value.plainStorage");
+  if (state.accountStatus === "unlocked") return translate("settings.value.unlocked");
+  if (state.accountStatus === "locked") return translate("settings.value.locked");
   return UNKNOWN;
 }
 
-function chatsValue(state: SettingsSectionState): string {
-  if (state.accountCount <= 0) return "No accounts";
-  if (state.accountCount === 1) return "1 account";
-  return `${state.accountCount} accounts`;
+function chatsValue(state: SettingsSectionState, translate: Translate): string {
+  if (state.accountCount <= 0) return translate("settings.value.noAccounts");
+  if (state.accountCount === 1) return translate("settings.value.oneAccount");
+  return translate("settings.value.accounts", { count: state.accountCount });
 }
 
 function appearanceValue(state: SettingsSectionState): string {
@@ -150,88 +188,104 @@ function appearanceValue(state: SettingsSectionState): string {
     : state.appearanceName;
 }
 
-const NOTIFICATION_VALUES: Record<"all" | "mentions" | "none", string> = {
-  all: "All",
-  mentions: "Mentions only",
-  none: "Muted",
+const NOTIFICATION_VALUES: Record<
+  "all" | "mentions" | "none",
+  TranslationKey
+> = {
+  all: "settings.value.notificationsAll",
+  mentions: "settings.value.mentionsOnly",
+  none: "settings.value.muted",
 };
 
-function notificationsValue(state: SettingsSectionState): string {
+function notificationsValue(
+  state: SettingsSectionState,
+  translate: Translate,
+): string {
   return state.notificationsMode
-    ? NOTIFICATION_VALUES[state.notificationsMode]
+    ? translate(NOTIFICATION_VALUES[state.notificationsMode])
     : UNKNOWN;
 }
 
-function preferencesValue(state: SettingsSectionState): string {
+function preferencesValue(state: SettingsSectionState, translate: Translate): string {
   if (state.incognito === null) return UNKNOWN;
-  return state.incognito ? "Incognito on" : "Incognito off";
+  return translate(
+    state.incognito ? "settings.value.incognitoOn" : "settings.value.incognitoOff",
+  );
 }
 
-function automationValue(state: SettingsSectionState): string {
+function automationValue(state: SettingsSectionState, translate: Translate): string {
   if (state.scheduler === null) return UNKNOWN;
-  return state.scheduler ? "Scheduler on" : "Scheduler off";
+  return translate(
+    state.scheduler ? "settings.value.schedulerOn" : "settings.value.schedulerOff",
+  );
 }
 
-function experimentalValue(state: SettingsSectionState): string {
-  return state.experimentalInstagram === true ? "On" : "Off";
+function experimentalValue(state: SettingsSectionState, translate: Translate): string {
+  return translate(state.experimentalInstagram === true ? "settings.value.on" : "settings.value.off");
 }
 
 /**
  * The export runs when the button is pressed; there is no schedule to name.
  * Say so instead of inventing a cadence the app never runs.
  */
-function backupValue(): string {
-  return "On demand";
+function backupValue(translate: Translate): string {
+  return translate("settings.value.onDemand");
 }
 
-function deviceValue(state: SettingsSectionState): string {
+function deviceValue(state: SettingsSectionState, translate: Translate): string {
   return state.build > 0
-    ? `${state.version} · build ${state.build}`
+    ? translate("settings.value.deviceBuild", {
+        version: state.version,
+        build: state.build,
+      })
     : state.version;
 }
 
 function valueFor(
   id: SettingsSectionId,
   state: SettingsSectionState,
+  translate: Translate,
 ): string {
   switch (id) {
     case "account":
-      return accountValue(state);
+      return accountValue(state, translate);
     case "chats":
-      return chatsValue(state);
+      return chatsValue(state, translate);
     case "appearance":
       return appearanceValue(state);
     case "notifications":
-      return notificationsValue(state);
+      return notificationsValue(state, translate);
     case "preferences":
-      return preferencesValue(state);
+      return preferencesValue(state, translate);
     case "automation":
-      return automationValue(state);
+      return automationValue(state, translate);
     case "backup":
-      return backupValue();
+      return backupValue(translate);
     case "experimental":
-      return experimentalValue(state);
+      return experimentalValue(state, translate);
     case "feedback":
-      return "Email the author";
+      return translate("settings.action.emailAuthor");
     case "device":
-      return deviceValue(state);
+      return deviceValue(state, translate);
     case "danger":
-      return "Log out";
+      return translate("settings.action.logOut");
   }
 }
 
 /**
- * The index rows. Titles go through `translate` when they have a key, so the
- * index and a section header cannot name the same destination differently.
+ * The index rows. Titles and values go through `translate` (English by
+ * default), so the index and a section header cannot name the same destination
+ * differently.
  */
 export function sections(
   state: SettingsSectionState,
-  translate?: (key: TranslationKey) => string,
+  translate?: Translate,
 ): SettingsSection[] {
+  const tr = translate ?? translateEnglishDefault;
   return SETTINGS_SECTION_DEFINITIONS.map((definition) => ({
     id: definition.id,
-    title: sectionTitle(definition.id, translate),
-    value: valueFor(definition.id, state),
+    title: sectionTitle(definition.id, tr),
+    value: valueFor(definition.id, state, tr),
     group: definition.group,
   }));
 }

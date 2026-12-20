@@ -15,7 +15,7 @@ export function NotificationsSection() {
     return (
       <View style={styles.body}>
         <AppText variant="meta">
-          Preferences are not available on this server.
+          {t("settings.preferences.unavailable")}
         </AppText>
       </View>
     );

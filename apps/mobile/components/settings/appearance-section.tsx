@@ -42,13 +42,16 @@ import {
   type PaletteId,
 } from "@/lib/palettes";
 import type { SchemePreference } from "@/lib/scheme";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, scheme as activeScheme } from "@/lib/theme";
 
-const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
+const APPEARANCE_NOTE_KEYS: Record<AppearanceMode, TranslationKey> = {
+  ppipac: "settings.appearance.modeNote.ppipac",
+  beeper: "settings.appearance.modeNote.beeper",
+  whatsapp: "settings.appearance.modeNote.whatsapp",
+  instagram: "settings.appearance.modeNote.instagram",
+  yord: "settings.appearance.modeNote.yord",
+};
 
 /**
  * Appearance, in the order the question is actually asked:
@@ -68,6 +71,12 @@ const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
 export function AppearanceSection() {
   const router = useRouter();
   const dialog = useDialog();
+  const { t } = useI18n();
+  const schemeOptions: Array<{ value: SchemePreference; label: string }> = [
+    { value: "system", label: t("settings.appearance.schemeSystem") },
+    { value: "light", label: t("settings.appearance.schemeLight") },
+    { value: "dark", label: t("settings.appearance.schemeDark") },
+  ];
   const [mode, setMode] = useState<AppearanceMode>(() => readAppearanceMode());
   const [schemePreference, setSchemePreference] = useState<SchemePreference>(
     () => readSchemePreference(),
@@ -104,13 +113,12 @@ export function AppearanceSection() {
 
   function confirmReset() {
     dialog.show({
-      title: "Reset appearance?",
-      message:
-        "Mode, palette, colour scheme, wallpapers, avatar shape, the emoji background and Gen Z mode go back to their defaults. The app restarts once.",
+      title: t("settings.appearance.resetTitle"),
+      message: t("settings.appearance.resetMessage"),
       actions: [
-        { label: "Cancel", cancel: true },
+        { label: t("common.cancel"), cancel: true },
         {
-          label: "Reset",
+          label: t("settings.action.reset"),
           destructive: true,
           onPress: () => void performReset(),
         },
@@ -139,17 +147,17 @@ export function AppearanceSection() {
         />
         <AppText variant="micro" color={colors.moss}>
           {overridesPalette
-            ? "This look brings its own colours."
-            : "Tap a colour to repaint every screen; the app restarts once."}
+            ? t("settings.appearance.ownColours")
+            : t("settings.appearance.tapColourHint")}
         </AppText>
       </View>
 
       <View style={styles.block}>
         <Segmented
-          label="Colour scheme"
+          label={t("settings.appearance.colourScheme")}
           variant="pill"
           value={schemePreference}
-          options={SCHEME_OPTIONS}
+          options={schemeOptions}
           onChange={(next) => {
             setSchemePreference(next);
             applySchemePreference(next);
@@ -157,26 +165,27 @@ export function AppearanceSection() {
         />
         <AppText variant="micro" color={colors.moss}>
           {schemePreference === "system"
-            ? `Follows the device theme (now ${activeScheme}).`
-            : "Applies to every mode; the app restarts once."}
+            ? t("settings.appearance.followsDeviceTheme", {
+                scheme: activeScheme,
+              })
+            : t("settings.appearance.schemeRestartHint")}
         </AppText>
       </View>
 
       <View style={styles.block}>
         <AppText variant="micro" color={colors.moss}>
-          Each look brings its own palette, wall, bubbles and shapes; YORD is
-          the studio theme from yotim.
+          {t("settings.appearance.galleryNote")}
         </AppText>
         <View
           style={styles.gallery}
           accessibilityRole="radiogroup"
-          accessibilityLabel="Appearance mode"
+          accessibilityLabel={t("settings.appearance.galleryLabel")}
         >
           {APPEARANCES.map((entry) => (
             <View key={entry.id} style={styles.galleryItem}>
               <AppearanceCard
                 name={entry.name}
-                note={entry.note}
+                note={t(APPEARANCE_NOTE_KEYS[entry.id])}
                 active={entry.id === mode}
                 tokens={appearancePreviewTokens(
                   entry.id,
@@ -214,8 +223,8 @@ export function AppearanceSection() {
       <View style={styles.block}>
         <RowList>
           <SettingsRow
-            label="Show the design picker again"
-            value="First-run screen"
+            label={t("settings.appearance.showDesignPicker")}
+            value={t("settings.appearance.firstRunScreen")}
             onPress={() =>
               router.push({
                 pathname: "/(auth)/welcome",
@@ -229,8 +238,8 @@ export function AppearanceSection() {
       <View style={styles.block}>
         <RowList>
           <SettingsRow
-            label="Reset to defaults"
-            value="Appearance"
+            label={t("settings.appearance.resetToDefaults")}
+            value={t("settings.section.appearance.title")}
             danger
             onPress={confirmReset}
           />

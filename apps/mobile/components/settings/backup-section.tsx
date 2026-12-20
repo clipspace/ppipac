@@ -7,10 +7,12 @@ import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 
 export function BackupSection() {
   const dialog = useDialog();
+  const { t } = useI18n();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -27,7 +29,7 @@ export function BackupSection() {
     try {
       const json = await api.exportAccount({ includeDeleted: true });
       const directory = FileSystem.cacheDirectory;
-      if (!directory) throw new Error("This device has no cache directory.");
+      if (!directory) throw new Error(t("settings.backup.noCache"));
       const target = `${directory}ppipac-backup-${Date.now()}.json`;
       await FileSystem.writeAsStringAsync(target, json, {
         encoding: FileSystem.EncodingType.UTF8,
@@ -35,12 +37,12 @@ export function BackupSection() {
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(target, {
           mimeType: "application/json",
-          dialogTitle: "ppipac backup",
+          dialogTitle: t("settings.backup.shareTitle"),
         });
       } else {
         dialog.show({
-          title: "Backup ready",
-          message: `Saved to ${target}`,
+          title: t("settings.backup.readyTitle"),
+          message: t("settings.backup.savedTo", { path: target }),
           actions: [],
         });
       }
@@ -48,7 +50,7 @@ export function BackupSection() {
       setExportError(
         cause instanceof Error
           ? cause.message
-          : "The backup could not be downloaded.",
+          : t("settings.backup.failed"),
       );
     } finally {
       setExporting(false);
@@ -58,8 +60,7 @@ export function BackupSection() {
   return (
     <View style={styles.body}>
       <AppText variant="micro" color={colors.moss}>
-        Plaintext JSON, including deleted messages. Attachment bytes are left out
-        and there is no import yet.
+        {t("settings.backup.note")}
       </AppText>
       {exportError ? (
         <AppText
@@ -75,7 +76,7 @@ export function BackupSection() {
         onPress={() => void exportBackup()}
         loading={exporting}
       >
-        {exporting ? "Preparing the backup…" : "Download backup"}
+        {exporting ? t("settings.backup.preparing") : t("settings.backup.download")}
       </Button>
     </View>
   );

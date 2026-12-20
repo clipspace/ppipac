@@ -35,20 +35,21 @@ import {
   USER_PALETTES,
   type Palette,
 } from "@/lib/palettes";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, fonts, radius } from "@/lib/theme";
 
-const ROLE_LABELS: Record<CustomRole, string> = {
-  ground: "Ground",
-  surface: "Surface",
-  ink: "Ink",
-  accent: "Accent",
+const ROLE_LABEL_KEYS: Record<CustomRole, TranslationKey> = {
+  ground: "settings.appearance.roleGround",
+  surface: "settings.appearance.roleSurface",
+  ink: "settings.appearance.roleInk",
+  accent: "settings.appearance.roleAccent",
 };
 
-const ROLE_HINTS: Record<CustomRole, string> = {
-  ground: "The chat wall and every screen behind it.",
-  surface: "Cards, inbox rows and the composer.",
-  ink: "Body text; pushed to stay readable on the ground.",
-  accent: "One signal colour: send, badges, links.",
+const ROLE_HINT_KEYS: Record<CustomRole, TranslationKey> = {
+  ground: "settings.appearance.roleGroundHint",
+  surface: "settings.appearance.roleSurfaceHint",
+  ink: "settings.appearance.roleInkHint",
+  accent: "settings.appearance.roleAccentHint",
 };
 
 /**
@@ -72,11 +73,14 @@ function BaseChip({
   active: boolean;
   onPress: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      accessibilityLabel={`Start from ${palette.name}`}
+      accessibilityLabel={t("settings.appearance.startFrom", {
+        name: palette.name,
+      })}
       onPress={onPress}
       style={({ pressed }) => [
         styles.baseChip,
@@ -124,6 +128,7 @@ export function PaletteEditor({
   visible: boolean;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [choice, setChoice] = useState<CustomPaletteChoice>(seedChoice);
 
   // A saved palette or a mode switch may have changed the seed while closed.
@@ -147,18 +152,16 @@ export function PaletteEditor({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
-      <AppText variant="section">Custom palette</AppText>
+      <AppText variant="section">{t("settings.appearance.customPalette")}</AppText>
       <AppText variant="micro" color={colors.moss}>
-        Start from one of the five, then move any of the four colours. Everything
-        else — bubbles, links, timestamps, badges — is derived so the text stays
-        readable. The app restarts once to repaint every screen.
+        {t("settings.appearance.customPaletteBody")}
       </AppText>
 
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.baseRow}
-        accessibilityLabel="Base palette"
+        accessibilityLabel={t("settings.appearance.basePalette")}
       >
         {USER_PALETTES.map((palette) => (
           <BaseChip
@@ -199,13 +202,19 @@ export function PaletteEditor({
         {CUSTOM_ROLES.map((role) => {
           const value = choice.colors[role];
           const step = role === "accent" ? "hue" : "tone";
+          const roleLabel = t(ROLE_LABEL_KEYS[role]);
+          const stepLabel = t(
+            step === "hue"
+              ? "settings.appearance.stepHue"
+              : "settings.appearance.stepTone",
+          );
           return (
             <View key={role} style={styles.roleRow}>
               <View style={[styles.roleSwatch, { backgroundColor: value }]} />
               <View style={styles.roleCopy}>
-                <AppText variant="body">{ROLE_LABELS[role]}</AppText>
+                <AppText variant="body">{roleLabel}</AppText>
                 <AppText variant="micro" color={colors.moss} numberOfLines={1}>
-                  {ROLE_HINTS[role]}
+                  {t(ROLE_HINT_KEYS[role])}
                 </AppText>
               </View>
               <AppText variant="micro" color={colors.moss}>
@@ -213,14 +222,20 @@ export function PaletteEditor({
               </AppText>
               <StepButton
                 label="−"
-                accessibilityLabel={`${ROLE_LABELS[role]}: ${step} down`}
+                accessibilityLabel={t("settings.appearance.stepDown", {
+                  role: roleLabel,
+                  step: stepLabel,
+                })}
                 onPress={() =>
                   setRole(role, adjustCustomColor(role, value, -1))
                 }
               />
               <StepButton
                 label="+"
-                accessibilityLabel={`${ROLE_LABELS[role]}: ${step} up`}
+                accessibilityLabel={t("settings.appearance.stepUp", {
+                  role: roleLabel,
+                  step: stepLabel,
+                })}
                 onPress={() => setRole(role, adjustCustomColor(role, value, 1))}
               />
             </View>
@@ -229,10 +244,10 @@ export function PaletteEditor({
       </View>
 
       <Button variant="signal" onPress={save}>
-        Save palette
+        {t("settings.appearance.savePalette")}
       </Button>
       <TextButton onPress={onClose} color={colors.moss}>
-        Cancel
+        {t("common.cancel")}
       </TextButton>
     </Sheet>
   );

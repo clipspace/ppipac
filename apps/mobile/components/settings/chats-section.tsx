@@ -12,16 +12,16 @@ import { colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 /** Short words only: the row value is one line on the right. */
-function syncWord(phase: string): string {
+function syncWord(phase: string, t: ReturnType<typeof useI18n>["t"]): string {
   switch (phase) {
     case "live":
-      return "Live";
+      return t("settings.chats.syncLive");
     case "syncing":
-      return "Catching up";
+      return t("settings.chats.syncCatchingUp");
     case "offline":
-      return "Offline";
+      return t("settings.chats.syncOffline");
     default:
-      return "Idle";
+      return t("settings.chats.syncIdle");
   }
 }
 
@@ -46,29 +46,35 @@ export function ChatsSection() {
     <View style={styles.body}>
       <RowList>
         <SettingsRow
-          label="WhatsApp"
+          label={t("accounts.whatsapp")}
           value={
             realtime.whatsapp?.phone_number
               ? formatPhone(realtime.whatsapp.phone_number)
-              : "Not linked"
+              : t("accounts.notLinked")
           }
           onPress={() => router.push("/(app)/connect")}
         />
         <SettingsRow
           label={t("chat.allAccounts")}
-          value={accounts.length === 0 ? "None" : `${accounts.length} linked`}
+          value={
+            accounts.length === 0
+              ? t("prefs.option.none")
+              : t("settings.chats.linkedCount", { count: accounts.length })
+          }
           onPress={() => router.push("/(app)/accounts")}
         />
         <SettingsRow
-          label="Sync"
-          value={syncWord(realtime.phase)}
+          label={t("settings.chats.sync")}
+          value={syncWord(realtime.phase, t)}
           onPress={() => void realtime.syncNow()}
         />
       </RowList>
       <AppText variant="meta">
         {lastSynced
-          ? `Last sync ${formatFullTimestamp(lastSynced)}`
-          : "No sync recorded on this device yet."}
+          ? t("settings.chats.lastSync", {
+              time: formatFullTimestamp(lastSynced),
+            })
+          : t("settings.chats.noSyncRecorded")}
       </AppText>
       {accounts
         .filter((account) => account.last_error)

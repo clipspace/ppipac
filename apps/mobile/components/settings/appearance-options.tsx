@@ -29,17 +29,13 @@ import {
 } from "@/lib/appearance-extras";
 import { setGenZMode, useGenZState } from "@/lib/gen-z";
 import { GEN_Z_QUICK_EMOJI } from "@/lib/gen-z-emoji";
+import { useI18n } from "@/lib/i18n";
 import { pickImages } from "@/lib/media";
 import { colors, radius } from "@/lib/theme";
 
-const SHAPE_LABELS: Record<AvatarShape, string> = {
-  circle: "Circle",
-  rounded: "Rounded",
-  square: "Square",
-};
-
 /** Global chat wallpaper: pick one image, or remove it. */
 export function WallpaperSetting() {
+  const { t } = useI18n();
   const { wallpaper } = useAppearanceExtras();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,12 +48,12 @@ export function WallpaperSetting() {
       const [asset] = await pickImages(1);
       if (!asset) return;
       const saved = await chooseGlobalWallpaper(asset);
-      if (!saved) setError("The image could not be saved on this device.");
+      if (!saved) setError(t("settings.appearance.wallpaperSaveFailed"));
     } catch (cause) {
       setError(
         cause instanceof Error && cause.message
           ? cause.message
-          : "The image could not be picked.",
+          : t("settings.appearance.wallpaperPickFailed"),
       );
     } finally {
       setBusy(false);
@@ -80,15 +76,17 @@ export function WallpaperSetting() {
           </View>
         )}
         <View style={styles.copy}>
-          <AppText variant="body">Chat wallpaper</AppText>
+          <AppText variant="body">{t("settings.appearance.chatWallpaper")}</AppText>
           <AppText variant="micro" color={colors.moss}>
             {wallpaper
-              ? "Behind every chat that has no image of its own."
-              : "The mode's own background."}
+              ? t("settings.appearance.wallpaperHint")
+              : t("settings.appearance.wallpaperOwnBackground")}
           </AppText>
         </View>
         <TextButton onPress={() => void pick()} disabled={busy}>
-          {wallpaper ? "Change" : "Choose"}
+          {wallpaper
+            ? t("settings.appearance.wallpaperChange")
+            : t("settings.appearance.wallpaperChoose")}
         </TextButton>
       </View>
       {wallpaper ? (
@@ -96,7 +94,7 @@ export function WallpaperSetting() {
           onPress={() => void clearGlobalWallpaper()}
           color={colors.moss}
         >
-          Remove wallpaper
+          {t("settings.appearance.removeWallpaper")}
         </TextButton>
       ) : null}
       {error ? (
@@ -110,21 +108,27 @@ export function WallpaperSetting() {
 
 /** Circle / rounded / square, applied to every avatar and its viewer. */
 export function AvatarShapeSetting() {
+  const { t } = useI18n();
   const { avatarShape } = useAppearanceExtras();
+  const shapeLabels: Record<AvatarShape, string> = {
+    circle: t("settings.appearance.avatarCircle"),
+    rounded: t("settings.appearance.avatarRounded"),
+    square: t("settings.appearance.avatarSquare"),
+  };
   return (
     <View style={styles.block}>
       <Segmented
-        label="Avatar shape"
+        label={t("settings.appearance.avatarShape")}
         variant="pill"
         value={avatarShape}
         options={AVATAR_SHAPES.map((shape) => ({
           value: shape,
-          label: SHAPE_LABELS[shape],
+          label: shapeLabels[shape],
         }))}
         onChange={(next) => void setAvatarShape(next)}
       />
       <AppText variant="micro" color={colors.moss}>
-        Every profile photo follows it; circles by default.
+        {t("settings.appearance.avatarShapeHint")}
       </AppText>
     </View>
   );
@@ -132,17 +136,20 @@ export function AvatarShapeSetting() {
 
 /** Switches reaction quick-picks and the picker gallery to the Gen Z set. */
 export function GenZModeSetting() {
+  const { t } = useI18n();
   const { state } = useGenZState();
   return (
     <View style={styles.row}>
       <View style={styles.copy}>
-        <AppText variant="body">Gen Z mode</AppText>
+        <AppText variant="body">{t("settings.appearance.genZMode")}</AppText>
         <AppText variant="micro" color={colors.moss}>
-          {GEN_Z_QUICK_EMOJI.join(" ")} for reactions and the emoji picker.
+          {t("settings.appearance.genZModeHint", {
+            emojis: GEN_Z_QUICK_EMOJI.join(" "),
+          })}
         </AppText>
       </View>
       <Switch
-        accessibilityLabel="Gen Z mode"
+        accessibilityLabel={t("settings.appearance.genZMode")}
         value={state.enabled}
         onValueChange={(next) => void setGenZMode(next)}
         trackColor={{ false: colors.wash, true: colors.signal }}
@@ -155,17 +162,20 @@ export function GenZModeSetting() {
 
 /** On (the default) drops the bubble behind an emoji-only message. */
 export function EmojiBackgroundSetting() {
+  const { t } = useI18n();
   const { emojiOnlyBackground } = useAppearanceExtras();
   return (
     <View style={styles.row}>
       <View style={styles.copy}>
-        <AppText variant="body">Background for emoji-only messages</AppText>
+        <AppText variant="body">
+          {t("settings.appearance.emojiOnlyBackground")}
+        </AppText>
         <AppText variant="micro" color={colors.moss}>
-          Off keeps a bubble behind every emoji.
+          {t("settings.appearance.emojiOnlyBackgroundHint")}
         </AppText>
       </View>
       <Switch
-        accessibilityLabel="Background for emoji-only messages"
+        accessibilityLabel={t("settings.appearance.emojiOnlyBackground")}
         value={emojiOnlyBackground}
         onValueChange={(next) => void setEmojiOnlyBackground(next)}
         trackColor={{ false: colors.wash, true: colors.signal }}

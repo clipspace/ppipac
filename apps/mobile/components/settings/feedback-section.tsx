@@ -16,8 +16,8 @@ import {
   feedbackContextLine,
   feedbackPlatformLabel,
   isFeedbackMessageReady,
-  NO_MAIL_APP_MESSAGE,
 } from "@/lib/feedback-mailto";
+import { useI18n } from "@/lib/i18n";
 import { colors, radius } from "@/lib/theme";
 
 function currentPlatformLabel(): string {
@@ -59,6 +59,7 @@ async function openFeedbackMailto(url: string): Promise<boolean> {
 }
 
 export function FeedbackSection() {
+  const { t } = useI18n();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +94,7 @@ export function FeedbackSection() {
     if (!url) return;
     const opened = await openFeedbackMailto(url);
     if (!opened) {
-      setError(NO_MAIL_APP_MESSAGE);
+      setError(t("settings.feedback.noMailApp", { email: FEEDBACK_EMAIL }));
       return;
     }
     setMessage("");
@@ -108,7 +109,7 @@ export function FeedbackSection() {
       setCopied(true);
     } catch {
       setCopied(false);
-      setError(`Could not copy the message — write to ${FEEDBACK_EMAIL}.`);
+      setError(t("settings.feedback.copyFailed", { email: FEEDBACK_EMAIL }));
     }
   }
 
@@ -116,33 +117,29 @@ export function FeedbackSection() {
     <View style={styles.body}>
       <RowList>
         <SettingsRow
-          label="Send feedback"
-          subtitle={`Email ${FEEDBACK_EMAIL}`}
+          label={t("settings.feedback.send")}
+          subtitle={t("settings.feedback.email", { email: FEEDBACK_EMAIL })}
           onPress={() => setSheetOpen(true)}
         />
       </RowList>
-      <AppText variant="meta">
-        Opens your mail app with a prefilled message. Nothing is sent until you
-        send it there.
-      </AppText>
+      <AppText variant="meta">{t("settings.feedback.note")}</AppText>
 
       <Sheet visible={sheetOpen} onClose={closeSheet}>
         <View style={styles.sheetBody}>
-          <AppText variant="section">Send feedback</AppText>
+          <AppText variant="section">{t("settings.feedback.send")}</AppText>
           <AppText variant="meta">
-            Tell the author what broke, what you miss, or what would make
-            ppipac better.
+            {t("settings.feedback.sheetBody")}
           </AppText>
 
           <Field
-            label="Your message"
+            label={t("settings.feedback.yourMessage")}
             value={message}
             onChangeText={(next) => {
               setMessage(next);
               setError(null);
               setCopied(false);
             }}
-            placeholder="Bug, idea, anything…"
+            placeholder={t("settings.feedback.placeholder")}
             multiline
             textAlignVertical="top"
             style={styles.messageInput}
@@ -150,7 +147,7 @@ export function FeedbackSection() {
 
           <View style={styles.context}>
             <AppText variant="micro" color={colors.moss}>
-              Included with your message
+              {t("settings.feedback.included")}
             </AppText>
             <AppText variant="micro" color={colors.moss} selectable>
               {context}
@@ -168,14 +165,14 @@ export function FeedbackSection() {
             disabled={!ready}
             onPress={() => void openMail()}
           >
-            Open mail app
+            {t("settings.feedback.openMail")}
           </Button>
           <Button
             variant="outline"
             disabled={!ready}
             onPress={() => void copyMessage()}
           >
-            Copy message
+            {t("settings.feedback.copyMessage")}
           </Button>
           {copied ? (
             <AppText
@@ -183,15 +180,15 @@ export function FeedbackSection() {
               color={colors.success}
               accessibilityLiveRegion="polite"
             >
-              Copied — paste it into an email to {FEEDBACK_EMAIL}.
+              {t("settings.feedback.copied", { email: FEEDBACK_EMAIL })}
             </AppText>
           ) : ready ? null : (
             <AppText variant="micro" color={colors.moss}>
-              Write a message to send or copy it.
+              {t("settings.feedback.writeFirst")}
             </AppText>
           )}
           <TextButton color={colors.moss} onPress={closeSheet}>
-            Cancel
+            {t("common.cancel")}
           </TextButton>
         </View>
       </Sheet>

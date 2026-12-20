@@ -19,6 +19,7 @@
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 
 import type { Palette, PaletteScheme } from "@/lib/palettes";
+import { useI18n } from "@/lib/i18n";
 import { schemePalette } from "@/lib/scheme";
 import { colors, radius } from "@/lib/theme";
 
@@ -80,10 +81,11 @@ function PaletteTile({
   disabled: boolean;
   onPress: () => void;
 }) {
+  const { t } = useI18n();
   const label = [
     palette.name,
-    active ? "selected" : null,
-    disabled ? "unavailable, this look brings its own colours" : null,
+    active ? t("settings.appearance.paletteSelected") : null,
+    disabled ? t("settings.appearance.paletteUnavailable") : null,
   ]
     .filter(Boolean)
     .join(". ");
@@ -119,13 +121,14 @@ function CustomTile({
   disabled: boolean;
   onPress: () => void;
 }) {
+  const { t } = useI18n();
   const shown = schemePalette(palette, scheme);
   const label = [
-    "Custom palette",
-    active ? "selected" : null,
+    t("settings.appearance.customPalette"),
+    active ? t("settings.appearance.paletteSelected") : null,
     disabled
-      ? "unavailable, this look brings its own colours"
-      : "build your own from four colours",
+      ? t("settings.appearance.paletteUnavailable")
+      : t("settings.appearance.customPaletteHint"),
   ]
     .filter(Boolean)
     .join(". ");
@@ -179,12 +182,13 @@ export function PaletteStrip({
   onSelect: (palette: Palette) => void;
   onCustom: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.row}
-      accessibilityLabel="Colour palette"
+      accessibilityLabel={t("settings.appearance.colourPalette")}
     >
       {palettes.map((palette) => (
         <PaletteTile

@@ -27,9 +27,8 @@ import {
   type HapticStrength,
 } from "@/lib/device-prefs";
 import { previewHaptic, tapLight } from "@/lib/haptics";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
-import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import {
   applyJsUpdate,
   manualOtaCheck,
@@ -37,16 +36,10 @@ import {
   otaRuntimeFacts,
   readOtaHistory,
 } from "@/lib/ota";
-import { otaStateLine } from "@/lib/ota-state";
 import { failureFrom, updateFailureLine } from "@/lib/update-install";
 import {
   canDownloadOnCurrentNetwork,
   decideUpdateDownload,
-  isUpdateWiFiNotice,
-  UPDATE_MOBILE_DATA_PROMPT,
-  UPDATE_UNKNOWN_NETWORK_PROMPT,
-  UPDATE_WIFI_DECLINED_COPY,
-  UPDATE_WIFI_ONLY_COPY,
 } from "@/lib/update-network";
 import { requestApkInstall } from "@/lib/update-request";
 import { refreshUpdateNetwork } from "@/lib/update-network-state";
@@ -55,27 +48,27 @@ import {
   diagnosticRows,
   EMPTY_OTA_HISTORY,
   runtimeGap,
-  runtimeGapCopy,
   type ApkReleaseFacts,
   type DiagnosticsInput,
   type OtaHistory,
+  type RuntimeGap,
 } from "@/lib/update-diagnostics";
 import { colors, radius } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
 
-/** Labels for the two device-local controls, kept next to the previews. */
-const HAPTIC_LABEL: Record<HapticStrength, string> = {
-  off: "Off",
-  light: "Light",
-  medium: "Medium",
-  strong: "Strong",
+/** Keys for the two device-local controls, kept next to the previews. */
+const HAPTIC_LABEL_KEYS: Record<HapticStrength, TranslationKey> = {
+  off: "settings.device.hapticOff",
+  light: "settings.device.hapticLight",
+  medium: "settings.device.hapticMedium",
+  strong: "settings.device.hapticStrong",
 };
 
-const ICON_LABEL: Record<AppIconChoice, string> = {
-  default: "Default",
-  brass: "Brass",
-  mono: "Mono",
+const ICON_LABEL_KEYS: Record<AppIconChoice, TranslationKey> = {
+  default: "settings.device.appIconDefault",
+  brass: "settings.device.appIconBrass",
+  mono: "settings.device.appIconMono",
 };
 
 /** Metro needs a literal require per file; these are the generated alternates. */
@@ -85,11 +78,24 @@ const ICON_PREVIEW: Record<AppIconChoice, number> = {
   mono: require("../../assets/icon-mono.png"),
 };
 
+type DeviceTranslate = (key: TranslationKey, params?: Record<string, string | number>) => string;
+
+function runtimeGapText(gap: RuntimeGap, t: DeviceTranslate): string {
+  const apk =
+    gap.versionCode > 0
+      ? `APK ${gap.newest} (${gap.versionCode})`
+      : `APK ${gap.newest}`;
+  return t("settings.device.runtimeGap", { apk });
+}
+
 export function DeviceSection() {
   const auth = useAuth();
   const router = useRouter();
   const dialog = useDialog();
   const { t } = useI18n();
+  const wifiOnlyCopy = t("settings.device.wifiOnlyCopy");
+  const wifiDeclinedCopy = t("settings.device.wifiDeclinedCopy");
+  const offlineUpdateCopy = t("settings.device.offlineUpdateCheck");
   const { offline } = useOffline();
   const updateState = Updates.useUpdates();
   const device = useDevicePrefs();
@@ -197,14 +203,14 @@ export function DeviceSection() {
   async function openDownloads() {
     const base = auth.serverUrl?.replace(/\/+$/, "");
     if (!base) {
-      setUpdateError("Set the server address first.");
+      setUpdateError(t("settings.device.setServerFirst"));
       return;
     }
     try {
       setUpdateError(null);
       await Linking.openURL(`${base}/dl`);
     } catch {
-      setUpdateError("Could not open a browser for the download link.");
+      setUpdateError(t("settings.device.couldNotOpenBrowser"));
     }
   }
 
@@ -213,28 +219,31 @@ export function DeviceSection() {
     if (offline) {
       // Inline under the row, not an Alert: the check never started, and this
       // is a statement about the connection rather than a failure.
-      setUpdateError(offlineCopy("update-check"));
+      setUpdateError(offlineUpdateCopy);
       return;
     }
     const network = await refreshUpdateNetwork();
     const decision = decideUpdateDownload(network, { manual: true });
     if (decision === "block") {
-      setUpdateError(offlineCopy("update-check"));
+      setUpdateError(offlineUpdateCopy);
       return;
     }
     if (decision === "confirm") {
       // Explain before the dialog too, so dismissing it with Back leaves the
       // honest reason on screen instead of a blank success.
-      setUpdateError(UPDATE_WIFI_DECLINED_COPY);
+      setUpdateError(wifiDeclinedCopy);
       dialog.show({
-        title: "Download on mobile data?",
+        title: t("settings.device.downloadOnMobileData"),
         message:
           network === "cellular"
-            ? UPDATE_MOBILE_DATA_PROMPT
-            : UPDATE_UNKNOWN_NETWORK_PROMPT,
+            ? t("settings.device.mobileDataPrompt")
+            : t("settings.device.unknownNetworkPrompt"),
         actions: [
-          { label: "Wait for Wi-Fi", cancel: true },
-          { label: "Download now", onPress: () => void runUpdateCheck(true) },
+          { label: t("updates.waitForWifi"), cancel: true },
+          {
+            label: t("updates.downloadNow"),
+            onPress: () => void runUpdateCheck(true),
+          },
         ],
       });
       return;
@@ -268,22 +277,21 @@ export function DeviceSection() {
       });
 
       if (result.status === "wifi-only") {
-        setUpdateError(UPDATE_WIFI_DECLINED_COPY);
+        setUpdateError(wifiDeclinedCopy);
       } else if (result.status === "downloaded") {
         dialog.show({
-          title: "Update downloaded",
-          message:
-            "Restart ppipac now to use it. If you wait, it starts on the next launch by itself.",
+          title: t("settings.device.updateDownloaded"),
+          message: t("settings.device.updateDownloadedMessage"),
           actions: [
-            { label: "Later", cancel: true },
+            { label: t("common.later"), cancel: true },
             {
-              label: "Restart now",
+              label: t("updates.restartNow"),
               onPress: () => {
                 void applyJsUpdate().catch((cause: unknown) => {
                   const failure = failureFrom(
                     cause,
                     "apply",
-                    "Restarting into the downloaded update failed.",
+                    t("settings.device.updateFailureDefault"),
                   );
                   setUpdateError(updateFailureLine(failure));
                   requestApkInstall({
@@ -300,12 +308,12 @@ export function DeviceSection() {
         const message = updateFailureLine(failure);
         setUpdateError(message);
         dialog.show({
-          title: "Update check failed",
+          title: t("settings.device.updateCheckFailed"),
           message,
           actions: [
-            { label: "Later", cancel: true },
+            { label: t("common.later"), cancel: true },
             {
-              label: "Download & install",
+              label: t("updates.downloadAndInstall"),
               onPress: () => {
                 requestApkInstall({
                   ...failure,
@@ -317,16 +325,16 @@ export function DeviceSection() {
         });
       } else if (result.status === "unavailable") {
         dialog.show({
-          title: "No JavaScript update",
-          message: "This build changes only with a new APK. Download and install it now?",
+          title: t("settings.device.noJsUpdate"),
+          message: t("settings.device.apkOnlyUpdateMessage"),
           actions: [
-            { label: "Later", cancel: true },
+            { label: t("common.later"), cancel: true },
             {
-              label: "Download & install",
+              label: t("updates.downloadAndInstall"),
               onPress: () => {
                 requestApkInstall({
                   stage: "manifest",
-                  reason: "This build changes only with a new APK.",
+                  reason: t("settings.device.apkOnlyUpdateReason"),
                   serverUrl: auth.serverUrl,
                   prefixStage: false,
                 });
@@ -338,14 +346,14 @@ export function DeviceSection() {
         // The honest answer this screen used to be missing: no JavaScript is
         // served to a runtime older than the newest APK, so "up to date" was
         // never true.
-        const message = runtimeGapCopy(fresh);
+        const message = runtimeGapText(fresh, t);
         dialog.show({
-          title: "This build is too old",
+          title: t("settings.device.buildTooOld"),
           message,
           actions: [
-            { label: "Later", cancel: true },
+            { label: t("common.later"), cancel: true },
             {
-              label: "Download & install",
+              label: t("updates.downloadAndInstall"),
               onPress: () => {
                 requestApkInstall({
                   stage: "manifest",
@@ -359,18 +367,18 @@ export function DeviceSection() {
         });
       } else if (updateState.isUpdatePending) {
         dialog.show({
-          title: "Update downloaded",
-          message: "A JavaScript update is already on this device. Restart to use it.",
+          title: t("settings.device.updateDownloaded"),
+          message: t("settings.device.updateAlreadyOnDeviceMessage"),
           actions: [
-            { label: "Later", cancel: true },
+            { label: t("common.later"), cancel: true },
             {
-              label: "Restart now",
+              label: t("updates.restartNow"),
               onPress: () => {
                 void applyJsUpdate().catch((cause: unknown) => {
                   const failure = failureFrom(
                     cause,
                     "apply",
-                    "Restarting into the downloaded update failed.",
+                    t("settings.device.updateFailureDefault"),
                   );
                   setUpdateError(updateFailureLine(failure));
                   requestApkInstall({
@@ -384,17 +392,16 @@ export function DeviceSection() {
         });
       } else if (!release) {
         dialog.show({
-          title: "No JavaScript update",
-          message:
-            "No newer JavaScript for this build. The newest app build could not be read, so a newer build is still possible.",
+          title: t("settings.device.noJsUpdate"),
+          message: t("settings.device.noNewerJsUnknownApk"),
           actions: [
-            { label: "OK", cancel: true },
+            { label: t("common.ok"), cancel: true },
             {
-              label: "Download & install",
+              label: t("updates.downloadAndInstall"),
               onPress: () => {
                 requestApkInstall({
                   stage: "manifest",
-                  reason: "The newest app build could not be read.",
+                  reason: t("settings.device.apkReadFailedReason"),
                   serverUrl: auth.serverUrl,
                 });
               },
@@ -402,14 +409,17 @@ export function DeviceSection() {
           ],
         });
       } else if (release.versionCode > build) {
-        const message = `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build.`;
+        const releaseLabel = `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""}`;
+        const message = t("settings.device.newestBuildIs", {
+          build: releaseLabel,
+        });
         dialog.show({
-          title: "New app build available",
+          title: t("settings.device.newAppBuildAvailable"),
           message,
           actions: [
-            { label: "Later", cancel: true },
+            { label: t("common.later"), cancel: true },
             {
-              label: "Download & install",
+              label: t("updates.downloadAndInstall"),
               onPress: () => {
                 requestApkInstall({
                   stage: "manifest",
@@ -422,9 +432,12 @@ export function DeviceSection() {
           ],
         });
       } else {
+        const releaseLabel = `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""}`;
         dialog.show({
-          title: "Up to date",
-          message: `No newer JavaScript, and ${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build.`,
+          title: t("settings.device.upToDate"),
+          message: t("settings.device.upToDateMessage", {
+            build: releaseLabel,
+          }),
           actions: [],
         });
       }
@@ -433,22 +446,22 @@ export function DeviceSection() {
       // a generic retry message when the phone is offline or DNS is broken.
       const message =
         cause instanceof Error && cause.message
-          ? `Manifest failed: ${cause.message}`
-          : "Manifest failed: Could not check for an update. Try again.";
+          ? t("settings.device.manifestFailed", { detail: cause.message })
+          : t("settings.device.manifestFailedGeneric");
       setUpdateError(message);
       dialog.show({
-        title: "Update check failed",
+        title: t("settings.device.updateCheckFailed"),
         message,
         actions: [
-          { label: "Later", cancel: true },
+          { label: t("common.later"), cancel: true },
           {
-            label: "Download & install",
+            label: t("updates.downloadAndInstall"),
             onPress: () => {
               requestApkInstall({
                 stage: "manifest",
                 reason: cause instanceof Error && cause.message
                   ? cause.message
-                  : "Could not check for an update.",
+                  : t("settings.device.updateCheckFailedRetryReason"),
                 serverUrl: auth.serverUrl,
               });
             },
@@ -468,25 +481,24 @@ export function DeviceSection() {
       </View>
 
       <View style={styles.preferenceGroup}>
-        <AppText variant="label">Haptics</AppText>
+        <AppText variant="label">{t("settings.device.haptics")}</AppText>
         <Segmented
-          label="Haptic feedback"
+          label={t("settings.device.hapticFeedback")}
           variant="pill"
           value={device.haptics}
           options={HAPTIC_STRENGTHS.map((strength) => ({
             value: strength,
-            label: HAPTIC_LABEL[strength],
+            label: t(HAPTIC_LABEL_KEYS[strength]),
           }))}
           onChange={chooseHaptics}
         />
         <AppText variant="meta">
-          Off silences every haptic. Light, Medium and Strong map to expo-haptics
-          Light, Medium and Heavy impacts; notifications keep their own pattern.
+          {t("settings.device.hapticsHint")}
         </AppText>
       </View>
 
       <View style={styles.preferenceGroup}>
-        <AppText variant="label">App icon</AppText>
+        <AppText variant="label">{t("settings.device.appIcon")}</AppText>
         <View style={styles.iconChoices}>
           {APP_ICON_CHOICES.map((choice) => {
             const active = device.appIcon === choice;
@@ -494,7 +506,9 @@ export function DeviceSection() {
               <Pressable
                 key={choice}
                 accessibilityRole="radio"
-                accessibilityLabel={`${ICON_LABEL[choice]} app icon`}
+                accessibilityLabel={t("settings.device.appIconChoice", {
+                  name: t(ICON_LABEL_KEYS[choice]),
+                })}
                 accessibilityState={{
                   selected: active,
                   disabled: !appIconAvailable,
@@ -517,7 +531,7 @@ export function DeviceSection() {
                   variant="micro"
                   color={active ? colors.ink : colors.moss}
                 >
-                  {ICON_LABEL[choice]}
+                  {t(ICON_LABEL_KEYS[choice])}
                 </AppText>
               </Pressable>
             );
@@ -525,27 +539,33 @@ export function DeviceSection() {
         </View>
         <AppText variant="meta">
           {appIconAvailable
-            ? "Android changes the launcher icon; some launchers take a moment or need a restart."
-            : "This app build has no icon switch yet. The next APK adds it; Android only (iOS keeps its icon)."}
+            ? t("settings.device.appIconAndroidHint")
+            : t("settings.device.appIconUnavailableHint")}
         </AppText>
       </View>
 
       <View style={styles.preferenceGroup}>
-        <AppText variant="label">Photos</AppText>
+        <AppText variant="label">{t("settings.device.photos")}</AppText>
         <SettingsSwitchRow
-          label="Pinch to zoom"
-          hint="Off keeps double-tap zoom but does not mount the pinch gesture. Use it to tell a pinch crash from an image crash."
+          label={t("settings.device.pinchToZoom")}
+          hint={t("settings.device.pinchToZoomHint")}
           value={device.pinchZoom}
           onValueChange={(next) => void setDevicePref("pinchZoom", next)}
         />
       </View>
 
       <View style={styles.preferenceGroup}>
-        <AppText variant="label">Diagnostics</AppText>
+        <AppText variant="label">{t("settings.device.diagnostics")}</AppText>
         <RowList>
           <SettingsRow
-            label="Last app error"
-            value={crash ? (crashCopied ? "Copied" : "Tap to copy") : "None"}
+            label={t("settings.device.lastAppError")}
+            value={
+              crash
+                ? crashCopied
+                  ? t("settings.value.copied")
+                  : t("settings.value.tapToCopy")
+                : t("settings.value.none")
+            }
             onPress={() => {
               if (!crash) return;
               void Clipboard.setStringAsync(formatCrash(crash)).then(() =>
@@ -560,68 +580,85 @@ export function DeviceSection() {
           </AppText>
         ) : (
           <AppText variant="meta">
-            No uncaught JavaScript error has been recorded on this device.
+            {t("settings.device.noCrash")}
           </AppText>
         )}
       </View>
 
       <View style={styles.preferenceGroup}>
         <RowList>
-          <SettingsRow label="Server" onPress={() => router.push("/setup")} />
+          <SettingsRow
+            label={t("settings.device.server")}
+            onPress={() => router.push("/setup")}
+          />
         </RowList>
         <AppText variant="meta" selectable>
-          {auth.serverUrl ?? "No server configured"}
+          {auth.serverUrl ?? t("settings.device.noServerConfigured")}
         </AppText>
       </View>
 
       <View style={styles.preferenceGroup}>
-        <AppText variant="label">Updates</AppText>
+        <AppText variant="label">{t("settings.device.updates")}</AppText>
         {updateState.isDownloading ? (
           <AppText variant="meta" color={colors.ink}>
-            ● Downloading JavaScript update in the background
+            {t("settings.device.downloadingJsUpdate")}
             {typeof updateState.downloadProgress === "number" &&
             updateState.downloadProgress > 0
               ? ` · ${Math.round(updateState.downloadProgress * 100)}%`
               : ""}
           </AppText>
         ) : null}
-        <AppText variant="meta">{UPDATE_WIFI_ONLY_COPY}</AppText>
+        <AppText variant="meta">{wifiOnlyCopy}</AppText>
         <RowList>
           <SettingsRow
-            label="Check for updates"
+            label={t("settings.device.checkForUpdates")}
             value={
               checkingUpdate
                 ? updateState.isDownloading
                   ? typeof updateState.downloadProgress === "number" &&
                     updateState.downloadProgress > 0
                     ? `${Math.round(updateState.downloadProgress * 100)}%`
-                    : "Downloading…"
-                  : "Checking…"
+                    : t("settings.device.downloading")
+                  : t("settings.device.checking")
                 : undefined
             }
             onPress={() => void checkUpdates()}
           />
           <SettingsRow
-            label="Download page"
+            label={t("settings.device.downloadPage")}
             onPress={() => void openDownloads()}
           />
           <SettingsRow
-            label="Update details"
-            value={showDetails ? "Hide" : "Show"}
+            label={t("settings.device.updateDetails")}
+            value={showDetails ? t("common.hide") : t("common.show")}
             onPress={() => setShowDetails((open) => !open)}
           />
         </RowList>
         <AppText variant="meta">
-          {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
+          {build > 0
+            ? t("settings.device.versionLine", { version, build })
+            : t("settings.device.versionLineShort", { version })}
         </AppText>
-        <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
+        <AppText variant="meta">
+          {(() => {
+            const facts = otaFacts();
+            if (!facts.enabled) return t("settings.device.otaDisabled");
+            if (facts.embeddedLaunch || !facts.updateId) {
+              return t("settings.device.otaBundled");
+            }
+            const day = facts.createdAt?.toISOString().slice(0, 10);
+            return day
+              ? t("settings.device.otaPublishedDay", { day })
+              : t("settings.device.otaDownloaded");
+          })()}
+        </AppText>
         {/* Quiet but always present: the line a screenshot settles the case with. */}
         <AppText variant="meta" selectable>
           {diagnosticsLine(diagnostics)}
         </AppText>
         {gap ? (
           <AppText variant="body" color={colors.ink}>
-            {runtimeGapCopy(gap)}
+            {runtimeGapText(gap, t)}
           </AppText>
         ) : null}
         {showDetails ? (
@@ -637,7 +674,9 @@ export function DeviceSection() {
           <AppText
             variant="micro"
             color={
-              isOfflineNotice(updateError) || isUpdateWiFiNotice(updateError)
+              updateError === offlineUpdateCopy ||
+              updateError === wifiOnlyCopy ||
+              updateError === wifiDeclinedCopy
                 ? colors.moss
                 : colors.danger
             }
