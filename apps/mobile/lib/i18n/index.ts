@@ -11,7 +11,9 @@ export {
   resolveLocale,
   detectDeviceLocale,
   interpolate,
+  setActiveLocale,
   translate,
+  translateCurrent,
   buildTranslationIssueUrl,
 } from "./locales";
 export type {

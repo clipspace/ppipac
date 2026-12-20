@@ -62,6 +62,7 @@ import {
   type InstagramPageState,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
 
@@ -209,6 +210,7 @@ export function InstagramLoginSheet({
   onCancel: () => void;
   onDone: (session: InstagramWebSession) => void;
 }) {
+  const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reading, setReading] = useState(false);
@@ -514,7 +516,7 @@ export function InstagramLoginSheet({
         // signed in, the page just has not finished writing the jar.
         setError(
           result.missing.includes("csrftoken")
-            ? "Instagram is still finishing the sign-in. Wait a moment, then tap Done again."
+            ? t("instagram.finishingSignIn")
             : INSTAGRAM_NOT_SIGNED_IN,
         );
         return;
@@ -522,7 +524,7 @@ export function InstagramLoginSheet({
       clearBrowserData(webRef.current);
       onDone(result.session);
     } catch {
-      setError("Could not read Instagram's cookies. Try again.");
+      setError(t("instagram.cookiesFailed"));
     } finally {
       setReading(false);
     }
@@ -572,21 +574,19 @@ export function InstagramLoginSheet({
           {hideChrome ? null : (
             <>
               <View style={styles.header}>
-                <IconButton icon="back" label="Back" onPress={cancel} />
+                <IconButton icon="back" label={t("common.back")} onPress={cancel} />
                 <AppText variant="section" style={styles.headerTitle}>
-                  Sign in to Instagram
+                  {t("instagram.signInTitle")}
                 </AppText>
                 <IconButton
                   icon="close"
-                  label="Hide header"
+                  label={t("instagram.hideHeader")}
                   onPress={() => setChromeHidden(true)}
                 />
               </View>
               <View style={styles.notes}>
                 <AppText variant="micro" style={styles.hint}>
-                  Instagram's own page opens here. If it shows a captcha or a
-                  security check, solve it in the page. ppipac never sees your
-                  password.
+                  {t("instagram.hint")}
                 </AppText>
                 {/*
                   Android's WebView cannot complete WebAuthn for instagram.com:
@@ -607,7 +607,7 @@ export function InstagramLoginSheet({
                   <Notice
                     tone="warn"
                     action={
-                      <TextButton onPress={reloadBrowser}>Reload</TextButton>
+                      <TextButton onPress={reloadBrowser}>{t("instagram.reload")}</TextButton>
                     }
                   >
                     {INSTAGRAM_BROWSER_STOPPED_HINT}
@@ -620,8 +620,7 @@ export function InstagramLoginSheet({
           {!Browser ? (
             <View style={styles.noBrowser}>
               <Notice tone="warn">
-                This app build cannot open Instagram's sign-in yet. Update the
-                app.
+                {t("instagram.unavailable")}
               </Notice>
             </View>
           ) : (
@@ -707,7 +706,7 @@ export function InstagramLoginSheet({
                     if (generation !== recoveryRef.current.generation) return;
                     setLoading(false);
                     setError(
-                      "The Instagram page could not load. Check the connection and try again.",
+                      t("instagram.pageLoadFailed"),
                     );
                   } catch (cause) {
                     noteIssue("load-error", cause);
@@ -746,7 +745,7 @@ export function InstagramLoginSheet({
         {showFloatingBack ? (
           <View style={[styles.floatingBack, { top: floatingTop }]}>
             <View style={styles.floatingBackSurface}>
-              <IconButton icon="back" label="Back" onPress={cancel} />
+              <IconButton icon="back" label={t("common.back")} onPress={cancel} />
             </View>
           </View>
         ) : null}
@@ -757,7 +756,7 @@ export function InstagramLoginSheet({
               <Notice
                 tone={recovery.stopped ? "warn" : "danger"}
                 action={
-                  <TextButton onPress={reloadBrowser}>Reload</TextButton>
+                  <TextButton onPress={reloadBrowser}>{t("instagram.reload")}</TextButton>
                 }
               >
                 {collapsedIssue}
@@ -784,11 +783,11 @@ export function InstagramLoginSheet({
               <Icon name="check" size={22} color={colors.accentInk} />
             </View>
             <View style={styles.confirmCopy}>
-              <AppText variant="title">Signed in on Instagram</AppText>
+              <AppText variant="title">{t("instagram.signedInTitle")}</AppText>
               <AppText variant="meta" color={colors.moss}>
                 {detection.username
                   ? `@${detection.username}`
-                  : "Tap Done to finish connecting this account."}
+                  : t("instagram.tapDone")}
               </AppText>
             </View>
             {error ? <Notice tone="danger">{error}</Notice> : null}
@@ -799,11 +798,11 @@ export function InstagramLoginSheet({
               disabled={!Browser || !readiness.ready}
             >
               <AppText variant="button" color={colors.accentInk}>
-                Done
+                {t("common.done")}
               </AppText>
             </Button>
             <TextButton onPress={cancel} color={colors.moss}>
-              Cancel
+              {t("common.cancel")}
             </TextButton>
           </View>
         </Animated.View>

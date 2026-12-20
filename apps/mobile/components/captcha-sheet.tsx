@@ -13,6 +13,7 @@ import {
   captchaWidgetSupported,
   parseCaptchaMessage,
 } from "@/lib/captcha";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 import type { AccountLoginCaptcha } from "@/lib/types";
 
@@ -59,6 +60,7 @@ export function CaptchaSheet({
   onToken: (token: string) => void;
   onCancel: () => void;
 }) {
+  const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const html = useMemo(
@@ -97,27 +99,25 @@ export function CaptchaSheet({
     >
       <SafeAreaView edges={["top", "bottom"]} style={styles.safe}>
         <View style={styles.header}>
-          <AppText variant="section">Verify you are human</AppText>
+          <AppText variant="section">{t("captcha.title")}</AppText>
           <IconButton
             icon="close"
-            label="Close"
+            label={t("common.close")}
             onPress={onCancel}
             disabled={working}
           />
         </View>
         <AppText variant="micro" style={styles.hint}>
-          hCaptcha is showing this for Discord. It never sees your Discord
-          password, and the app shares no cookies with it.
+          {t("captcha.hint")}
         </AppText>
         {working ? (
-          <Notice tone="offline">Checking the captcha…</Notice>
+          <Notice tone="offline">{t("captcha.checking")}</Notice>
         ) : error ? (
           <Notice tone="danger">{error}</Notice>
         ) : null}
         {!supported ? (
           <Notice tone="warn">
-            This server asked for a captcha the app cannot show. Use the QR
-            code instead.
+            {t("captcha.unsupported")}
           </Notice>
         ) : WebView ? (
           <View style={styles.webWrap}>
@@ -133,7 +133,7 @@ export function CaptchaSheet({
               }
               onError={() =>
                 setError(
-                  "The captcha page could not load. Check the connection and try again.",
+                  t("captcha.loadFailed"),
                 )
               }
               javaScriptEnabled
@@ -150,7 +150,7 @@ export function CaptchaSheet({
           </View>
         ) : (
           <Notice tone="warn">
-            This app build cannot show the captcha yet. Use the QR code instead.
+            {t("captcha.unsupportedBuild")}
           </Notice>
         )}
         <TextButton
@@ -158,7 +158,7 @@ export function CaptchaSheet({
           disabled={working}
           color={colors.moss}
         >
-          Cancel
+          {t("common.cancel")}
         </TextButton>
       </SafeAreaView>
     </Modal>

@@ -14,7 +14,9 @@ import {
   LOCALES,
   normalizeLocale,
   resolveLocale,
+  setActiveLocale,
   translate,
+  translateCurrent,
   type Locale,
   type TranslationKey,
   type TranslationParams,
@@ -39,6 +41,7 @@ export function I18nProvider({
   initialLocale?: Locale;
 }) {
   const [locale, setLocaleState] = useState<Locale>(initialLocale);
+  setActiveLocale(locale);
 
   useEffect(() => {
     let active = true;

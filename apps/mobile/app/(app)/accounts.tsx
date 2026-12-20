@@ -270,7 +270,7 @@ export default function AccountsScreen() {
       source === "whatsapp" ||
       (supported && sources.some((entry) => entry.id === source));
     if (!available) {
-      setAddAppsNotice(`${sourceLabel(source)} is not available on this server.`);
+      setAddAppsNotice(t("accounts.sourceUnavailable", { source: sourceLabel(source) }));
       return;
     }
     setAddAppsNotice(null);
@@ -324,7 +324,7 @@ export default function AccountsScreen() {
     if (!selected || !selectedInfo) return;
     const missing = firstMissingCredential(fields, credentials);
     if (missing) {
-      setError(`${missing.label} required.`);
+      setError(t("accounts.fieldRequired", { field: missing.label }));
       return;
     }
     const phone = (credentials.phone ?? "").trim();
@@ -363,7 +363,7 @@ export default function AccountsScreen() {
       }
       retireReplacedAccount(replacing, account.id);
       clearForm();
-      setNotice(`${account.display_name} added.`);
+      setNotice(t("accounts.accountAdded", { account: account.display_name }));
       setAddApps(ADD_APPS_CLOSED);
       refetch();
     } catch (cause) {
@@ -466,9 +466,7 @@ export default function AccountsScreen() {
    */
   function openInstagramLogin(account?: BridgeAccount) {
     if (!instagramBrowserAvailable) {
-      setError(
-        "This app build cannot open Instagram's sign-in yet. Update the app.",
-      );
+      setError(t("instagram.unavailable"));
       return;
     }
     if (account) {
@@ -605,13 +603,13 @@ export default function AccountsScreen() {
       const text = await Clipboard.getStringAsync();
       const code = otpPasteOffer(text, loginCode);
       if (!code) {
-        setLoginError("No sign-in code on the clipboard.");
+        setLoginError(t("accounts.noClipboardCode"));
         return;
       }
       setLoginError(null);
       setLoginCode(code);
     } catch {
-      setLoginError("The clipboard could not be read.");
+      setLoginError(t("accounts.clipboardReadFailed"));
     }
   }
 
@@ -740,12 +738,12 @@ export default function AccountsScreen() {
 
   function confirmDelete(account: BridgeAccount) {
     dialog.show({
-      title: `Delete ${account.display_name}?`,
-      message: "Removes its chats and files from this server.",
+      title: t("accounts.deleteTitle", { account: account.display_name }),
+      message: t("accounts.deleteMessage"),
       actions: [
-        { label: "Cancel", cancel: true },
+        { label: t("common.cancel"), cancel: true },
         {
-          label: "Delete",
+          label: t("common.delete"),
           destructive: true,
           onPress: () => {
             setBusy(`${account.id}:delete`);
@@ -833,7 +831,7 @@ export default function AccountsScreen() {
             disabled={working}
             color={colors.danger}
           >
-            {working ? "Working…" : "Delete"}
+            {working ? t("common.working") : t("common.delete")}
           </TextButton>
         </View>
       </Reveal>
@@ -878,7 +876,7 @@ export default function AccountsScreen() {
               {panel.heading === "password"
                 ? t("connections.login.password")
                 : panel.heading === "failed"
-                  ? "Sign-in failed"
+                  ? t("connections.login.failed")
                   : t("connections.login.code")}
             </AppText>
           ) : null}
@@ -907,7 +905,7 @@ export default function AccountsScreen() {
                   label={
                     login.phase === "password"
                       ? t("connections.login.passwordHint")
-                      : "Code"
+                      : t("accounts.code")
                   }
                   appearance="filled"
                   value={loginCode}
@@ -1015,8 +1013,7 @@ export default function AccountsScreen() {
           {selected === "instagram" && activeMode === "user" ? (
             <Reveal delay={fieldDelay(0)} distance={4}>
               <AppText variant="micro">
-                Sign in on Instagram's own page in the app; ppipac never sees
-                your password.
+                {t("accounts.instagramOwnPage")}
               </AppText>
             </Reveal>
           ) : null}
@@ -1028,7 +1025,7 @@ export default function AccountsScreen() {
 
           {requiredFields.length > 0 ? (
             <View style={styles.fieldGroup}>
-              <AppText variant="label">Required</AppText>
+              <AppText variant="label">{t("accounts.required")}</AppText>
               {requiredFields.map((field, index) => (
                 <Reveal key={field.name} delay={fieldDelay(index)} distance={4}>
                   <CredentialInput
@@ -1049,7 +1046,7 @@ export default function AccountsScreen() {
 
           {optionalFields.length > 0 ? (
             <View style={styles.fieldGroup}>
-              <AppText variant="label">Optional</AppText>
+              <AppText variant="label">{t("accounts.optional")}</AppText>
               {optionalFields.map((field, index) => (
                 <Reveal
                   key={field.name}
@@ -1081,8 +1078,8 @@ export default function AccountsScreen() {
               color={colors.moss}
             >
               {selected === "discord"
-                ? "Try QR sign-in instead (currently refused by Discord)"
-                : "Connect with a QR code"}
+                ? t("accounts.tryQrDiscord")
+                : t("accounts.connectWithQr")}
             </TextButton>
           ) : null}
           <TextButton
@@ -1101,7 +1098,7 @@ export default function AccountsScreen() {
     addApps.phase === "manage" && addApps.source ? (
       <View style={styles.form}>
         {accountsForSource(accounts, addApps.source).length === 0 ? (
-          <AppText variant="meta">Nothing connected yet.</AppText>
+          <AppText variant="meta">{t("accounts.nothingConnected")}</AppText>
         ) : (
           accountsForSource(accounts, addApps.source).map((account, index) =>
             renderAccount(account, index),
@@ -1113,7 +1110,7 @@ export default function AccountsScreen() {
           onPress={() => openLoginFromManage(addApps.source as Source)}
         >
           <AppText variant="button" color={colors.accentInk}>
-            Add another
+            {t("accounts.addAnother")}
           </AppText>
         </Button>
       </View>
@@ -1132,7 +1129,7 @@ export default function AccountsScreen() {
           disabled={!supported}
         >
           <AppText variant="button" color={colors.accentInk}>
-            Sign in with Instagram
+            {t("accounts.signInWithInstagram")}
           </AppText>
         </Button>
       ) : (
@@ -1144,7 +1141,7 @@ export default function AccountsScreen() {
         >
           <AppText variant="button" color={colors.accentInk}>
             {reloginAccount
-              ? "Sign in again"
+              ? t("accounts.signInAgain")
               : t("connections.login.continue")}
           </AppText>
         </Button>
@@ -1157,13 +1154,13 @@ export default function AccountsScreen() {
       <View style={styles.header}>
         <IconButton
           icon="back"
-          label="Back"
+          label={t("common.back")}
           onPress={() => {
             if (router.canGoBack()) router.back();
             else router.replace("/(app)");
           }}
         />
-        <AppText variant="section">Accounts</AppText>
+        <AppText variant="section">{t("accounts.title")}</AppText>
       </View>
       <Rule />
 
@@ -1178,10 +1175,10 @@ export default function AccountsScreen() {
         keyboardShouldPersistTaps="handled"
       >
         {!supported ? (
-          <Notice tone="warn">This server only supports WhatsApp.</Notice>
+          <Notice tone="warn">{t("accounts.whatsappOnly")}</Notice>
         ) : null}
         {!sourcesSupported ? (
-          <Notice tone="warn">Using default fields.</Notice>
+          <Notice tone="warn">{t("accounts.usingDefaultFields")}</Notice>
         ) : null}
         {accountsError ? (
           <Notice tone="danger">{describeError(accountsError)}</Notice>
@@ -1192,28 +1189,28 @@ export default function AccountsScreen() {
         {error ? <Notice tone="danger">{error}</Notice> : null}
         {notice ? <Notice tone="plain">{notice}</Notice> : null}
 
-        <Section title="WhatsApp">
+        <Section title={t("accounts.whatsapp")}>
           <AppText variant="body">
             {whatsappOn
               ? whatsapp?.phone_number
                 ? formatPhone(whatsapp.phone_number)
-                : "Linked"
+                : t("accounts.linked")
               : whatsapp?.state === "pairing"
-                ? "Waiting for the scan…"
-                : "Not linked"}
+                ? t("accounts.waitingForScan")
+                : t("accounts.notLinked")}
           </AppText>
           <Button variant="signal" onPress={() => router.push("/(app)/connect")}>
             <AppText variant="button" color={colors.accentInk}>
-              {whatsappOn ? "Manage WhatsApp" : "Pair WhatsApp"}
+              {whatsappOn ? t("accounts.manageWhatsApp") : t("accounts.pairWhatsApp")}
             </AppText>
           </Button>
         </Section>
 
         <Rule />
 
-        <Section title="Apps">
+        <Section title={t("accounts.apps")}>
           {accounts.length === 0 ? (
-            <AppText variant="meta">Nothing connected yet.</AppText>
+            <AppText variant="meta">{t("accounts.nothingConnected")}</AppText>
           ) : (
             accounts.map((account, index) => renderAccount(account, index))
           )}
@@ -1230,7 +1227,7 @@ export default function AccountsScreen() {
             <PressableScale
               onPress={openAddApps}
               accessibilityRole="button"
-              accessibilityLabel="Add app"
+              accessibilityLabel={t("accounts.addApp")}
               containerStyle={styles.addAppWrap}
             >
               <View style={styles.addApp}>
@@ -1239,7 +1236,7 @@ export default function AccountsScreen() {
                 </View>
                 <View style={styles.addAppCopy}>
                   <AppText variant="body" style={styles.addAppTitle}>
-                    Add app
+                    {t("accounts.addApp")}
                   </AppText>
                   <AppText variant="micro" numberOfLines={1}>
                     Telegram, Discord, Slack, Matrix, Instagram, Facebook
@@ -1253,7 +1250,7 @@ export default function AccountsScreen() {
 
         <View style={styles.footer}>
           <TextButton onPress={() => router.push("/(app)/settings")} color={colors.moss}>
-            Settings
+            {t("nav.settings")}
           </TextButton>
         </View>
       </ScrollView>

@@ -11,6 +11,7 @@ import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { getConnectivity } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { useI18n, type I18nValue } from "@/lib/i18n";
 import { offlineCopy } from "@/lib/offline";
 import { pendingShareNotice } from "@/lib/share-intent";
 import { useShareIntentValue } from "@/lib/share-intent-native";
@@ -26,6 +27,7 @@ type Mode = "quick" | "vault";
 
 export default function UnlockScreen() {
   const auth = useAuth();
+  const { t } = useI18n();
   const dialog = useDialog();
   const { offline } = useOffline();
   const shareIntent = useShareIntentValue();
@@ -40,7 +42,8 @@ export default function UnlockScreen() {
   const [busy, setBusy] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
-  const [deviceLabel, setDeviceLabel] = useState("Device unlock");
+  const [deviceLabelState, setDeviceLabelState] = useState<string | null>(null);
+  const deviceLabel = deviceLabelState ?? t("auth.deviceUnlock");
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   const quick = auth.quickUnlock;
@@ -49,7 +52,7 @@ export default function UnlockScreen() {
 
   useEffect(() => {
     void deviceUnlock().then((result) => {
-      if (result.available) setDeviceLabel(result.label);
+      if (result.available) setDeviceLabelState(result.label);
     });
   }, []);
 
@@ -61,10 +64,10 @@ export default function UnlockScreen() {
 
   const inQuickMode = mode === "quick" && quickReady;
   const secretLabel = inQuickMode
-    ? "Quick PIN"
+    ? t("auth.quickPin")
     : usesPassword
-      ? "Account password"
-      : "Vault PIN";
+      ? t("auth.accountPassword")
+      : t("auth.vaultPin");
 
   async function submit() {
     if (busy) return;
@@ -75,15 +78,15 @@ export default function UnlockScreen() {
     if (!secret) {
       setError(
         inQuickMode
-          ? "Enter PIN."
+          ? t("auth.enterPin")
           : usesPassword
-            ? "Enter password."
-            : "Enter PIN.",
+            ? t("auth.enterPasswordError")
+            : t("auth.enterPin"),
       );
       return;
     }
     if (inQuickMode && !QUICK_PIN_PATTERN.test(secret)) {
-      setError("4–12 digits.");
+      setError(t("auth.pinLength"));
       return;
     }
 
@@ -95,7 +98,7 @@ export default function UnlockScreen() {
       else await auth.unlock(secret);
       setSecret("");
     } catch (cause) {
-      setError(describeUnlockError(cause, inQuickMode, usesPassword));
+      setError(describeUnlockError(cause, inQuickMode, usesPassword, t));
       setHintVisible(true);
     } finally {
       setBusy(false);
@@ -119,7 +122,7 @@ export default function UnlockScreen() {
         // Backing out of the OS prompt is not an error worth a red line.
         return;
       }
-      setError(describeUnlockError(cause, true, usesPassword));
+      setError(describeUnlockError(cause, true, usesPassword, t));
       setHintVisible(
         !(cause instanceof QuickUnlockError && cause.code === "timeout"),
       );
@@ -130,12 +133,12 @@ export default function UnlockScreen() {
 
   function confirmSignOut() {
     dialog.show({
-      title: "Sign out?",
-      message: "You need your username and password again. The vault stays encrypted.",
+      title: t("auth.signOutConfirmTitle"),
+      message: t("auth.signOutConfirmMessage"),
       actions: [
-        { label: "Stay", cancel: true },
+        { label: t("auth.stay"), cancel: true },
         {
-          label: "Sign out",
+          label: t("auth.signOut"),
           destructive: true,
           onPress: () => void auth.logout(),
         },
@@ -149,23 +152,23 @@ export default function UnlockScreen() {
       title={
         inQuickMode
           ? quick?.bio
-            ? "Unlock"
-            : "Enter quick PIN"
+            ? t("auth.unlock")
+            : t("auth.enterQuickPin")
           : usesPassword
-            ? "Enter password"
-            : "Enter vault PIN"
+            ? t("auth.enterPassword")
+            : t("auth.enterVaultPin")
       }
       letterhead={false}
       aside={
         <View style={styles.aside}>
           <View style={styles.userRow}>
-            <AppText variant="body">{auth.user?.username ?? "Your account"}</AppText>
+            <AppText variant="body">{auth.user?.username ?? t("auth.yourAccount")}</AppText>
             <AppText variant="micro">
-              {auth.storageMode === "encrypted" ? "Encrypted" : "Plain"}
+              {auth.storageMode === "encrypted" ? t("auth.encrypted") : t("auth.plain")}
             </AppText>
           </View>
           <TextButton onPress={confirmSignOut} color={colors.moss}>
-            Sign out instead
+            {t("auth.signOutInstead")}
           </TextButton>
         </View>
       }
@@ -173,18 +176,18 @@ export default function UnlockScreen() {
       {inQuickMode ? (
         <AppText variant="meta" color={colors.moss}>
           {quick?.bio && quick?.pin
-            ? "Fingerprint, face or device PIN — or the quick PIN."
+            ? t("auth.quickHintBoth")
             : quick?.bio
-              ? "Uses this device's lock screen."
-              : "PIN unlocks the key saved on this device."}
+              ? t("auth.quickHintBio")
+              : t("auth.quickHintPin")}
         </AppText>
       ) : (
         <AppText variant="micro" color={colors.moss}>
           {usesPassword
             ? quick?.auto
-              ? "The key is derived on this device, then kept here so launches skip this screen. The password still recovers the vault."
-              : "The key is derived on this device."
-            : "The key is derived on this device."}
+              ? t("auth.keyDerivedKept")
+              : t("auth.keyDerivedOnDevice")
+            : t("auth.keyDerivedOnDevice")}
         </AppText>
       )}
 
@@ -195,8 +198,8 @@ export default function UnlockScreen() {
           onPress={() => void unlockWithDevice()}
           disabled={busy || bioBusy || offline}
           accessibilityRole="button"
-          accessibilityLabel={`Unlock with ${deviceLabel.toLowerCase()}`}
-          accessibilityHint="Opens this device's fingerprint or face prompt"
+          accessibilityLabel={t("auth.unlockWithDevice", { device: deviceLabel })}
+          accessibilityHint={t("auth.devicePromptHint")}
           style={({ pressed }) => [
             styles.bio,
             pressed ? { opacity: 0.72 } : null,
@@ -207,7 +210,7 @@ export default function UnlockScreen() {
             <Icon name="fingerprint" size={46} color={colors.signal} strokeWidth={1.4} />
           </View>
           <AppText variant="meta" color={colors.moss}>
-            {bioBusy ? "Waiting for device…" : "Tap the fingerprint to unlock"}
+            {bioBusy ? t("auth.waitingForDevice") : t("auth.tapFingerprint")}
           </AppText>
         </Pressable>
       ) : null}
@@ -246,13 +249,13 @@ export default function UnlockScreen() {
             loading={busy}
             disabled={bioBusy || offline}
           >
-            Unlock with PIN
+            {t("auth.unlockWithPin")}
           </Button>
           {typeof quick?.attemptsLeft === "number" && quick.attemptsLeft < 5 ? (
             <AppText variant="micro" color={colors.signal}>
               {quick.attemptsLeft === 1
-                ? "1 try left, then the PIN resets."
-                : `${quick.attemptsLeft} tries left, then the PIN resets.`}
+                ? t("auth.pinTriesLeftOne")
+                : t("auth.pinTriesLeftOther", { count: quick.attemptsLeft })}
             </AppText>
           ) : null}
         </>
@@ -283,7 +286,7 @@ export default function UnlockScreen() {
           loading={busy}
           disabled={offline}
         >
-          Unlock
+          {t("auth.unlock")}
         </Button>
       ) : null}
 
@@ -291,11 +294,11 @@ export default function UnlockScreen() {
         <Notice tone="plain">{offlineCopy("unlock")}</Notice>
       ) : busy ? (
         <AppText variant="meta" color={colors.moss}>
-          Unlocking…
+          {t("auth.unlocking")}
         </AppText>
       ) : hintVisible && error ? (
         <Notice tone="plain">
-          Locking is normal. If it keeps failing, sign out and sign in again.
+          {t("auth.lockHint")}
         </Notice>
       ) : null}
 
@@ -311,9 +314,9 @@ export default function UnlockScreen() {
         >
           {inQuickMode
             ? usesPassword
-              ? "Use account password instead"
-              : "Use vault PIN instead"
-            : "Use quick unlock"}
+              ? t("auth.usePasswordInstead")
+              : t("auth.useVaultPinInstead")
+            : t("auth.useQuickUnlock")}
         </TextButton>
       ) : null}
     </AuthShell>
@@ -324,6 +327,7 @@ function describeUnlockError(
   cause: unknown,
   quickMode: boolean,
   usesPassword: boolean,
+  t: I18nValue["t"],
 ): string {
   if (cause instanceof QuickUnlockError) {
     if (cause.code === "wiped") return cause.message;
@@ -331,26 +335,26 @@ function describeUnlockError(
     if (cause.code === "missing") return cause.message;
     if (cause.code === "wrong_pin") {
       return cause.attemptsLeft === null || cause.attemptsLeft === undefined
-        ? "Wrong PIN."
-        : `Wrong PIN. ${cause.attemptsLeft} ${
-            cause.attemptsLeft === 1 ? "try" : "tries"
-          } left.`;
+        ? t("auth.wrongPinShort")
+        : cause.attemptsLeft === 1
+          ? t("auth.wrongPinTriesOne")
+          : t("auth.wrongPinTriesOther", { count: cause.attemptsLeft });
     }
     return cause.message;
   }
   if (cause instanceof VaultUnlockError) {
     if (cause.code === "wrong_pin" || cause.code === "verifier_mismatch") {
       return quickMode
-        ? "Wrong PIN."
+        ? t("auth.wrongPinShort")
         : usesPassword
-          ? "Wrong password."
-          : "Wrong PIN.";
+          ? t("auth.wrongPassword")
+          : t("auth.wrongPinShort");
     }
-    return "Vault unreadable. Sign in again.";
+    return t("auth.vaultUnreadableSignIn");
   }
   return cause instanceof Error
     ? cause.message
-    : "Server did not answer.";
+    : t("auth.serverDidNotAnswer");
 }
 
 const styles = StyleSheet.create({
