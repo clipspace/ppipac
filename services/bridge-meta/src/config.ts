@@ -29,6 +29,8 @@ export interface MetaConfig {
    * API has no push channel in this build, so this is the message latency.
    */
   instagramPollIntervalMs: number;
+  /** Per-request timeout for the private Instagram API (login + inbox). */
+  instagramRequestTimeoutMs: number;
   profileCacheTtlMs: number;
   resolveProfiles: boolean;
 }
@@ -163,7 +165,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
     eventConcurrency: parseInteger(
       "EVENT_CONCURRENCY",
       env["EVENT_CONCURRENCY"],
-      4,
+      1,
       1,
       32,
     ),
@@ -241,6 +243,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
       5_000,
       2_000,
       60_000,
+    ),
+    instagramRequestTimeoutMs: parseInteger(
+      "INSTAGRAM_REQUEST_TIMEOUT_MS",
+      env["INSTAGRAM_REQUEST_TIMEOUT_MS"],
+      15_000,
+      1_000,
+      120_000,
     ),
     profileCacheTtlMs: parseInteger(
       "PROFILE_CACHE_TTL_MS",

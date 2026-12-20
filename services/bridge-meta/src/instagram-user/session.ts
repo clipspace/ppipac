@@ -6,6 +6,7 @@ import {
   IgCheckpointError,
   IgLoginRequiredError,
   IgLoginTwoFactorRequiredError,
+  IgNetworkError,
   IgResponseError,
   IgUserHasLoggedOutError,
 } from "instagram-private-api";
@@ -57,6 +58,7 @@ import type {
 import type { InstagramClient, InstagramClientFactory } from "./client.js";
 import {
   applyInstagramAndroidProfile,
+  applyInstagramRequestTimeout,
   defaultInstagramClientFactory,
   instagramSelfUser,
 } from "./client.js";
@@ -429,6 +431,15 @@ export class InstagramUserSession implements MetaSession {
   private polling = false;
   private running = false;
   private connected = false;
+  /** Bumped by start() and stop() so in-flight connects/syncs become no-ops. */
+  private generation = 0;
+  /** True while the initial inbox sync or a poll is reading the inbox. */
+  private syncing = false;
+  /**
+   * Background initial inbox sync. `start()` resolves as soon as the session is
+   * connected; tests and callers may await this to wait for the first history.
+   */
+  private initialSync: Promise<void> | null = null;
   private selfId: string | null = null;
   private displayName: string | null = null;
   private statusValue: MetaStatus;
@@ -479,24 +490,37 @@ export class InstagramUserSession implements MetaSession {
 
   async start(): Promise<void> {
     if (this.running) return;
+    const generation = ++this.generation;
     this.running = true;
     this.connected = false;
+    this.syncing = false;
+    this.polling = false;
     this.setStatus("connecting", null, this.credentialsValue.display_name, null);
     try {
-      this.ig = await this.connect();
-      const me = await instagramSelfUser(this.ig);
+      const connected = await this.connect(generation);
+      if (
+        connected === null ||
+        generation !== this.generation ||
+        !this.running
+      ) {
+        return;
+      }
+      const { ig, me } = connected;
+      this.ig = ig;
       this.selfId = String(me.pk);
       this.displayName =
         me.full_name.trim() === "" ? me.username : me.full_name.trim();
-      await this.syncInbox();
       this.connected = true;
       this.setStatus("connected", this.selfId, this.displayName, null);
       this.logger.info(
         { accountId: this.accountId, source: this.source },
         "Instagram user session started",
       );
-      this.schedulePoll();
+      // Inbox sync can take many seconds on a large account; run it in the
+      // background so the account reports connected immediately.
+      this.initialSync = this.beginInitialSync(generation);
     } catch (error) {
+      if (generation !== this.generation || !this.running) return;
       this.running = false;
       this.connected = false;
       // A 2FA or checkpoint demand is not a hard failure: the account stays in
@@ -518,8 +542,11 @@ export class InstagramUserSession implements MetaSession {
   }
 
   async stop(): Promise<void> {
+    this.generation += 1;
     this.running = false;
     this.connected = false;
+    this.syncing = false;
+    this.polling = false;
     if (this.pollTimer !== null) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
@@ -601,7 +628,9 @@ export class InstagramUserSession implements MetaSession {
         status: "sent" as const,
         timestamp,
       };
+      const generation = this.generation;
       const timer = setTimeout(() => {
+        if (generation !== this.generation || !this.running) return;
         this.emit(
           "receipt",
           receipt,
@@ -797,8 +826,14 @@ export class InstagramUserSession implements MetaSession {
    * Signing in silently here would work once but would lose the session on the
    * next lock/unlock and look like a new device to Instagram every time.
    */
-  private async connect(): Promise<InstagramClient> {
+  private async connect(
+    generation: number,
+  ): Promise<{
+    ig: InstagramClient;
+    me: { pk: number; username: string; full_name: string };
+  } | null> {
     const ig = this.clientFactory();
+    applyInstagramRequestTimeout(ig, this.config.instagramRequestTimeoutMs);
     const session = this.credentialsValue.session;
     if (session === null) {
       throw new InstagramSignInRequiredError(
@@ -807,6 +842,7 @@ export class InstagramUserSession implements MetaSession {
     }
     try {
       await ig.state.deserialize(session);
+      if (generation !== this.generation || !this.running) return null;
       // Sessions serialized by an older build carry the old library app
       // version and device sample; Instagram rejects those as unsupported.
       applyInstagramAndroidProfile(ig);
@@ -822,9 +858,19 @@ export class InstagramUserSession implements MetaSession {
           // Missing cookies: let the profile lookup report the expired session.
         }
       }
-      await instagramSelfUser(ig);
-      return ig;
+      const me = await instagramSelfUser(ig);
+      if (generation !== this.generation || !this.running) return null;
+      return { ig, me };
     } catch (error) {
+      if (generation !== this.generation || !this.running) return null;
+      // Network failures and interactive challenges are not an expired stored
+      // session; let start() describe them honestly.
+      if (
+        isNetworkOrTimeout(error) ||
+        requiresInteractiveStep(error)
+      ) {
+        throw error;
+      }
       this.logger.info(
         {
           accountId: this.accountId,
@@ -838,23 +884,88 @@ export class InstagramUserSession implements MetaSession {
     }
   }
 
+  /**
+   * Start the first inbox sync in the background and resolve once it settles
+   * (success or handled failure). Never rejects: failures are logged and
+   * retried by poll() so the session stays connected.
+   */
+  private beginInitialSync(generation: number): Promise<void> {
+    this.syncing = true;
+    return this.runInitialSync(generation).catch((error) => {
+      if (generation !== this.generation) return;
+      this.syncing = false;
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "Instagram initial inbox sync failed",
+      );
+      if (this.running) {
+        const backoff = Math.min(this.failures + 1, 5) + 1;
+        this.schedulePoll(this.pollIntervalMs * backoff);
+      }
+    });
+  }
+
+  private async runInitialSync(generation: number): Promise<void> {
+    let failed = false;
+    try {
+      await this.syncInbox(generation);
+      if (generation !== this.generation || !this.running) return;
+      this.failures = 0;
+    } catch (error) {
+      if (generation !== this.generation || !this.running) return;
+      failed = true;
+      this.failures += 1;
+      if (isAuthFailure(error)) {
+        this.connected = false;
+        this.running = false;
+        this.setStatus(
+          "error",
+          this.selfId,
+          this.displayName,
+          "Instagram signed this session out. Sign in again to reconnect.",
+        );
+        return;
+      }
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "Instagram initial inbox sync failed",
+      );
+    } finally {
+      if (generation === this.generation) this.syncing = false;
+    }
+    if (generation !== this.generation || !this.running) return;
+    const backoff = (failed ? Math.min(this.failures, 5) + 1 : 1);
+    this.schedulePoll(this.pollIntervalMs * backoff);
+  }
+
   private schedulePoll(delayMs = this.pollIntervalMs): void {
     if (!this.running) return;
     if (this.pollTimer !== null) clearTimeout(this.pollTimer);
+    const generation = this.generation;
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
+      if (generation !== this.generation) return;
       void this.poll();
     }, delayMs);
     this.pollTimer.unref?.();
   }
 
   private async poll(): Promise<void> {
-    if (!this.running || this.polling) return;
+    if (!this.running) return;
+    if (this.syncing || this.polling) {
+      // An initial sync or another poll is already reading the inbox. Reschedule
+      // instead of racing it with a second request.
+      this.schedulePoll(this.pollIntervalMs);
+      return;
+    }
+    const generation = this.generation;
     this.polling = true;
     try {
-      await this.syncInbox();
+      await this.syncInbox(generation);
+      if (generation !== this.generation) return;
       this.failures = 0;
     } catch (error) {
+      if (generation !== this.generation) return;
       this.failures += 1;
       this.logger.debug(
         { accountId: this.accountId, error: safeErrorMessage(error) },
@@ -872,8 +983,9 @@ export class InstagramUserSession implements MetaSession {
         return;
       }
     } finally {
-      this.polling = false;
+      if (generation === this.generation) this.polling = false;
     }
+    if (generation !== this.generation || !this.running) return;
     const backoff = Math.min(this.failures, 5) + 1;
     this.schedulePoll(this.pollIntervalMs * backoff);
   }
@@ -882,15 +994,20 @@ export class InstagramUserSession implements MetaSession {
   /* Inbox                                                                   */
   /* ----------------------------------------------------------------------- */
 
-  private async syncInbox(): Promise<void> {
+  private async syncInbox(
+    generation: number = this.generation,
+  ): Promise<void> {
     const ig = this.ig;
     if (ig === null) return;
     const feed = ig.feed.directInbox();
     let pages = 0;
     do {
+      if (generation !== this.generation || !this.running) return;
       const items = await feed.items();
+      if (generation !== this.generation || !this.running) return;
       for (const raw of items) {
-        await this.ingestThread(asRecord(raw));
+        if (generation !== this.generation || !this.running) return;
+        await this.ingestThread(asRecord(raw), generation);
       }
       pages += 1;
       // The first page is the recent inbox; older pages only matter on the
@@ -899,7 +1016,14 @@ export class InstagramUserSession implements MetaSession {
     } while ((feed as unknown as { moreAvailable: boolean }).moreAvailable);
   }
 
-  private async ingestThread(raw: Json | null): Promise<void> {
+  private isGenerationActive(generation: number): boolean {
+    return generation === this.generation && this.running;
+  }
+
+  private async ingestThread(
+    raw: Json | null,
+    generation: number = this.generation,
+  ): Promise<void> {
     if (raw === null) return;
     const id = asId(raw["thread_id"]);
     if (id === null) return;
@@ -952,13 +1076,19 @@ export class InstagramUserSession implements MetaSession {
       .sort((left, right) => igTimestamp(left["timestamp"]) - igTimestamp(right["timestamp"]));
 
     for (const item of items) {
-      await this.ingestItem(thread, item);
+      if (!this.isGenerationActive(generation)) return;
+      await this.ingestItem(thread, item, generation);
     }
 
+    if (!this.isGenerationActive(generation)) return;
     this.emitReceipts(thread, raw["last_seen_at"]);
   }
 
-  private async ingestItem(thread: ThreadInfo, item: Json): Promise<void> {
+  private async ingestItem(
+    thread: ThreadInfo,
+    item: Json,
+    generation: number = this.generation,
+  ): Promise<void> {
     const itemId = asId(item["item_id"]);
     if (itemId === null) return;
     if (this.seen.has(itemId)) {
@@ -1047,7 +1177,17 @@ export class InstagramUserSession implements MetaSession {
       return;
     }
     if (type === "media" || type === "raven_media") {
-      await this.emitMedia(thread, item, itemId, type, base, metadata, timestamp);
+      await this.emitMedia(
+        thread,
+        item,
+        itemId,
+        type,
+        base,
+        metadata,
+        timestamp,
+        generation,
+      );
+      if (!this.isGenerationActive(generation)) return;
       this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
@@ -1067,7 +1207,11 @@ export class InstagramUserSession implements MetaSession {
           timestamp,
           fromMe ? false : false,
           durationSeconds === null ? null : Math.round(durationSeconds * 1_000),
+          null,
+          null,
+          generation,
         );
+        if (!this.isGenerationActive(generation)) return;
       } else {
         this.emitMessage(
           thread,
@@ -1092,7 +1236,11 @@ export class InstagramUserSession implements MetaSession {
           timestamp,
           false,
           null,
+          null,
+          null,
+          generation,
         );
+        if (!this.isGenerationActive(generation)) return;
         this.emitItemReactions(thread, item, itemId, timestamp);
       }
       return;
@@ -1170,7 +1318,17 @@ export class InstagramUserSession implements MetaSession {
       return;
     }
     if (type.startsWith("xma_") || type === "generic_xma") {
-      await this.emitXmaShare(thread, item, type, itemId, base, metadata, timestamp);
+      await this.emitXmaShare(
+        thread,
+        item,
+        type,
+        itemId,
+        base,
+        metadata,
+        timestamp,
+        generation,
+      );
+      if (!this.isGenerationActive(generation)) return;
       this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
@@ -1200,6 +1358,7 @@ export class InstagramUserSession implements MetaSession {
     base: Omit<BridgeMessage, "remote_id" | "kind">,
     metadata: Json,
     timestamp: string,
+    generation: number,
   ): Promise<void> {
     const share = xmaShare(item, type);
     if (share.previewUrl !== null) {
@@ -1220,6 +1379,7 @@ export class InstagramUserSession implements MetaSession {
         null,
         share.text,
         share.text,
+        generation,
       );
       return;
     }
@@ -1239,6 +1399,7 @@ export class InstagramUserSession implements MetaSession {
     base: Omit<BridgeMessage, "remote_id" | "kind">,
     metadata: Json,
     timestamp: string,
+    generation: number,
   ): Promise<void> {
     const candidate = mediaCandidate(item);
     if (candidate === null) {
@@ -1266,6 +1427,9 @@ export class InstagramUserSession implements MetaSession {
       timestamp,
       type === "raven_media",
       null,
+      null,
+      null,
+      generation,
     );
   }
 
@@ -1286,6 +1450,7 @@ export class InstagramUserSession implements MetaSession {
     durationMs: number | null,
     fallbackText: string | null = null,
     caption: string | null = null,
+    generation: number = this.generation,
   ): Promise<void> {
     try {
       const downloaded = await downloadIncomingAttachment(
@@ -1301,6 +1466,7 @@ export class InstagramUserSession implements MetaSession {
           allowedHosts: this.config.allowedMediaHosts,
         },
       );
+      if (!this.isGenerationActive(generation)) return;
       const media = await this.server.uploadMedia(
         this.context.internalBaseUrl,
         this.accountId,
@@ -1315,6 +1481,7 @@ export class InstagramUserSession implements MetaSession {
           viewOnce,
         },
       );
+      if (!this.isGenerationActive(generation)) return;
       this.emitMessage(
         thread,
         {
@@ -1329,6 +1496,7 @@ export class InstagramUserSession implements MetaSession {
         timestamp,
       );
     } catch (error) {
+      if (!this.isGenerationActive(generation)) return;
       this.logger.warn(
         {
           accountId: this.accountId,
@@ -1739,10 +1907,23 @@ function extractItemId(response: unknown): string | null {
 }
 
 function isAuthFailure(error: unknown): boolean {
-  if (error instanceof IgLoginRequiredError) return true;
+  if (
+    error instanceof IgLoginRequiredError ||
+    error instanceof IgUserHasLoggedOutError
+  ) {
+    return true;
+  }
   const response = asRecord(error)?.["response"];
   const status = asNumber(asRecord(response)?.["statusCode"]);
   return status === 401 || status === 403;
+}
+
+/** Transport failures must not be reported as an expired Instagram session. */
+function isNetworkOrTimeout(error: unknown): boolean {
+  if (error instanceof IgNetworkError) return true;
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return true;
+  return /timed?\s*out/i.test(error.message);
 }
 
 /** Session missing/expired: only the interactive login can mint a new one. */

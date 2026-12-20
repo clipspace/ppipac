@@ -191,7 +191,11 @@ describe.each(SOURCES)("mock %s adapter through the full HTTP surface", (source)
       capabilities: expect.objectContaining({ text: true, media: true }),
     });
 
-    await waitFor(() => events(accountId, source, "connection").length > 0);
+    await waitFor(
+      () =>
+        events(accountId, source, "connection").length > 0 &&
+        events(accountId, source, "message").length > 0,
+    );
     const messageEvent = collector.events.find(
       (event) => event.account_id === accountId && event.type === "message",
     );

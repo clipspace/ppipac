@@ -151,6 +151,7 @@ export class MetaSessionManager {
     };
     this.instagramLogin = new InstagramLoginManager({
       logger: this.logger,
+      requestTimeoutMs: this.config.instagramRequestTimeoutMs,
       ...(options.instagramClientFactory === undefined
         ? {}
         : { clientFactory: options.instagramClientFactory }),

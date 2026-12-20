@@ -169,6 +169,8 @@ async function startedSession(
 ): Promise<InstagramUserSession> {
   const session = new InstagramUserSession(context(), () => fake.asClient());
   await session.start();
+  await (session as unknown as { initialSync: Promise<void> | null })
+    .initialSync;
   expect(session.status().state).toBe("connected");
   return session;
 }
