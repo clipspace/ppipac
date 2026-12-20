@@ -12,10 +12,17 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,12 +90,18 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -138,6 +151,7 @@ import dev.ppipac.spike.data.previewThumbnailAvailable
 import dev.ppipac.spike.data.videoLoadingLabel
 import dev.ppipac.spike.data.mediaUnavailableText
 import dev.ppipac.spike.data.messageTime
+import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.nextPollBallot
 import dev.ppipac.spike.data.pollCountLabel
 import dev.ppipac.spike.data.pollFooter
@@ -271,6 +285,62 @@ fun ChatScreen(
         val until = nextTailPin(pinUntil, event)
         pinUntil = until
         pinRunning = until != 0L
+    }
+
+    /**
+     * The "Latest" pill and the newest-incoming arrival rule from
+     * `chat/[id].tsx`: the pill shows once the reader is more than 96 dp up
+     * the history, and a new incoming message either follows the tail or
+     * announces itself with the pill, never silently below the fold.
+     */
+    val latestThresholdPx = with(LocalDensity.current) { LATEST_PILL_THRESHOLD_DP.dp.roundToPx() }
+    val latestRisePx = with(LocalDensity.current) { 25.dp.roundToPx() }
+    val newestIncoming = remember(state.messages) {
+        state.messages.lastOrNull { it.direction == "incoming" }
+    }
+    var arrivalChatId by remember { mutableStateOf(route.id) }
+    var lastIncoming by remember { mutableStateOf<IncomingMark?>(null) }
+    var showLatest by remember { mutableStateOf(false) }
+    if (arrivalChatId != route.id) {
+        arrivalChatId = route.id
+        lastIncoming = null
+        showLatest = false
+    }
+
+    LaunchedEffect(listState, latestThresholdPx) {
+        snapshotFlow { listState.offsetFromBottom() }.collect { offset ->
+            val next = shouldShowLatestPill(offset, latestThresholdPx)
+            if (next != showLatest) showLatest = next
+        }
+    }
+
+    LaunchedEffect(route.id, newestIncoming?.id) {
+        val plan = planIncomingArrival(
+            previous = lastIncoming,
+            current = newestIncoming?.let { message ->
+                IncomingMark(
+                    id = message.id,
+                    timestampMs = parseInstant(message.timestamp)?.toEpochMilli(),
+                )
+            },
+            atTail = listState.isFollowingTail(followTailSlack),
+            latestShown = showLatest,
+        )
+        lastIncoming = plan.mark
+        when (plan.action) {
+            ArrivalAction.FollowTail -> {
+                holdTailPin(
+                    TailPinEvent.Content(
+                        now = System.currentTimeMillis(),
+                        offsetFromBottom = listState.offsetFromBottom(),
+                        threshold = followTailSlack,
+                    ),
+                )
+                scope.launch { listState.animateScrollToItem(0) }
+            }
+            ArrivalAction.ShowLatest -> showLatest = true
+            ArrivalAction.Ignore -> Unit
+        }
     }
 
     LaunchedEffect(pinRunning) {
@@ -417,6 +487,17 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                    LatestPillOverlay(
+                        visible = showLatest,
+                        risePx = latestRisePx,
+                        onClick = {
+                            showLatest = false
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp),
+                    )
                 }
                 state.failure?.let { failure ->
                     NoticeLine(
@@ -477,6 +558,81 @@ fun ChatScreen(
     val openSeenBy = seenByMessage
     if (openSeenBy != null) {
         SeenBySheet(message = openSeenBy, onClose = { seenByMessage = null })
+    }
+}
+
+/** Fade-and-slide wrapper for the pill (`FadeInDown` 160 ms, `FadeOutDown` 120 ms). */
+@Composable
+private fun LatestPillOverlay(
+    visible: Boolean,
+    risePx: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(160)) { -risePx },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { risePx },
+        modifier = modifier,
+    ) {
+        LatestPill(onClick)
+    }
+}
+
+/** The "Latest" pill over the bottom of the list, `styles.jumpPill` in `chat/[id].tsx`. */
+@Composable
+private fun LatestPill(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    Box(
+        modifier = Modifier
+            .graphicsLayer { alpha = if (pressed) 0.86f else 1f }
+            .shadow(6.dp, CircleShape)
+            .background(Ppipac.accent, CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "Jump to the newest message" }
+            .padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LatestChevron()
+            Text(
+                text = "Latest",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 15.4.sp,
+                    letterSpacing = 0.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = Ppipac.accentInk,
+            )
+        }
+    }
+}
+
+/** `chevronDown` from `components/ui/icons.tsx`, 16 dp in `colors.accentInk`. */
+@Composable
+private fun LatestChevron() {
+    Canvas(Modifier.size(16.dp)) {
+        val scale = size.width / 24f
+        val path = Path().apply {
+            moveTo(5f * scale, 9f * scale)
+            lineTo(12f * scale, 16f * scale)
+            lineTo(19f * scale, 9f * scale)
+        }
+        drawPath(
+            path,
+            Ppipac.accentInk,
+            style = Stroke(width = 1.6f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
     }
 }
 
