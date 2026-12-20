@@ -525,6 +525,7 @@ export const cs: Record<TranslationKey, string> = {
   "notFound.message": "The link may be old or mistyped.",
   "notFound.open": "Open ppipac",
   "accounts.title": "Accounts",
+  "accounts.stillConnecting": "Still connecting — check Accounts in a moment.",
   "accounts.sourceUnavailable": "{source} is not available on this server.",
   "accounts.fieldRequired": "{field} required.",
   "accounts.accountAdded": "{account} added.",

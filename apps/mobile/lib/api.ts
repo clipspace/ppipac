@@ -319,6 +319,8 @@ async function accountAction(
   const raw = await guarded(() =>
     requireClient().post<BridgeAccount | { account?: BridgeAccount } | null>(
       `${API}/accounts/${encodeURIComponent(id)}/${action}`,
+      undefined,
+      action === "start" ? { timeoutMs: 60_000 } : undefined,
     ),
   );
   if (!raw) return null;
@@ -1185,6 +1187,7 @@ export const api = {
       requireClient().post<BridgeAccount | { account?: BridgeAccount }>(
         `${API}/accounts`,
         body,
+        { timeoutMs: 60_000 },
       ),
     );
     const account = normalizeAccounts([(raw as { account?: BridgeAccount }).account ?? raw])[0];
@@ -1224,6 +1227,7 @@ export const api = {
       requireClient().post<unknown>(
         `${API}/accounts/${encodeURIComponent(id)}/login/start`,
         {},
+        { timeoutMs: 60_000 },
       ),
     );
     return normalizeLoginResult(raw);
@@ -1237,6 +1241,7 @@ export const api = {
       requireClient().post<unknown>(
         `${API}/accounts/${encodeURIComponent(id)}/login/verify`,
         body,
+        { timeoutMs: 60_000 },
       ),
     );
     return normalizeLoginResult(raw);

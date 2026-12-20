@@ -15,6 +15,20 @@ export const DISCORD_PASSWORD_SIGN_IN_HINT =
 export const DISCORD_QR_FALLBACK_SENTENCE =
   "Discord currently refuses QR sign-in. Sign in with your email and password instead.";
 
+/** True when the request hit the client-side timeout (status 0, code timeout). */
+export function isTimeoutFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: unknown; code?: unknown };
+  return record.status === 0 && record.code === "timeout";
+}
+
+/**
+ * Honest sentence when a login call timed out: the server may already have
+ * finished or be finishing the sign-in in the background.
+ */
+export const STILL_CONNECTING_SENTENCE =
+  "Still connecting — check Accounts in a moment.";
+
 function lastError(account: Pick<BridgeAccount, "last_error">): string {
   return (account.last_error ?? "").trim();
 }

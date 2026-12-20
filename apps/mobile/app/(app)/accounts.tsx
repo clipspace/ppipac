@@ -31,6 +31,7 @@ import {
   accountDisplayError,
   accountRowAction,
   DISCORD_PASSWORD_SIGN_IN_HINT,
+  isTimeoutFailure,
 } from "@/lib/accounts-copy";
 import {
   ADD_APPS_CLOSED,
@@ -528,7 +529,12 @@ export default function AccountsScreen() {
       refetch();
       await beginLogin(account);
     } catch (cause) {
-      setError(instagramSessionError(cause) ?? describeError(cause));
+      if (isTimeoutFailure(cause)) {
+        setError(t("accounts.stillConnecting"));
+        refetch();
+      } else {
+        setError(instagramSessionError(cause) ?? describeError(cause));
+      }
     } finally {
       setFormBusy(false);
     }
@@ -581,7 +587,12 @@ export default function AccountsScreen() {
         );
       }
     } catch (cause) {
-      setLoginError(describeError(cause));
+      if (isTimeoutFailure(cause)) {
+        setLoginError(t("accounts.stillConnecting"));
+        refetch();
+      } else {
+        setLoginError(describeError(cause));
+      }
     } finally {
       setLoginBusy(false);
     }
@@ -638,7 +649,12 @@ export default function AccountsScreen() {
         setLoginError(result.detail ?? t("connections.login.failed"));
       }
     } catch (cause) {
-      setLoginError(describeError(cause));
+      if (isTimeoutFailure(cause)) {
+        setLoginError(t("accounts.stillConnecting"));
+        refetch();
+      } else {
+        setLoginError(describeError(cause));
+      }
     } finally {
       setLoginBusy(false);
     }
@@ -675,7 +691,12 @@ export default function AccountsScreen() {
       if (feedback.clearCode) setLoginCode("");
     } catch (cause) {
       setCaptchaOpen(false);
-      setLoginError(describeError(cause));
+      if (isTimeoutFailure(cause)) {
+        setLoginError(t("accounts.stillConnecting"));
+        refetch();
+      } else {
+        setLoginError(describeError(cause));
+      }
     } finally {
       setLoginBusy(false);
     }
