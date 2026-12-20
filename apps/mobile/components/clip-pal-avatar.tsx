@@ -5,8 +5,8 @@ import { Image } from "expo-image";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
 
-/** The brass behind clip pal's avatar while the artwork decodes. */
-export const CLIP_PAL_BRASS = "#D9A441";
+/** The dark backdrop behind clip pal's avatar while the artwork decodes. */
+export const CLIP_PAL_BACKGROUND = "#131F1A";
 
 /** Bundled clip pal artwork, shared with the brand asset. */
 const CLIP_PAL_ARTWORK = require("../assets/clip-pal.png");
@@ -47,7 +47,7 @@ const styles = StyleSheet.create({
   disc: {
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: CLIP_PAL_BRASS,
+    backgroundColor: CLIP_PAL_BACKGROUND,
     overflow: "hidden",
   },
 });
