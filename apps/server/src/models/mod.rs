@@ -735,12 +735,14 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// What a server-local room (`ppipac:lobby`, `ppipac:dm:…`) can carry.
+    /// What the shared server-local lobby (and any other local room without a
+    /// single peer) can carry.
     ///
     /// Text only: fan-out copies text, but attachments, reactions, replies,
-    /// edits, deletes and receipts stay inside the acting account's own vault.
-    /// Clients already render local rooms as text-only; this makes the server
-    /// enforce the same matrix so a hand-crafted request cannot claim more.
+    /// edits, deletes, typing and receipts stay inside the acting account's own
+    /// vault. Clients already render the lobby as text-only; this makes the
+    /// server enforce the same matrix so a hand-crafted request cannot claim
+    /// more.
     pub const TEXT_ONLY: Self = Self {
         text: true,
         media: false,
@@ -761,14 +763,18 @@ impl Capabilities {
         private_reply: false,
     };
 
-    /// A 1:1 ppipac room. Text, read receipts, edits, deletes, reactions and
-    /// mentions stay inside the two accounts (mentions are just `@username` in
-    /// the copied text), so none of them is a network claim. Media, replies and
-    /// polls stay text-only.
+    /// A 1:1 ppipac room. Text, media, typing, read receipts, edits, deletes,
+    /// reactions and mentions stay inside the two accounts (mentions are just
+    /// `@username` in the copied text), so none of them is a network claim.
+    /// Attached media is copied into the peer's own vault. Replies, threads,
+    /// polls, voice notes and stickers stay off.
     #[must_use]
     pub fn local_dm() -> Self {
         let mut capabilities = Self::TEXT_ONLY;
+        capabilities.media = true;
+        capabilities.attachments = true;
         capabilities.read_receipts = true;
+        capabilities.typing = true;
         capabilities.edits = true;
         capabilities.deletes = true;
         capabilities.reactions = true;

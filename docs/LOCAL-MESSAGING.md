@@ -9,7 +9,9 @@ public internet. Two shapes exist today: the shared **ppipac lobby**, and
 
 This page describes what is implemented today, what the wire shape looks like,
 and where the edges are. It is intentionally narrower than the bridge
-documentation: local messaging is text-only for now.
+documentation: the shared lobby is text-only, while a 1:1 direct room also
+fans out typing indicators and attached media (photos, videos, audio, files)
+into the peer's own vault.
 
 ## What it is
 
@@ -64,12 +66,13 @@ A fan-out copy is inserted with:
 
 | Field          | Value                                      |
 | -------------- | ------------------------------------------ |
-| `kind`         | `text`                                     |
+| `kind`         | `text`, or the media kind (`image`, `video`, `audio`, `sticker`, `document`) for a copied attachment |
 | `direction`    | `incoming`                                 |
 | `sender_id`    | the sender's user UUID as a string         |
 | `sender_name`  | the sender's username                      |
 | `status`       | `sent`                                     |
-| `text`         | the original text, or `[attachment]`       |
+| `text`         | the original text/caption; `null` for a captionless attachment when its media was copied, or `[attachment]` only when the media could not be copied |
+| `media`        | a reference to the recipient's own copied `Media` row (fresh id) |
 | `account_id`   | `null`                                     |
 | `reply_to`     | `null`                                     |
 | `thread_id`    | `null`                                     |
@@ -80,7 +83,8 @@ The copy is stored with the internal dedupe key
 this key is not serialized to clients.
 
 The sender's own row keeps its original direction, media reference, poll, reply
-and thread fields. Those extras are **not** copied to other accounts.
+and thread fields. Polls, replies and threads are still **not** copied to other
+accounts; a 1:1 room copies the media attachment itself.
 
 Known gap: the current server still serializes a local copy's `message.source`
 as `whatsapp`, because the underlying row uses the legacy `Source::Whatsapp`
@@ -99,7 +103,17 @@ enum. Use the parent chat's `source` for capability decisions. Do not branch on
 - **Locked vaults.** If an account's vault is locked (or not opened yet),
   `storage_for()` fails and the copy is held in an in-memory `LocalQueue`.
   It is flushed on the account's next unlock. Pending copies are never written
-  as plaintext.
+  as plaintext. For media, the plaintext bytes are read from the sender's vault
+  at fan-out time and held in that same in-memory queue; on unlock they are
+  encrypted with the recipient's own vault key as a fresh `Media` row.
+- **Media copies.** Every recipient gets an independent media row with a new
+  UUID and their own bytes (plain for the assistant, encrypted with the
+  recipient's DEK for people). The sender's media id/path is never exposed to
+  the recipient and cannot be fetched through their token. Thumbnails are
+  regenerated in the recipient's vault. Only one attachment per message is
+  supported, matching `POST /api/v1/chats/{id}/messages`. If the sender's media
+  bytes cannot be read, the copy falls back to a `[attachment]` text marker
+  instead of failing delivery.
 - **Bounded hold queue.** The queue keeps at most **500** pending copies per
   account. Further copies are silently dropped for that account. This is a
   bound on an offline stretch, not durable storage.
@@ -116,14 +130,18 @@ enum. Use the parent chat's `source` for capability decisions. Do not branch on
 The client capability matrix starts from `Capabilities::TEXT_ONLY` (the
 `local` source advertises `text: true` and nothing else) and the server enforces
 the same matrix, so a hand-crafted request fails with
-`unsupported_capability` instead of storing a sender-only copy. A 1:1 room
-advertises `Capabilities::local_dm()`, which adds the four actions that only
-touch its two participants — receipts, edits, deletes and reactions — and
-still refuses everything below.
+`unsupported_capability` instead of storing a sender-only copy. The **shared
+lobby** uses `TEXT_ONLY`; a **1:1 room** advertises `Capabilities::local_dm()`,
+which adds the actions that only touch its two participants — receipts, edits,
+deletes, reactions, mentions, typing and media — and still refuses everything
+below.
 
-- **Attachments and media.** A local send with `media_ids` is rejected with
-  `409 unsupported_capability`. Local capabilities report `media: false` and
-  `attachments: false`.
+- **Attachments and media (1:1 only).** A local send with `media_ids` succeeds
+  in a 1:1 room (`media: true`, `attachments: true`), and the attachment is
+  copied into the peer's vault as described above. The lobby rejects it with
+  `409 unsupported_capability` and keeps `media: false`/`attachments: false`.
+  Only one media item per message is accepted (albums are not supported).
+  View-once stays unavailable (it is a WhatsApp-only flag).
 - **Replies and threads.** Rejected server-side. `replies` and `threads` are
   `false`; replies are not copied as quoted text.
 - **Private replies.** `private_reply` is `false`: a local room has no network
@@ -140,8 +158,20 @@ still refuses everything below.
   receipt into the sender's own copy and broadcasts it there, gated by the
   reader's `privacy.read_receipts` switch. The lobby has no single peer, so it
   stays receipt-free.
-- **Typing and presence.** There is no cross-account typing or presence
-  channel. `typing` and `presence` are `false` in every local room.
+- **Typing (1:1 only).** `POST /api/v1/chats/{id}/typing` in a 1:1 room never
+  calls a bridge: it broadcasts a `typing` WS event
+  (`{chat_id, user_id, is_typing, timestamp}`) to the peer with the peer's own
+  chat id and the sender's user UUID as `user_id`. It is gated by the sender's
+  `privacy.typing_indicators` switch (off returns `{ok:true, sent:false}`
+  without broadcasting). The peer's chat row is only updated if it already
+  exists, and a locked peer vault or missing room is ignored. The lobby stays
+  `typing: false` and rejects typing with `409 unsupported_capability`.
+  `POST /internal/agent/typing` (`x-agent-token`, `{user?, is_typing}`) sends
+  the same event as clip pal into the target's assistant DM and returns
+  `{ok:true}`. `presence` stays `false` in every local room.
+- **Voice notes / stickers.** `voice` and `stickers` remain `false`. An uploaded
+  audio/document file can still be attached through the generic media upload
+  flow; the capability flags only hide the dedicated recording/sticker UI.
 - **Group management.** A 1:1 room is always exactly two accounts; the server
   derives the room from their UUIDs and does not support adding a third.
 - **Directory listing.** There is no account list. A room is opened by exact
@@ -156,9 +186,10 @@ still refuses everything below.
   username sheet; desktop has a username field under its conversation search.
 - The web and mobile conversation header states: "Messages here never leave this
   server. Every account on this instance can read them." (lobby only)
-- The composer shows a "Stays on this server" note and hides attachment,
-  reaction, reply, poll, edit and delete affordances because the capability
-  matrix is text-only.
+- The composer shows a "Stays on this server" note. In a 1:1 room it enables
+  the attachment picker and typing indicator; the shared lobby hides
+  attachment, reaction, reply, poll, edit and delete affordances because its
+  capability matrix stays text-only.
 - The lobby empty state explains that the first message is readable by every
   account on the instance.
 

@@ -484,12 +484,15 @@ function sourceCapabilities(
 }
 
 /**
- * The instance-local ppipac room.
+ * The shared instance-local ppipac lobby.
  *
- * Copies are per-account, individually encrypted text. Attachments are reduced
- * to `[attachment]` placeholders, and reactions, replies, edits, deletes, polls
- * and read receipts do not fan out to other accounts. Keep this matrix honest:
- * enabling a flag here promises the feature end to end.
+ * The static `local` source matrix is the lobby shape: copies are per-account
+ * text, and attachments are reduced to `[attachment]` placeholders. A 1:1
+ * local room is resolved per chat by the server and clients
+ * (`Capabilities::local_dm()` / `capabilitiesForChat`) and additionally
+ * mirrors receipts, edits, deletes, reactions, mentions, typing and attached
+ * media copied into the peer's vault. Keep this matrix honest: enabling a flag
+ * here promises the feature end to end across every local room.
  */
 export const LOCAL_SOURCE_METADATA: SourceMetadata = {
   id: "local",

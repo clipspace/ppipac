@@ -39,12 +39,12 @@ bridge protocol (not part of the public API).
 | GET | `/api/v1/bootstrap` | yes | One-request client snapshot (chats, last messages, contacts, WhatsApp) |
 | GET | `/api/v1/sync?since=` | yes | Delta sync since an RFC 3339 cursor |
 | GET | `/api/v1/chats` | yes | List chats by recent activity |
-| POST | `/api/v1/chats/direct` | yes | Open/reuse a 1:1 ppipac room `{username}`; text, receipts, edits, deletes and reactions stay on-instance |
+| POST | `/api/v1/chats/direct` | yes | Open/reuse a 1:1 ppipac room `{username}`; text, media, typing, receipts, edits, deletes and reactions stay on-instance |
 | GET | `/api/v1/chats/:id` | yes | Single chat |
 | GET | `/api/v1/chats/:id/messages` | yes | Page messages (`before`, `limit`, `include_deleted=1`, `thread_id`) |
 | POST | `/api/v1/chats/:id/messages` | yes | Send text and/or media |
 | POST | `/api/v1/chats/:id/read` | yes | Clear unread and acknowledge via bridge |
-| POST | `/api/v1/chats/:id/typing` | yes | Forward a typing indicator |
+| POST | `/api/v1/chats/:id/typing` | yes | Forward a typing indicator to the bridge, or relay it to the peer in a local 1:1 room |
 | PATCH | `/api/v1/messages/:id` | yes | Edit outgoing text |
 | DELETE | `/api/v1/messages/:id` | yes | Soft delete; `for_everyone=true` revokes on WhatsApp |
 | POST | `/api/v1/messages/:id/reveal` | yes | Owner reveal of deleted/view-once content |
@@ -636,8 +636,15 @@ Content-Type: application/json
 
 Response `201` is the stored `Message`. For WhatsApp chats the server forwards
 it synchronously: `status` is `sent` on success and `failed` when the bridge is
-unavailable (the UI offers retry). Local chats are always `sent`. Later
-delivery updates arrive as WebSocket `receipt` / `message.updated` events.
+unavailable (the UI offers retry). Local chats are always `sent`. In a local 1:1
+room `media_ids` is accepted (one attachment): the attachment is copied into the
+peer's vault as a fresh media id, and the peer can download it with their own
+token. The local lobby stays text-only. Later delivery updates arrive as
+WebSocket `receipt` / `message.updated` events.
+
+In a local 1:1 room `POST /api/v1/chats/:id/typing` never calls a bridge: it
+broadcasts the standard `typing` WebSocket event to the peer with the peer's own
+`chat_id`. The lobby rejects typing and media with `409 unsupported_capability`.
 
 ### React to a message
 
@@ -1054,6 +1061,14 @@ Internal endpoint summary:
 | POST | `/internal/users/:userId/media` | multipart `file`, `kind`, `mime_type`, `file_name`, `width`, `height`, `duration_ms`, `view_once` | `201 {media: MediaRef}` |
 | GET | `/internal/accounts/:accountId/media/:mediaId` | — | raw bytes |
 | POST | `/internal/accounts/:accountId/media` | same multipart as user media | `201 {media: MediaRef}` |
+| POST | `/internal/agent/notify` | `{user?, text, idempotency_key?}` (`x-agent-token` or bearer) | `{delivered, chat_id, message_id}` |
+| POST | `/internal/agent/typing` | `{user?, is_typing}` (`x-agent-token` or bearer) | `{ok:true}` |
+
+The `/internal/agent/*` routes use the separate `AGENT_TOKEN` (never a bridge
+token) and are reachable only from loopback when the listener binds beyond
+loopback. `notify` posts a DM from clip pal with push notification; `typing`
+broadcasts a `typing` WebSocket event to the target's assistant DM and ignores a
+locked or missing target chat.
 
 `creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server
 encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`
