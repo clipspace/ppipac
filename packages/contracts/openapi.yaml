@@ -961,9 +961,12 @@ paths:
       operationId: openDirectChat
       summary: Open or reuse a 1:1 ppipac room by username
       description: |
-        Server-local rooms are text-only and never leave the instance. The
-        peer's copy of the chat appears when the first message is delivered.
-        There is no account directory; an unknown username returns 404.
+        Server-local rooms never leave the instance. The shared lobby is
+        text-only; a 1:1 room mirrors typing, read receipts, edits, deletes,
+        reactions and attached media (copied into the peer's own vault).
+        The peer's copy of the chat appears when the first message is
+        delivered. There is no account directory; an unknown username returns
+        404.
       requestBody:
         required: true
         content:
@@ -1296,7 +1299,7 @@ paths:
     post:
       tags: [chats]
       operationId: setChatTyping
-      summary: Forward a typing indicator to the bridge
+      summary: Forward a typing indicator to the bridge or local peer
       parameters:
         - $ref: "#/components/parameters/ChatId"
       requestBody:
@@ -1311,7 +1314,7 @@ paths:
                   type: boolean
       responses:
         "200":
-          description: Indicator forwarded (or ignored for local chats)
+          description: Indicator forwarded (or broadcast to the peer for local 1:1 rooms; a raw id is never sent to a bridge)
           content:
             application/json:
               schema:

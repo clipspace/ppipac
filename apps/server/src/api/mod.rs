@@ -266,6 +266,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     // this route must not sit behind the bridge token.
     let agent_internal = Router::new()
         .route("/agent/notify", post(agent_notify))
+        .route("/agent/typing", post(agent_typing))
         .layer(Extension(Arc::new(AgentNotifyState::default())))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1172,6 +1173,52 @@ async fn agent_notify(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+struct AgentTypingInput {
+    /// Target username; may be omitted when exactly one human account exists.
+    #[serde(default)]
+    user: Option<String>,
+    is_typing: bool,
+}
+
+/// `POST /internal/agent/typing`: relay clip pal's typing state to the target
+/// account's DM with the assistant. Same token and optional `user` field as
+/// `/internal/agent/notify`, plus `is_typing`. A locked target vault or missing
+/// DM row is a successful no-op: typing state is ephemeral.
+async fn agent_typing(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<AgentTypingInput>,
+) -> Result<Json<Value>, AppError> {
+    let target = resolve_agent_target(&state, input.user.as_deref()).await?;
+    let assistant = crate::assistant::ensure_user(&state).await?;
+    let preferences = crate::prefs::resolve(&state.db.user_preferences(assistant.id).await?);
+    if !crate::prefs::typing_enabled(&preferences) {
+        return Ok(Json(json!({"ok": true, "sent": false})));
+    }
+    let chat = crate::local::ensure_dm(&state, &assistant, &target, &target.username).await?;
+    // Make sure the target side of the room exists too, so typing works before
+    // clip pal's first message creates it lazily. A locked vault is skipped.
+    if state.storage_for(&target).await.is_ok() {
+        if let Err(error) =
+            crate::local::ensure_dm(&state, &target, &assistant, crate::assistant::TITLE).await
+        {
+            tracing::debug!(
+                code = error.code(),
+                "could not prepare the assistant chat for typing"
+            );
+        }
+    }
+    if let Err(error) =
+        crate::local::deliver_typing(&state, &assistant, &chat, input.is_typing).await
+    {
+        tracing::debug!(
+            code = error.code(),
+            "could not deliver an agent typing update"
+        );
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
 /* ------------------------------------------------------------------------- */
 /* System and auth                                                           */
 /* ------------------------------------------------------------------------- */
@@ -1573,12 +1620,33 @@ pub(crate) async fn notify_locked_local(
 /// Title/body selection for [`notify_locked_local`], split out so it can be
 /// tested without a push transport.
 fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, String) {
+    // A copy queued for a locked vault still names its attachment kind (Photo,
+    // Video, …) without leaking any content.
+    let media_ref = pending.media.as_ref().map(|media| MediaRef {
+        id: Uuid::nil(),
+        kind: media.kind,
+        mime_type: media.mime_type.clone(),
+        file_name: media.file_name.clone(),
+        size_bytes: u64::try_from(media.bytes.len()).unwrap_or(u64::MAX),
+        width: media.width,
+        height: media.height,
+        duration_ms: media.duration_ms,
+        thumbnail_available: false,
+        expires_at: media.expires_at,
+        view_once: media.view_once,
+        viewed_at: None,
+        revealed_at: None,
+        ephemeral: media.ephemeral,
+        waveform: None,
+        transcription: None,
+        transcription_status: None,
+    });
     notification_text(
         &pending.chat_title,
         Some(&pending.sender_name),
         pending.kind,
         pending.text.as_deref(),
-        None,
+        media_ref.as_ref(),
     )
 }
 
@@ -3393,6 +3461,16 @@ async fn chat_typing(
         // Accepted and intentionally dropped: clients still render the local
         // indicator, the network never learns that the user is typing.
         return Ok(Json(json!({"ok": true, "sent": false})));
+    }
+    if crate::local::is_local_chat(&chat) {
+        // Local rooms have no bridge: relay the indicator to the peer's own
+        // copy of the room and never POST a `ppipac:` id to a bridge.
+        if let Err(error) =
+            crate::local::deliver_typing(&state, &session.user, &chat, input.is_typing).await
+        {
+            tracing::debug!(code = error.code(), "local typing update failed");
+        }
+        return Ok(Json(json!({"ok": true})));
     }
     if let Some(remote_id) = chat.remote_id.as_deref() {
         let result = if let Some(account) = account.as_ref() {
@@ -11935,6 +12013,40 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// Bridge stub that records every typing call, so tests can prove that
+    /// local rooms never reach a bridge. Covers both session and account paths.
+    async fn mock_bridge_capturing_typing() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for (path, label) in [
+            ("/sessions/{user}/typing", "session"),
+            ("/accounts/{id}/typing", "account"),
+        ] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Path(target): Path<String>, Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture lock").push(format!(
+                            "{label}:{target}:{}",
+                            body["remote_id"].as_str().unwrap_or_default()
+                        ));
+                        StatusCode::OK
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
     /// Bridge stub whose account start fails with the structured envelope
     /// bridge-chat sends for provider errors.
     async fn mock_bridge_start_error(status: StatusCode, code: &str, message: &str) -> String {
@@ -14875,6 +14987,7 @@ mod tests {
             text: Some("Deploy now?".to_owned()),
             kind: MessageKind::Text,
             timestamp: now(),
+            media: None,
         };
         assert_eq!(
             locked_local_notification(&pending),
@@ -27104,5 +27217,726 @@ mod tests {
         let (status, body) = server.json(get_request(&too_long, &token)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"]["message"], "cursor is too long");
+    }
+
+    fn drain_ws_events(
+        rx: &mut tokio::sync::broadcast::Receiver<crate::ws::ServerEvent>,
+    ) -> Vec<(Uuid, Value)> {
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("event json");
+            events.push((event.user_id, payload));
+        }
+        events
+    }
+
+    async fn upload_test_media(server: &TestServer, token: &str, bytes: &[u8]) -> String {
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", token, bytes, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["media"]["id"].as_str().expect("media id").to_owned()
+    }
+
+    async fn open_local_direct(server: &TestServer, token: &str, username: &str) -> String {
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": username}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        chat["id"].as_str().expect("chat id").to_owned()
+    }
+
+    fn agent_typing_request(body: &Value, token: Option<&str>) -> Request<Body> {
+        let mut request = json_request(Method::POST, "/internal/agent/typing", body, None);
+        if let Some(token) = token {
+            request.headers_mut().insert(
+                "x-agent-token",
+                HeaderValue::from_str(token).expect("token header"),
+            );
+        }
+        request
+    }
+
+    #[tokio::test]
+    async fn local_direct_typing_broadcasts_to_peer_chat_only() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let alice_chat_id = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/messages"),
+                &json!({"text": "hello bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        let (_, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        let bob_chat_id = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob chat id")
+            .to_owned();
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/typing"),
+                &json!({"is_typing": true}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        let events = drain_ws_events(&mut rx);
+        let typing: Vec<&Value> = events
+            .iter()
+            .filter(|(user, event)| *user == bob.id && event["type"] == "typing")
+            .map(|(_, event)| event)
+            .collect();
+        assert_eq!(typing.len(), 1, "{events:?}");
+        let data = &typing[0]["data"];
+        assert_eq!(data["chat_id"], bob_chat_id.as_str());
+        assert_eq!(data["user_id"], alice.id.to_string().as_str());
+        assert_eq!(data["is_typing"], true);
+        assert!(data["timestamp"].is_string(), "{data}");
+        assert!(
+            !events
+                .iter()
+                .any(|(user, event)| *user == alice.id && event["type"] == "typing"),
+            "the sender does not receive their own typing event"
+        );
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/typing"),
+                &json!({"is_typing": false}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = drain_ws_events(&mut rx);
+        let stopped = events
+            .iter()
+            .find(|(user, event)| *user == bob.id && event["type"] == "typing")
+            .expect("stop typing event");
+        assert_eq!(stopped.1["data"]["is_typing"], false);
+        assert_eq!(stopped.1["data"]["chat_id"], bob_chat_id.as_str());
+    }
+
+    #[tokio::test]
+    async fn local_typing_honours_privacy_preference() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let alice_chat_id = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/messages"),
+                &json!({"text": "hi"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"privacy.typing_indicators": false}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let mut rx = server.state.ws.subscribe();
+        let _ = drain_ws_events(&mut rx);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/typing"),
+                &json!({"is_typing": true}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["sent"], false, "{body}");
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            !events
+                .iter()
+                .any(|(user, event)| *user == bob.id && event["type"] == "typing"),
+            "privacy off must not broadcast typing: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_typing_never_calls_a_bridge() {
+        let (bridge_url, captured) = mock_bridge_capturing_typing().await;
+        let server = TestServer::with_config(|config| {
+            config.max_users = 3;
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (_bob_token, _bob) = register_plain(&server, "bob").await;
+        let local_chat_id = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{local_chat_id}/messages"),
+                &json!({"text": "local only"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{local_chat_id}/typing"),
+                &json!({"is_typing": true}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            captured.lock().expect("capture").is_empty(),
+            "a local typing update must never call the bridge"
+        );
+
+        // Sanity: a bridged chat's typing update does reach the stub.
+        let remote = "15550001111@s.whatsapp.net";
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                alice.id,
+                "evt-typing-bridge-chat",
+                json!({"remote_id": remote, "title": "Bridge", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, chats) = server
+            .json(get_request("/api/v1/chats", &alice_token))
+            .await;
+        let bridged_chat_id = chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["title"] == "Bridge")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bridged chat")
+            .to_owned();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bridged_chat_id}/typing"),
+                &json!({"is_typing": true}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let calls = captured.lock().expect("capture").clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].contains(remote),
+            "bridged typing must reach the stub: {calls:?}"
+        );
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn agent_typing_broadcasts_to_target_and_uses_the_assistant_dm() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (_bob_token, bob) = register_plain(&server, "bob").await;
+        let token = server.state.config.agent_token.clone();
+
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice", "is_typing": true}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice", "is_typing": true}),
+                Some("wrong"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice", "is_typing": true}),
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice", "is_typing": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        let assistant = crate::assistant::ensure_user(&server.state)
+            .await
+            .expect("assistant");
+        let events = drain_ws_events(&mut rx);
+        let typing: Vec<&Value> = events
+            .iter()
+            .filter(|(user, event)| *user == alice.id && event["type"] == "typing")
+            .map(|(_, event)| event)
+            .collect();
+        assert_eq!(typing.len(), 1, "{events:?}");
+        let data = &typing[0]["data"];
+        assert_eq!(data["user_id"], assistant.id.to_string().as_str());
+        assert_eq!(data["is_typing"], true);
+        assert!(data["timestamp"].is_string(), "{data}");
+        let chat_id = data["chat_id"].as_str().expect("chat id").to_owned();
+        assert!(
+            !events
+                .iter()
+                .any(|(user, event)| *user == bob.id && event["type"] == "typing"),
+            "other accounts must not see the typing event"
+        );
+
+        // The broadcast chat id is the target's own clip pal DM.
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        assert_eq!(chat["id"], chat_id.as_str());
+
+        let (status, body) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice", "is_typing": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = drain_ws_events(&mut rx);
+        let stopped = events
+            .iter()
+            .find(|(user, event)| *user == alice.id && event["type"] == "typing")
+            .expect("stop typing event");
+        assert_eq!(stopped.1["data"]["is_typing"], false);
+        assert_eq!(stopped.1["data"]["chat_id"], chat_id.as_str());
+
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"is_typing": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"user": "nobody", "is_typing": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"user": "clippal", "is_typing": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = server
+            .json(agent_typing_request(
+                &json!({"user": "alice"}),
+                Some(&token),
+            ))
+            .await;
+        assert!(status.is_client_error(), "missing is_typing is rejected");
+
+        // With exactly one human, the target field is optional.
+        let solo = TestServer::new().await;
+        let (_solo_token, solo_user) = register_plain(&solo, "solo").await;
+        let mut solo_rx = solo.state.ws.subscribe();
+        let (status, body) = solo
+            .json(agent_typing_request(
+                &json!({"is_typing": true}),
+                Some(&solo.state.config.agent_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = drain_ws_events(&mut solo_rx);
+        assert!(
+            events
+                .iter()
+                .any(|(user, event)| *user == solo_user.id && event["type"] == "typing"),
+            "{events:?}"
+        );
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn local_direct_media_fans_out_to_plain_assistant_and_encrypted_peer() {
+        let server = TestServer::with_config(|config| config.max_users = 4).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (carol_token, _carol) = register_encrypted_unlocked(&server, "carol").await;
+        let png = tiny_png();
+        let sender_media_id = upload_test_media(&server, &alice_token, &png).await;
+
+        let bob_chat = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bob_chat}/messages"),
+                &json!({"media_ids": [sender_media_id], "text": "look"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["kind"], "image");
+        assert_eq!(sent["media"]["id"], sender_media_id.as_str());
+        assert_eq!(sent["text"], "look");
+        assert_eq!(sent["status"], "sent");
+
+        let carol_chat = open_local_direct(&server, &alice_token, "carol").await;
+        let (status, carol_sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{carol_chat}/messages"),
+                &json!({"media_ids": [sender_media_id]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{carol_sent}");
+        assert_eq!(carol_sent["kind"], "image");
+
+        let (status, assistant_chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{assistant_chat}");
+        let assistant_chat_id = assistant_chat["id"].as_str().expect("chat id");
+        let (status, assistant_sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{assistant_chat_id}/messages"),
+                &json!({"media_ids": [sender_media_id]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{assistant_sent}");
+        assert_eq!(assistant_sent["kind"], "image");
+
+        // Plain peer: own copy, own fresh media id, download returns the bytes.
+        let (_, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        let bob_peer_chat = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob chat id")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_peer_chat}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let copy = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["text"] == "look")
+            .expect("bob copy");
+        assert_eq!(copy["kind"], "image");
+        assert_eq!(copy["direction"], "incoming");
+        assert_eq!(copy["sender_id"], alice.id.to_string().as_str());
+        let bob_media_id = copy["media"]["id"]
+            .as_str()
+            .expect("bob media id")
+            .to_owned();
+        assert_ne!(bob_media_id, sender_media_id);
+        assert_eq!(copy["media"]["kind"], "image");
+        let (status, headers, downloaded) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{bob_media_id}"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, png);
+        assert_eq!(headers[CONTENT_TYPE], "image/png");
+        let (status, _, thumbnail) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{bob_media_id}/thumbnail"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "recipient gets a thumbnail copy");
+        assert_ne!(thumbnail, [] as [u8; 0]);
+        // The sender's original media row stays scoped to the sender's vault.
+        let (status, _) = server
+            .json(get_request(
+                &format!("/api/v1/media/{sender_media_id}"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Encrypted peer: download decrypts the recipient's own copy.
+        let (_, carol_chats) = server
+            .json(get_request("/api/v1/chats", &carol_token))
+            .await;
+        let carol_peer_chat = carol_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("carol chat id")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{carol_peer_chat}/messages"),
+                &carol_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let carol_copy = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["kind"] == "image")
+            .expect("carol copy");
+        assert!(carol_copy["media"]["id"].is_string());
+        assert_ne!(carol_copy["media"]["id"], sender_media_id.as_str());
+        let carol_media_id = carol_copy["media"]["id"].as_str().expect("media id");
+        let (status, _, downloaded) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{carol_media_id}"),
+                &carol_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, png);
+
+        // Plain assistant account receives an independent decrypted copy.
+        let assistant = crate::assistant::ensure_user(&server.state)
+            .await
+            .expect("assistant");
+        let assistant_storage = server
+            .state
+            .storage_for(&assistant)
+            .await
+            .expect("assistant storage");
+        let assistant_copy_chat = assistant_storage
+            .get_chat_by_remote_id(&crate::local::dm_room(alice.id, assistant.id))
+            .await
+            .expect("remote lookup")
+            .expect("assistant chat copy");
+        let assistant_page = assistant_storage
+            .list_messages(assistant_copy_chat.id, None, 10, false, None)
+            .await
+            .expect("messages");
+        let assistant_copy = assistant_page
+            .messages
+            .iter()
+            .find(|message| message.kind == MessageKind::Image)
+            .expect("assistant media copy");
+        let assistant_media = assistant_copy.media.as_ref().expect("media ref");
+        assert_ne!(assistant_media.id.to_string(), sender_media_id);
+        let (_, assistant_bytes) = assistant_storage
+            .read_media_bytes(assistant_media.id)
+            .await
+            .expect("assistant media bytes");
+        assert_eq!(assistant_bytes, png);
+    }
+
+    #[tokio::test]
+    async fn local_lobby_stays_text_only_and_direct_room_advertises_media_and_typing() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (_bob_token, _bob) = register_plain(&server, "bob").await;
+        let (status, body) = server
+            .json(get_request("/api/v1/bootstrap", &alice_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let lobby_id = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["chat"]["title"] == "ppipac lobby")
+            .and_then(|entry| entry["chat"]["id"].as_str())
+            .expect("lobby id")
+            .to_owned();
+        let png = tiny_png();
+        let media_id = upload_test_media(&server, &alice_token, &png).await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{lobby_id}/messages"),
+                &json!({"media_ids": [media_id]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{lobby_id}/typing"),
+                &json!({"is_typing": true}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        // Text still fans out in the lobby.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{lobby_id}/messages"),
+                &json!({"text": "still text only"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+
+        let storage = server.state.storage_for(&alice).await.expect("storage");
+        let lobby_chat = storage
+            .get_chat(Uuid::parse_str(&lobby_id).expect("uuid"))
+            .await
+            .expect("lobby lookup")
+            .expect("lobby chat");
+        let (_, _, lobby_caps) = chat_capabilities(&server.state, alice.id, &lobby_chat)
+            .await
+            .expect("lobby caps");
+        assert_eq!(lobby_caps, Capabilities::TEXT_ONLY);
+
+        let direct_id = open_local_direct(&server, &alice_token, "bob").await;
+        let direct_chat = storage
+            .get_chat(Uuid::parse_str(&direct_id).expect("uuid"))
+            .await
+            .expect("direct lookup")
+            .expect("direct chat");
+        let (_, _, direct_caps) = chat_capabilities(&server.state, alice.id, &direct_chat)
+            .await
+            .expect("direct caps");
+        assert_eq!(direct_caps, Capabilities::local_dm());
+        assert!(direct_caps.media && direct_caps.attachments && direct_caps.typing);
+        assert!(direct_caps.read_receipts && direct_caps.edits && direct_caps.deletes);
+        assert!(direct_caps.reactions && direct_caps.mentions);
+        assert!(!direct_caps.replies && !direct_caps.threads && !direct_caps.local_polls);
+        assert!(!direct_caps.voice && !direct_caps.stickers && !direct_caps.presence);
+        assert!(!direct_caps.private_reply);
+    }
+
+    #[tokio::test]
+    async fn local_media_copy_waits_for_a_locked_peer_vault() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob, key) = register_encrypted(&server, "bob").await;
+        let png = tiny_png();
+        let sender_media_id = upload_test_media(&server, &alice_token, &png).await;
+        let bob_chat = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bob_chat}/messages"),
+                &json!({"media_ids": [sender_media_id], "text": "wait for unlock"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        let queued = server.state.local.take(bob.id).await;
+        assert_eq!(queued.len(), 1, "locked recipient copy is queued");
+        assert_eq!(queued[0].kind, MessageKind::Image);
+        assert_eq!(queued[0].text.as_deref(), Some("wait for unlock"));
+        let pending_media = queued[0].media.as_ref().expect("queued media bytes");
+        assert_eq!(pending_media.bytes.as_ref(), png.as_slice());
+        for item in queued {
+            server.state.local.push(bob.id, item).await;
+        }
+        assert!(server.state.storage_for(&bob).await.is_err());
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&bob).await.expect("storage");
+        let mut delivered = None;
+        for _ in 0..100 {
+            if let Ok(Some(chat)) = storage
+                .get_chat_by_remote_id(&crate::local::dm_room(alice.id, bob.id))
+                .await
+            {
+                let page = storage
+                    .list_messages(chat.id, None, 10, false, None)
+                    .await
+                    .expect("messages");
+                if let Some(message) = page
+                    .messages
+                    .into_iter()
+                    .find(|message| message.text.as_deref() == Some("wait for unlock"))
+                {
+                    delivered = Some(message);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let copy = delivered.expect("queued media copy replayed after unlock");
+        assert_eq!(copy.kind, MessageKind::Image);
+        let media = copy.media.expect("copy has media");
+        assert_ne!(media.id.to_string(), sender_media_id);
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{}", media.id),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, png);
+        assert_eq!(headers[CONTENT_TYPE], "image/png");
+        // The encrypted vault keeps ciphertext at rest, not the plain PNG.
+        let path = storage
+            .paths()
+            .media_file(&media.id.to_string())
+            .expect("media path");
+        let stored = std::fs::read(path).expect("stored media");
+        assert_ne!(stored, png);
     }
 }

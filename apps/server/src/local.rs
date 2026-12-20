@@ -8,14 +8,18 @@
 //! vault is locked the copy is held in memory and delivered on their next
 //! unlock; it is never written as plaintext.
 //!
-//! Local rooms carry text only. `Capabilities::TEXT_ONLY` is enforced on the
-//! server, so media, replies and polls do not pretend to fan out. A 1:1 room
-//! additionally mirrors the actions that only touch the two participants:
-//! read receipts, edits, deletes and reactions. Each one updates the other
-//! account's own copy and broadcasts the event there; none of them is a
-//! network claim.
+//! Local rooms without a single peer (the lobby) carry text only.
+//! `Capabilities::TEXT_ONLY` is enforced on the server, so media, replies and
+//! polls do not pretend to fan out there. A 1:1 room advertises
+//! `Capabilities::local_dm()` and mirrors the actions that only touch the two
+//! participants: read receipts, typing, edits, deletes, reactions and media.
+//! Media bytes are read from the sender's vault and re-stored with a fresh id
+//! in each recipient's own vault (plain for the assistant, encrypted for people);
+//! each action updates the other account's own copy and broadcasts the event
+//! there; none of them is a network claim.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -23,8 +27,8 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::models::{
-    Chat, ChatKind, DeliveryStatus, Direction, Message, MessageKind, NewChat, NewMessage, Source,
-    User,
+    Chat, ChatKind, DeliveryStatus, Direction, MediaKind, Message, MessageKind, NewChat, NewMedia,
+    NewMessage, Source, User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
@@ -39,6 +43,37 @@ pub const LOBBY_ROOM: &str = "ppipac:lobby";
 /// Prefix for 1:1 rooms (`ppipac:dm:<uuid-a>:<uuid-b>`).
 const DM_PREFIX: &str = "ppipac:dm:";
 
+/// Media bytes read from the sender's vault, ready to be re-encrypted into a
+/// recipient's own vault. Kept in memory with a copy waiting for a locked vault;
+/// it is never written to disk unencrypted.
+#[derive(Clone)]
+pub struct PendingMedia {
+    pub kind: MediaKind,
+    pub mime_type: String,
+    pub file_name: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub view_once: bool,
+    pub ephemeral: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub waveform: Option<Vec<u32>>,
+    pub transcription: Option<String>,
+    pub transcription_status: Option<String>,
+    pub bytes: Arc<[u8]>,
+}
+
+impl fmt::Debug for PendingMedia {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PendingMedia")
+            .field("kind", &self.kind)
+            .field("mime_type", &self.mime_type)
+            .field("size_bytes", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A copy waiting for a locked vault.
 #[derive(Debug, Clone)]
 pub struct PendingLocal {
@@ -51,6 +86,9 @@ pub struct PendingLocal {
     pub text: Option<String>,
     pub kind: MessageKind,
     pub timestamp: chrono::DateTime<chrono::Utc>,
+    /// Media bytes copied from the sender's vault, when the message carries
+    /// media that could be read at fan-out time.
+    pub media: Option<PendingMedia>,
 }
 
 /// A follow-up action that belongs to a copy already in the recipient's vault.
@@ -304,10 +342,21 @@ pub async fn deliver_local_message_as(
         return Ok(());
     }
 
-    let text = message
-        .text
-        .clone()
-        .or_else(|| message.media.as_ref().map(|_| "[attachment]".to_owned()));
+    let mut kind = message.kind;
+    let mut text = message.text.clone();
+    let mut media = None;
+    if let Some(media_ref) = message.media.as_ref() {
+        if let Some(copied) = read_sender_media(state, sender, media_ref.id).await {
+            media = Some(copied);
+        } else {
+            // The bytes are gone or the sender's vault is unavailable:
+            // fall back to the text marker instead of dropping the message.
+            kind = MessageKind::Text;
+            if text.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                text = Some("[attachment]".to_owned());
+            }
+        }
+    }
     let base = PendingLocal {
         room: room.to_owned(),
         chat_title: String::new(),
@@ -315,8 +364,9 @@ pub async fn deliver_local_message_as(
         sender_id: sender.id,
         sender_name: sender_name.to_owned(),
         text,
-        kind: MessageKind::Text,
+        kind,
         timestamp: message.timestamp,
+        media,
     };
 
     let recipients = if room == LOBBY_ROOM {
@@ -375,6 +425,88 @@ pub async fn deliver_local_message_as(
     Ok(())
 }
 
+/// Read a message's media from its sender's vault as plaintext bytes plus the
+/// metadata needed to recreate an independent row in a recipient's vault.
+async fn read_sender_media(
+    state: &AppState,
+    sender: &User,
+    media_id: Uuid,
+) -> Option<PendingMedia> {
+    let storage = match state.storage_for(sender).await {
+        Ok(storage) => storage,
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                user = %sender.username,
+                "could not open the sender vault to copy local media"
+            );
+            return None;
+        }
+    };
+    let (media, bytes) = match storage.read_media_bytes(media_id).await {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                user = %sender.username,
+                "could not read local media for fan-out"
+            );
+            return None;
+        }
+    };
+    Some(PendingMedia {
+        kind: media.kind,
+        mime_type: media.mime_type,
+        file_name: media.file_name,
+        width: media.width,
+        height: media.height,
+        duration_ms: media.duration_ms,
+        view_once: media.view_once,
+        ephemeral: media.ephemeral,
+        expires_at: media.expires_at,
+        waveform: media.waveform,
+        transcription: media.transcription,
+        transcription_status: media.transcription_status,
+        bytes: bytes.into(),
+    })
+}
+
+/// Re-store one pending attachment in a recipient's vault, returning the new
+/// media id or logging why the copy failed so the caller can fall back to text.
+async fn copy_media_into_storage(
+    storage: &UserStorage,
+    user: &User,
+    media: &PendingMedia,
+) -> Option<Uuid> {
+    let new_media = NewMedia {
+        id: None,
+        kind: media.kind,
+        mime_type: media.mime_type.clone(),
+        file_name: media.file_name.clone(),
+        width: media.width,
+        height: media.height,
+        duration_ms: media.duration_ms,
+        view_once: media.view_once,
+        ephemeral: media.ephemeral,
+        expires_at: media.expires_at,
+        waveform: media.waveform.clone(),
+        transcription: media.transcription.clone(),
+        transcription_status: media.transcription_status.clone(),
+    };
+    let bytes: &[u8] = &media.bytes;
+    match storage.insert_media(new_media, bytes).await {
+        Ok(copied) => Some(copied.id),
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                user = %user.username,
+                "could not copy local media into a vault"
+            );
+            None
+        }
+    }
+}
+
 async fn deliver_to_storage(
     state: &AppState,
     user: &User,
@@ -399,6 +531,22 @@ async fn deliver_to_storage(
         })
         .await?;
     let is_direct = kind == ChatKind::Direct;
+    let mut copy_kind = pending.kind;
+    let mut copy_text = pending.text.clone();
+    let mut media_id = None;
+    if let Some(media) = pending.media.as_ref() {
+        if let Some(copied) = copy_media_into_storage(storage, user, media).await {
+            media_id = Some(copied);
+        } else {
+            copy_kind = MessageKind::Text;
+            if copy_text
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+            {
+                copy_text = Some("[attachment]".to_owned());
+            }
+        }
+    }
     let copy = storage
         .insert_message(NewMessage {
             id: None,
@@ -408,9 +556,9 @@ async fn deliver_to_storage(
             sender_name: Some(pending.sender_name.clone()),
             sender_avatar: None,
             direction: Direction::Incoming,
-            kind: pending.kind,
-            text: pending.text.clone(),
-            media_id: None,
+            kind: copy_kind,
+            text: copy_text,
+            media_id,
             timestamp: pending.timestamp,
             view_once: false,
             reply_to: None,
@@ -529,6 +677,53 @@ pub async fn deliver_read_receipt(
             }),
         );
     }
+    Ok(())
+}
+
+/// Relay a typing indicator from the sender's side of a 1:1 room to the peer.
+///
+/// The event is broadcast to the peer account only, addressed to the peer's own
+/// chat row for the same room (their local chat id). A missing peer chat row,
+/// a locked peer vault or a non-participant room is ignored: there is nothing
+/// to show, and typing state is ephemeral rather than queueable. The lobby has
+/// no single peer and stays typing-free.
+pub async fn deliver_typing(
+    state: &AppState,
+    sender: &User,
+    chat: &Chat,
+    is_typing: bool,
+) -> Result<(), AppError> {
+    let Some(room) = chat.remote_id.as_deref() else {
+        return Ok(());
+    };
+    let Some((a, b)) = dm_participants(room) else {
+        return Ok(());
+    };
+    if sender.id != a && sender.id != b {
+        return Ok(());
+    }
+    let peer_id = if sender.id == a { b } else { a };
+    let Some(peer) = state.db.find_user_by_id(peer_id).await? else {
+        return Ok(());
+    };
+    let Ok(peer_storage) = state.storage_for(&peer).await else {
+        return Ok(());
+    };
+    let Some(peer_chat) = peer_storage.get_chat_by_remote_id(room).await? else {
+        return Ok(());
+    };
+    state.ws.broadcast(
+        peer.id,
+        serde_json::json!({
+            "type": "typing",
+            "data": {
+                "chat_id": peer_chat.id,
+                "user_id": sender.id.to_string(),
+                "is_typing": is_typing,
+                "timestamp": chrono::Utc::now(),
+            }
+        }),
+    );
     Ok(())
 }
 
@@ -867,6 +1062,7 @@ mod tests {
             text: Some(format!("copy {index}")),
             kind: MessageKind::Text,
             timestamp: chrono::Utc::now(),
+            media: None,
         };
         for index in 0..=MAX_QUEUED {
             queue.push(user, item(index)).await;
