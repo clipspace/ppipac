@@ -484,6 +484,9 @@ pub struct MessageRead {
 pub struct Message {
     pub id: Uuid,
     pub chat_id: Uuid,
+    /// Client-generated idempotency key for the sender's optimistic bubble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     /// Local user UUID or bridge-native sender id.
     pub sender_id: String,
     /// Display name the bridge reported for this sender, when it did.
@@ -670,11 +673,28 @@ pub struct Contact {
     /// Bridge-native stable contact id (for example a `WhatsApp` JID).
     pub id: String,
     pub name: Option<String>,
+    /// Optional user-set nickname. Preserved across contact re-syncs.
+    pub nickname: Option<String>,
     pub phone_number: Option<String>,
     pub avatar_url: Option<String>,
     /// Internal sync cursor column. Never serialized.
     #[serde(skip)]
     pub updated_at: DateTime<Utc>,
+}
+
+/// A chat matched by a contact or identity search. Chat hits sit alongside
+/// message hits in `GET /api/v1/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchChatHit {
+    pub chat_id: Uuid,
+    pub title: String,
+    pub source: String,
+    pub account_id: Option<Uuid>,
+    /// Which chat/contact field matched: `title`, `contact_name`, `nickname`,
+    /// `username`, `phone`, `participant`, or `alias`.
+    pub matched_field: String,
+    /// The matched value when it adds context beyond the title.
+    pub subtitle: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1342,6 +1362,8 @@ pub struct NewMessage {
     pub id: Option<Uuid>,
     pub chat_id: Uuid,
     pub remote_id: Option<String>,
+    /// Client-generated idempotency key; unique per chat when present.
+    pub client_id: Option<String>,
     pub sender_id: Option<String>,
     pub sender_name: Option<String>,
     pub sender_avatar: Option<String>,
@@ -1558,6 +1580,7 @@ mod tests {
         let message = Message {
             id: Uuid::new_v4(),
             chat_id: Uuid::new_v4(),
+            client_id: None,
             sender_id: "alice".to_owned(),
             sender_name: Some("Alice".to_owned()),
             sender_avatar: None,

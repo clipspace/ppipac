@@ -21,6 +21,7 @@ import type {
   DeleteRequest,
   EditRequest,
   InstagramFeedPage,
+  InstagramReelItem,
   InstagramReelsPage,
   LeaveRequest,
   MetaCredentials,
@@ -367,10 +368,19 @@ export class MetaSessionManager {
     return entry.session.instagramReels!(cursor);
   }
 
+  async instagramMedia(
+    accountId: string,
+    shortcode: string,
+  ): Promise<InstagramReelItem> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramMedia!(shortcode);
+  }
+
   private requireBrowseEntry(accountId: string): SessionEntry & {
     session: MetaSession & {
       instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
       instagramReels: NonNullable<MetaSession["instagramReels"]>;
+      instagramMedia: NonNullable<MetaSession["instagramMedia"]>;
     };
   } {
     const entry = this.sessions.get(accountId);
@@ -382,7 +392,8 @@ export class MetaSessionManager {
     if (
       entry.source !== "instagram" ||
       typeof entry.session.instagramFeed !== "function" ||
-      typeof entry.session.instagramReels !== "function"
+      typeof entry.session.instagramReels !== "function" ||
+      typeof entry.session.instagramMedia !== "function"
     ) {
       throw new UnsupportedCapabilityError(
         "Instagram browsing requires a personal Instagram session.",
@@ -392,6 +403,7 @@ export class MetaSessionManager {
       session: MetaSession & {
         instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
         instagramReels: NonNullable<MetaSession["instagramReels"]>;
+        instagramMedia: NonNullable<MetaSession["instagramMedia"]>;
       };
     };
   }

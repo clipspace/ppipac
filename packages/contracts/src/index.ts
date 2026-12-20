@@ -910,6 +910,12 @@ export interface MentionRef {
 export interface Message {
   id: string;
   chat_id: string;
+  /**
+   * Client-generated idempotency key echoed from the send request. Clients
+   * use it to reconcile an optimistic bubble with the saved row and the WS
+   * echo; absent on messages from bridges or older servers.
+   */
+  client_id?: string | null;
   sender_id: string;
   /** Display name the bridge reported for this sender, when it did. */
   sender_name?: string | null;
@@ -1169,6 +1175,12 @@ export interface RuleRunsResponse {
 }
 
 interface MessageCreateBase {
+  /**
+   * Optional client-generated idempotency key. Retrying a send with the same
+   * key returns the original message instead of creating a duplicate; the
+   * server echoes it on the response and the `message.new` broadcast.
+   */
+  client_id?: string;
   /** Id of a message in the same chat to quote. */
   reply_to?: string;
   view_once?: boolean;
@@ -1209,15 +1221,38 @@ export interface SearchChatRef {
   account_id: string | null;
 }
 
+/** Which chat or contact field matched a chat search hit. */
+export type SearchChatHitField =
+  | "title"
+  | "contact_name"
+  | "nickname"
+  | "username"
+  | "phone"
+  | "participant"
+  | "alias";
+
+/** A chat/contact identity hit, shown ahead of message results. */
+export interface SearchChatHit {
+  chat_id: string;
+  title: string;
+  source: ChatSource | (string & {});
+  account_id: string | null;
+  matched_field: SearchChatHitField;
+  /** The matched value when it adds context beyond the title. */
+  subtitle: string | null;
+}
+
 /**
- * Message search response. `messages` is the backwards-compatible list;
- * `snippets` and `chats` are additive and keyed by id. `snippets` contain
- * `\u0001`/`\u0002` markers around the match, not HTML.
+ * Search response. `messages` is the backwards-compatible list; `snippets`
+ * are keyed by message id and `chat_refs` holds chat metadata keyed by chat
+ * id. `snippets` contain `\u0001`/`\u0002` markers around the match, not HTML.
+ * `chats` lists chat/contact identity hits on the first page.
  */
 export interface SearchResponse {
   messages: Message[];
   snippets: Record<string, string>;
-  chats: Record<string, SearchChatRef>;
+  chats: SearchChatHit[];
+  chat_refs: Record<string, SearchChatRef>;
   mode: "index" | "scan";
   indexed_messages: number;
   has_more: boolean;
@@ -1427,8 +1462,19 @@ export interface Contact {
   /** WhatsApp JID or equivalent stable contact id. */
   id: string;
   name: string | null;
+  /** Optional owner-set nickname, preserved across contact syncs. */
+  nickname: string | null;
   phone_number: string | null;
   avatar_url: string | null;
+}
+
+export interface ContactNicknameUpdate {
+  /** A trimmed nickname, or null/empty to clear it. */
+  nickname: string | null;
+}
+
+export interface ContactNicknameResponse {
+  contact: Contact;
 }
 
 export interface WhatsAppContactsResponse {

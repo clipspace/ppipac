@@ -9,23 +9,29 @@
 
 import { FRESH_WINDOW_MS, isFresh } from "./message-fresh";
 
-/** How long the bubble entrance runs; keep in sync with MessageRow. */
+/** How long an incoming bubble entrance runs; keep in sync with MessageRow. */
 export const MESSAGE_ENTRANCE_MS = 200;
 
+/** Outgoing sends get a slightly longer slide-up from the composer. */
+export const MESSAGE_SEND_ENTRANCE_MS = 300;
+
 /** How long the screen keeps the planned ids alive (entrance + a hair). */
-export const MESSAGE_ENTRANCE_CLEAR_MS = 260;
+export const MESSAGE_ENTRANCE_CLEAR_MS = MESSAGE_SEND_ENTRANCE_MS + 60;
 
 const OPTIMISTIC_PREFIX = "local:";
 
 export interface EntranceMessage {
   id: string;
+  client_id?: string | null;
   timestamp: string;
   direction?: "incoming" | "outgoing";
 }
 
 export interface MessageEntranceState {
-  /** Every message id already present on the previous plan. */
+  /** Every stable message key (`client_id ?? id`) on the previous plan. */
   seen: ReadonlySet<string>;
+  /** Keys whose row was an optimistic `local:*` placeholder. */
+  optimistic: ReadonlySet<string>;
   /**
    * Oldest timestamp ever seen in this chat, in ms. An older-page merge sits
    * older than this and must stay still even if its timestamp is recent.
@@ -33,6 +39,30 @@ export interface MessageEntranceState {
   oldestAt: number | null;
   /** False until the first non-empty snapshot becomes the baseline. */
   primed: boolean;
+}
+
+/** Stable identity across the optimistic → saved swap. */
+export function entranceKey(message: {
+  id: string;
+  client_id?: string | null;
+}): string {
+  return message.client_id || message.id;
+}
+
+/**
+ * Only a locally composed send grows out of the composer. Locally sent
+ * optimistic rows always carry their idempotency `client_id`; outgoing echoes
+ * from another device/bridge have none, so they keep the quieter entrance.
+ */
+export function isLocalSend(message: {
+  direction?: "incoming" | "outgoing";
+  client_id?: string | null;
+}): boolean {
+  return (
+    message.direction === "outgoing" &&
+    typeof message.client_id === "string" &&
+    message.client_id.trim().length > 0
+  );
 }
 
 export interface MessageEntrancePlan {
@@ -44,7 +74,12 @@ export interface MessageEntrancePlan {
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
 export function createEntranceState(): MessageEntranceState {
-  return { seen: new Set(), oldestAt: null, primed: false };
+  return {
+    seen: new Set(),
+    optimistic: new Set(),
+    oldestAt: null,
+    primed: false,
+  };
 }
 
 function timeValue(timestamp: string): number {
@@ -90,18 +125,31 @@ export function planMessageEntrance(
   }
 
   const ids = new Set<string>();
-  for (const message of messages) ids.add(message.id);
+  const optimisticKeys = new Set<string>();
+  for (const message of messages) {
+    const key = entranceKey(message);
+    ids.add(key);
+    if (message.id.startsWith(OPTIMISTIC_PREFIX)) optimisticKeys.add(key);
+  }
 
   if (!state.primed) {
     return {
-      state: { seen: ids, oldestAt: oldestOf(messages, null), primed: true },
+      state: {
+        seen: ids,
+        optimistic: optimisticKeys,
+        oldestAt: oldestOf(messages, null),
+        primed: true,
+      },
       animate: EMPTY_IDS,
     };
   }
 
+  const previousOptimistic = state.optimistic ?? new Set<string>();
   let optimisticVanished = false;
-  for (const id of state.seen) {
-    if (id.startsWith(OPTIMISTIC_PREFIX) && !ids.has(id)) {
+  for (const key of state.seen) {
+    const wasOptimistic =
+      previousOptimistic.has(key) || key.startsWith(OPTIMISTIC_PREFIX);
+    if (wasOptimistic && !ids.has(key)) {
       optimisticVanished = true;
       break;
     }
@@ -109,7 +157,8 @@ export function planMessageEntrance(
 
   const animate = new Set<string>();
   for (const message of messages) {
-    if (state.seen.has(message.id)) continue;
+    const key = entranceKey(message);
+    if (state.seen.has(key)) continue;
     const optimistic = message.id.startsWith(OPTIMISTIC_PREFIX);
     if (optimisticVanished && message.direction === "outgoing") continue;
     const at = timeValue(message.timestamp);
@@ -123,12 +172,13 @@ export function planMessageEntrance(
         continue;
       }
     }
-    animate.add(message.id);
+    animate.add(key);
   }
 
   return {
     state: {
       seen: ids,
+      optimistic: optimisticKeys,
       oldestAt: oldestOf(messages, state.oldestAt),
       primed: true,
     },

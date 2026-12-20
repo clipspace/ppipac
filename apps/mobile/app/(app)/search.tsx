@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
@@ -15,7 +15,11 @@ import { api, describeError } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
-import type { BetaMessage, SearchResponse } from "@/lib/types";
+import type {
+  BetaMessage,
+  SearchChatHit,
+  SearchResponse,
+} from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
 const LIST_PADDING_BOTTOM = 24;
@@ -109,6 +113,43 @@ function ResultRow({
   );
 }
 
+function ChatHitRow({
+  hit,
+  onPress,
+}: {
+  hit: SearchChatHit;
+  onPress: () => void;
+}) {
+  const { t } = useI18n();
+  const meta = hit.subtitle ?? t("chat.conversationFallback");
+  return (
+    <PressableScale
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={
+        hit.subtitle ? `${hit.title}. ${hit.subtitle}` : hit.title
+      }
+      accessibilityHint={t("a11y.opensConversation")}
+      containerStyle={styles.rowWrap}
+      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+    >
+      <View style={styles.rowBody}>
+        <AppText variant="body" numberOfLines={1} style={styles.chatTitle}>
+          {hit.title}
+        </AppText>
+        <AppText variant="micro" color={colors.moss} numberOfLines={1}>
+          {meta}
+        </AppText>
+      </View>
+      <Icon name="chevronRight" size={16} color={colors.moss} />
+    </PressableScale>
+  );
+}
+
+type SearchListItem =
+  | { kind: "chat"; key: string; hit: SearchChatHit }
+  | { kind: "message"; key: string; message: BetaMessage };
+
 export default function SearchScreen() {
   const router = useRouter();
   const { t } = useI18n();
@@ -139,6 +180,9 @@ export default function SearchScreen() {
         append && current
           ? {
               ...page,
+              chats: current.chats,
+              chat_refs: { ...current.chat_refs, ...page.chat_refs },
+              snippets: { ...current.snippets, ...page.snippets },
               messages: [
                 ...current.messages,
                 ...page.messages.filter(
@@ -191,6 +235,50 @@ export default function SearchScreen() {
     },
     [router],
   );
+
+  const openChat = useCallback(
+    (chatId: string) => {
+      router.push({
+        pathname: "/(app)/chat/[id]",
+        params: { id: chatId },
+      });
+    },
+    [router],
+  );
+
+  const listItems = useMemo<SearchListItem[]>(() => {
+    const items: SearchListItem[] = [];
+    for (const hit of response?.chats ?? []) {
+      items.push({ kind: "chat", key: `chat:${hit.chat_id}`, hit });
+    }
+    for (const message of response?.messages ?? []) {
+      items.push({ kind: "message", key: `message:${message.id}`, message });
+    }
+    return items;
+  }, [response]);
+
+  const resultSummary = useMemo(() => {
+    if (!response) return null;
+    const chats = response.chats.length;
+    const messages = response.messages.length;
+    if (chats === 0 && messages === 0) {
+      return t("search.resultCountOther", { count: messages });
+    }
+    return [
+      chats > 0
+        ? t(chats === 1 ? "search.chatCountOne" : "search.chatCountOther", {
+            count: chats,
+          })
+        : null,
+      messages > 0 || chats === 0
+        ? t(messages === 1 ? "search.resultCountOne" : "search.resultCountOther", {
+            count: `${messages}${response.has_more ? "+" : ""}`,
+          })
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }, [response, t]);
 
   const empty = () => {
     if (loading) {
@@ -283,15 +371,8 @@ export default function SearchScreen() {
         <AppText variant="micro" color={colors.moss} accessibilityLiveRegion="polite">
           {loading
             ? t("search.searching")
-            : response
-              ? t(
-                  response.messages.length === 1
-                    ? "search.resultCountOne"
-                    : "search.resultCountOther",
-                  {
-                    count: `${response.messages.length}${response.has_more ? "+" : ""}`,
-                  },
-                )
+            : resultSummary !== null
+              ? resultSummary
               : t("search.scansAll")}
         </AppText>
         {response ? (
@@ -302,16 +383,23 @@ export default function SearchScreen() {
       </View>
 
       <FlashList
-        data={response?.messages ?? []}
-        keyExtractor={(message) => message.id}
-        renderItem={({ item }) => (
-          <ResultRow
-            message={item}
-            title={response?.chats[item.chat_id]?.title ?? t("chat.conversationFallback")}
-            snippet={response?.snippets[item.id] ?? ""}
-            onPress={() => open(item)}
-          />
-        )}
+        data={listItems}
+        keyExtractor={(item) => item.key}
+        renderItem={({ item }) =>
+          item.kind === "chat" ? (
+            <ChatHitRow hit={item.hit} onPress={() => openChat(item.hit.chat_id)} />
+          ) : (
+            <ResultRow
+              message={item.message}
+              title={
+                response?.chat_refs[item.message.chat_id]?.title ??
+                t("chat.conversationFallback")
+              }
+              snippet={response?.snippets[item.message.id] ?? ""}
+              onPress={() => open(item.message)}
+            />
+          )
+        }
         ItemSeparatorComponent={() => <View style={styles.separator} />}
         ListEmptyComponent={empty}
         ListFooterComponent={
@@ -395,6 +483,7 @@ const styles = StyleSheet.create({
   rowWrap: { alignSelf: "stretch" },
   rowPressed: { backgroundColor: colors.wash },
   rowBody: { flex: 1, gap: 4 },
+  chatTitle: { fontFamily: fonts.uiMedium },
   meta: { fontFamily: fonts.uiMedium },
   snippet: {
     color: colors.ink,

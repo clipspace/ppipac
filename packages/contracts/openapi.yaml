@@ -1199,6 +1199,8 @@ paths:
         Upload media with `POST /media` first, then reference the returned ids in
         `media_ids`. At least one of `text` or `media_ids` is required. The server
         forwards outgoing messages through the bridge when WhatsApp is connected.
+        Passing a `client_id` makes the request idempotent per chat: a retry
+        with the same key returns the existing message instead of duplicating it.
       parameters:
         - $ref: "#/components/parameters/ChatId"
       requestBody:
@@ -1340,9 +1342,15 @@ paths:
         index fall back to a bounded decrypt scan.
 
         Results are ranked by exactness/occurrence then recency. `messages` is
-        the backwards-compatible list; `snippets` and `chats` are additive maps
-        keyed by id. Snippets wrap the match in `\u0001` / `\u0002` markers and
-        never contain HTML.
+        the backwards-compatible list; `snippets` are keyed by message id and
+        `chat_refs` holds chat metadata keyed by chat id. Snippets wrap the
+        match in `\u0001` / `\u0002` markers and never contain HTML.
+
+        `chats` lists chat/contact identity hits on the first page (`offset=0`),
+        matched across chat titles, bridge usernames/JIDs, contact names,
+        nicknames and phone numbers, group participants, and LID aliases.
+        Phone queries are compared digit-normalized when they contain at least
+        four digits. Message hits also match the message's `sender_name`.
 
         `423` means the vault is locked. `409 index_building` includes
         `retry_after_ms` and a `Retry-After` header; retry the same request.
@@ -2380,6 +2388,43 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "502":
           $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/contacts/{id}/nickname:
+    patch:
+      tags: [whatsapp]
+      operationId: setContactNickname
+      summary: Set or clear a contact's nickname
+      description: |
+        `id` is the public contact id (the bridge remote id). The nickname is
+        stored with the owner's contacts and survives later contact syncs.
+        `null` or an empty string clears it. Maximum 80 characters.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContactNicknameUpdate"
+      responses:
+        "200":
+          description: Updated contact
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContactNicknameResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -3951,6 +3996,12 @@ components:
         chat_id:
           type: string
           format: uuid
+        client_id:
+          type: [string, "null"]
+          description: |
+            Client-generated idempotency key echoed from the send request so the
+            sender can reconcile its optimistic bubble with the saved row and
+            the `message.new` broadcast. Absent for bridge messages.
         sender_id:
           type: string
           format: uuid
@@ -4215,10 +4266,33 @@ components:
           type: [string, "null"]
           format: uuid
 
+    SearchChatHit:
+      type: object
+      required:
+        [chat_id, title, source, account_id, matched_field, subtitle]
+      properties:
+        chat_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        source:
+          $ref: "#/components/schemas/ChatSource"
+        account_id:
+          type: [string, "null"]
+          format: uuid
+        matched_field:
+          type: string
+          enum:
+            [title, contact_name, nickname, username, phone, participant, alias]
+        subtitle:
+          type: [string, "null"]
+          description: The matched value when it adds context beyond the title.
+
     SearchResponse:
       type: object
       required:
-        [messages, snippets, chats, mode, indexed_messages, has_more, next_offset]
+        [messages, snippets, chats, chat_refs, mode, indexed_messages, has_more, next_offset]
       properties:
         messages:
           type: array
@@ -4233,6 +4307,11 @@ components:
           additionalProperties:
             type: string
         chats:
+          type: array
+          description: Chat/contact identity hits, only on the first page.
+          items:
+            $ref: "#/components/schemas/SearchChatHit"
+        chat_refs:
           type: object
           description: Chat metadata keyed by chat id.
           additionalProperties:
@@ -4254,6 +4333,12 @@ components:
     MessageCreate:
       type: object
       properties:
+        client_id:
+          type: string
+          maxLength: 200
+          description: |
+            Optional idempotency key scoped to the chat. A retry with the same
+            key returns the existing message instead of sending it twice.
         text:
           type: string
           minLength: 1
@@ -4483,18 +4568,36 @@ components:
 
     Contact:
       type: object
-      required: [id, name, phone_number, avatar_url]
+      required: [id, name, nickname, phone_number, avatar_url]
       properties:
         id:
           type: string
           description: WhatsApp JID or equivalent stable contact id.
         name:
           type: [string, "null"]
+        nickname:
+          type: [string, "null"]
+          description: Optional owner-set nickname, preserved across contact syncs.
         phone_number:
           type: [string, "null"]
         avatar_url:
           type: [string, "null"]
           format: uri
+
+    ContactNicknameUpdate:
+      type: object
+      properties:
+        nickname:
+          type: [string, "null"]
+          maxLength: 80
+          description: Trimmed nickname, or null/empty to clear it.
+
+    ContactNicknameResponse:
+      type: object
+      required: [contact]
+      properties:
+        contact:
+          $ref: "#/components/schemas/Contact"
 
     WhatsAppContactsResponse:
       type: object

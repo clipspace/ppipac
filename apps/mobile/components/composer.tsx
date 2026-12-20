@@ -16,6 +16,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSequence,
   withTiming,
 } from "react-native-reanimated";
 import {
@@ -412,6 +413,25 @@ export const Composer = memo(function Composer({
   }, [action, reduced, sendProgress]);
   const micStyle = useAnimatedStyle(() => ({ opacity: 1 - sendProgress.value }));
   const sendStyle = useAnimatedStyle(() => ({ opacity: sendProgress.value }));
+  /**
+   * A tiny press-release on the send button when a message leaves, so the
+   * composer visibly hands the draft off to the bubble entering the list.
+   */
+  const sendKick = useSharedValue(0);
+  const sendKickStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: 1 - sendKick.value * 0.14 }],
+  }));
+  function kickSendAnimation() {
+    if (reduced) return;
+    sendKick.value = 0;
+    sendKick.value = withSequence(
+      withTiming(1, { duration: 90, easing: motion.easing.in }),
+      withTiming(0, {
+        duration: motion.duration.entrance,
+        easing: motion.easing.out,
+      }),
+    );
+  }
   const canAttach = canPhoto || canFile || canVoice;
   const canPoll = canCreatePoll(capabilities) && !editing;
   /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
@@ -1027,17 +1047,22 @@ export const Composer = memo(function Composer({
     ) {
       onCancelReply();
     }
+    kickSendAnimation();
     sendingRef.current = true;
     setSending(true);
+    const requests: Promise<unknown>[] = [];
     try {
       for (const body of bodies) {
-        // Await each send so a batch keeps the order it was picked in.
-        await onSend(body);
+        // Hand each body off synchronously, in pick order; the chat screen
+        // serialises the network requests, while the composer unlocks right
+        // away so the next message can be typed during the bubble animation.
+        requests.push(Promise.resolve(onSend(body)));
       }
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
+    await Promise.allSettled(requests);
   }
 
   async function schedule(at: Date) {
@@ -1571,7 +1596,7 @@ export const Composer = memo(function Composer({
             </Pressable>
           </Animated.View>
           <Animated.View
-            style={[styles.actionLayer, sendStyle]}
+            style={[styles.actionLayer, sendStyle, sendKickStyle]}
             pointerEvents={action === "send" ? "auto" : "none"}
             accessibilityElementsHidden={action !== "send"}
             importantForAccessibility={

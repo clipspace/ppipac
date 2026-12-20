@@ -16,6 +16,7 @@ import {
   BadRequestError,
   BridgeError,
   BridgeUnavailableError,
+  NotFoundError,
   UnauthorizedError,
   UnsupportedCapabilityError,
   safeErrorMessage,
@@ -39,6 +40,7 @@ import type {
   DeleteRequest,
   EditRequest,
   InstagramFeedPage,
+  InstagramReelItem,
   InstagramReelsPage,
   LeaveRequest,
   MediaKind,
@@ -67,6 +69,7 @@ import {
   fetchInstagramFeed,
   fetchInstagramReels,
   InstagramReelsUnavailableError,
+  resolveInstagramMedia,
 } from "./browse.js";
 
 type Json = Record<string, unknown>;
@@ -1579,6 +1582,15 @@ export class InstagramUserSession implements MetaSession {
     }
   }
 
+  async instagramMedia(shortcode: string): Promise<InstagramReelItem> {
+    const ig = this.requireBrowseReady();
+    try {
+      return await resolveInstagramMedia(ig, shortcode);
+    } catch (error) {
+      throw this.browseError(error, "media");
+    }
+  }
+
   private requireBrowseReady(): InstagramClient {
     if (!this.running || !this.connected || this.ig === null) {
       throw new UnauthorizedError(
@@ -1605,7 +1617,7 @@ export class InstagramUserSession implements MetaSession {
     return asNumber(response?.["statusCode"]) === 429;
   }
 
-  private browseError(error: unknown, kind: "feed" | "reels"): Error {
+  private browseError(error: unknown, kind: "feed" | "reels" | "media"): Error {
     if (error instanceof BridgeError) return error;
     if (this.isBrowseAuthFailure(error) || error instanceof IgCheckpointError) {
       const message =
@@ -1620,6 +1632,10 @@ export class InstagramUserSession implements MetaSession {
       return new UnauthorizedError(message);
     }
     const response = asRecord(asRecord(error)?.["response"]);
+    const statusCode = asNumber(response?.["statusCode"]);
+    if (kind === "media" && statusCode === 404) {
+      return new NotFoundError("Instagram media not found.");
+    }
     if (
       error instanceof IgActionSpamError ||
       asNumber(response?.["statusCode"]) === 429
@@ -1643,7 +1659,9 @@ export class InstagramUserSession implements MetaSession {
     return new BridgeUnavailableError(
       kind === "feed"
         ? "Instagram feed is unavailable right now."
-        : "Instagram reels are unavailable right now.",
+        : kind === "reels"
+          ? "Instagram reels are unavailable right now."
+          : "Instagram media is unavailable right now.",
       502,
     );
   }

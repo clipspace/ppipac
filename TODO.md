@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-20
-Branch: `beta` (0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 / OTA `423490c0`)
+Branch: `beta` (0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 / post-0.6.28 batch deployed at `d065b6a` + OTA `1ec16399`)
 
 ## What ppipac is
 
@@ -72,29 +72,29 @@ Status snapshot for the in-flight batch after 0.6.28 (APK 57 / OTA `423490c0`).
 Every request Jáchym made is listed with its status; this checklist must be
 kept updated as each item completes.
 
-### DONE (committed on `beta`, pending deploy/OTA)
+### DONE (committed on `beta`, deployed 2026-12-20 ~18:49–18:54, OTA `1ec16399` published)
 
 1. [x] **IG login timeout after „hotovo" — fixed** (mobile 60 s timeouts + honest still-connecting + refetch `7d394f2`; bridge-meta async start/background sync + IG request timeout + events concurrency 1/425 retry `553783b`; server detached login start + 30/60 s timeouts + race-safe upsert `c87090e`).
-2. [x] **Clip pal avatar same as clipspace-web** — `6ab091f` + OTA `eaa493e0…` (server-served avatar after next restart).
+2. [x] **Clip pal avatar same as clipspace-web** — `6ab091f` + OTA `eaa493e0…` (server-served avatar).
 3. [x] **Attach sheet: removed „Paste photo from clipboard" tile** — `708494b`.
 4. [x] **Send later tile enabled on empty composer + inline `composer.nothingToSchedule`** (`0919502`); actual scheduled send still device-check.
 5. [x] **Attach sheet: removed „Voice note" tile, mic stays only in composer bar** — `708494b`.
 6. [x] **Gen Z locale: Chats → „DMs 💬", lots of emoji (mobile + web)** — `329a3c5`.
 7. [x] **Quick PIN allowed to be 4 digits (4–12)** — `3925c10`.
 8. [x] **Settings search finds „language" (indexes section rows, translated labels, synonyms)** — `404631c` + `f753d5c`.
-9. [ ] **Translations fix — IN PROGRESS:** done auth/onboarding/accounts/connections/update-gate (`ef95be1`/`31ede01`), settings index/sections/components + cold-start flash (`dc90444`), chat/composer/media/sheets (`dad669e`); pending: remaining screens (rules, details sheet, search, reminders, scheduled, saved, assistant, picker, lib error copy), translation of new keys into 18 non-English locales; WIP in working tree (rules, search, reminders, scheduled, saved, assistant, picker, lib copy; new locale keys English placeholders).
+10. [x] **Voice recording bar — icons + pause/resume** — trash/pause-play/stop icons, real pause via `recorder.pause()`, timer freeze, `voice_note=true` on uploads incl. staged uploads, new keys `composer.pauseRecording`/`composer.resumeRecording` (`1cb3678`; mobile 1660 tests).
+11. [x] **Voice notes sent as real voice notes** — `voice_note` carried end-to-end: contracts `MediaRef.voice_note`, server DB column+migration, upload parse, send/forward/scheduler/local fan-out, `kind:"voice"` + `voice_note:true` + `duration_ms`; WhatsApp PTT, bridge-chat voice, bridge-meta `broadcastVoice` (`1cb3678` + `ff8cd9c`; server 409, WA 211, bridge-chat 125, bridge-meta 136 tests).
+12. [x] **Experimental settings crash — fixed** — gate capabilities guard + connected IG account passes gate, empty-page hop cap + repeated-cursor stop in feed/reels, local error boundary, kind-aware reels error copy; `bridge-meta` dist rebuilt on deploy (`48d403a`, independently verified; mobile 1667 tests).
+15. [x] **Contact search + full chat-history search** — server metadata search (phone, username, nickname, name) + nickname + `sender_name` match, `SearchResponse.chats` hits; mobile `lib/contact-search.ts` wired into inbox filter + share picker, global search chat hits, in-chat debounced server search merged with local (`d065b6a`; server 412, mobile 1697, clippy 0 new).
+17. [x] **Deploy + OTA done (2026-12-20 ~18:49–18:54)** — stack rebuilt & restarted at `d065b6a`: server binary sha256 `da1847a9…61ae`, contracts/client-core, web, WhatsApp bridge, bridge-chat, bridge-meta (dist rebuilt); DB backup `/tmp/opencode/server.db.pre-deploy-20261220-184959.bak`; health ok; migrations `media.voice_note` + `messages.client_id` applied on unlock; vault locked until Jáchym unlocks. OTA runtime 0.6.0 published on top of `eaa493e0`: id `1ec16399-765e-5c54-aff2-590ddca4e125`, createdAt `2026-12-20T17:54:38.450Z`, launch `_expo/static/js/android/index-960feec431a9b1eea989e80ead158148.hbc` (8,024,187 B), 49 assets, 9.93 MB; backup manifest `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-185324.json`; `latest.json` unchanged (0.6.28/57).
 
 ### PENDING / IN PROGRESS
 
-10. [ ] **Voice recording bar:** icons for pause/discard (and stop) instead of words + pause/resume support.
-11. [ ] **Voice notes sent as real voice notes, not audio files** (`voice_note` through contracts/server/bridges/mobile).
-12. [ ] **Experimental settings don't work and crash the app** — fix. Diagnosis: (a) gate misclassifies connected IG account as bot because server `BridgeAccount` has no `mode` and stored caps are source defaults → `personal-session-required`, „Open feed" disabled; (b) `isPersonalInstagramAccount` reads `account.capabilities` unguarded → TypeError on stale cache; (c) `loadMore` in feed/reels has no empty-page hop limit → unbounded request loop (ANR/OOM); (d) no local error boundary around feed/reels; (e) `services/bridge-meta/dist` older than src → rebuild on deploy. Next: fix gate + guards + loop cap + error boundary + tests; also tell Jachym to tap „Restart now" on the pending OTA modal.
-13. [ ] **Send glitch:** duplicate → disappear → reappear, ghost in typing bar; fix + refine existing message-entrance animation (`0e196f6`) so the bubble slides up/grows into the real message and composer unlocks for next typing (client_id reconcile).
-14. [ ] **Instagram Reels broken despite 0.6.28 experimental feed/reels:** make reels play; shared reel links as inline video in chat (Beeper-style); ideally full Reels integration.
-15. [ ] **Contact search** on phone number, username, nickname, contact name + **message search** in chats (server + mobile; nickname storage).
-16. [ ] **WhatsApp calls through ppipac — decision needed from Jáchym:** quick fallback (Call button deep-link to WhatsApp + incoming/missed call notifications) vs full real calls via `baileys-voip` (new APK with native audio/WebRTC, ban risk).
-17. [ ] **Deploy:** rebuild server + bridge-meta + bridge-chat, restart stack (locks vault → Jáchym unlock), publish combined OTA on top of `eaa493e0` (which only carries `6ab091f`) (runtime 0.6.0, version 0.6.28) — pending.
-18. [ ] **Documentation rule:** every request + progress documented in TODO.md/DONE.md and verified at the end of the batch — checklist added (`ff479ed`); mark [x] after final verification at end of batch.
+9. [ ] **Translations fix — IN PROGRESS:** done auth/onboarding/accounts/connections/update-gate (`ef95be1`/`31ede01`), settings index/sections/components + cold-start flash (`dc90444`), chat/composer/media/sheets (`dad669e`), rules/details/search/error copy (`c97fc11`, +824 keys, all 19 locales English placeholders; mobile 1652 tests). Remaining: translate ~1650 English-placeholder keys per locale into all 18 non-English locales (in progress in parallel).
+13. [ ] **Send glitch — core fix shipped (`8db7700`), review follow-up in progress:** idempotent sends via `client_id` (contracts/server/DB/echo), optimistic reconcile by `client_id`, stable row key, Reanimated send animation, typing-bar ghost fix (mobile 1683, server 410; independent review passed with follow-ups: atomic `client_id` claim race, failed-row retry, minor reconcile/animation details — follow-up fix in progress).
+14. [ ] **Instagram Reels broken — gate/loop hardening shipped (`48d403a`); inline playback + Reels entry pending:** planned inline reel playback in chat (resolve via bridge-meta single-media endpoint + server route + `LinkPreviewCard` inline `expo-video` player) + Reels entry from home action menu (design done, implementation pending).
+16. [ ] **WhatsApp calls through ppipac — decision needed from Jáchym:** quick fallback (Call button `https://wa.me/<digits>` fallback `tel:` + Baileys call events → call messages/notifications) vs full real calls via `baileys-voip` (new APK with native audio/WebRTC, ban risk). Design done, implementation pending; ask Jáchym: fallback now vs full calls later.
+18. [ ] **Documentation rule:** every request + progress documented in TODO.md/DONE.md and verified at the end of the batch — checklist updated (`ff479ed`, `abe82b1`, post-batch commit); final docs checklist verification pending; APK only if native changes.
 
 ## Deployment notes
 

@@ -87,6 +87,10 @@ class FakeInstagram {
     directInbox: () => ({ moreAvailable: false, items: async () => [] }),
   };
 
+  readonly media = {
+    info: vi.fn(async (_pk: string): Promise<unknown> => ({ items: [] })),
+  };
+
   asClient(): InstagramClient {
     return this as unknown as InstagramClient;
   }
@@ -132,6 +136,13 @@ describe("bridge-meta Instagram browsing HTTP routes", () => {
       headers: { "x-bridge-token": TOKEN },
     });
     expect(response.statusCode).toBe(401);
+    const unknownMedia = await app.inject({
+      method: "GET",
+      url: "/accounts/00000000-0000-4000-8000-000000000000/instagram/media?shortcode=Dd4130dzCrh",
+      headers: { "x-bridge-token": TOKEN },
+    });
+    // Browse routes report an unknown/unstarted account as 401, matching feed.
+    expect(unknownMedia.statusCode).toBe(401);
     expect(response.json().error).toMatchObject({
       code: "unauthorized",
       message: "Instagram account is not connected. Sign in again to browse.",
@@ -184,6 +195,75 @@ describe("bridge-meta Instagram browsing HTTP routes", () => {
     expect(reels.next_cursor).toBe("reels-cursor-2");
     expect(reels.items).toHaveLength(2);
     expect(fake.requestCalls.at(-1)!.url).toBe("/api/v1/clips/discover/");
+  });
+
+  it("resolves a single Instagram media shortcode to a reels-shaped item", async () => {
+    const media = (fixture("instagram-reels.json").items as Json[])[0]!.media;
+    fake.media.info.mockResolvedValueOnce({ items: [media] });
+
+    const response = await app.inject({
+      method: "GET",
+      url: `/accounts/${INSTAGRAM_ACCOUNT_ID}/instagram/media?shortcode=Dd1gQBsCWE8`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = response.json();
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({
+      id: "5001_42",
+      caption: "reel one",
+      video_url: "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4",
+      thumbnail_url:
+        "https://scontent-lhr.cdninstagram.com/v/t51/reel_thumb.jpg?stp=dst-jpg_s640x640",
+      width: 1080,
+      height: 1920,
+      duration_ms: 15_200,
+    });
+    expect(fake.media.info).toHaveBeenCalledWith("3996242083173720380");
+  });
+
+  it("rejects missing or malformed shortcodes with 400", async () => {
+    fake.media.info.mockClear();
+    for (const query of ["", "?shortcode=", "?shortcode=bad!", "?shortcode=abcd", `?shortcode=${"a".repeat(33)}`]) {
+      const response = await app.inject({
+        method: "GET",
+        url: `/accounts/${INSTAGRAM_ACCOUNT_ID}/instagram/media${query}`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.code).toBe("bad_request");
+    }
+    expect(fake.media.info).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when Instagram has no items for the shortcode", async () => {
+    fake.media.info.mockResolvedValueOnce({ items: [] });
+    const response = await app.inject({
+      method: "GET",
+      url: `/accounts/${INSTAGRAM_ACCOUNT_ID}/instagram/media?shortcode=Dd4130dzCrh`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error).toMatchObject({
+      code: "not_found",
+      message: "Instagram media not found.",
+    });
+  });
+
+  it("maps Instagram 429 rate limits for media lookup", async () => {
+    fake.media.info.mockRejectedValueOnce(
+      new IgResponseError(fakeResponse({ message: "rate limited", status: "fail" }, 429)),
+    );
+    const response = await app.inject({
+      method: "GET",
+      url: `/accounts/${INSTAGRAM_ACCOUNT_ID}/instagram/media?shortcode=Dd4130dzCrh`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(response.statusCode).toBe(429);
+    expect(response.json().error).toMatchObject({
+      code: "bridge_unavailable",
+      message: "Instagram is rate limiting requests; try again shortly.",
+    });
   });
 
   it("rejects an oversized cursor before calling Instagram", async () => {

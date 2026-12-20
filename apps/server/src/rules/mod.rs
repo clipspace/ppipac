@@ -866,6 +866,7 @@ mod tests {
         Message {
             id: Uuid::nil(),
             chat_id: Uuid::nil(),
+            client_id: None,
             sender_id: "12345".to_owned(),
             sender_name: Some("Alice".to_owned()),
             sender_avatar: None,

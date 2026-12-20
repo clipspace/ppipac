@@ -33,6 +33,154 @@ export function isOptimisticId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_PREFIX);
 }
 
+/** The client idempotency key on a message, when it has a usable one. */
+export function messageClientId(
+  message: Pick<BetaMessage, "client_id">,
+): string | null {
+  const value = message.client_id;
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+/**
+ * Stable row identity: the client id survives the optimistic `local:*` →
+ * saved server id swap, so the bubble stays mounted (and keeps its entrance
+ * animation) across the reconcile.
+ */
+export function messageKey(
+  message: Pick<BetaMessage, "id" | "client_id">,
+): string {
+  return messageClientId(message) ?? message.id;
+}
+
+/** Generate a UUID v4 for a send, falling back to Math.random if needed. */
+export function createClientId(): string {
+  const cryptoApi = (
+    globalThis as { crypto?: { randomUUID?: () => string } }
+  ).crypto;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  const hex = "0123456789abcdef";
+  const bytes = new Array<number>(16);
+  for (let index = 0; index < 16; index += 1) {
+    bytes[index] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const joined = bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${joined.slice(0, 8)}-${joined.slice(8, 12)}-${joined.slice(12, 16)}-${joined.slice(16, 20)}-${joined.slice(20)}`;
+}
+
+/** Outgoing optimistic rows match a server echo without a key only nearby. */
+export const OUTGOING_MATCH_WINDOW_MS = 60_000;
+
+function normalizedMediaId(message: BetaMessage): string | null {
+  return message.pending_media_id ?? message.media?.id ?? null;
+}
+
+function sameNullable(left: unknown, right: unknown): boolean {
+  return (left ?? null) === (right ?? null);
+}
+
+function looksLikeOutgoingEcho(
+  temporary: BetaMessage,
+  incoming: BetaMessage,
+): boolean {
+  if (isOptimisticId(incoming.id)) return false;
+  if (!isOptimisticId(temporary.id)) return false;
+  if (temporary.chat_id !== incoming.chat_id) return false;
+  if (temporary.direction !== "outgoing" || incoming.direction !== "outgoing") {
+    return false;
+  }
+  // Prefer an exact key match when both sides carry one; never merge two
+  // different keys.
+  const tempClient = messageClientId(temporary);
+  const incomingClient = messageClientId(incoming);
+  if (tempClient && incomingClient && tempClient !== incomingClient) return false;
+  if (!sameNullable(temporary.text, incoming.text)) return false;
+  if (!sameNullable(temporary.reply_to, incoming.reply_to)) return false;
+  if (!sameNullable(temporary.thread_id, incoming.thread_id)) return false;
+  if (!sameNullable(normalizedMediaId(temporary), normalizedMediaId(incoming))) {
+    return false;
+  }
+  const tempAt = timeValue(temporary.timestamp);
+  const incomingAt = timeValue(incoming.timestamp);
+  if (!Number.isFinite(tempAt) || !Number.isFinite(incomingAt)) return false;
+  return Math.abs(tempAt - incomingAt) <= OUTGOING_MATCH_WINDOW_MS;
+}
+
+interface LocatedMessage {
+  pageIndex: number;
+  messageIndex: number;
+  message: BetaMessage;
+}
+
+function locateMessage(
+  data: MessagePages,
+  predicate: (message: BetaMessage) => boolean,
+): LocatedMessage | null {
+  for (let pageIndex = 0; pageIndex < data.pages.length; pageIndex += 1) {
+    const page = data.pages[pageIndex]!;
+    const messageIndex = page.messages.findIndex(predicate);
+    if (messageIndex !== -1) {
+      return { pageIndex, messageIndex, message: page.messages[messageIndex]! };
+    }
+  }
+  return null;
+}
+
+function allMessages(data: MessagePages): BetaMessage[] {
+  return data.pages.flatMap((page) => page.messages);
+}
+
+/**
+ * Keep the forward-only receipt rule when the same server row arrives twice
+ * (for example an HTTP response and a slightly older `message.new` echo).
+ * Everything else in the incoming payload is authoritative.
+ */
+function mergeSavedMessage(
+  existing: BetaMessage,
+  incoming: BetaMessage,
+): BetaMessage {
+  return {
+    ...existing,
+    ...incoming,
+    client_id: incoming.client_id ?? existing.client_id,
+    status: promoteReceiptStatus(existing.status, incoming.status),
+  };
+}
+
+function findCompatibleOptimistic(
+  data: MessagePages,
+  incoming: BetaMessage,
+): Location | null {
+  const candidates: (LocatedMessage & { distance: number })[] = [];
+  for (let pageIndex = 0; pageIndex < data.pages.length; pageIndex += 1) {
+    const page = data.pages[pageIndex]!;
+    for (let messageIndex = 0; messageIndex < page.messages.length; messageIndex += 1) {
+      const message = page.messages[messageIndex]!;
+      if (message.id === incoming.id) continue;
+      if (!looksLikeOutgoingEcho(message, incoming)) continue;
+      candidates.push({
+        pageIndex,
+        messageIndex,
+        message,
+        distance: Math.abs(
+          timeValue(message.timestamp) - timeValue(incoming.timestamp),
+        ),
+      });
+    }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((left, right) => left.distance - right.distance);
+  const best = candidates[0]!;
+  return {
+    pageIndex: best.pageIndex,
+    messageIndex: best.messageIndex,
+    message: best.message,
+  };
+}
+
+type Location = LocatedMessage;
+
 function timeValue(value: string): number {
   const time = new Date(value).getTime();
   return Number.isNaN(time) ? 0 : time;
@@ -120,9 +268,19 @@ export function applyMessageToChats(
 
   const current = rows[index]!;
   const currentStamp = current.last_message?.timestamp ?? current.chat.last_message_at ?? "";
-  const isNewest = timeValue(message.timestamp) >= timeValue(currentStamp);
+  const currentLast = current.last_message;
+  const incomingClient = messageClientId(message);
+  // The inbox preview can still point at the optimistic `local:*` row while
+  // its saved echo arrives; same client_id means it is the same message.
+  const sameAsLast = Boolean(
+    currentLast &&
+      (currentLast.id === message.id ||
+        (incomingClient && messageClientId(currentLast) === incomingClient)),
+  );
+  const isNewest =
+    sameAsLast || timeValue(message.timestamp) >= timeValue(currentStamp);
   // A replay of the same event must not count the unread twice.
-  const alreadyCounted = current.last_message?.id === message.id;
+  const alreadyCounted = sameAsLast;
   // A muted chat must not reveal that something arrived: no unread bump and
   // no new snippet cached for the inbox row.
   const muted = current.chat.muted === true;
@@ -151,11 +309,13 @@ export function applyMessageToChats(
   const next = [...rows];
   next[index] = {
     chat,
-    last_message: muted
-      ? current.last_message
-      : isNewest
-        ? message
-        : current.last_message,
+    last_message: sameAsLast
+      ? message
+      : muted
+        ? current.last_message
+        : isNewest
+          ? message
+          : current.last_message,
   };
   return sortChats(next);
 }
@@ -181,26 +341,84 @@ function mapPages(
 }
 
 export function insertMessage(data: MessagePages, message: BetaMessage): MessagePages {
-  let found = false;
-  const pages = data.pages.map((page) => {
-    const index = page.messages.findIndex((item) => item.id === message.id);
-    if (index === -1) return page;
-    found = true;
-    const messages = [...page.messages];
-    messages[index] = message;
-    return { ...page, messages };
+  const incoming = message;
+  const incomingClient = messageClientId(incoming);
+
+  // Reconcile in priority order: server id, client idempotency key, then a
+  // content match against a pending outgoing `local:*` row (older servers
+  // that do not echo `client_id`).
+  const exact = locateMessage(data, (item) => item.id === incoming.id);
+  const byClient = incomingClient
+    ? locateMessage(
+        data,
+        (item) => item.id !== incoming.id && messageClientId(item) === incomingClient,
+      )
+    : null;
+  const optimisticMatch = findCompatibleOptimistic(data, incoming);
+  const primary = exact ?? byClient ?? optimisticMatch;
+  if (!primary) {
+    const first = data.pages[0];
+    if (!first) {
+      return {
+        pages: [{ messages: [incoming], has_more: false, next_cursor: null }],
+        pageParams: [null],
+      };
+    }
+    const pages = [...data.pages];
+    pages[0] = {
+      ...first,
+      messages: sortNewestFirst([...first.messages, incoming]),
+    };
+    return { ...data, pages };
+  }
+
+  // Remove every row that represents the same message: the primary row, a
+  // duplicate server id, a matching client id, and any matched optimistic
+  // placeholder (only one survives, at the primary location).
+  const removeIds = new Set<string>([primary.message.id]);
+  if (incomingClient) {
+    for (const item of allMessages(data)) {
+      if (messageClientId(item) === incomingClient) removeIds.add(item.id);
+    }
+  }
+  for (const row of [exact, byClient, optimisticMatch]) {
+    if (row) removeIds.add(row.message.id);
+  }
+
+  const primaryIsOptimistic = isOptimisticId(primary.message.id);
+  const reconciled: BetaMessage = primaryIsOptimistic
+    ? {
+        ...incoming,
+        client_id:
+          incoming.client_id ?? primary.message.client_id ?? undefined,
+      }
+    : mergeSavedMessage(primary.message, incoming);
+
+  // Count how many rows before the primary in its page are removed so the
+  // replacement lands in the same slot (keeping older pages in place).
+  const primaryPage = data.pages[primary.pageIndex]!;
+  let mappedIndex = primary.messageIndex;
+  for (let index = 0; index < primary.messageIndex; index += 1) {
+    if (removeIds.has(primaryPage.messages[index]!.id)) mappedIndex -= 1;
+  }
+
+  let placed = false;
+  const pages = data.pages.map((page, pageIndex) => {
+    const kept = page.messages.filter((item) => !removeIds.has(item.id));
+    if (pageIndex === primary.pageIndex) {
+      const at = Math.max(0, Math.min(mappedIndex, kept.length));
+      kept.splice(at, 0, reconciled);
+      placed = true;
+    }
+    if (pageIndex === primary.pageIndex || kept.length !== page.messages.length) {
+      return { ...page, messages: sortNewestFirst(kept) };
+    }
+    return page;
   });
 
-  if (found) return { ...data, pages };
-
-  const first = pages[0];
-  if (!first) {
-    return {
-      pages: [{ messages: [message], has_more: false, next_cursor: null }],
-      pageParams: [null],
-    };
+  if (!placed) {
+    return insertMessage({ ...data, pages }, reconciled);
   }
-  pages[0] = { ...first, messages: sortNewestFirst([...first.messages, message]) };
   return { ...data, pages };
 }
 
@@ -209,15 +427,21 @@ export function replaceOptimistic(
   temporaryId: string,
   saved: BetaMessage,
 ): MessagePages {
-  const withoutTemp = data.pages.map((page) => ({
-    ...page,
-    messages: page.messages.filter((message) => message.id !== temporaryId),
-  }));
-  const exists = withoutTemp.some((page) =>
-    page.messages.some((message) => message.id === saved.id),
-  );
-  if (exists) return { ...data, pages: withoutTemp };
-  return insertMessage({ ...data, pages: withoutTemp }, saved);
+  const temporary = locateMessage(data, (item) => item.id === temporaryId)?.message;
+  const clientId =
+    messageClientId(saved) ??
+    (temporary ? messageClientId(temporary) : null) ??
+    null;
+  // Drop the placeholder first (if the WS echo already replaced it this is a
+  // no-op), then upsert the latest saved payload. `insertMessage` merges with
+  // an existing server row using the forward-only receipt rule, so both event
+  // orders converge to the same row instead of discarding one payload.
+  const withoutTemporary = temporary ? removeMessage(data, temporaryId) : data;
+  const reconciled: BetaMessage =
+    clientId && !messageClientId(saved)
+      ? { ...saved, client_id: clientId }
+      : saved;
+  return insertMessage(withoutTemporary, reconciled);
 }
 
 export function patchMessage(
@@ -384,6 +608,59 @@ export function mergeMessages(data: MessagePages, incoming: BetaMessage[]): Mess
   let next = data;
   for (const message of incoming) next = insertMessage(next, message);
   return next;
+}
+
+/** How long a cached row may be missing from a fetched page before dropping it. */
+export const PRESERVE_RECENT_WINDOW_MS = 5 * 60_000;
+
+function isRecentRow(message: BetaMessage, now: number): boolean {
+  const at = timeValue(message.timestamp);
+  if (!Number.isFinite(new Date(message.timestamp).getTime())) return false;
+  return Math.abs(now - at) <= PRESERVE_RECENT_WINDOW_MS;
+}
+
+function shouldPreserveCachedRow(message: BetaMessage, now: number): boolean {
+  if (isOptimisticId(message.id)) return true;
+  if (message.status === "pending" || message.status === "failed") return true;
+  if (messageClientId(message) !== null) return true;
+  return isRecentRow(message, now);
+}
+
+/**
+ * Keep cached rows the first server page does not know about yet, so an
+ * in-flight initial load/refetch cannot wipe a bubble that was just sent or
+ * reconciled onto a server id before the page caught up (`local:*` rows,
+ * pending/failed sends, and recent or keyed saved rows). Rows the page already
+ * contains by id/client_id supersede cached copies, matching `insertMessage`.
+ */
+export function preserveOptimisticOnPage(
+  page: BetaMessagePageData,
+  cached: MessagePages | undefined,
+  now: number = Date.now(),
+): BetaMessagePageData {
+  if (!cached) return page;
+  const candidates = cached.pages.flatMap((entry, pageIndex) =>
+    pageIndex === 0
+      ? entry.messages
+      : entry.messages.filter((message) => isOptimisticId(message.id)),
+  );
+  const covered = (message: BetaMessage, saved: BetaMessage): boolean => {
+    if (saved.id === message.id) return true;
+    const clientId = messageClientId(message);
+    return clientId !== null && messageClientId(saved) === clientId;
+  };
+  const preserved: BetaMessage[] = [];
+  for (const candidate of candidates) {
+    if (!shouldPreserveCachedRow(candidate, now)) continue;
+    if (page.messages.some((saved) => covered(candidate, saved))) continue;
+    if (preserved.some((kept) => covered(candidate, kept))) continue;
+    preserved.push(candidate);
+  }
+  if (preserved.length === 0) return page;
+  return {
+    ...page,
+    messages: sortNewestFirst([...page.messages, ...preserved]),
+  };
 }
 
 export function flattenNewestFirst(data: MessagePages): BetaMessage[] {

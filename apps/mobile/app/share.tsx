@@ -37,7 +37,10 @@ import { colors, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { filterChatRows } from "@/lib/chat-search";
+import { cachedDeviceContacts } from "@/lib/device-contacts";
+import { useChatPrefs } from "@/lib/local-prefs";
 import { SearchField } from "@/components/ui/search-field";
+import type { Contact } from "@ppipac/contracts";
 
 /** A file's first glyph: the MIME is all the share sheet gives us. */
 function glyphForMime(mime: string): IconName {
@@ -56,14 +59,21 @@ export default function ShareScreen() {
   const { status } = useAuth();
   const { shareIntent, resetShareIntent, error } = useShareIntentValue();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const contactsQuery = useCachedData<Contact[]>(queryKeys.contacts);
+  const { prefs } = useChatPrefs();
   const [query, setQuery] = useState("");
   const [busyChatId, setBusyChatId] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
 
   const needle = query.trim();
   const visibleRows = useMemo(
-    () => filterChatRows(rows ?? [], query),
-    [rows, query],
+    () =>
+      filterChatRows(rows ?? [], query, {
+        contacts: contactsQuery ?? [],
+        prefs,
+        deviceContacts: cachedDeviceContacts(),
+      }),
+    [contactsQuery, prefs, query, rows],
   );
 
   const assets = useMemo(

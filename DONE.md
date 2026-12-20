@@ -6,11 +6,20 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
-### Post-0.6.28 fixes batch (in progress, 2026-12-20)
+### Post-0.6.28 fixes batch (2026-12-20)
 
-committed on `beta`; partial OTA `eaa493e0` published for avatar `6ab091f`
-only; server/bridges not deployed, combined OTA for later commits pending;
-working tree has uncommitted i18n WIP. The full request checklist with statuses lives in
+Deployed and OTA-published 2026-12-20 ~18:49–18:54 at `d065b6a` (server binary
+sha256 `da1847a9…61ae`, contracts/client-core, web, WhatsApp bridge,
+bridge-chat, bridge-meta dist rebuilt; DB backup
+`/tmp/opencode/server.db.pre-deploy-20261220-184959.bak`; health ok; migrations
+`media.voice_note` + `messages.client_id` applied on unlock; vault locked until
+Jáchym unlocks). OTA runtime 0.6.0 published on top of `eaa493e0`: id
+`1ec16399-765e-5c54-aff2-590ddca4e125`, createdAt
+`2026-12-20T17:54:38.450Z`, launch
+`_expo/static/js/android/index-960feec431a9b1eea989e80ead158148.hbc`
+(8,024,187 B), 49 assets, 9.93 MB; backup manifest
+`/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-185324.json`; `latest.json`
+unchanged (0.6.28/57). The full request checklist with statuses lives in
 [TODO.md](TODO.md#post-0628--jáchyms-requests-checklist-2026-12-20).
 
 - **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
@@ -43,14 +52,45 @@ working tree has uncommitted i18n WIP. The full request checklist with statuses 
 - **Settings search.** Indexes 88 section-row entries translated, adds
   synonyms and priority ordering, and fixes the „language" no-match
   (`404631c`, `f753d5c`).
-- **i18n sweep started.** Localized auth/onboarding/accounts/connections/
-  update-gate (~228 new keys across 19 mobile locales, English placeholders
-  for non-en pending translation; non-hook `translateCurrent()`)
+- **i18n sweep.** Localized auth/onboarding/accounts/connections/update-gate
+  (~228 new keys across 19 mobile locales, English placeholders for non-en)
   (`ef95be1`, `31ede01`); settings index/sections/rows and components
   (~228 keys) with cold-start locale flash fixed via sync `kv.getItemSync`
-  (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`). Remaining
-  screens and translation of new keys into 18 non-English locales are still
-  pending, as are the other open items in the TODO checklist.
+  (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`); rules,
+  details, search and error copy (+824 keys, all 19 locales English
+  placeholders; mobile 1652 tests) (`c97fc11`). Translation of ~1650
+  English-placeholder keys per locale into all 18 non-English locales is in
+  progress in parallel.
+- **Voice recording controls and voice notes.** Trash/pause-play/stop icons
+  replace words, real pause via `recorder.pause()`, timer freeze, and
+  `voice_note=true` on recording uploads including staged uploads
+  (`composer.pauseRecording`/`composer.resumeRecording`; mobile 1660 tests)
+  (`1cb3678`). The `voice_note` flag is carried end-to-end: contracts
+  `MediaRef.voice_note`, server DB column + migration, upload parse,
+  send/forward/scheduler/local fan-out, `kind:"voice"` + `voice_note:true` +
+  `duration_ms`; WhatsApp PTT, bridge-chat voice, bridge-meta
+  `broadcastVoice` (`ff8cd9c`; server 409, WA 211, bridge-chat 125, bridge-meta
+  136 tests).
+- **Experimental Instagram hardening.** Capabilities guard, gate passes a
+  connected IG account, empty-page hop cap and repeated-cursor stop, local
+  error boundary, kind-aware reels error copy; verified independently; mobile
+  1667 tests (`48d403a`).
+- **Idempotent sends, cache and entrance polish.** `client_id` contracts /
+  server / DB / echo, optimistic reconcile by `client_id`, stable row key,
+  Reanimated send animation and typing-bar ghost fix (mobile 1683, server 410)
+  (`8db7700`). Independent review passed with follow-ups still in progress:
+  atomic `client_id` claim race, failed-row retry, minor reconcile/animation
+  details.
+- **Contact and full chat-history search.** Server metadata search by phone,
+  username, nickname, name plus nickname and `sender_name` match;
+  `SearchResponse.chats` hits; mobile `lib/contact-search.ts` wired into inbox
+  filter and share picker, global search chat hits, in-chat debounced server
+  search merged with local; server 412 passed, mobile 1697, clippy 0 new
+  (`d065b6a`). Remaining: inline Instagram reel playback in chat (bridge-meta
+  single-media endpoint + server route + `LinkPreviewCard` inline `expo-video`
+  player) and Reels entry from the home action menu (design done),
+  WhatsApp-calls fallback decision, and translation of the ~1650 placeholder
+  keys into 18 locales.
 
 ### 0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 (2026-12-20)
 

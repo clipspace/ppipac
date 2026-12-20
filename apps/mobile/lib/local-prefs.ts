@@ -24,6 +24,8 @@ export interface LocalChatPrefs {
   starred?: boolean;
   pinned?: boolean;
   labels?: string[];
+  /** Optional device-local nickname used by contact search. */
+  nickname?: string;
   /**
    * This chat's own wallpaper (a file uri), overriding the global one. Absent
    * means "use the default", which is also what the Use default action writes.
@@ -162,6 +164,25 @@ export async function setChatLabels(
   });
 }
 
+/** Set or clear one chat's device-local nickname. */
+export async function setChatNickname(
+  chatId: string,
+  nickname: string | null,
+): Promise<void> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const entry = current[chatId] ?? {};
+  const cleaned = (nickname ?? "").trim().slice(0, 80);
+  const nextEntry = { ...entry };
+  if (cleaned) nextEntry.nickname = cleaned;
+  else delete nextEntry.nickname;
+  if ((entry.nickname ?? "") === (nextEntry.nickname ?? "")) return;
+  const next = { ...current };
+  if (Object.keys(nextEntry).length > 0) next[chatId] = nextEntry;
+  else delete next[chatId];
+  await writePrefs(next);
+}
+
 /** Set or clear one chat's wallpaper override. `null` restores the default. */
 export async function setChatWallpaper(
   chatId: string,
@@ -206,6 +227,7 @@ export function useChatPrefs(): {
   togglePin: (chatId: string) => void;
   setPin: (chatId: string, pinned: boolean) => void;
   setLabels: (chatId: string, labels: string[]) => void;
+  setNickname: (chatId: string, nickname: string | null) => void;
 } {
   const snapshot = useSyncExternalStore(
     subscribePrefs,
@@ -225,8 +247,14 @@ export function useChatPrefs(): {
   const setLabels = useCallback((chatId: string, labels: string[]) => {
     void setChatLabels(chatId, labels);
   }, []);
+  const setNickname = useCallback(
+    (chatId: string, nickname: string | null) => {
+      void setChatNickname(chatId, nickname);
+    },
+    [],
+  );
 
-  return { prefs: snapshot, toggleStar, togglePin, setPin, setLabels };
+  return { prefs: snapshot, toggleStar, togglePin, setPin, setLabels, setNickname };
 }
 
 /* -------------------------------------------------------------------------- */

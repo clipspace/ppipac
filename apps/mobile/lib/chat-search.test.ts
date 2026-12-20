@@ -61,4 +61,41 @@ describe("share screen chat search", () => {
     expect(chatMatchesQuery(rows[1]!, "taekwon")).toBe(false);
     expect(chatMatchesQuery(rows[1]!, "  ")).toBe(true);
   });
+
+  it("passes contact, prefs and phone-search options through", () => {
+    const phoneRow = {
+      ...row("phone", "Project Alpha"),
+      chat: {
+        ...row("phone", "Project Alpha").chat,
+        remote_id: "420777123456@s.whatsapp.net",
+      },
+    } as ChatRow;
+    expect(
+      filterChatRows([phoneRow], "777 123", {
+        contacts: [
+          {
+            id: "420777123456@s.whatsapp.net",
+            name: "Marie Nováková",
+            nickname: "Mamka",
+            phone_number: "+420 777 123 456",
+          },
+        ],
+      }),
+    ).toEqual([phoneRow]);
+    expect(
+      filterChatRows([phoneRow], "mamka", {
+        contacts: [
+          {
+            id: "420777123456@s.whatsapp.net",
+            nickname: "Mamka",
+          },
+        ],
+      }),
+    ).toEqual([phoneRow]);
+    expect(
+      filterChatRows([rows[0]!], "family", {
+        prefs: { "1": { labels: ["Family"] } },
+      }),
+    ).toEqual([rows[0]]);
+  });
 });

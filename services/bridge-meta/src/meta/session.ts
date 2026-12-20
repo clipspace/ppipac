@@ -24,6 +24,7 @@ import type {
   DeleteRequest,
   EditRequest,
   InstagramFeedPage,
+  InstagramReelItem,
   InstagramReelsPage,
   LeaveRequest,
   MediaKind,
@@ -106,6 +107,8 @@ export interface MetaSession {
   instagramFeed?(cursor: string | null): Promise<InstagramFeedPage>;
   /** Read-only Instagram reels; only personal Instagram sessions have it. */
   instagramReels?(cursor: string | null): Promise<InstagramReelsPage>;
+  /** Resolve one Instagram reel/post by its URL shortcode. */
+  instagramMedia?(shortcode: string): Promise<InstagramReelItem>;
 }
 
 export interface MetaAdapter {

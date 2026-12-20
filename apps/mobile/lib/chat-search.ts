@@ -1,24 +1,33 @@
 /**
- * Live chat filter for the share screen's "Send to" picker.
+ * Live chat filter for the share screen's "Send to" picker and inbox search.
  *
- * Pure and React Native free so it can be tested directly. A chat matches when
- * the trimmed, case-insensitive query appears in its title (which is also the
- * handle/username the row shows); an empty query keeps the full order.
+ * Pure and React Native free so it can be tested directly. A chat matches via
+ * `contact-search` (title, username/JID, contact name/nickname/phone, device
+ * contact saved name, labels and phone digits); an empty query keeps the full
+ * order.
  */
 
+import {
+  chatMatchesContactSearch,
+  filterChatRowsByContact,
+  type ContactSearchContext,
+} from "./contact-search";
 import type { ChatRow } from "./types";
 
-export function chatMatchesQuery(row: ChatRow, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return row.chat.title.toLowerCase().includes(needle);
+export type ChatSearchOptions = ContactSearchContext;
+
+export function chatMatchesQuery(
+  row: ChatRow,
+  query: string,
+  options: ChatSearchOptions = {},
+): boolean {
+  return chatMatchesContactSearch(row, query, options);
 }
 
 export function filterChatRows(
   rows: readonly ChatRow[],
   query: string,
+  options: ChatSearchOptions = {},
 ): ChatRow[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [...rows];
-  return rows.filter((row) => row.chat.title.toLowerCase().includes(needle));
+  return filterChatRowsByContact(rows, query, options);
 }

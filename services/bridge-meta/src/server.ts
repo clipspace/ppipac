@@ -40,6 +40,7 @@ import {
   parseTypingRequest,
   parseVoteRequest,
 } from "./requests.js";
+import { shortcodeToMediaPk } from "./instagram-user/browse.js";
 import { firstString, requireUuid } from "./validation.js";
 
 export { SERVICE_NAME, SERVICE_VERSION };
@@ -347,6 +348,25 @@ export function buildServer(
     const accountId = requireUuid(request.params.accountId, "accountId");
     const cursor = browseCursor(request.query["cursor"]);
     return manager.instagramReels(accountId, cursor);
+  });
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/media", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const shortcode = firstString(request.query["shortcode"]);
+    if (
+      shortcode === undefined ||
+      shortcode.trim() === "" ||
+      shortcodeToMediaPk(shortcode) === null
+    ) {
+      throw new BadRequestError(
+        "shortcode must be a valid Instagram media code (5-32 characters)",
+      );
+    }
+    const item = await manager.instagramMedia(accountId, shortcode);
+    return { items: [item] };
   });
 
   app.get<{
