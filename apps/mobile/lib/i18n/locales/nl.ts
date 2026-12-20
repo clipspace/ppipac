@@ -208,6 +208,7 @@ export const nl: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Het bericht is niet ingepland. Probeer het opnieuw.",
   "composer.attachVoice": "Spraakbericht bijvoegen",
   "composer.sendLater": "Later verzenden",
+  "composer.nothingToSchedule": "Schrijf eerst een bericht.",
   "composer.editNotSaved": "De bewerking is niet opgeslagen.",
   "composer.attachFailed":
     "De bijlage is niet geüpload. Hij is nog steeds bijgevoegd; probeer het opnieuw.",

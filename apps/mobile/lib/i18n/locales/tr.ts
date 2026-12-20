@@ -208,6 +208,7 @@ export const tr: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Mesaj zamanlanmadı. Tekrar deneyin.",
   "composer.attachVoice": "Sesli not ekle",
   "composer.sendLater": "Daha sonra gönder",
+  "composer.nothingToSchedule": "Önce bir mesaj yazın.",
   "composer.editNotSaved": "Düzenleme kaydedilmedi.",
   "composer.attachFailed":
     "Ek yüklenemedi. Hâlâ ekli; tekrar deneyin.",

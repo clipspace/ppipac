@@ -208,6 +208,7 @@ export const cs: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Zprávu se nepodařilo naplánovat. Zkuste to znovu.",
   "composer.attachVoice": "Přiložit hlasovou zprávu",
   "composer.sendLater": "Odeslat později",
+  "composer.nothingToSchedule": "Napište nejdřív zprávu.",
   "composer.editNotSaved": "Úprava nebyla uložena.",
   "composer.attachFailed":
     "Příloha se nenahrála. Zůstává přiložená; zkuste to znovu.",

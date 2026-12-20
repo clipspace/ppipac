@@ -222,6 +222,7 @@ export const it: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Il messaggio non è stato programmato. Riprova.",
   "composer.attachVoice": "Allega una nota vocale",
   "composer.sendLater": "Invia più tardi",
+  "composer.nothingToSchedule": "Scrivi prima un messaggio.",
   "composer.editNotSaved": "La modifica non è stata salvata.",
   "composer.attachFailed":
     "L'allegato non è stato caricato. È ancora allegato; riprova.",

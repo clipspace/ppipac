@@ -208,6 +208,7 @@ export const ja: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "メッセージを予約できませんでした。もう一度試してください。",
   "composer.attachVoice": "ボイスメモを添付",
   "composer.sendLater": "後で送信",
+  "composer.nothingToSchedule": "先にメッセージを入力してください。",
   "composer.editNotSaved": "編集を保存できませんでした。",
   "composer.attachFailed":
     "添付ファイルをアップロードできませんでした。添付されたままです。もう一度試してください。",

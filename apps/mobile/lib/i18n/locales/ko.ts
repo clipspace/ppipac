@@ -181,6 +181,7 @@ export const ko: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "메시지가 예약되지 않았습니다. 다시 시도하세요.",
   "composer.attachVoice": "음성 메시지 첨부",
   "composer.sendLater": "나중에 보내기",
+  "composer.nothingToSchedule": "먼저 메시지를 입력하세요.",
   "composer.editNotSaved": "수정 내용이 저장되지 않았습니다.",
   "composer.attachFailed": "첨부 파일이 업로드되지 않았습니다. 아직 첨부된 상태이니 다시 시도하세요.",
   "composer.messageNotSent": "메시지가 전송되지 않았습니다. 다시 시도하세요.",

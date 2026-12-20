@@ -220,6 +220,7 @@ export const de: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Die Nachricht wurde nicht geplant. Versuche es erneut.",
   "composer.attachVoice": "Sprachnachricht anhängen",
   "composer.sendLater": "Später senden",
+  "composer.nothingToSchedule": "Schreibe zuerst eine Nachricht.",
   "composer.editNotSaved": "Die Änderung wurde nicht gespeichert.",
   "composer.attachFailed":
     "Der Anhang wurde nicht hochgeladen. Er ist noch angehängt; versuche es erneut.",

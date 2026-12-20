@@ -219,6 +219,7 @@ export const ru: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Сообщение не удалось запланировать. Повторите.",
   "composer.attachVoice": "Прикрепить голосовое",
   "composer.sendLater": "Отправить позже",
+  "composer.nothingToSchedule": "Сначала напишите сообщение.",
   "composer.editNotSaved": "Изменение не сохранено.",
   "composer.attachFailed":
     "Вложение не загрузилось. Оно всё ещё прикреплено; повторите.",

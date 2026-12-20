@@ -208,6 +208,7 @@ export const vi: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Tin nhắn chưa được lên lịch. Hãy thử lại.",
   "composer.attachVoice": "Đính kèm tin nhắn thoại",
   "composer.sendLater": "Gửi sau",
+  "composer.nothingToSchedule": "Hãy viết tin nhắn trước.",
   "composer.editNotSaved": "Chỉnh sửa chưa được lưu.",
   "composer.attachFailed":
     "Tệp đính kèm chưa được tải lên. Nó vẫn được đính kèm; hãy thử lại.",

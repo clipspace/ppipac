@@ -224,6 +224,7 @@ export const fr: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Le message n'a pas été programmé. Réessayez.",
   "composer.attachVoice": "Joindre un message vocal",
   "composer.sendLater": "Envoyer plus tard",
+  "composer.nothingToSchedule": "Écrivez d'abord un message.",
   "composer.editNotSaved": "La modification n'a pas été enregistrée.",
   "composer.attachFailed":
     "La pièce jointe n'a pas été envoyée. Elle reste jointe ; réessayez.",

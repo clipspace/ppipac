@@ -219,6 +219,7 @@ export const pl: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Nie udało się zaplanować wiadomości. Spróbuj ponownie.",
   "composer.attachVoice": "Dołącz notatkę głosową",
   "composer.sendLater": "Wyślij później",
+  "composer.nothingToSchedule": "Najpierw napisz wiadomość.",
   "composer.editNotSaved": "Zmiana nie została zapisana.",
   "composer.attachFailed":
     "Załącznik nie został wysłany. Nadal jest dołączony; spróbuj ponownie.",

@@ -1007,9 +1007,13 @@ export const Composer = memo(function Composer({
   }
 
   async function schedule(at: Date) {
-    if (!canSend || !onSchedule) return;
+    if (!onSchedule) return;
     if (offline) {
       setError(offlineCopy("send-message"));
+      return;
+    }
+    if (text.trim().length === 0 && stagedReady.length === 0) {
+      setError(t("composer.nothingToSchedule"));
       return;
     }
     const bodies = buildBodies();
@@ -1267,7 +1271,7 @@ export const Composer = memo(function Composer({
               <AttachTile
                 icon="clock"
                 label={t("composer.sendLater")}
-                disabled={!canSend}
+                disabled={uploading || recording}
                 onPress={() => {
                   setAttachMenu(false);
                   setTimeout(() => setScheduleOpen(true), SHEET_CLOSE_MS);

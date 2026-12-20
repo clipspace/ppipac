@@ -208,6 +208,7 @@ export const id: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "Pesan tidak dijadwalkan. Coba lagi.",
   "composer.attachVoice": "Lampirkan pesan suara",
   "composer.sendLater": "Kirim nanti",
+  "composer.nothingToSchedule": "Tulis pesan terlebih dahulu.",
   "composer.editNotSaved": "Pengubahan tidak disimpan.",
   "composer.attachFailed":
     "Lampiran gagal diunggah. Lampiran masih terpasang; coba lagi.",

@@ -181,6 +181,7 @@ export const zh: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "消息未能定时发送。请重试。",
   "composer.attachVoice": "附加语音消息",
   "composer.sendLater": "稍后发送",
+  "composer.nothingToSchedule": "请先写一条消息。",
   "composer.editNotSaved": "修改未保存。",
   "composer.attachFailed": "附件未上传。它仍在附件中，请重试。",
   "composer.messageNotSent": "消息未发送。请重试。",

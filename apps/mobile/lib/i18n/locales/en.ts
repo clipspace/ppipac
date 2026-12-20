@@ -213,6 +213,7 @@ export const en = {
   "composer.messageNotScheduled": "The message was not scheduled. Try again.",
   "composer.attachVoice": "Attach a voice note",
   "composer.sendLater": "Send later",
+  "composer.nothingToSchedule": "Write a message first.",
   "composer.editNotSaved": "The edit was not saved.",
   "composer.attachFailed":
     "The attachment did not upload. It is still attached; try again.",

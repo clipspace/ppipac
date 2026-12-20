@@ -177,6 +177,7 @@ export const genz: Record<TranslationKey, string> = {
   "composer.messageNotScheduled": "The message wasn't scheduled. Run it back.",
   "composer.attachVoice": "Attach a voice note",
   "composer.sendLater": "Send later, no rush",
+  "composer.nothingToSchedule": "Write a message first, bestie.",
   "composer.editNotSaved": "The edit wasn't saved. L.",
   "composer.attachFailed": "The attachment didn't upload. It's still attached; run it back.",
   "composer.messageNotSent": "The message didn't send. Run it back.",
