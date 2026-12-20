@@ -8,8 +8,9 @@ that stood when they were closed.
 
 ### Post-0.6.28 fixes batch (in progress, 2026-12-20)
 
-In flight on `beta` after 0.6.28 (APK 57); committed, not yet deployed or
-OTA-published. The full request checklist with statuses lives in
+committed on `beta`; partial OTA `eaa493e0` published for avatar `6ab091f`
+only; server/bridges not deployed, combined OTA for later commits pending;
+working tree has uncommitted i18n WIP. The full request checklist with statuses lives in
 [TODO.md](TODO.md#post-0628--jáchyms-requests-checklist-2026-12-20).
 
 - **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
