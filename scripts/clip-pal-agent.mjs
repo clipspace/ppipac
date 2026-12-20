@@ -388,10 +388,10 @@ async function handleMessage(
   { onCoderDone = () => {} } = {},
 ) {
   const genZ = genZForUser(options, target);
-  const attachments = resolveAttachments(options.db, message);
   // A media message whose caption is a clear coding task still goes to the
   // coder worker (it sees the text caption, never the pixels); media-only and
-  // ordinary chat captions stay on the chat model.
+  // ordinary chat captions stay on the chat model. Route before resolving
+  // image bytes so coder jobs don't hold media buffers during opencode runs.
   const route = routeMessage(message, { coderEnabled: options.coderEnabled });
   if (route === "coder") {
     if (options.dryRun) {
@@ -422,6 +422,7 @@ async function handleMessage(
     );
   }
 
+  const attachments = resolveAttachments(options.db, message);
   const context = sqliteQuery(options.db, CONTEXT_SQL, [
     message.chat_id,
     options.context,
@@ -430,9 +431,7 @@ async function handleMessage(
     .map(parseMessageRow);
   const current = { ...message, attachments };
   const images = visionPayload(attachments);
-  const visionModels = visionCapableModels(
-    options.visionModels || options.models,
-  );
+  const visionModels = options.visionModels || visionCapableModels(options.models);
   const visionEnabled = process.env.CLIP_PAL_VISION !== "0";
   const canTryVision =
     !options.dryRun && visionEnabled && images.length > 0 && visionModels.length > 0;

@@ -101,6 +101,10 @@ test("classifyMessage: ambiguous verbs in ordinary chat stay chat", () => {
     "add more sugar",
     "check the weather",
     "zkontroluj mi účtenku",
+    "najdi chybu v účtence",
+    "napiš básničku o funkci",
+    "find a testament",
+    "write about apple",
     "napiš pozdrav babičce",
   ]) {
     assert.equal(classifyMessage(text), "chat", JSON.stringify(text));
@@ -110,6 +114,7 @@ test("classifyMessage: ambiguous verbs in ordinary chat stay chat", () => {
 test("classifyMessage: ambiguous verbs become coder jobs with a code signal", () => {
   for (const text of [
     "napiš test pro parser",
+    "napiš testy pro parser",
     "napiš README pro endpoint",
     "zkontroluj kód v repu",
     "najdi v kódu kde se to volá",

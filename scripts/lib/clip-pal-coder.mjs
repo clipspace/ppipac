@@ -70,7 +70,7 @@ const AMBIGUOUS_ACTION_START_RE =
 // ordinary chat. Folded (diacritics-free), word-bounded so "kávu" or
 // "básničku" never match.
 const CODE_SIGNAL_RE =
-  /\b(?:rep(?:o|u|a|em|ozitari\w*)|app\w*|apk\w*|aplikac\w*|ppipac|ka|kod\w*|soubor\w*|commit\w*|build\w*|opencode|deploy\w*|readme|test\w*|branch|beta|worktree\w*|git\w*|script\w*|skript\w*|funkc\w*|feature\w*|tlacitk\w*|obrazovk\w*|endpoint\w*|server\w*|backend\w*|frontend\w*|api|npm|node\w*|mjs|tsx?|typecheck|ui|bug\w*|chyb\w*)\b/;
+  /\b(?:rep(?:o|u|a|em|ozitari\w*)|app(?:ka|ky|ku|ce|kou|ek|s)?|apk(?:a|y|u|ou|em)?|aplikac\w*|ppipac|kod\w*|soubor\w*|commit\w*|build\w*|opencode|deploy\w*|readme|test(?:y|u|em|ov\w*|ovat|uj|ing|s|er\w*)?|branch|beta|worktree\w*|git\w*|script\w*|skript\w*|endpoint\w*|backend\w*|frontend\w*|api|npm|node\w*|mjs|tsx?|typecheck|ui)\b/;
 
 /**
  * Where one incoming message should go: "coder" or "chat". Media attachments

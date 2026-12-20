@@ -584,16 +584,25 @@ test("loadModels: reads v9 catalog vision flags and keeps CLIP_PAL_VISION_MODEL 
     models.map((model) => model.vision),
     [false, true, true],
   );
-  // Image requests try the override first, then the rest of the chain.
+  // Image requests try the override first, then the vision-capable rest.
   assert.deepEqual(
     visionModels.map((model) => `${model.provider}/${model.model}`),
-    ["opencode/subq-vision", "tokenrouter/deepseek/text", "tokenrouter/deepseek/vision"],
+    ["opencode/subq-vision", "tokenrouter/deepseek/vision"],
   );
   assert.deepEqual(
     visionModels.map((model) => model.vision),
-    [true, false, true],
+    [true, true],
   );
   assert.equal(visionModels[0].kind, "responses");
+  // An explicit override is tried first even when the catalog marks it
+  // text-only, and the rest of the vision chain still filters text-only models.
+  const forced = loadModelChains({
+    env: { ...env, CLIP_PAL_VISION_MODEL: "tokenrouter/deepseek/text" },
+  });
+  assert.deepEqual(
+    forced.visionModels.map((model) => `${model.provider}/${model.model}`),
+    ["tokenrouter/deepseek/text", "tokenrouter/deepseek/vision", "opencode/subq-vision"],
+  );
   assert.deepEqual(
     loadModels({ env }).map((model) => `${model.provider}/${model.model}`),
     models.map((model) => `${model.provider}/${model.model}`),
@@ -602,12 +611,13 @@ test("loadModels: reads v9 catalog vision flags and keeps CLIP_PAL_VISION_MODEL 
     loadVisionModels({ env }).map((model) => `${model.provider}/${model.model}`),
     visionModels.map((model) => `${model.provider}/${model.model}`),
   );
-  // Without the override the vision chain is just the normal chain.
+  // Without the override the vision chain is only the vision-capable models.
   const plain = loadModelChains({ env: { ...env, CLIP_PAL_VISION_MODEL: "" } });
   assert.deepEqual(
     plain.visionModels.map((model) => `${model.provider}/${model.model}`),
-    plain.models.map((model) => `${model.provider}/${model.model}`),
+    ["tokenrouter/deepseek/vision", "opencode/subq-vision"],
   );
+  assert.ok(!plain.visionModels.some((model) => model.vision === false));
 });
 
 test("loadModels: a provider without a credential is skipped later, not silently dropped", () => {

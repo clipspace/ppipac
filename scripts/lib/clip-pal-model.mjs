@@ -369,14 +369,17 @@ export function loadModelChains({ env = process.env, now = Date.now() } = {}) {
   const refs = modelChain(config);
   const resolve = (ref) => resolveModelEntry(ref, { config, auth, catalog, now });
   const models = refs.map(resolve);
+  const visionCapable = models.filter((entry) => entry.vision !== false);
   const override = parseModelRef(env.CLIP_PAL_VISION_MODEL);
-  if (!override) return { models, visionModels: models };
+  if (!override) return { models, visionModels: visionCapable };
   const key = modelKey(override);
   const existing = models.find((entry) => `${entry.provider}/${entry.model}` === key);
   const head = existing || resolve(override);
   return {
     models,
-    visionModels: [head, ...models.filter((entry) => entry !== head)],
+    // The explicit override is always tried first for image requests, even if
+    // the catalog's vision flag is missing or says false.
+    visionModels: [head, ...visionCapable.filter((entry) => entry !== head)],
   };
 }
 
