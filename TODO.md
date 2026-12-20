@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-19
-Branch: `beta` (0.6.27: feedback e-mail, seen-by on real read, view-once, share search, viewer swipe, poll votes, APK 56)
+Last updated: 2026-12-20
+Branch: `beta` (0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 / OTA `423490c0`)
 
 ## What ppipac is
 
@@ -34,66 +34,37 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    never clears it, so a second update in the same session does not auto-resume.
 5. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
-6. **Device-check the native flows.** The notification service (inline
-   reply, stacking, 1:1 group layout, Instagram icon, history cleared on mute,
-   the MIUI contextual Open action), the clipboard-paste module, device-contact
-   mentions, the native share-intent text flow, the fullscreen
-   Instagram WebView/password login, gallery pick/save, Wi-Fi-only update
-   downloads, the inline expo-video player, pinch-zoom/swipe-down closing,
-   upload progress ring, leave group, group admin sheet, the chat keyboard gap
-   and the Discord captcha flow
-   are reviewed and unit-tested only; nobody has run them on a phone yet.
-7. **Device-check the messaging and offline fixes.** View-once send/view (strict
-   no-thumbnail placeholder, single open, Already viewed, delete when
-   `archive.keep_view_once` is off), the acknowledged-only tick, offline vault
-   unlock, skipping a repeated pending-bundle download, muted chats revealing
-   nothing missed, the chat wrap/Latest-pill/catch-up fixes, clipboard-only-on-paste
-   and Instagram xma/reaction rendering are unit- and server-tested; real
-   WhatsApp and notifications need a phone.
-8. **Direct Discord password re-login.** Re-logging in an existing dead Discord
-   account with a password without deleting it first is not wired through the
-   API.
-9. **Device-check the 0.6.24+ beta batch.** Instagram avatars after the server
-   rebuild/restart and vault unlock (chat list, header, sender rows, signed
-   notification avatar), reaction gallery, Gen Z mode prompt/toggle/palette/
-   clip pal voice, smooth send animation, settings search, and the first real
-   clip pal coder job from a phone DM; these are unit-tested only and the
-   batch shipped in 0.6.27 (APK 56 / OTA `615a0cfc`).
-10. **Device-check the poll fix.** Real WhatsApp ballots now hash with the full
-    32-byte SHA-256 option digest (votes cast in WhatsApp → ppipac, and
-    ppipac → WhatsApp), and poll notifications say "Kubík: sent a poll".
-    Unit/server-tested; needs a real phone vote plus an unlocked vault to
-    confirm live. Old votes cast while the hashes were truncated are not
-    recoverable from WhatsApp and stay unknown (`counts_partial`). Shipped in
-    0.6.27 (APK 56 / OTA `615a0cfc`).
-11. **Device-check 0.6.27.** Feedback e-mail compose/send and the Haptics
-    label, seen-by only after a real read, view-once send/open/Already viewed
-    end to end, share-screen chat search, viewer swipe between photos/videos,
-    and poll votes plus the "sent a poll" notification are unit/server-tested
-    only; shipped in 0.6.27 (APK 56 / OTA `615a0cfc`) and need a phone.
-12. **Rebuild the stack for poll state recovery.** Poll state now persists to
-    `.run/polls-<user>.json` (debounced, atomic, 0600) in addition to the auth
-    store, rehydrates on bridge start, replays ballots after on-demand history,
-    recovers poll secrets from Baileys' `message-secret` store/cache, and the
-    server refuses all-zero partial overwrites. Needs the Rust server and
-    WhatsApp bridge rebuilt/restarted, then a real vote in WhatsApp on a poll
-    created after the restart → visible in ppipac, and a vote from ppipac →
-    visible in WhatsApp. Old ballots lost before persistence stay unknown.
-13. **Poll merge/race hardening.** Server and mobile only
-    accept a complete native snapshot as authoritative; partial nonzero
-    updates merge monotonically (max counts, union voters) and stay
-    `counts_partial`. Per-poll locks serialize vote/update/replay writes.
-    Bridge clears poll state on device wipe, persists partial tallies across
-    restarts, keeps `remoteJidAlt` in resend keys and anchors unknown-poll
-    history at the poll timestamp. Unit/server tests cover corrupt-file
-    quarantine, 0600/atomic saves, retry, cleanup, alternate JID and concurrent
-    merges.
-14. **Private reply from a group message.** Server/contracts expose
-    `POST /api/v1/chats/direct/from-message` and `capabilities.private_reply`
-    (WhatsApp only; others need bridge create-DM calls). Mobile UI wiring and a
-    real-WhatsApp send check are pending. Cross-chat quoting is not supported
-    by the WhatsApp bridge, so the DM must send plain text (optionally with a
-    textual quote prefix).
+6. **Device-check 0.6.28 (APK 57 / OTA `423490c0`).** Gboard image paste,
+   picker send bar, notification previews, Instagram login, typing indicator,
+   local photo fan-out, and view-once playback/share cleanup are unit- and
+   server-tested only and need a real phone. Also still device-only from
+   earlier batches: the notification service (inline reply, stacking, 1:1
+   group layout, Instagram icon, history cleared on mute, MIUI contextual Open),
+   clipboard paste, device-contact mentions, share-intent text, fullscreen
+   Instagram WebView/password login, gallery pick/save, Wi-Fi-only updates,
+   inline expo-video, pinch-zoom/swipe-down, upload progress ring, leave group,
+   group admin sheet, chat keyboard gap, Discord captcha, view-once end to end,
+   seen-by timing, viewer swipe, share-screen search, poll votes and the
+   "sent a poll" notification, and the first real clip pal coder job from a
+   phone DM.
+7. **Device-check 0.6.24+ visuals.** Instagram avatars after the server
+   rebuild/unlock, reaction gallery, Gen Z prompt/toggle/palette and clip pal
+   voice, smooth send animation, settings search.
+8. **WhatsApp LID-only DM sends.** Private reply prefers the PN; a chat that
+   only exposes a LID may fail to send, documented as a limitation.
+9. **Local room media limits.** Albums/multiple attachments and voice/stickers
+   are unsupported in local rooms; local view-once is unsupported; the lobby
+   stays text-only.
+10. **Provider "open DM" APIs for other bridges.** Telegram, Discord, Slack,
+    Matrix and Instagram need bridge create-DM calls before enabling
+    `private_reply` beyond WhatsApp.
+11. **Direct Discord password re-login.** Re-logging in an existing dead Discord
+    account with a password without deleting it first is not wired through the
+    API.
+12. **Clippy baseline.** 177 pre-existing clippy lints remain (0 new in 0.6.28
+    batch code).
+13. **iOS/TestFlight blocked.** No macOS/signing pipeline; desktop-app crate
+    tests are skipped here because of disk space.
 
 ## Deployment notes
 
