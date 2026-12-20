@@ -398,6 +398,22 @@ export function instagramFeatureGate(
   return { enabled, toggleOn, account, reason };
 }
 
+/** Parse the Instagram screen's `tab` route param; anything else opens Feed. */
+export function parseInstagramTab(value: unknown): "feed" | "reels" {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === "string" && raw.trim().toLowerCase() === "reels"
+    ? "reels"
+    : "feed";
+}
+
+/** Whether the home action stack should show the direct Reels entry. */
+export function reelsEntryVisible(
+  toggleOn: boolean,
+  accounts: readonly BridgeAccount[],
+): boolean {
+  return instagramFeatureGate(toggleOn, accounts).enabled;
+}
+
 export const INSTAGRAM_MAX_EMPTY_PAGE_HOPS = 10;
 
 export interface InstagramPageWalkResult<T extends { id: string }>

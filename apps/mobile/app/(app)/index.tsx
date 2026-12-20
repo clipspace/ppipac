@@ -40,7 +40,8 @@ import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api, describeError } from "@/lib/api";
 import { openAssistantChat } from "@/lib/assistant";
 import { normalizeChat } from "@/lib/beta";
-import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
+import { reelsEntryVisible } from "@/lib/experimental-instagram";
+import { useChatPrefs, useDevicePrefs, useDrafts } from "@/lib/local-prefs";
 import { applyChatLeft, canLeaveGroup, planLeaveGroup } from "@/lib/leave-group";
 import { applyReadChats, planMarkAllRead } from "@/lib/mark-all-read";
 import {
@@ -143,6 +144,11 @@ export default function ChatListScreen() {
   const { accounts, supported, refetch: refetchAccounts } = useAccounts();
   const { sources } = useSources();
   const { prefs, setPin } = useChatPrefs();
+  const devicePrefs = useDevicePrefs();
+  const showReelsEntry = reelsEntryVisible(
+    devicePrefs.experimentalInstagramFeed,
+    accounts,
+  );
   const drafts = useDrafts();
   const dialog = useDialog();
   const [query, setQuery] = useState("");
@@ -857,6 +863,22 @@ export default function ChatListScreen() {
         confirmMarkAllRead();
       },
     },
+    ...(showReelsEntry
+      ? [
+          {
+            key: "reels",
+            label: t("reels.open"),
+            icon: "video" as const,
+            onPress: () => {
+              setFabOpen(false);
+              router.push({
+                pathname: "/(app)/experimental/instagram",
+                params: { tab: "reels" },
+              });
+            },
+          },
+        ]
+      : []),
   ];
 
   return (

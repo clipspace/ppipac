@@ -4,7 +4,9 @@ import { Image } from "expo-image";
 import { useReducedMotion } from "react-native-reanimated";
 
 import { AppText } from "./ui/app-text";
+import { InstagramReelCard } from "./instagram-reel-card";
 import { useVideoInViewport } from "./video-visibility";
+import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
 import type { LinkPreview } from "@/lib/link-preview";
 import {
   fetchLinkPreview,
@@ -230,6 +232,9 @@ function LinkPreviewCardInner({
 export const LinkPreviewCard = memo(function LinkPreviewCard(
   props: LinkPreviewCardProps,
 ) {
+  if (isInstagramReelUrl(props.url)) {
+    return <InstagramReelCard key={props.url} {...props} />;
+  }
   return <LinkPreviewCardInner key={props.url} {...props} />;
 });
 

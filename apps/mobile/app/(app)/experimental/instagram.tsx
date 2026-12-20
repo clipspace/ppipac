@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { InstagramErrorBoundary } from "@/components/experimental/instagram-error-boundary";
 import { InstagramFeedView } from "@/components/experimental/instagram-feed";
@@ -14,6 +14,7 @@ import { Screen } from "@/components/ui/screen";
 import {
   INSTAGRAM_PERSONAL_SESSION_REQUIRED,
   instagramFeatureGate,
+  parseInstagramTab,
 } from "@/lib/experimental-instagram";
 import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
@@ -24,10 +25,13 @@ type InstagramTab = "feed" | "reels";
 
 export default function ExperimentalInstagramScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ tab?: string }>();
   const { t } = useI18n();
   const device = useDevicePrefs();
   const { accounts } = useAccounts();
-  const [tab, setTab] = useState<InstagramTab>("feed");
+  const [tab, setTab] = useState<InstagramTab>(() =>
+    parseInstagramTab(params.tab),
+  );
   const gate = instagramFeatureGate(device.experimentalInstagramFeed, accounts);
   const tabOptions: { value: InstagramTab; label: string }[] = [
     { value: "feed", label: t("experimental.tabFeed") },

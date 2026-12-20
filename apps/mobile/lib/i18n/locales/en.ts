@@ -2088,6 +2088,21 @@ export const en = {
   "push.actionMarkRead": "Mark as Read",
   "push.actionMute": "Mute",
   "beta.qrNoCode": "The server did not return a QR code.",
+  "reels.open": "Reels",
+  "reels.openLink": "Open link",
+  "reels.play": "Play reel",
+  "reels.pause": "Pause reel",
+  "reels.loading": "Loading reel…",
+  "reels.unavailable": "This reel isn’t available. Open it in Instagram.",
+  "reels.sessionExpired": "Instagram session expired — reconnect in Accounts.",
+  "reels.sessionRequired": "Reels need a personal Instagram login — sign in in Accounts.",
+  "reels.rateLimited": "Instagram is rate limiting requests. Try again shortly.",
+  "reels.notFound": "This reel could not be found. Open it in Instagram.",
+  "reels.offline": "The server cannot be reached. Check your connection and try again.",
+  "reels.mute": "Mute reel",
+  "reels.unmute": "Unmute reel",
+  "reels.playbackFailed": "This reel could not be played. Open it in Instagram.",
+  "reels.retry": "Try again",
 } as const;
 
 export type TranslationKey = keyof typeof en;

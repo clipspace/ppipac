@@ -33,11 +33,11 @@ import { useI18n } from "@/lib/i18n";
 import { type ViewerDirection } from "@/lib/media-viewer-queue";
 import {
   clampPlaybackTime,
-  createPlaybackArbiter,
   formatPlaybackClock,
   playbackProgress,
   playbackToggle,
   scrubTimeAt,
+  sharedPlaybackArbiter,
   shouldLoopClip,
 } from "@/lib/video-playback";
 import { AppText } from "./ui/app-text";
@@ -61,7 +61,7 @@ const videoModule = loadVideoModule();
 export const inlineVideoAvailable = videoModule !== null;
 
 /** Shared across the app, so only one clip plays at a time. */
-const playback = createPlaybackArbiter();
+const playback = sharedPlaybackArbiter;
 
 /** Keyboard/accessibility seek step on the scrub bar. */
 const ACCESSIBILITY_SEEK_SECONDS = 5;
