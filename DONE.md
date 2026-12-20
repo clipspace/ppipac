@@ -6,7 +6,31 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
-### OTA `c82840a2` (JS-only, 2026-12-20 ~23:42)
+### OTA `190bb6f6` (JS-only, 2026-12-20 ~23:58)
+
+- Final OTA published from `6d7add4` on top of OTA `c82840a2`, superseding it
+  and shipping `55654d4` French translations (all 18 non-English mobile locales
+  now translated and deployed): runtime `0.6.0` (expoClient version `0.6.28`),
+  id `190bb6f6-edf5-568d-af07-4a9aa6c84e9e`, createdAt
+  `2026-12-20T22:58:56.793Z`, launch asset
+  `_expo/static/js/android/index-a3323d3cb7dc639c9416894855896a7b.hbc`
+  (9,450,441 B), 49 assets, 11.37 MB, 51 files. Backup manifest
+  `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-235746.json`
+  (+ assets backup); `latest.json` unchanged (0.6.28 / versionCode 57, sha256
+  `68dc8264…a5fe5`); services not restarted (`ppipac-stack.service` active
+  since 23:23:32 CET); verified local + public HTTP 200 and hashes 50/50;
+  updates endpoint serves the new id; on-disk manifest readback matches id
+  `190bb6f6…` and launch `index-a3323d…hbc`.
+- Full test matrix after `fr`: server 420 passed/1 ignored, mobile 131
+  files/1739 tests, bridge-meta 149, bridge-chat 125, whatsapp-bridge 212,
+  contracts build + tsc, web tsc, locales 19×2029 keys parity, smoke 200/401.
+- Includes `c82840a2` content (mobile inline Instagram reel playback + Reels
+  entry `8de97b9`, follow-up `57d0c02`, `reels.*` translations `02689a6`) plus
+  `55654d4` finished French translations (2022 keys, 75 equal to English).
+  No APK/native change; real-device checks (reel inline playback/Reels entry,
+  live WhatsApp call event/notification, OTA pickup) remain pending.
+
+### OTA `c82840a2` (JS-only, 2026-12-20 ~23:42) — superseded by `190bb6f6`
 
 - Published on top of OTA `12be2921` for runtime `0.6.0` (expoClient
   version `0.6.28`): id `c82840a2-2ed2-5d99-afc3-6a6ca03720c2`, createdAt
@@ -21,7 +45,7 @@ that stood when they were closed.
   (`8de97b9`), follow-up `57d0c02`, and `reels.*` translations (`02689a6`,
   18 locales including `fr`). No APK/native change; device OTA pickup pending.
   Finished French translations (`55654d4`, 2022 keys, 75 equal to English)
-  were merged after this OTA (23:54 CET), so `fr` needs the next OTA.
+  were merged after this OTA (23:54 CET) and shipped in final OTA `190bb6f6`.
 
 ### Deploy `e6e6db4` + OTA `12be2921` (2026-12-20 ~23:23)
 
@@ -52,14 +76,14 @@ OTA-published 2026-12-20 ~23:23:
   (`be1f662`, `7a0a236`).
 - Vault locked after restart until Jáchym unlocks (PIN) and accepts OTA.
 
-**Deployed later in OTA `c82840a2` (2026-12-20 ~23:42):** `8de97b9` mobile
+**Deployed later in OTA `c82840a2` (2026-12-20 ~23:42), still in final OTA `190bb6f6` (2026-12-20 ~23:58):** `8de97b9` mobile
 inline Instagram reel playback in chat + Reels entry from the home action
 stack (30 files, 131 files/1739 tests), follow-up `57d0c02`, and `reels.*`
 translations `02689a6` (15 keys × 18 locales). Remaining: real-device checks
 (inline reel playback/Reels entry, live WhatsApp call event/notification, OTA
-pickup), `fr` translations `55654d4` landed after this OTA and need the next
-OTA, full `baileys-voip` protocol calls awaiting Jáchym's decision, and no
-written independent review record for the reels follow-ups.
+pickup), full `baileys-voip` protocol calls awaiting Jáchym's decision, and no
+written independent review record for the reels follow-ups. `fr` translations
+`55654d4` landed after `c82840a2` and shipped in OTA `190bb6f6`.
 
 ### Post-0.6.28 fixes batch (2026-12-20)
 
@@ -132,7 +156,8 @@ follow-ups.
   `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja,
   `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz,
   `55654d4` fr (2022 keys, 75 equal to English). `fr` landed after OTA
-  `c82840a2` and needs the next OTA. The delta translations (`call.*` in
+  `c82840a2` and shipped in final OTA `190bb6f6`; all 18 locales are
+  translated and deployed. The delta translations (`call.*` in
   `e6e6db4`, `reels.*` in `02689a6`) cover all 18 locales including `fr`.
 - **Voice recording controls and voice notes.** Trash/pause-play/stop icons
   replace words, real pause via `recorder.pause()`, timer freeze, and
