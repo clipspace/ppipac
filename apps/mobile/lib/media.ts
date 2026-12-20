@@ -208,6 +208,87 @@ const pendingMediaDownloads = new Map<string, PendingMediaDownload>();
  */
 const taintedMediaTargets = new Set<string>();
 
+/** Dedicated cache folders so logout can wipe everything media-related. */
+const MEDIA_CACHE_DIR = "ppipac-media/";
+const ONE_SHOT_CACHE_DIR = "ppipac-once/";
+
+/** Active native downloads, so a logout purge can cancel them too. */
+const activeMediaDownloads = new Set<FileSystem.DownloadResumable>();
+
+/**
+ * Bumped by `purgeMediaCache`. A download that started before the purge must
+ * never leave its bytes behind after finishing.
+ */
+let mediaCacheEpoch = 0;
+let oneShotSeq = 0;
+
+function cacheDirectoryFor(kind: "media" | "once"): string | null {
+  const root = FileSystem.cacheDirectory;
+  if (!root) return null;
+  return `${root}${kind === "once" ? ONE_SHOT_CACHE_DIR : MEDIA_CACHE_DIR}`;
+}
+
+async function ensureCacheDirectory(directory: string): Promise<void> {
+  try {
+    await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
+  } catch {
+    // Already exists (or the platform refused); the download reports a real
+    // filesystem failure itself if the folder is still missing.
+  }
+}
+
+function nextOneShotName(): string {
+  oneShotSeq += 1;
+  return `${Date.now().toString(36)}-${oneShotSeq}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+}
+
+/** Remove a one-shot (open=1) download once its viewer or share is done. */
+export async function discardMediaDownload(uri: string): Promise<void> {
+  if (!uri) return;
+  if (Platform.OS === "web") {
+    if (uri.startsWith("blob:")) URL.revokeObjectURL(uri);
+    return;
+  }
+  const onceDir = cacheDirectoryFor("once");
+  if (!onceDir || !uri.startsWith(onceDir)) return;
+  taintedMediaTargets.delete(uri);
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // Best effort: the file is ephemeral and logout purges the whole folder.
+  }
+}
+
+/**
+ * Drop every cached media file: shared thumbnails/files/photos and any
+ * one-shot view-once temp files. Called on logout/account switch so bytes from
+ * one account never survive into the next session.
+ */
+export async function purgeMediaCache(): Promise<void> {
+  mediaCacheEpoch += 1;
+  taintedMediaTargets.clear();
+  for (const handle of activeMediaDownloads) {
+    try {
+      void handle.cancelAsync?.().catch(() => undefined);
+    } catch {
+      // A download that already finished has nothing to cancel.
+    }
+  }
+  activeMediaDownloads.clear();
+  if (Platform.OS === "web") return;
+  const root = FileSystem.cacheDirectory;
+  if (!root) return;
+  for (const dir of [`${root}${MEDIA_CACHE_DIR}`, `${root}${ONE_SHOT_CACHE_DIR}`]) {
+    try {
+      await FileSystem.deleteAsync(dir, { idempotent: true });
+    } catch {
+      // A cache folder that cannot be removed must not block sign-out.
+    }
+  }
+}
+
 async function joinPendingDownload(
   entry: PendingMediaDownload,
   onProgress?: (fraction: number) => void,
@@ -242,12 +323,21 @@ export async function downloadMedia(
     options.onProgress?.(1);
     return uri;
   }
-  const directory = FileSystem.cacheDirectory;
+  // View-once bytes never enter the shared cache. `open=1` writes a unique
+  // one-shot temp file the caller deletes; a non-reveal request for a
+  // view-once item is treated the same way as defense in depth.
+  const ephemeral =
+    options.open === true || (Boolean(media.view_once) && !options.reveal);
+  const directory = cacheDirectoryFor(ephemeral ? "once" : "media");
   if (!directory) throw new Error("This device has no cache directory.");
+  await ensureCacheDirectory(directory);
   const safeName = (media.file_name ?? `${media.id}.${extensionFor(media.mime_type)}`)
     .replace(/[^a-zA-Z0-9._-]/g, "_")
     .slice(-80);
-  const target = `${directory}${media.id}-${safeName}`;
+  const target = ephemeral
+    ? `${directory}${media.id}-${nextOneShotName()}-${safeName}`
+    : `${directory}${media.id}-${safeName}`;
+  const epoch = mediaCacheEpoch;
   const key = `${target}|${options.open ? "open" : ""}|${options.reveal ? "reveal" : ""}`;
   const existing = pendingMediaDownloads.get(key);
   if (existing) return joinPendingDownload(existing, options.onProgress);
@@ -278,10 +368,15 @@ export async function downloadMedia(
         await FileSystem.deleteAsync(target, { idempotent: true });
         taintedMediaTargets.delete(target);
       }
-      const info = await FileSystem.getInfoAsync(target);
-      if (info.exists) {
-        emitProgress(1);
-        return target;
+      if (!ephemeral) {
+        const info = await FileSystem.getInfoAsync(target);
+        if (info.exists) {
+          if (epoch !== mediaCacheEpoch) {
+            throw new Error("The media cache was cleared.");
+          }
+          emitProgress(1);
+          return target;
+        }
       }
       writing = true;
       const resumable = FileSystem.createDownloadResumable(
@@ -299,8 +394,13 @@ export async function downloadMedia(
           }
         },
       );
-
-      const result = await resumable.downloadAsync();
+      activeMediaDownloads.add(resumable);
+      let result: Awaited<ReturnType<typeof resumable.downloadAsync>>;
+      try {
+        result = await resumable.downloadAsync();
+      } finally {
+        activeMediaDownloads.delete(resumable);
+      }
       if (!result) {
         throw new Error("The download was interrupted.");
       }
@@ -310,6 +410,9 @@ export async function downloadMedia(
             ? "This view-once media has already been opened."
             : "The media could not be downloaded.",
         );
+      }
+      if (epoch !== mediaCacheEpoch) {
+        throw new Error("The media cache was cleared.");
       }
       emitProgress(1);
       taintedMediaTargets.delete(target);
@@ -370,8 +473,9 @@ export async function downloadAuthenticatedFile(
     return URL.createObjectURL(blob);
   }
 
-  const directory = FileSystem.cacheDirectory;
+  const directory = cacheDirectoryFor("media");
   if (!directory) throw new Error("This device has no cache directory.");
+  await ensureCacheDirectory(directory);
   const safeName = fileName
     .replace(/[^a-zA-Z0-9._-]/g, "_")
     .slice(-80);

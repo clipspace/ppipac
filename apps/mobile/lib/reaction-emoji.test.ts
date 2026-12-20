@@ -163,14 +163,15 @@ describe("reaction selection", () => {
     expect(reactionChoice([], "u1", "👍").selected).toBe(false);
   });
 
-  it("compares stored reactions tolerantly across variation selectors", () => {
+  it("compares stored reactions tolerantly across variation selectors only", () => {
     expect(sameReactionEmoji("❤", "❤️")).toBe(true);
-    expect(sameReactionEmoji("💅🏽", "💅")).toBe(true);
+    expect(sameReactionEmoji("👍", "👍🏽")).toBe(false);
+    expect(sameReactionEmoji("💅🏽", "💅")).toBe(false);
     expect(sameReactionEmoji("🔥", "💧")).toBe(false);
     expect(sameReactionEmoji(null, "❤️")).toBe(false);
   });
 
-  it("selects quick reactions tolerantly when the stored char lacks VS16 or has a skin tone", () => {
+  it("selects quick reactions tolerantly for VS16 but keeps skin tones distinct", () => {
     const noVs = [reaction("❤", "u1", "2026-01-01T10:00:00Z")];
     expect(reactionChoice(noVs, "u1", "❤️")).toEqual({
       emoji: "❤️",
@@ -178,16 +179,22 @@ describe("reaction selection", () => {
       removes: true,
     });
     const toned = [reaction("💅🏽", "u1", "2026-01-01T10:00:00Z")];
-    expect(reactionChoice(toned, "u1", "💅").selected).toBe(true);
+    expect(reactionChoice(toned, "u1", "💅🏽").selected).toBe(true);
+    expect(reactionChoice(toned, "u1", "💅").selected).toBe(false);
     expect(reactionChoice(noVs, "u1", "🔥").selected).toBe(false);
     expect(reactionChoice(noVs, "u2", "❤️").selected).toBe(false);
   });
 
-  it("toggles off a stored reaction when the selected variant differs", () => {
+  it("toggles off VS16 forms and replaces across skin-tone variants", () => {
     const noVs = [reaction("❤", "u1", "2026-01-01T10:00:00Z")];
     expect(toggleReaction(noVs, "❤️", "u1")).toEqual([]);
     const toned = [reaction("💅🏽", "u1", "2026-01-01T10:00:00Z")];
-    expect(toggleReaction(toned, "💅", "u1")).toEqual([]);
+    expect(toggleReaction(toned, "💅🏽", "u1")).toEqual([]);
+    expect(
+      toggleReaction(toned, "💅", "u1", "2026-01-01T10:01:00Z"),
+    ).toEqual([
+      { emoji: "💅", sender_id: "u1", timestamp: "2026-01-01T10:01:00Z" },
+    ]);
     // Choosing a different emoji still replaces the old one.
     expect(
       toggleReaction(noVs, "🔥", "u1", "2026-01-01T10:01:00Z"),

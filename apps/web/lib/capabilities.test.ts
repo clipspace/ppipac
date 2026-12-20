@@ -4,6 +4,7 @@ import type { BridgeAccount, SourceDefinition } from "@/lib/beta";
 import {
   FALLBACK_CAPABILITIES,
   LOCAL_CAPABILITIES,
+  LOCAL_DIRECT_CAPABILITIES,
   capabilityLimitations,
   capabilityNotice,
   pollKindCopy,
@@ -122,6 +123,18 @@ describe("resolveChatCapabilities", () => {
     const notice = capabilityNotice(LOCAL_CAPABILITIES, "local");
     expect(notice).toContain("copy text only");
     expect(notice).not.toContain("Threads");
+  });
+
+  it("enables typing and photos for a 1:1 local room", () => {
+    expect(LOCAL_CAPABILITIES.typing).toBe(false);
+    expect(LOCAL_CAPABILITIES.media).toBe(false);
+    expect(LOCAL_CAPABILITIES.attachments).toBe(false);
+    expect(LOCAL_DIRECT_CAPABILITIES.text).toBe(true);
+    expect(LOCAL_DIRECT_CAPABILITIES.typing).toBe(true);
+    expect(LOCAL_DIRECT_CAPABILITIES.media).toBe(true);
+    expect(LOCAL_DIRECT_CAPABILITIES.attachments).toBe(true);
+    expect(LOCAL_DIRECT_CAPABILITIES.reactions).toBe(true);
+    expect(LOCAL_DIRECT_CAPABILITIES.local_polls).toBe(false);
   });
 });
 

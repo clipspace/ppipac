@@ -1831,7 +1831,20 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
     let status = AccountStatus::parse(&status)
         .ok_or_else(|| AppError::internal("invalid account status"))?;
     let capabilities: String = row.try_get("capabilities")?;
-    let capabilities: Capabilities = serde_json::from_str(&capabilities)
+    let mut raw_capabilities: serde_json::Value = serde_json::from_str(&capabilities)
+        .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
+    // Older rows predate newly added capability fields. Fill only the missing
+    // keys from the source matrix so an explicit `false` reported by a bridge
+    // is never overwritten, while old WhatsApp accounts gain `private_reply`.
+    if let (Some(object), Ok(serde_json::Value::Object(defaults))) = (
+        raw_capabilities.as_object_mut(),
+        serde_json::to_value(source.capabilities()),
+    ) {
+        for (key, value) in defaults {
+            object.entry(key).or_insert(value);
+        }
+    }
+    let capabilities: Capabilities = serde_json::from_value(raw_capabilities)
         .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
     let created_at: i64 = row.try_get("created_at")?;
     let updated_at: i64 = row.try_get("updated_at")?;
@@ -2063,6 +2076,77 @@ mod tests {
                 .expect("count"),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn bridge_account_capability_backfill_keeps_explicit_false_and_source_defaults() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user(
+                "legacy-caps",
+                "phc-hash",
+                StorageMode::Plain,
+                UserRole::Owner,
+                1,
+            )
+            .await
+            .expect("user");
+        let whatsapp = db
+            .create_bridge_account(
+                user.id,
+                Source::Whatsapp,
+                "WhatsApp",
+                None,
+                AccountStatus::Connected,
+                Source::Whatsapp.capabilities(),
+                None,
+            )
+            .await
+            .expect("whatsapp");
+        let telegram = db
+            .create_bridge_account(
+                user.id,
+                Source::Telegram,
+                "Telegram",
+                None,
+                AccountStatus::Connected,
+                Source::Telegram.capabilities(),
+                None,
+            )
+            .await
+            .expect("telegram");
+
+        // Rows written before `private_reply` existed lack that key; the
+        // WhatsApp row also carries an explicit false on a default-true field.
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(
+                r#"{"text":true,"media":true,"attachments":true,"reactions":true,"replies":false,"threads":false,"edits":true,"deletes":true,"native_polls":true,"local_polls":true,"read_receipts":true,"typing":true,"presence":true,"voice":true,"stickers":true,"mentions":true}"#,
+            )
+            .bind(whatsapp.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update whatsapp");
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(r#"{"threads":false,"read_receipts":false,"presence":false}"#)
+            .bind(telegram.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update telegram");
+
+        let loaded = db
+            .get_bridge_account(user.id, whatsapp.id)
+            .await
+            .expect("get whatsapp")
+            .expect("whatsapp row");
+        assert!(loaded.capabilities.private_reply);
+        assert!(!loaded.capabilities.replies);
+        let loaded_telegram = db
+            .get_bridge_account(user.id, telegram.id)
+            .await
+            .expect("get telegram")
+            .expect("telegram row");
+        assert!(!loaded_telegram.capabilities.private_reply);
+        assert!(!loaded_telegram.capabilities.read_receipts);
     }
 
     #[tokio::test]

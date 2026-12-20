@@ -10,8 +10,11 @@
 import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
-import { bareEmoji } from "./emoji-catalog";
-import { ownReactionEmoji, sameReactionEmoji } from "./reaction-emoji";
+import {
+  ownReactionEmoji,
+  reactionEmojiKey,
+  sameReactionEmoji,
+} from "./reaction-emoji";
 import type {
   AccountLoginCaptcha,
   AccountLoginVerifyRequest,
@@ -74,6 +77,7 @@ const CAPABILITY_DEFAULTS: Capabilities = {
   voice: false,
   stickers: false,
   mentions: false,
+  private_reply: false,
 };
 
 export const CAPABILITY_KEYS: CapabilityKey[] = [
@@ -93,13 +97,14 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "voice",
   "stickers",
   "mentions",
+  "private_reply",
 ];
 
 /**
- * Instance-local ppipac rooms copy text only. The server turns an attachment
+ * The shared server-local lobby is text-only: the server turns an attachment
  * into an `[attachment]` placeholder and does not fan replies or polls out to
- * other accounts. `capabilitiesForChat` adds receipts, edits, deletes and
- * reactions for a 1:1 room; the shared lobby has no single peer.
+ * other accounts. A 1:1 ppipac room has a single peer, so `capabilitiesForChat`
+ * adds receipts, edits, deletes, reactions, mentions, typing and photos.
  */
 export const LOCAL_CAPABILITIES: Capabilities = {
   ...CAPABILITY_DEFAULTS,
@@ -152,6 +157,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       voice: true,
       stickers: true,
       mentions: true,
+      private_reply: true,
     }),
     credential_fields: [],
     docs_url: null,
@@ -1230,8 +1236,9 @@ export function capabilitiesForChat(
   if (!chat) return LOCAL_CAPABILITIES;
   const account = accountForChat(chat, accounts);
   if (account) return account.capabilities;
-  // A 1:1 ppipac room mirrors receipts, edits, deletes and reactions into the
-  // other account's own vault; the lobby has no single peer and stays text-only.
+  // A 1:1 ppipac room mirrors receipts, edits, deletes, reactions and photos
+  // into the other account's own vault; the lobby has no single peer and
+  // stays text-only.
   if (chat.source === "local" && chat.kind === "direct") {
     return {
       ...LOCAL_CAPABILITIES,
@@ -1240,6 +1247,9 @@ export function capabilitiesForChat(
       deletes: true,
       reactions: true,
       mentions: true,
+      typing: true,
+      media: true,
+      attachments: true,
     };
   }
   const info =
@@ -1578,6 +1588,12 @@ export function canCreateNativePoll(
   return supports(capabilities, "native_polls") && Boolean(account);
 }
 
+/**
+ * Only local ppipac polls can be closed from the app. Native polls are closed
+ * by the network itself (WhatsApp's linked device answers
+ * `409 unsupported_capability`, and the other bridges do not close bot polls),
+ * so the Close action is never offered for them.
+ */
 export function canClosePoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
@@ -1585,9 +1601,8 @@ export function canClosePoll(
   now = Date.now(),
 ): boolean {
   if (!isMine || !pollIsOpen(poll, now)) return false;
-  return poll.native
-    ? supports(capabilities, "native_polls")
-    : supports(capabilities, "local_polls");
+  if (poll.native) return false;
+  return supports(capabilities, "local_polls");
 }
 
 export function applyPollVote(
@@ -1765,10 +1780,11 @@ export function groupReactions(
   }
   const groups = new Map<string, ReactionGroup>();
   for (const reaction of latest.values()) {
-    // Legacy rows may store `❤` while another sender's row has `❤️` (or a
-    // skin-tone variant); keep equivalent forms in one chip and use the first
-    // stored string as its representative display glyph.
-    const key = bareEmoji(reaction.emoji);
+    // Legacy rows may store `❤` while another sender's row has `❤️`; group
+    // those variation-selector forms under one chip (first stored glyph wins).
+    // Different skin tones stay separate so the chip glyph matches its count
+    // and tapping it toggles the exact variant stored for that person.
+    const key = reactionEmojiKey(reaction.emoji);
     const group = groups.get(key) ?? {
       emoji: reaction.emoji,
       count: 0,

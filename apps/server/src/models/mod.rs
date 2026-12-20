@@ -729,6 +729,9 @@ pub struct Capabilities {
     pub voice: bool,
     pub stickers: bool,
     pub mentions: bool,
+    /// Open a 1:1 direct chat with a group message's sender.
+    #[serde(default)]
+    pub private_reply: bool,
 }
 
 impl Capabilities {
@@ -755,6 +758,7 @@ impl Capabilities {
         voice: false,
         stickers: false,
         mentions: false,
+        private_reply: false,
     };
 
     /// A 1:1 ppipac room. Text, read receipts, edits, deletes, reactions and
@@ -789,6 +793,7 @@ impl Capabilities {
         voice: true,
         stickers: true,
         mentions: true,
+        private_reply: true,
     };
 
     #[must_use]
@@ -848,39 +853,38 @@ impl Source {
                 threads: false,
                 ..Capabilities::FULL
             },
-            // No read receipts or presence through the Bot API.
+            // No read receipts or presence through the Bot API, and a bot
+            // cannot start a direct chat by user id.
             Self::Telegram => Capabilities {
                 threads: false,
                 read_receipts: false,
                 presence: false,
+                private_reply: false,
                 ..Capabilities::FULL
             },
-            // Discord supports nearly everything we model.
-            Self::Discord => Capabilities::FULL,
+            // Discord and Matrix direct chats need a channel/room id from a
+            // bridge call we do not have.
+            Self::Discord | Self::Matrix => Capabilities {
+                private_reply: false,
+                ..Capabilities::FULL
+            },
             // Block Kit "polls" are not a poll API; use local polls.
             Self::Slack => Capabilities {
                 native_polls: false,
                 typing: false,
                 stickers: false,
+                private_reply: false,
                 ..Capabilities::FULL
             },
-            Self::Matrix => Capabilities::FULL,
-            // Graph API limits: no threads, edits, presence, stickers.
-            Self::Instagram => Capabilities {
+            // Graph API limits: no threads, edits, presence, stickers,
+            // private replies.
+            Self::Instagram | Self::Facebook => Capabilities {
                 threads: false,
                 edits: false,
                 native_polls: false,
                 presence: false,
                 stickers: false,
-                ..Capabilities::FULL
-            },
-            // Same Graph API limits as Instagram; reactions are available.
-            Self::Facebook => Capabilities {
-                threads: false,
-                edits: false,
-                native_polls: false,
-                presence: false,
-                stickers: false,
+                private_reply: false,
                 ..Capabilities::FULL
             },
             // Local rooms have their own matrix resolved per chat kind in the
@@ -1596,14 +1600,22 @@ mod tests {
             );
             assert_eq!(Source::parse(source.as_str()), Some(source));
             assert!(!source.label().is_empty());
+            assert_eq!(
+                capabilities.private_reply,
+                matches!(source, Source::Whatsapp),
+                "private reply matrix for {source:?}"
+            );
             assert!(!source.metadata().credential_fields.iter().any(|field| {
                 // Metadata may mark a field secret; it never carries values.
                 field.name.is_empty() || field.label.is_empty()
             }));
         }
         assert!(!Source::Whatsapp.capabilities().threads);
+        assert!(Source::Whatsapp.capabilities().private_reply);
         assert!(Source::Discord.capabilities().threads);
+        assert!(!Source::Discord.capabilities().private_reply);
         assert!(!Source::Instagram.capabilities().edits);
+        assert!(!Source::Local.capabilities().private_reply);
     }
 
     #[test]

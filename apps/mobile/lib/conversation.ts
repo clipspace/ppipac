@@ -61,7 +61,10 @@ function sameGroup(
 
 /**
  * A photo or clip that may join an album. A sticker, a view-once item, a
- * caption or a reply stays its own bubble: each needs its own chrome.
+ * caption or a reply stays its own bubble: each needs its own chrome. A
+ * reacted photo or an outgoing photo with read receipts also stays out of the
+ * grid: `AlbumRow` has no reaction chips or seen-by line, and folding it into
+ * an album would silently drop them.
  */
 function albumEligible(message: BetaMessage): boolean {
   return Boolean(
@@ -71,7 +74,9 @@ function albumEligible(message: BetaMessage): boolean {
       !message.deleted &&
       !message.text &&
       !message.reply_to &&
-      !message.poll,
+      !message.poll &&
+      (message.reactions?.length ?? 0) === 0 &&
+      (message.reads?.length ?? 0) === 0,
   );
 }
 

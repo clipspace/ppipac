@@ -32,11 +32,11 @@ import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
 import {
-  appendUniqueById,
   compactInstagramCount,
   feedMediaAspect,
   instagramFeedError,
   instagramRelativeTime,
+  mergeInstagramPage,
 } from "@/lib/experimental-instagram";
 import { formatDuration, initials } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -588,6 +588,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
 
   const requestRef = useRef(0);
   const loadingMoreRef = useRef(false);
+  const itemsRef = useRef<InstagramFeedItem[]>([]);
   const abortRef = useRef<AbortController | null>(null);
 
   const beginRequest = useCallback(() => {
@@ -642,6 +643,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
           };
         }
         if (requestRef.current !== request) return;
+        itemsRef.current = page.items;
         setItems(page.items);
         setNextCursor(page.next_cursor);
       } catch (cause) {
@@ -665,6 +667,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
   useEffect(() => {
     requestRef.current += 1;
     loadingMoreRef.current = false;
+    itemsRef.current = [];
     setItems([]);
     setNextCursor(null);
     setLoadingMore(false);
@@ -705,10 +708,15 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
         controller.signal,
       );
       if (requestRef.current !== request) return;
-      setItems((current) => appendUniqueById(current, page.items));
-      setNextCursor(
-        page.next_cursor === cursor ? null : page.next_cursor,
+      const merged = mergeInstagramPage(
+        itemsRef.current,
+        page.items,
+        cursor,
+        page.next_cursor,
       );
+      itemsRef.current = merged.items;
+      setItems(merged.items);
+      setNextCursor(merged.nextCursor);
     } catch (cause) {
       if (requestRef.current !== request || controller.signal.aborted) {
         return;

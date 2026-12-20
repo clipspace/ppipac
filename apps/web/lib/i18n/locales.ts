@@ -12,6 +12,15 @@ import { pl } from "./locales/pl";
 import { pt } from "./locales/pt";
 import { ru } from "./locales/ru";
 import { uk } from "./locales/uk";
+import { sk } from "./locales/sk";
+import { nl } from "./locales/nl";
+import { tr } from "./locales/tr";
+import { ja } from "./locales/ja";
+import { ko } from "./locales/ko";
+import { zh } from "./locales/zh";
+import { id } from "./locales/id";
+import { vi } from "./locales/vi";
+import { genz } from "./locales/genz";
 
 export const SUPPORTED_LOCALES = [
   "en",
@@ -24,11 +33,20 @@ export const SUPPORTED_LOCALES = [
   "pt",
   "ru",
   "uk",
+  "sk",
+  "nl",
+  "tr",
+  "ja",
+  "ko",
+  "zh",
+  "id",
+  "vi",
+  "genz",
 ] as const;
 
 export type Locale = (typeof SUPPORTED_LOCALES)[number];
 
-export type TranslationStatus = "core" | "community";
+export type TranslationStatus = "core" | "community" | "experimental";
 
 export interface LocaleInfo {
   code: Locale;
@@ -42,6 +60,7 @@ export interface LocaleInfo {
  * `core` locales are maintained with the repository and were written for the
  * first release. `community` locales are complete but should be reviewed by
  * native speakers; the in-app feedback action exists for exactly that.
+ * `experimental` is the English-based Gen Z slang locale.
  */
 export const LOCALES: readonly LocaleInfo[] = [
   { code: "en", label: "English", englishName: "English", status: "core" },
@@ -59,6 +78,15 @@ export const LOCALES: readonly LocaleInfo[] = [
   },
   { code: "ru", label: "Русский", englishName: "Russian", status: "community" },
   { code: "uk", label: "Українська", englishName: "Ukrainian", status: "community" },
+  { code: "sk", label: "Slovenčina", englishName: "Slovak", status: "community" },
+  { code: "nl", label: "Nederlands", englishName: "Dutch", status: "community" },
+  { code: "tr", label: "Türkçe", englishName: "Turkish", status: "community" },
+  { code: "ja", label: "日本語", englishName: "Japanese", status: "community" },
+  { code: "ko", label: "한국어", englishName: "Korean", status: "community" },
+  { code: "zh", label: "中文（简体）", englishName: "Chinese (Simplified)", status: "community" },
+  { code: "id", label: "Bahasa Indonesia", englishName: "Indonesian", status: "community" },
+  { code: "vi", label: "Tiếng Việt", englishName: "Vietnamese", status: "community" },
+  { code: "genz", label: "Gen Z 🔥", englishName: "Gen Z slang", status: "experimental" },
 ] as const;
 
 export type Dictionary = Record<TranslationKey, string>;
@@ -78,6 +106,15 @@ export const dictionaries: Dictionaries = {
   pt,
   ru,
   uk,
+  sk,
+  nl,
+  tr,
+  ja,
+  ko,
+  zh,
+  id,
+  vi,
+  genz,
 };
 
 export function isLocale(value: string): value is Locale {

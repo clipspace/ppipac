@@ -46,6 +46,8 @@ export interface Capabilities {
   voice: boolean;
   stickers: boolean;
   mentions: boolean;
+  /** Open a 1:1 direct chat with a group message's sender (WhatsApp only). */
+  private_reply: boolean;
 }
 
 export type CapabilityKey = keyof Capabilities;

@@ -1,5 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   I18nManager,
   Linking,
@@ -788,27 +796,33 @@ export const MessageRow = memo(function MessageRow({
     animateEntrance && !reduced ? 0 : 1,
   );
   const entranceSeen = useRef<Set<string>>(new Set());
-  const entrancePending = useRef<string | null>(null);
-  if (
-    animateEntrance &&
-    !reduced &&
-    !entranceSeen.current.has(message.id)
-  ) {
+  // Bookkeeping lives in a layout effect, never during render: a discarded
+  // concurrent render must not leave a committed row stuck at opacity 0.
+  useLayoutEffect(() => {
+    if (!animateEntrance || reduced) {
+      cancelAnimation(entranceProgress);
+      entranceProgress.value = 1;
+      return;
+    }
+    if (entranceSeen.current.has(message.id)) {
+      cancelAnimation(entranceProgress);
+      entranceProgress.value = 1;
+      return;
+    }
     if (entranceSeen.current.size > 64) entranceSeen.current.clear();
     entranceSeen.current.add(message.id);
-    entrancePending.current = message.id;
-    entranceProgress.value = 0;
-  }
-  useEffect(() => {
-    if (entrancePending.current !== message.id) return;
-    entrancePending.current = null;
     // Duration/easing are set on the JS call; the animated style worklet below
     // only reads shared values, never a module-scope constant.
+    cancelAnimation(entranceProgress);
+    entranceProgress.value = 0;
     entranceProgress.value = withTiming(1, {
       duration: MESSAGE_ENTRANCE_MS,
       easing: Easing.out(Easing.cubic),
     });
-  }, [entranceProgress, message.id]);
+    return () => {
+      cancelAnimation(entranceProgress);
+    };
+  }, [animateEntrance, entranceProgress, message.id, reduced]);
   const entranceStyle = useAnimatedStyle(() => {
     const progress = entranceProgress.value;
     return {
@@ -1198,9 +1212,9 @@ export const MessageRow = memo(function MessageRow({
 
         <Pressable
           accessible={false}
-          // Arm on touch-down: release-to-release timing missed the 300 ms
-          // window for slower taps. The detector then needs a second press.
-          onPressIn={
+          // Arm only on a completed tap (`onPress`): a vertical scroll that
+          // starts on the bubble cancels the press and never arms the heart.
+          onPress={
             canQuickReact && !hearted
               ? () => {
                   if (!doubleTapRef.current.register(Date.now())) return;
@@ -1486,30 +1500,6 @@ export const MessageRow = memo(function MessageRow({
         </View>
         </Pressable>
 
-        {seenByLine ? (
-          <Pressable
-            onPress={openSeenBy}
-            disabled={openSeenBy === undefined}
-            hitSlop={6}
-            accessibilityRole={openSeenBy ? "button" : "text"}
-            accessibilityLabel={seenByLine}
-            accessibilityHint={
-              openSeenBy
-                ? "Opens the list of people who read this message"
-                : undefined
-            }
-            style={styles.seenBy}
-          >
-            <AppText
-              variant="micro"
-              color={colors.mutedStrong}
-              numberOfLines={1}
-            >
-              {seenByLine}
-            </AppText>
-          </Pressable>
-        ) : null}
-
         {message.reactions.length > 0 ? (
           <View style={styles.reactions}>
             {groupReactions(message.reactions, userId).map((group) => {
@@ -1550,6 +1540,30 @@ export const MessageRow = memo(function MessageRow({
               );
             })}
           </View>
+        ) : null}
+
+        {seenByLine ? (
+          <Pressable
+            onPress={openSeenBy}
+            disabled={openSeenBy === undefined}
+            hitSlop={6}
+            accessibilityRole={openSeenBy ? "button" : "text"}
+            accessibilityLabel={seenByLine}
+            accessibilityHint={
+              openSeenBy
+                ? "Opens the list of people who read this message"
+                : undefined
+            }
+            style={styles.seenBy}
+          >
+            <AppText
+              variant="micro"
+              color={colors.mutedStrong}
+              numberOfLines={1}
+            >
+              {seenByLine}
+            </AppText>
+          </Pressable>
         ) : null}
         </View>
       </View>

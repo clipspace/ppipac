@@ -6,6 +6,7 @@ const downloadMocks = vi.hoisted(() => ({
   getInfoAsync: vi.fn(),
   createDownloadResumable: vi.fn(),
   deleteAsync: vi.fn(),
+  makeDirectoryAsync: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -29,6 +30,7 @@ vi.mock("expo-file-system/legacy", () => ({
   getInfoAsync: downloadMocks.getInfoAsync,
   createDownloadResumable: downloadMocks.createDownloadResumable,
   deleteAsync: downloadMocks.deleteAsync,
+  makeDirectoryAsync: downloadMocks.makeDirectoryAsync,
   getContentUriAsync: vi.fn(),
 }));
 vi.mock("./api", () => ({
@@ -38,7 +40,11 @@ vi.mock("./api", () => ({
   },
 }));
 
-import { downloadMedia } from "./media";
+import {
+  discardMediaDownload,
+  downloadMedia,
+  purgeMediaCache,
+} from "./media";
 
 const video: MediaRef = {
   id: "media-1",
@@ -57,6 +63,8 @@ describe("downloadMedia", () => {
     downloadMocks.getInfoAsync.mockReset();
     downloadMocks.createDownloadResumable.mockReset();
     downloadMocks.deleteAsync.mockReset();
+    downloadMocks.makeDirectoryAsync.mockReset();
+    downloadMocks.makeDirectoryAsync.mockResolvedValue(undefined);
   });
 
   it("shares one in-flight download between the same cache target", async () => {
@@ -100,10 +108,10 @@ describe("downloadMedia", () => {
     });
     expect(first.at(-1)).toBe(0.5);
     expect(second.at(-1)).toBe(0.5);
-    finish({ status: 200, uri: "file:///cache/media-1-clip.mp4" });
+    finish({ status: 200, uri: "file:///cache/ppipac-media/media-1-clip.mp4" });
 
-    await expect(one).resolves.toBe("file:///cache/media-1-clip.mp4");
-    await expect(two).resolves.toBe("file:///cache/media-1-clip.mp4");
+    await expect(one).resolves.toBe("file:///cache/ppipac-media/media-1-clip.mp4");
+    await expect(two).resolves.toBe("file:///cache/ppipac-media/media-1-clip.mp4");
     expect(first.at(-1)).toBe(1);
     expect(second.at(-1)).toBe(1);
   });
@@ -116,17 +124,17 @@ describe("downloadMedia", () => {
       }))
       .mockImplementationOnce(() => ({
         downloadAsync: () =>
-          Promise.resolve({ status: 200, uri: "file:///cache/retry.mp4" }),
+          Promise.resolve({ status: 200, uri: "file:///cache/ppipac-media/retry.mp4" }),
       }));
 
     await expect(downloadMedia(video)).rejects.toThrow(
       "The download was interrupted.",
     );
     expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
-      "file:///cache/media-1-clip.mp4",
+      "file:///cache/ppipac-media/media-1-clip.mp4",
       { idempotent: true },
     );
-    await expect(downloadMedia(video)).resolves.toBe("file:///cache/retry.mp4");
+    await expect(downloadMedia(video)).resolves.toBe("file:///cache/ppipac-media/retry.mp4");
     expect(downloadMocks.createDownloadResumable).toHaveBeenCalledTimes(2);
   });
 
@@ -151,14 +159,14 @@ describe("downloadMedia", () => {
   it("deletes the target when the server rejects the download", async () => {
     downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
     downloadMocks.createDownloadResumable.mockImplementation(() => ({
-      downloadAsync: () => Promise.resolve({ status: 410, uri: "file:///cache/media-1-clip.mp4" }),
+      downloadAsync: () => Promise.resolve({ status: 410, uri: "file:///cache/ppipac-media/media-1-clip.mp4" }),
     }));
 
     await expect(downloadMedia(video)).rejects.toThrow(
       "This view-once media has already been opened.",
     );
     expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
-      "file:///cache/media-1-clip.mp4",
+      "file:///cache/ppipac-media/media-1-clip.mp4",
       { idempotent: true },
     );
   });
@@ -169,8 +177,99 @@ describe("downloadMedia", () => {
 
     await expect(
       downloadMedia(video, { onProgress: (fraction) => progress.push(fraction) }),
-    ).resolves.toBe("file:///cache/media-1-clip.mp4");
+    ).resolves.toBe("file:///cache/ppipac-media/media-1-clip.mp4");
     expect(downloadMocks.createDownloadResumable).not.toHaveBeenCalled();
     expect(progress).toEqual([1]);
+  });
+
+  it("uses unique one-shot paths for open=1 and never shares them with reveal", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
+    const targets: string[] = [];
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (_uri: string, target: string) => {
+        targets.push(target);
+        return {
+          downloadAsync: async () => ({ status: 200, uri: target }),
+        };
+      },
+    );
+
+    const [firstOpen, secondOpen, revealed] = await Promise.all([
+      downloadMedia(video, { open: true }),
+      downloadMedia(video, { open: true }),
+      downloadMedia(video, { reveal: true }),
+    ]);
+
+    expect(firstOpen).not.toBe(secondOpen);
+    expect(new Set([firstOpen, secondOpen, revealed]).size).toBe(3);
+    expect(firstOpen.startsWith("file:///cache/ppipac-once/")).toBe(true);
+    expect(secondOpen.startsWith("file:///cache/ppipac-once/")).toBe(true);
+    expect(revealed).toBe("file:///cache/ppipac-media/media-1-clip.mp4");
+    expect(targets).toHaveLength(3);
+    expect(targets.filter((t) => t.startsWith("file:///cache/ppipac-once/"))).toHaveLength(2);
+    expect(targets).toContain("file:///cache/ppipac-media/media-1-clip.mp4");
+  });
+
+  it("does not let open=1 hit an existing shared cache entry", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: true });
+    const targets: string[] = [];
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (_uri: string, target: string) => {
+        targets.push(target);
+        return {
+          downloadAsync: async () => ({ status: 200, uri: target }),
+        };
+      },
+    );
+
+    const open = await downloadMedia(video, { open: true });
+    expect(open.startsWith("file:///cache/ppipac-once/")).toBe(true);
+    expect(open).not.toContain("ppipac-media");
+    expect(downloadMocks.getInfoAsync).not.toHaveBeenCalled();
+    expect(targets).toEqual([open]);
+  });
+
+  it("deletes a one-shot temp file when the view-once download fails", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
+    let target = "";
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (_uri: string, nextTarget: string) => {
+        target = nextTarget;
+        return {
+          downloadAsync: async () => ({ status: 410, uri: nextTarget }),
+        };
+      },
+    );
+
+    await expect(downloadMedia(video, { open: true })).rejects.toThrow(
+      "This view-once media has already been opened.",
+    );
+    expect(target.startsWith("file:///cache/ppipac-once/")).toBe(true);
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(target, {
+      idempotent: true,
+    });
+  });
+
+  it("discards only one-shot files and purges both media cache dirs on logout", async () => {
+    downloadMocks.deleteAsync.mockResolvedValue(undefined);
+    await discardMediaDownload("file:///cache/ppipac-once/once-file.mp4");
+    await discardMediaDownload("file:///cache/ppipac-media/shared.mp4");
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledTimes(1);
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
+      "file:///cache/ppipac-once/once-file.mp4",
+      { idempotent: true },
+    );
+
+    downloadMocks.deleteAsync.mockReset();
+    downloadMocks.deleteAsync.mockResolvedValue(undefined);
+    await purgeMediaCache();
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
+      "file:///cache/ppipac-media/",
+      { idempotent: true },
+    );
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(
+      "file:///cache/ppipac-once/",
+      { idempotent: true },
+    );
   });
 });

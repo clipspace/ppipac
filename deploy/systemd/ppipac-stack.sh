@@ -23,6 +23,9 @@ BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN}-meta}"
 export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
 
 mkdir -p data .run
+# clip pal coder mode spawns `opencode`, which lives in ~/.opencode/bin; keep it
+# on PATH even when systemd hands the stack a minimal environment.
+export PATH="/home/jachym/.opencode/bin:$PATH"
 
 rotate_log() {
   local log="$1" keep="${2:-3}" i

@@ -11,8 +11,11 @@
 export const DOUBLE_TAP_MS = 300;
 
 /**
- * Two taps count as a double tap when they are at most `windowMs` apart
- * (inclusive, so exactly 300 ms still fires). A double tap closes the sequence,
+ * Two completed taps count as a double tap when they are at most `windowMs`
+ * apart (inclusive, so exactly 300 ms still fires). Call `register` from the
+ * pressable's `onPress` (not on touch-down), so scrolling away or a cancelled
+ * press never arms the detector; `reset` drops an armed tap on long press,
+ * horizontal pan or any other cancellation. A double tap closes the sequence,
  * so a third tap starts over and needs a fourth one to fire again.
  */
 export function createDoubleTapDetector(windowMs = DOUBLE_TAP_MS): {

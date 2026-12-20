@@ -24,6 +24,10 @@ BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN}-meta}"
 export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
 
 mkdir -p data .run
+# clip pal coder mode spawns `opencode`, which lives in ~/.opencode/bin; keep it
+# on PATH even when the caller runs with a minimal environment.
+export PATH="/home/jachym/.opencode/bin:$PATH"
+
 # Keep a few old logs instead of truncating: the reason a media archive failed
 # is only in the bridge log, and it used to be wiped on every restart.
 # `keep` counts the current log plus its rotated copies.

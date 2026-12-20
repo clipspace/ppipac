@@ -11,7 +11,10 @@ import {
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeatureGate,
   instagramFeedError,
+  INSTAGRAM_PERSONAL_SESSION_REQUIRED,
   instagramRelativeTime,
+  isPersonalInstagramAccount,
+  mergeInstagramPage,
   normalizeCursor,
   normalizeInstagramFeedPage,
   normalizeInstagramFeedItem,
@@ -46,6 +49,7 @@ function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
       voice: false,
       stickers: false,
       mentions: false,
+      private_reply: false,
     },
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
@@ -370,6 +374,52 @@ describe("cursor and pagination helpers", () => {
     );
     expect(merged.map((item) => item.v)).toEqual(["a", "b", "c"]);
   });
+
+  it("advances the cursor only when a page adds new ids and changes it", () => {
+    const merged = mergeInstagramPage(
+      [{ id: "1", v: "a" }],
+      [{ id: "2", v: "b" }],
+      "cursor-1",
+      "cursor-2",
+    );
+    expect(merged.items.map((item) => item.v)).toEqual(["a", "b"]);
+    expect(merged.added).toBe(1);
+    expect(merged.nextCursor).toBe("cursor-2");
+
+    // Repeated cursor is the end even when items arrived.
+    expect(
+      mergeInstagramPage([{ id: "1" }], [{ id: "2" }], "same", "same").nextCursor,
+    ).toBeNull();
+
+    // An empty page with a fresh cursor keeps the cursor; it is a gap, not an
+    // all-duplicate page.
+    const empty = mergeInstagramPage(
+      [{ id: "1" }],
+      [],
+      "cursor-1",
+      "cursor-2",
+    );
+    expect(empty.added).toBe(0);
+    expect(empty.nextCursor).toBe("cursor-2");
+  });
+
+  it("stops auto-loading when every incoming id is a duplicate", () => {
+    const merged = mergeInstagramPage(
+      [
+        { id: "1", v: "a" },
+        { id: "2", v: "b" },
+      ],
+      [
+        { id: "1", v: "old" },
+        { id: "2", v: "old" },
+      ],
+      "cursor-2",
+      "cursor-3",
+    );
+    expect(merged.items.map((item) => item.v)).toEqual(["a", "b"]);
+    expect(merged.added).toBe(0);
+    expect(merged.nextCursor).toBeNull();
+  });
 });
 
 describe("experimental gating", () => {
@@ -401,6 +451,71 @@ describe("experimental gating", () => {
     expect(pickInstagramAccount([errored, connected])?.id).toBe("ok");
     expect(pickInstagramAccount([disconnected, errored])?.id).toBe("bad");
     expect(pickInstagramAccount([disconnected])).toBeNull();
+  });
+
+  it("excludes Graph/bot Instagram accounts without a personal session", () => {
+    const graph = account({
+      id: "graph",
+      mode: "bot",
+      capabilities: {
+        ...account().capabilities,
+        local_polls: true,
+        replies: true,
+        typing: true,
+      },
+    });
+    const graphLegacy = account({
+      id: "graph-legacy",
+      capabilities: {
+        ...account().capabilities,
+        local_polls: true,
+        replies: true,
+        typing: true,
+      },
+    });
+    const personal = account({ id: "personal", mode: "user" });
+    const taggedUserGraphCaps = account({
+      id: "tagged-user",
+      mode: "user",
+      capabilities: {
+        ...account().capabilities,
+        local_polls: true,
+        replies: true,
+        typing: true,
+      },
+    });
+    const staleConnecting = account({
+      id: "stale-connecting",
+      status: "connecting",
+      capabilities: {
+        ...account().capabilities,
+        local_polls: true,
+        replies: true,
+        typing: true,
+      },
+    });
+    expect(isPersonalInstagramAccount(graph)).toBe(false);
+    expect(isPersonalInstagramAccount(graphLegacy)).toBe(false);
+    expect(isPersonalInstagramAccount(personal)).toBe(true);
+    expect(isPersonalInstagramAccount(taggedUserGraphCaps)).toBe(true);
+    expect(isPersonalInstagramAccount(staleConnecting)).toBe(true);
+    expect(pickInstagramAccount([graph, graphLegacy])).toBeNull();
+    expect(pickInstagramAccount([graph, personal])?.id).toBe("personal");
+
+    const noPersonal = instagramFeatureGate(true, [graph]);
+    expect(noPersonal.enabled).toBe(false);
+    expect(noPersonal.reason).toBe("personal-session-required");
+    expect(noPersonal.account).toBeNull();
+
+    const both = instagramFeatureGate(true, [graph, personal]);
+    expect(both.enabled).toBe(true);
+    expect(both.account?.id).toBe("personal");
+
+    // With the toggle off, explain the toggle even if only a Graph account
+    // is linked; the missing-account copy waits until the feature is on.
+    const off = instagramFeatureGate(false, [graph]);
+    expect(off.enabled).toBe(false);
+    expect(off.reason).toBe("toggle-off");
   });
 });
 
@@ -460,6 +575,22 @@ describe("honest error copy", () => {
         message: "Instagram session expired. Sign in again to browse.",
       }),
     ).toBe(INSTAGRAM_SESSION_EXPIRED);
+  });
+
+  it("maps 409 unsupported_capability to the personal-login hint", () => {
+    expect(
+      instagramFeedError({
+        status: 409,
+        code: "unsupported_capability",
+        message: "Instagram browsing requires a personal Instagram session.",
+      }),
+    ).toBe(INSTAGRAM_PERSONAL_SESSION_REQUIRED);
+    expect(
+      instagramFeedError({
+        status: 409,
+        message: "Instagram browsing requires a personal Instagram session.",
+      }),
+    ).toBe(INSTAGRAM_PERSONAL_SESSION_REQUIRED);
   });
 
   it("maps rate limits and server errors honestly", () => {

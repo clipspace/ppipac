@@ -46,6 +46,7 @@ import {
   instagramHostAllowed,
   instagramIssueLine,
   instagramLoginChromeVisible,
+  clearInstagramBrowserData,
   instagramLoginClickNeeded,
   instagramLoginDetection,
   instagramLoginPhase,
@@ -66,6 +67,9 @@ import { colors, radius } from "@/lib/theme";
 
 type WebViewHandle = {
   injectJavaScript: (script: string) => void;
+  clearCache?: (includeDiskFiles: boolean) => void;
+  clearHistory?: () => void;
+  clearFormData?: () => void;
 };
 
 type WebViewComponent = ComponentType<
@@ -132,25 +136,44 @@ export const instagramBrowserAvailable =
   WebView !== null && CookieManager !== null;
 
 /**
- * Drop what the browser kept. The cookie store is the part that matters: it
- * holds the session, so it is cleared when the sheet closes, after both a
- * success and a cancel. It is the WebView's own store on both platforms, not a
- * copy shared with another browser.
+ * Drop what the browser kept. The cookie store holds the signed-in session,
+ * but DOM storage, form data and the WebView disk cache can retain it too, so
+ * all of them are cleared when the sheet closes, after both a success and a
+ * cancel. It is the WebView's own store on both platforms, not a copy shared
+ * with another browser.
  */
-function clearBrowserData() {
-  if (!CookieManager) return;
-  void (async () => {
-    try {
-      await CookieManager.clearAll(true);
-    } catch {
-      // A cookie store that cannot be cleared must not crash the sheet.
-    }
-    try {
-      await CookieManager.flush?.();
-    } catch {
-      // Flushing is best effort; the in-memory jar was still cleared.
-    }
-  })();
+function clearBrowserData(web: WebViewHandle | null = null) {
+  void clearInstagramBrowserData({
+    cookieManager: CookieManager,
+    injectScript: (script) => {
+      try {
+        web?.injectJavaScript(script);
+      } catch {
+        // The page may already be tearing down.
+      }
+    },
+    clearCache: (includeDiskFiles) => {
+      try {
+        web?.clearCache?.(includeDiskFiles);
+      } catch {
+        // An older WebView build may not expose this command.
+      }
+    },
+    clearHistory: () => {
+      try {
+        web?.clearHistory?.();
+      } catch {
+        // iOS has no clearHistory command.
+      }
+    },
+    clearFormData: () => {
+      try {
+        web?.clearFormData?.();
+      } catch {
+        // Best effort.
+      }
+    },
+  });
 }
 
 /** Log only the stage and a scrubbed error line; never page content or cookies. */
@@ -273,7 +296,7 @@ export function InstagramLoginSheet({
     loginClickTried.current = false;
     return () => {
       clearSessionCheckTimer();
-      clearBrowserData();
+      clearBrowserData(webRef.current);
     };
   }, [compact, visible]);
 
@@ -284,7 +307,7 @@ export function InstagramLoginSheet({
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
-        clearBrowserData();
+        clearBrowserData(webRef.current);
         onCancel();
         return true;
       },
@@ -462,7 +485,7 @@ export function InstagramLoginSheet({
   }
 
   function cancel() {
-    clearBrowserData();
+    clearBrowserData(webRef.current);
     onCancel();
   }
 
@@ -496,7 +519,7 @@ export function InstagramLoginSheet({
         );
         return;
       }
-      clearBrowserData();
+      clearBrowserData(webRef.current);
       onDone(result.session);
     } catch {
       setError("Could not read Instagram's cookies. Try again.");
@@ -700,6 +723,9 @@ export function InstagramLoginSheet({
                 }}
                 javaScriptEnabled
                 domStorageEnabled
+                cacheEnabled={false}
+                incognito
+                saveFormDataDisabled
                 // No cookies are shared with the captcha browser or any other
                 // WebView; the sign-in gets its own sandbox.
                 sharedCookiesEnabled={false}

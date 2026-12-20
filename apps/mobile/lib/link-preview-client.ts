@@ -274,8 +274,12 @@ export function fetchLinkPreview(
   });
 }
 
-/** Test/debug helper: drop all cached previews and pending requests. */
-export function clearLinkPreviewCache(): void {
+/**
+ * Drop all cached previews, failures and pending requests. Called on logout
+ * and account/server change so one account's link previews (which can reveal
+ * private chat URLs) never survive into another session.
+ */
+export function clearLinkPreviewCaches(): void {
   previewCache.clear();
   failureCache.clear();
   for (const entry of [...pending.values()]) {
@@ -288,4 +292,9 @@ export function clearLinkPreviewCache(): void {
   }
   pending.clear();
   queue.length = 0;
+}
+
+/** Backwards-compatible test/debug alias. */
+export function clearLinkPreviewCache(): void {
+  clearLinkPreviewCaches();
 }

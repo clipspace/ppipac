@@ -1,22 +1,21 @@
 import { memo } from "react";
 import { StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
 
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
-import { Icon } from "./ui/icons";
 
-/** The brass behind clip pal's paperclip; the assistant's one colour. */
+/** The brass behind clip pal's avatar while the artwork decodes. */
 export const CLIP_PAL_BRASS = "#D9A441";
 
-/** White paperclip, legible on the brass at every avatar size. */
-const CLIP_PAL_GLYPH = "#FFFFFF";
+/** Bundled clip pal artwork, shared with the brand asset. */
+const CLIP_PAL_ARTWORK = require("../assets/clip-pal.png");
 
 /**
- * clip pal's identity mark: the app's paperclip glyph, white on a brass disc.
- *
- * It is an avatar, not an illustration, so it follows the same size and corner
- * radius ladder as a chat photo (circle / rounded / square from Appearance).
- * Callers pick the size: 22 in the dock, 36 in a header, 48 in a row.
+ * clip pal's identity mark: the bundled assistant artwork, clipped to the same
+ * size and corner radius ladder as a chat photo (circle / rounded / square
+ * from Appearance). Callers pick the size: 22 in the dock, 36 in a header,
+ * 48 in a row.
  */
 export const ClipPalAvatar = memo(function ClipPalAvatar({
   size,
@@ -33,7 +32,13 @@ export const ClipPalAvatar = memo(function ClipPalAvatar({
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Icon name="attach" size={size * 0.62} color={CLIP_PAL_GLYPH} />
+      <Image
+        source={CLIP_PAL_ARTWORK}
+        style={{ width: size, height: size }}
+        contentFit="cover"
+        transition={120}
+        accessibilityIgnoresInvertColors
+      />
     </View>
   );
 });

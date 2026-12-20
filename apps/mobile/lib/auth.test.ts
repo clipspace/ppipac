@@ -12,6 +12,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
+const cacheMocks = vi.hoisted(() => ({
+  clearLinkPreviewCaches: vi.fn(),
+  purgeMediaCache: vi.fn(async () => undefined),
+}));
+
 const state = vi.hoisted(() => ({
   events: [] as string[],
   unlockFails: false,
@@ -136,6 +141,14 @@ vi.mock("./query", () => ({
   purgeMessageCache: vi.fn(),
 }));
 
+vi.mock("./link-preview-client", () => ({
+  clearLinkPreviewCaches: cacheMocks.clearLinkPreviewCaches,
+}));
+
+vi.mock("./media", () => ({
+  purgeMediaCache: cacheMocks.purgeMediaCache,
+}));
+
 vi.mock("./settings", () => ({
   clearSession: vi.fn(),
   loadServerUrl: vi.fn(async () => "http://server.test"),
@@ -206,6 +219,8 @@ beforeEach(() => {
   state.written.length = 0;
   state.holdForget = false;
   state.releaseForget = null;
+  cacheMocks.clearLinkPreviewCaches.mockClear();
+  cacheMocks.purgeMediaCache.mockClear();
 });
 
 describe("signIn on a fresh device", () => {
@@ -342,5 +357,31 @@ describe("biometric prompt timeout", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("session teardown caches", () => {
+  it("clears link previews and cached media on logout", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    cacheMocks.clearLinkPreviewCaches.mockClear();
+    cacheMocks.purgeMediaCache.mockClear();
+
+    await auth.logout();
+
+    expect(cacheMocks.clearLinkPreviewCaches).toHaveBeenCalled();
+    expect(cacheMocks.purgeMediaCache).toHaveBeenCalled();
+  });
+
+  it("clears link previews and cached media when the server changes", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    cacheMocks.clearLinkPreviewCaches.mockClear();
+    cacheMocks.purgeMediaCache.mockClear();
+
+    await auth.changeServer("http://other.test");
+
+    expect(cacheMocks.clearLinkPreviewCaches).toHaveBeenCalled();
+    expect(cacheMocks.purgeMediaCache).toHaveBeenCalled();
   });
 });

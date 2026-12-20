@@ -345,12 +345,30 @@ describe("acceptImagePasteEvent", () => {
     source: "content://media/external/images/media/42",
   };
 
-  it("uses the source key, then the copied URI, then state as dedupe keys", () => {
+  it("uses the content fingerprint first, then source, URI and state as dedupe keys", () => {
+    expect(
+      imagePasteKey({ ...image, fingerprint: "abc123" }),
+    ).toBe("sha256:abc123");
     expect(imagePasteKey(image)).toBe("content://media/external/images/media/42");
     expect(
       imagePasteKey({ state: "image", uri: "file:///cache/a.png" }),
     ).toBe("file:///cache/a.png");
     expect(imagePasteKey({ state: "too-large" })).toBe("too-large");
+  });
+
+  it("dedupes the same image bytes arriving with different source URIs", () => {
+    const first = acceptImagePasteEvent(
+      { ...image, source: "content://ime/1", fingerprint: "samebytes" },
+      null,
+      1000,
+    );
+    expect(first.accept).toBe(true);
+    const second = acceptImagePasteEvent(
+      { ...image, source: "content://clipboard/2", fingerprint: "samebytes" },
+      first.stamp,
+      1200,
+    );
+    expect(second.accept).toBe(false);
   });
 
   it("accepts the first image and drops the duplicate source inside the window", () => {

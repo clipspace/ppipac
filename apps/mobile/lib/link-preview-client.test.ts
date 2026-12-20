@@ -9,6 +9,7 @@ import type { LinkPreview } from "./link-preview";
 import {
   LINK_PREVIEW_TIMEOUT_MS,
   clearLinkPreviewCache,
+  clearLinkPreviewCaches,
   fetchLinkPreview,
   getCachedLinkPreview,
   linkPreviewFailureRemaining,
@@ -262,5 +263,35 @@ describe("fetchLinkPreview request state machine", () => {
     const callsBefore = mock.mock.calls.length;
     await fetchLinkPreview(urls[0]!);
     expect(mock.mock.calls.length).toBe(callsBefore + 1);
+  });
+
+  it("clears previews, failures and pending requests on logout/account switch", async () => {
+    const { mock, calls } = deferredFetch();
+    vi.stubGlobal("fetch", mock);
+    const cachedUrl = "https://example.com/private-chat";
+    const cached = fetchLinkPreview(cachedUrl);
+    calls[0]?.resolve(responseFor(previewFor(cachedUrl)));
+    await expect(cached).resolves.toEqual(previewFor(cachedUrl));
+    expect(getCachedLinkPreview(cachedUrl)).not.toBeNull();
+
+    const deadUrl = "https://example.com/dead";
+    const dead = fetchLinkPreview(deadUrl);
+    calls[1]?.resolve(responseFor({}, 502));
+    await expect(dead).rejects.toThrow("HTTP 502");
+    expect(linkPreviewFailureRemaining(deadUrl)).toBeGreaterThan(0);
+
+    const pendingUrl = "https://example.com/pending";
+    const pending = fetchLinkPreview(pendingUrl);
+    const aborted = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    clearLinkPreviewCaches();
+    await aborted;
+    expect(calls[2]?.init?.signal?.aborted).toBe(true);
+    expect(getCachedLinkPreview(cachedUrl)).toBeNull();
+    expect(linkPreviewFailureRemaining(deadUrl)).toBe(0);
+
+    const fresh = vi.fn(async () => responseFor(previewFor(deadUrl)));
+    vi.stubGlobal("fetch", fresh);
+    await expect(fetchLinkPreview(deadUrl)).resolves.toEqual(previewFor(deadUrl));
+    expect(fresh).toHaveBeenCalledTimes(1);
   });
 });

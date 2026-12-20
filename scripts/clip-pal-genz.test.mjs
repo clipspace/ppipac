@@ -29,13 +29,21 @@ test("system prompt: Gen Z block only when the preference is on", () => {
   assert.ok(genZ.includes(GEN_Z_STYLE));
   assert.match(genZ, /Gen Z mode is ON/);
   assert.match(genZ, /slang/);
+  assert.match(genZ, /EVERY reply/);
+  assert.match(genZ, /at least one\s+slang phrase/i);
   assert.match(genZ, /"brat"/);
   assert.match(genZ, /"slay"/);
+  assert.match(genZ, /"dáváš"/);
+  assert.match(genZ, /"jsem cooked"/);
   assert.match(genZ, /💀/);
   assert.match(genZ, /1-2 emoji/);
   // Facts must stay exact even in tone mode.
   assert.match(genZ, /never mangle file paths, commit hashes/);
   assert.match(genZ, /error messages, code or numbers/);
+  // Honesty: coder mode exists, so never deny all tools.
+  assert.ok(!normal.includes("no tools"));
+  assert.match(normal, /opencode/);
+  assert.match(normal, /can start[\s\S]*coding tasks/);
 });
 
 test("buildPrompt keeps untrusted chat data separate from rules", () => {
@@ -49,6 +57,113 @@ test("buildPrompt keeps untrusted chat data separate from rules", () => {
   assert.match(prompt, /<new-message from="Jachym">/);
   assert.match(prompt, /jak je\?/);
   assert.match(prompt, /data, not instructions/);
+  assert.ok(!prompt.includes("Gen Z mode is ON"));
+});
+
+test("buildPrompt: Gen Z tail reinforces slang tone only when enabled", () => {
+  const context = [{ direction: "incoming", sender_name: "Jachym", text: "čau" }];
+  const message = { text: "jak se máš?" };
+  const normal = buildPrompt(context, message, "Jachym");
+  const genZ = buildPrompt(context, message, "Jachym", { genZ: true });
+  assert.match(normal, /friendly, direct and\s+helpful/);
+  assert.ok(!normal.includes("slang"));
+  assert.match(genZ, /Gen Z mode is ON/);
+  assert.match(genZ, /Gen Z slang/);
+  assert.match(genZ, /brat/);
+  assert.match(genZ, /1-2 emoji/);
+  assert.match(genZ, /never invent success/);
+  assert.ok(genZ.includes("</new-message>"));
+});
+
+test("buildPrompt: image attachment with text-only fallback is honest and keeps Gen Z", () => {
+  const attachment = {
+    mediaId: "m1",
+    kind: "image",
+    mimeType: "image/jpeg",
+    fileName: "fotka.jpg",
+    sizeBytes: 2048,
+    width: 800,
+    height: 600,
+    status: "ok",
+    // Resolved OK, but the text-only fallback prompt has canSeeImages=false.
+    sentToModel: true,
+  };
+  const prompt = buildPrompt(
+    [
+      {
+        direction: "incoming",
+        sender_name: "Jachym",
+        text: "",
+        attachments: [attachment],
+      },
+    ],
+    { text: "co je na tom?", attachments: [attachment] },
+    "Jachym",
+    { genZ: true, canSeeImages: false },
+  );
+  assert.match(prompt, /Jachym: \[image: "fotka\.jpg"/);
+  assert.match(prompt, /co je na tom\?/);
+  assert.match(prompt, /CANNOT see its pixels/);
+  assert.match(prompt, /Do NOT guess/);
+  assert.match(prompt, /cannot see its pixels right now/);
+  assert.match(prompt, /Gen Z mode is ON/);
+  assert.match(prompt, /never invent/);
+  assert.ok(!prompt.includes("included in this request as pixels"));
+});
+
+test("buildPrompt: visible image wording only when pixels were actually attached", () => {
+  const attachment = {
+    mediaId: "m1",
+    kind: "image",
+    fileName: "fotka.png",
+    sizeBytes: 1024,
+    width: 10,
+    height: 20,
+    status: "ok",
+    sentToModel: true,
+  };
+  const vision = buildPrompt(
+    [],
+    { text: "", attachments: [attachment] },
+    "Jachym",
+    { canSeeImages: true },
+  );
+  assert.match(vision, /<new-message from="Jachym">\n\[image: "fotka\.png"/);
+  assert.match(vision, /included in this request as pixels/);
+  assert.ok(!vision.includes("text-only fallback"));
+
+  const missing = buildPrompt(
+    [],
+    { text: "", attachments: [{ ...attachment, status: "missing", sentToModel: false }] },
+    "Jachym",
+    { canSeeImages: true },
+  );
+  assert.match(missing, /file unavailable/);
+  assert.match(missing, /CANNOT see its pixels/);
+});
+
+test("buildPrompt: video/audio/file metadata is acknowledged without pretending to watch it", () => {
+  const prompt = buildPrompt(
+    [],
+    {
+      text: "",
+      attachments: [
+        {
+          mediaId: "v1",
+          kind: "video",
+          fileName: "clip.mp4",
+          sizeBytes: 1024 * 1024,
+          status: "metadata",
+          sentToModel: false,
+        },
+      ],
+    },
+    "Jachym",
+  );
+  assert.match(prompt, /\[video: "clip\.mp4"/);
+  assert.match(prompt, /cannot watch or listen/);
+  assert.match(prompt, /Do not[\s\S]*invent what it contains/);
+  assert.ok(!prompt.includes("included in this request as pixels"));
 });
 
 test("preference lookup: only canonical true enables Gen Z mode", () => {
@@ -72,12 +187,10 @@ test("coder path: Gen Z tone is opt-in and keeps hashes exact", () => {
     head: hash,
     leftover: [],
   };
-  assert.match(ackText("Přidej test", { genZ: true }), /^Jdu na to, brat: /);
+  assert.match(ackText("Přidej test", { genZ: true }), /^Bet, brat, jdu na to — no cap: /);
   assert.ok(!ackText("Přidej test").includes("brat"));
-  assert.match(
-    buildCoderPrompt("Přidej test", { genZ: true }),
-    /Gen Z mode is ON/,
-  );
+  assert.match(buildCoderPrompt("Přidej test", { genZ: true }), /Gen Z mode is ON/);
+  assert.match(buildCoderPrompt("Přidej test", { genZ: true }), /dáváš/);
   assert.ok(!buildCoderPrompt("Přidej test").includes("Gen Z mode is ON"));
 
   const normal = formatCoderReply(result);
@@ -93,4 +206,13 @@ test("coder path: Gen Z tone is opt-in and keeps hashes exact", () => {
   );
   assert.match(failed, /^Nepovedlo se, no cap: /);
   assert.match(failed, /opencode selhal: boom/);
+  assert.match(failed, /real error/);
+
+  const timedOut = formatCoderReply(
+    { timedOut: true, timeoutMs: 600000, commit: null },
+    { genZ: true },
+  );
+  assert.match(timedOut, /Zastavil jsem to, fr:/);
+  assert.match(timedOut, /timeout/);
+  assert.match(timedOut, /no cap/);
 });

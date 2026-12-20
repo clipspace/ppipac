@@ -50,7 +50,8 @@ through a reverse proxy; user-mode accounts do not use webhooks at all.
 Capabilities advertised to the server: `text`, `media`, `attachments`,
 `reactions`, `replies`, `read_receipts`, `typing`, `deletes` (partial),
 `voice` (as audio attachments), `local_polls`. Explicitly false:
-`threads`, `edits`, `native_polls`, `presence`, `stickers`, `mentions`.
+`threads`, `edits`, `native_polls`, `presence`, `stickers`, `mentions`,
+`private_reply`.
 
 ---
 

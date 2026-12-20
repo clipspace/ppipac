@@ -24,6 +24,8 @@ export const INSTAGRAM_SESSION_EXPIRED =
   "Instagram session expired — reconnect in Accounts";
 export const INSTAGRAM_FEED_UNAVAILABLE =
   "Experimental feed isn't available yet";
+export const INSTAGRAM_PERSONAL_SESSION_REQUIRED =
+  "Instagram feed needs a personal Instagram login — sign in to Instagram in Accounts.";
 export const INSTAGRAM_RATE_LIMITED =
   "Instagram is rate limiting requests. Try again shortly.";
 export const INSTAGRAM_OFFLINE =
@@ -273,22 +275,85 @@ export function appendUniqueById<T extends { id: string }>(
   return merged;
 }
 
+/**
+ * A page merge that cannot run forever on fidgety cursors: when every id in
+ * the incoming page is already present, the returned cursor is null so the
+ * list stops auto-loading instead of walking the same (or a shifting) cursor
+ * indefinitely. A repeated cursor is also treated as the end.
+ */
+export interface InstagramPageMerge<T extends { id: string }> {
+  items: T[];
+  /** How many incoming items were not already present. */
+  added: number;
+  /** Cursor for the next page, or null when auto-loading must stop. */
+  nextCursor: string | null;
+}
+
+export function mergeInstagramPage<T extends { id: string }>(
+  existing: readonly T[],
+  incoming: readonly T[],
+  cursor: string | null,
+  returnedCursor: string | null,
+): InstagramPageMerge<T> {
+  const items = appendUniqueById(existing, incoming);
+  const added = items.length - existing.length;
+  const next = normalizeCursor(returnedCursor);
+  const current = normalizeCursor(cursor);
+  // An empty page with a fresh cursor is not a duplicate page: leave the
+  // cursor so a manual/continued load can walk past the gap. A non-empty page
+  // whose ids were all present, a repeated cursor, or a null cursor ends it.
+  const progressed = incoming.length === 0 || added > 0;
+  const nextCursor =
+    progressed && next !== null && next !== current ? next : null;
+  return { items, added, nextCursor };
+}
+
 /** A disconnected account is no longer linked; error/connecting still are. */
 export function isLinkedInstagramAccount(account: BridgeAccount): boolean {
   return account.source === "instagram" && account.status !== "disconnected";
 }
 
-/** Prefer a connected Instagram account, otherwise the first linked one. */
+/**
+ * Only a personal (user-session) Instagram account can browse feed/reels.
+ * The Graph/bot account has no personal session and the bridge answers
+ * `unsupported_capability`. Newer servers tag `mode`; when it is absent
+ * (older server) fall back to the user-session capability shape: the Graph
+ * bot advertises local polls, replies and typing, while the personal bridge
+ * does not.
+ */
+export function isPersonalInstagramAccount(account: BridgeAccount): boolean {
+  if (!isLinkedInstagramAccount(account)) return false;
+  if (account.mode === "user") return true;
+  if (account.mode === "bot") return false;
+  const userShape =
+    !account.capabilities.local_polls &&
+    !account.capabilities.replies &&
+    !account.capabilities.typing;
+  if (userShape) return true;
+  // The capability fallback is ambiguous while a personal account is still
+  // connecting/errored before the bridge reports its user-session shape. Only
+  // reject the Graph-shaped capability set once the account is actually
+  // connected (or explicitly tagged bot above), so a stale personal account
+  // is not falsely blocked; the 409 error copy still covers a Graph account
+  // that slips through.
+  return account.status !== "connected";
+}
+
+/** Prefer a connected personal Instagram account, otherwise the first one. */
 export function pickInstagramAccount(
   accounts: readonly BridgeAccount[],
 ): BridgeAccount | null {
-  const linked = accounts.filter(isLinkedInstagramAccount);
+  const linked = accounts.filter(isPersonalInstagramAccount);
   return (
     linked.find((account) => account.status === "connected") ?? linked[0] ?? null
   );
 }
 
-export type InstagramGateReason = "enabled" | "toggle-off" | "no-account";
+export type InstagramGateReason =
+  | "enabled"
+  | "toggle-off"
+  | "no-account"
+  | "personal-session-required";
 
 export interface InstagramFeatureGate {
   enabled: boolean;
@@ -307,11 +372,14 @@ export function instagramFeatureGate(
   accounts: readonly BridgeAccount[],
 ): InstagramFeatureGate {
   const account = pickInstagramAccount(accounts);
+  const anyLinked = accounts.some(isLinkedInstagramAccount);
   const enabled = toggleOn && account !== null;
-  const reason: InstagramGateReason = !account
-    ? "no-account"
-    : !toggleOn
-      ? "toggle-off"
+  const reason: InstagramGateReason = !toggleOn
+    ? "toggle-off"
+    : !account
+      ? anyLinked
+        ? "personal-session-required"
+        : "no-account"
       : "enabled";
   return { enabled, toggleOn, account, reason };
 }
@@ -339,6 +407,13 @@ export function instagramFeedError(error: unknown): string {
     )
   ) {
     return INSTAGRAM_SESSION_EXPIRED;
+  }
+  if (
+    code === "unsupported_capability" ||
+    (status === 409 &&
+      /personal instagram|personal session|requires a personal/.test(text))
+  ) {
+    return INSTAGRAM_PERSONAL_SESSION_REQUIRED;
   }
   if (status === 429 || code === "too_many_requests") {
     return INSTAGRAM_RATE_LIMITED;

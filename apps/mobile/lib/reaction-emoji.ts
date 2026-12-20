@@ -12,7 +12,6 @@ import type { Reaction } from "@ppipac/contracts";
 
 import {
   EMOJI_CATALOG,
-  bareEmoji,
   emojiEntry,
   type EmojiEntry,
 } from "./emoji-catalog";
@@ -159,13 +158,27 @@ export interface ReactionChoice {
   removes: boolean;
 }
 
-/** Tolerant equality for stored reactions that differ only by VS16/skin tone. */
+/**
+ * Comparison key for reactions: removes only VS15/VS16 (text/emoji variation
+ * selectors), so a legacy `❤` groups with `❤️`. Skin-tone modifiers are kept
+ * because they render as distinct glyphs and are distinct reactions.
+ */
+export function reactionEmojiKey(emoji: string): string {
+  return Array.from(emoji.trim())
+    .filter((char) => {
+      const cp = char.codePointAt(0) ?? 0;
+      return cp !== 0xfe0e && cp !== 0xfe0f;
+    })
+    .join("");
+}
+
+/** Tolerant equality for stored reactions that differ only by variation selectors. */
 export function sameReactionEmoji(
   a: string | null | undefined,
   b: string | null | undefined,
 ): boolean {
   if (!a || !b) return false;
-  return a === b || bareEmoji(a) === bareEmoji(b);
+  return a === b || reactionEmojiKey(a) === reactionEmojiKey(b);
 }
 
 /** How tapping an emoji in the gallery behaves for the current user. */

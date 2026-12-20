@@ -12,6 +12,10 @@ server over loopback HTTP and is never exposed to browsers.
   empty)
 - Credentials and media cross loopback as plaintext while a session is active;
   the Rust server owns encryption at rest. The bridge never sees a DEK.
+  Poll-state sidecars (`POLL_STATE_DIR`, default `.run`) are encrypted at rest
+  with AES-256-GCM (`0600`) using a key derived via HKDF from the account's
+  stable WhatsApp identity credentials; version-1 plaintext files are migrated
+  on load.
 - This is a **linked device**, not a call client. Call signalling is reported as
   metadata; call audio cannot be placed, received, or recorded.
 

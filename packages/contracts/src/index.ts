@@ -395,6 +395,12 @@ export interface Capabilities {
   stickers: boolean;
   /** Mention other participants. */
   mentions: boolean;
+  /**
+   * Open or reuse a 1:1 direct chat with another member from a message in a
+   * group chat (`POST /chats/direct/from-message`). False means the source
+   * cannot address that peer as a direct chat, so clients must hide the action.
+   */
+  private_reply: boolean;
 }
 
 /** One field in a source's credential form; values are never returned. */
@@ -447,6 +453,7 @@ const NO_CAPABILITIES: Capabilities = {
   voice: false,
   stickers: false,
   mentions: false,
+  private_reply: false,
 };
 
 const FULL_CAPABILITIES: Capabilities = {
@@ -467,6 +474,7 @@ const FULL_CAPABILITIES: Capabilities = {
   voice: true,
   stickers: true,
   mentions: true,
+  private_reply: true,
 };
 
 function sourceCapabilities(
@@ -517,6 +525,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       threads: false,
       read_receipts: false,
       presence: false,
+      private_reply: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#telegram",
@@ -524,7 +533,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   discord: {
     id: "discord",
     label: "Discord",
-    capabilities: sourceCapabilities(),
+    capabilities: sourceCapabilities({ private_reply: false }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#discord",
   },
@@ -535,6 +544,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       native_polls: false,
       typing: false,
       stickers: false,
+      private_reply: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#slack",
@@ -542,7 +552,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   matrix: {
     id: "matrix",
     label: "Matrix",
-    capabilities: sourceCapabilities(),
+    capabilities: sourceCapabilities({ private_reply: false }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#matrix",
   },
@@ -555,6 +565,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       native_polls: false,
       presence: false,
       stickers: false,
+      private_reply: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#instagram",
@@ -568,6 +579,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       native_polls: false,
       presence: false,
       stickers: false,
+      private_reply: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#facebook",
@@ -703,6 +715,19 @@ export interface ChatsResponse {
 /** Open (or reuse) a 1:1 ppipac room with another account on this instance. */
 export interface OpenDirectChatRequest {
   username: string;
+}
+
+/**
+ * Body for `POST /chats/direct/from-message`.
+ *
+ * `message_id` is an incoming message from another member of a group chat in
+ * the caller's own vault. The server resolves that sender into a 1:1 direct
+ * chat on the same source/account, reusing an existing chat (including LID/PN
+ * aliases) or creating one. Only sources with `private_reply: true` (WhatsApp)
+ * support this.
+ */
+export interface OpenDirectChatFromMessageRequest {
+  message_id: string;
 }
 
 /**
@@ -1139,6 +1164,7 @@ export interface RuleRunsResponse {
 }
 
 interface MessageCreateBase {
+  /** Id of a message in the same chat to quote. */
   reply_to?: string;
   view_once?: boolean;
   /**
@@ -1296,6 +1322,76 @@ export interface ChatMediaQuery {
 
 export interface MediaResponse {
   media: MediaRef;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Link previews and Instagram browsing                                      */
+/* ------------------------------------------------------------------------- */
+
+export type LinkPreviewKind = "website" | "video" | "image" | "article";
+
+export interface LinkPreview {
+  url: string;
+  final_url: string;
+  title: string | null;
+  description: string | null;
+  site_name: string | null;
+  image_url: string | null;
+  favicon_url: string | null;
+  kind: LinkPreviewKind;
+}
+
+export interface InstagramAuthor {
+  /** Instagram user pk as a decimal string. */
+  pk: string;
+  username: string;
+  full_name: string;
+  avatar_url: string | null;
+}
+
+export interface InstagramFeedMedia {
+  id: string;
+  kind: string;
+  url: string;
+  width: number;
+  height: number;
+  video_url: string | null;
+  duration_ms: number | null;
+}
+
+export interface InstagramFeedItem {
+  id: string;
+  kind: string;
+  caption: string | null;
+  author: InstagramAuthor;
+  taken_at: number;
+  like_count: number | null;
+  comment_count: number | null;
+  media: InstagramFeedMedia[];
+}
+
+export interface InstagramFeedPage {
+  items: InstagramFeedItem[];
+  next_cursor: string | null;
+}
+
+export interface InstagramReelItem {
+  id: string;
+  caption: string | null;
+  author: InstagramAuthor;
+  taken_at: number;
+  play_count: number | null;
+  like_count: number | null;
+  video_url: string;
+  thumbnail_url: string | null;
+  width: number;
+  height: number;
+  duration_ms: number;
+}
+
+export interface InstagramReelsPage {
+  items: InstagramReelItem[];
+  next_cursor: string | null;
 }
 
 /* ------------------------------------------------------------------------- */

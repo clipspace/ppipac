@@ -23,6 +23,7 @@ export const FACEBOOK_CAPABILITIES: Capabilities = {
   voice: true,
   stickers: false,
   mentions: false,
+  private_reply: false,
 };
 
 /**
@@ -50,6 +51,7 @@ export const INSTAGRAM_USER_CAPABILITIES: Capabilities = {
   voice: true,
   stickers: false,
   mentions: false,
+  private_reply: false,
 };
 
 /**
@@ -74,4 +76,5 @@ export const INSTAGRAM_CAPABILITIES: Capabilities = {
   voice: true,
   stickers: false,
   mentions: false,
+  private_reply: false,
 };

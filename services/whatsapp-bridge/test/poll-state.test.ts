@@ -16,7 +16,9 @@ import type { LoggerLike } from "../src/events.js";
 import { emptyPoll, normalizePollInput } from "../src/polls.js";
 import {
   PollStateFileStore,
+  derivePollStateKey,
   pollStateFilePath,
+  serializePollState,
   type PollSessionState,
 } from "../src/whatsapp/poll-state.js";
 
@@ -27,6 +29,26 @@ const logger: LoggerLike = {
   error: () => {},
   child: () => logger,
 };
+
+const TEST_KEY = new Uint8Array(32).fill(9);
+const OTHER_KEY = new Uint8Array(32).fill(8);
+
+function captureWarnings(): {
+  warnings: Array<{ context: unknown; message: string }>;
+  logger: LoggerLike;
+} {
+  const warnings: Array<{ context: unknown; message: string }> = [];
+  const capturing: LoggerLike = {
+    debug: () => {},
+    info: () => {},
+    warn: (context, message) => {
+      warnings.push({ context, message: message ?? "" });
+    },
+    error: () => {},
+    child: () => capturing,
+  };
+  return { warnings, logger: capturing };
+}
 
 function pollState(messageId = "poll-1"): PollSessionState {
   return {
@@ -52,12 +74,37 @@ function pollState(messageId = "poll-1"): PollSessionState {
 }
 
 describe("poll state file store", () => {
+  it("derives a stable key from stable credential keys and rejects empty material", () => {
+    const credsA = {
+      signedIdentityKey: { private: new Uint8Array(32).fill(1), public: new Uint8Array(32) },
+      noiseKey: { private: new Uint8Array(32).fill(2), public: new Uint8Array(32) },
+    };
+    const same = {
+      signedIdentityKey: {
+        private: { type: "Buffer", data: Array.from({ length: 32 }, () => 1) },
+      },
+      noiseKey: { private: Buffer.alloc(32, 2) },
+    };
+    const keyA = derivePollStateKey(credsA);
+    const keyA2 = derivePollStateKey(same);
+    expect(keyA).not.toBeNull();
+    expect(keyA?.length).toBe(32);
+    expect(Buffer.from(keyA!).equals(Buffer.from(keyA2!))).toBe(true);
+
+    const other = derivePollStateKey({
+      signedIdentityKey: { private: new Uint8Array(32).fill(3) },
+    });
+    expect(Buffer.from(keyA!).equals(Buffer.from(other!))).toBe(false);
+    expect(derivePollStateKey({})).toBeNull();
+    expect(derivePollStateKey(null)).toBeNull();
+  });
+
   it("quarantines corrupt JSON and unsupported versions instead of overwriting them", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ppipac-poll-store-"));
     try {
       const path = join(dir, "polls-user.json");
       await writeFile(path, "{not valid json", { mode: 0o600 });
-      const store = new PollStateFileStore(path, logger);
+      const store = new PollStateFileStore(path, logger, TEST_KEY);
       expect((await store.load()).size).toBe(0);
       const entries = await readdir(dir);
       expect(entries).not.toContain("polls-user.json");
@@ -90,26 +137,51 @@ describe("poll state file store", () => {
     }
   });
 
-  it("writes atomically with 0600 permissions and leaves no temp files", async () => {
+  it("writes an encrypted 0600 envelope atomically and round-trips the state", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ppipac-poll-store-"));
     try {
       const path = pollStateFilePath(dir, "alice/../bob");
       expect(path).not.toBeNull();
       expect(path).toBe(join(dir, "polls-alice____bob.json"));
-      const store = new PollStateFileStore(path!, logger);
-      await store.save(new Map([["poll-1", pollState("poll-1")]]));
+      const store = new PollStateFileStore(path!, logger, TEST_KEY);
+      const original = pollState("poll-1");
+      await store.save(new Map([["poll-1", original]]));
 
       const info = await stat(path!);
       expect(info.mode & 0o777).toBe(0o600);
-      const first = JSON.parse(await readFile(path!, "utf8")) as {
+      const raw = await readFile(path!, "utf8");
+      // No poll secret or ballot data leaks into the on-disk JSON.
+      expect(raw).not.toContain("encKey");
+      expect(raw).not.toContain("ballots");
+      expect(raw).not.toContain("Lunch?");
+      expect(raw).not.toContain(
+        Buffer.from(original.encKey!).toString("base64"),
+      );
+      const envelope = JSON.parse(raw) as {
         version: number;
-        polls: Record<string, { messageId: string }>;
+        format: string;
+        cipher: string;
+        kdf: string;
+        nonce: string;
+        ciphertext: string;
       };
-      expect(first.version).toBe(1);
-      expect(first.polls["poll-1"]?.messageId).toBe("poll-1");
+      expect(envelope.version).toBe(2);
+      expect(envelope.format).toBe("ppipac-poll-state");
+      expect(envelope.cipher).toBe("aes-256-gcm");
+      expect(envelope.kdf).toBe("hkdf-sha256");
+      expect(envelope.nonce).not.toBe("");
+      expect(envelope.ciphertext).not.toBe("");
       expect((await readdir(dir)).filter((entry) => entry.endsWith(".tmp"))).toEqual(
         [],
       );
+
+      const loaded = await store.load();
+      const restored = loaded.get("poll-1");
+      expect(restored).toBeDefined();
+      expect(restored?.encKey).toEqual(original.encKey);
+      expect(restored?.ballots).toEqual(original.ballots);
+      expect(restored?.partial).toBe(true);
+      expect(restored?.poll.question).toBe("Lunch?");
 
       // A second save replaces the file through a fresh temp file and keeps
       // the private mode.
@@ -119,14 +191,98 @@ describe("poll state file store", () => {
       await store.save(new Map([["poll-1", updated]]));
       const secondInfo = await stat(path!);
       expect(secondInfo.mode & 0o777).toBe(0o600);
-      const second = JSON.parse(await readFile(path!, "utf8")) as {
-        polls: Record<string, { partial: boolean; updatedAtMs: number }>;
-      };
-      expect(second.polls["poll-1"]?.partial).toBe(false);
-      expect(second.polls["poll-1"]?.updatedAtMs).toBe(1_700_000_200_000);
+      const second = await store.load();
+      expect(second.get("poll-1")?.partial).toBe(false);
+      expect(second.get("poll-1")?.updatedAtMs).toBe(1_700_000_200_000);
       expect((await readdir(dir)).filter((entry) => entry.endsWith(".tmp"))).toEqual(
         [],
       );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates a legacy plaintext file to an encrypted envelope on load", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-poll-store-"));
+    try {
+      const path = join(dir, "polls-user.json");
+      const legacy = {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        polls: { "poll-1": serializePollState(pollState("poll-1")) },
+      };
+      await writeFile(path, `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
+      const store = new PollStateFileStore(path, logger, TEST_KEY);
+      const loaded = await store.load();
+      expect(loaded.has("poll-1")).toBe(true);
+      expect(loaded.get("poll-1")?.encKey).toEqual(pollState().encKey);
+
+      const raw = await readFile(path, "utf8");
+      expect(raw).not.toContain("encKey");
+      expect(raw).not.toContain("ballots");
+      expect((JSON.parse(raw) as { version: number }).version).toBe(2);
+      const info = await stat(path);
+      expect(info.mode & 0o777).toBe(0o600);
+
+      const reloaded = await store.load();
+      expect(reloaded.has("poll-1")).toBe(true);
+      expect(reloaded.get("poll-1")?.ballots).toEqual(pollState().ballots);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quarantines a file that cannot be decrypted with the wrong key", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-poll-store-"));
+    try {
+      const path = join(dir, "polls-user.json");
+      await new PollStateFileStore(path, logger, TEST_KEY).save(
+        new Map([["poll-1", pollState()]]),
+      );
+      const wrong = new PollStateFileStore(path, logger, OTHER_KEY);
+      expect((await wrong.load()).size).toBe(0);
+      const entries = await readdir(dir);
+      expect(entries).not.toContain("polls-user.json");
+      const quarantined = entries.find((entry) =>
+        entry.startsWith("polls-user.json.corrupt-"),
+      );
+      expect(quarantined).toBeDefined();
+
+      // The store stays usable with the correct key after quarantine.
+      await wrong.save(new Map([["poll-1", pollState()]]));
+      expect((await wrong.load()).has("poll-1")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs a clear warning when the directory is unwritable and keeps retrying", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ppipac-poll-store-"));
+    try {
+      const blocker = join(dir, "not-a-dir");
+      await writeFile(blocker, "x");
+      const path = join(blocker, "polls-user.json");
+      const { warnings, logger: capturing } = captureWarnings();
+      const store = new PollStateFileStore(path, capturing, TEST_KEY);
+
+      expect((await store.load()).size).toBe(0);
+      const unavailable = warnings.filter((entry) =>
+        entry.message.includes("not writable"),
+      );
+      expect(unavailable).toHaveLength(1);
+      expect(unavailable[0]?.message).toContain("stays in memory only");
+
+      await expect(
+        store.save(new Map([["poll-1", pollState()]])),
+      ).rejects.toBeTruthy();
+      expect(
+        warnings.filter((entry) => entry.message.includes("not writable")),
+      ).toHaveLength(1);
+
+      // Once the blocker is gone, a retry succeeds without a restart.
+      await rm(blocker);
+      await store.save(new Map([["poll-1", pollState()]]));
+      expect((await store.load()).has("poll-1")).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -138,7 +294,7 @@ describe("poll state file store", () => {
       const path = join(dir, "polls-user.json");
       // A directory at the destination makes the atomic rename fail.
       await mkdir(path);
-      const store = new PollStateFileStore(path, logger);
+      const store = new PollStateFileStore(path, logger, TEST_KEY);
       await expect(
         store.save(new Map([["poll-1", pollState()]])),
       ).rejects.toBeTruthy();

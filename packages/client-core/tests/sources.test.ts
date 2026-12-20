@@ -36,7 +36,16 @@ describe("local source contract", () => {
       voice: false,
       stickers: false,
       mentions: false,
+      private_reply: false,
     });
+  });
+
+  it("advertises private replies only on WhatsApp", () => {
+    expect(SOURCE_METADATA.whatsapp.capabilities.private_reply).toBe(true);
+    expect(SOURCE_METADATA.local.capabilities.private_reply).toBe(false);
+    for (const source of BRIDGE_SOURCES.filter((id) => id !== "whatsapp")) {
+      expect(SOURCE_METADATA[source].capabilities.private_reply).toBe(false);
+    }
   });
 
   it("covers every chat source without treating local as a bridge", () => {

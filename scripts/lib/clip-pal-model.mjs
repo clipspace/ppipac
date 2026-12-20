@@ -269,14 +269,17 @@ export function decodeCatalog(encoded) {
 
 export function readCatalog({ dbPath } = {}) {
   if (!dbPath || !existsSync(dbPath)) return [];
-  try {
-    const rows = sqliteQuery(dbPath, "SELECT value FROM kv WHERE key = ?", [
-      "models-dev:v7:catalog",
-    ]);
-    return decodeCatalog(rows[0]?.value);
-  } catch {
-    return [];
+  // opencode moved the catalog key from v7 to v9; read the newest present.
+  for (const key of ["models-dev:v9:catalog", "models-dev:v7:catalog"]) {
+    try {
+      const rows = sqliteQuery(dbPath, "SELECT value FROM kv WHERE key = ?", [key]);
+      const catalog = decodeCatalog(rows[0]?.value);
+      if (catalog.length > 0) return catalog;
+    } catch {
+      // Missing kv table / older db: try the next key or return [].
+    }
   }
+  return [];
 }
 
 function catalogEntry(catalog, providerID, modelID) {
@@ -287,46 +290,87 @@ function catalogEntry(catalog, providerID, modelID) {
   return { provider: provider.info, model };
 }
 
+/**
+ * Whether the catalog/config says a model accepts image input.
+ * Returns true/false when known, or null when the metadata is absent so the
+ * caller can still try a vision request and fall back on failure.
+ */
+export function modelSupportsVision(modelInfo) {
+  if (!modelInfo || typeof modelInfo !== "object") return null;
+  const input =
+    modelInfo.capabilities?.input ?? modelInfo.modalities?.input ?? modelInfo.input;
+  if (Array.isArray(input)) {
+    return input.some((entry) => /image/i.test(String(entry)));
+  }
+  if (typeof modelInfo.attachment === "boolean") return modelInfo.attachment;
+  if (typeof modelInfo.vision === "boolean") return modelInfo.vision;
+  if (typeof modelInfo.capabilities?.vision === "boolean") {
+    return modelInfo.capabilities.vision;
+  }
+  return null;
+}
+
+/** Models worth trying for a multimodal request (unknown is optimistic). */
+export function visionCapableModels(models) {
+  return (models || []).filter((entry) => entry && entry.vision !== false);
+}
+
 /** Responses API only when the model/provider package says so. */
 export function apiKind(providerInfo, modelInfo) {
   const pkg = modelInfo?.package || providerInfo?.package || "";
   return /\/responses(\/|$)/.test(pkg) ? "responses" : "chat";
 }
 
+function resolveModelEntry(ref, { config, auth, catalog, now }) {
+  const { provider: providerInfo, model: modelInfo } = catalogEntry(
+    catalog,
+    ref.providerID,
+    ref.id,
+  );
+  const provider = providerConfig(config, ref.providerID);
+  const configuredModel = provider?.models?.[ref.id];
+  const baseURL =
+    provider?.options?.baseURL ||
+    provider?.baseURL ||
+    providerInfo?.settings?.baseURL ||
+    DEFAULT_BASE_URLS[ref.providerID] ||
+    null;
+  const { key, reason } = credentialKey(auth.get(ref.providerID), now);
+  const vision =
+    configuredModel && typeof configuredModel === "object"
+      ? modelSupportsVision(configuredModel) ?? modelSupportsVision(modelInfo)
+      : modelSupportsVision(modelInfo);
+  return {
+    provider: ref.providerID,
+    model: ref.id,
+    baseURL: baseURL ? String(baseURL).replace(/\/+$/, "") : null,
+    apiKey: key,
+    reason: baseURL ? reason : "no base URL",
+    kind: apiKind(providerInfo, modelInfo),
+    vision,
+  };
+}
+
 /**
  * Resolve the chain into callable entries. Entries without a usable key or
  * base URL stay in the list with a `reason`, so the caller can log a clear
  * skip line instead of silently dropping a provider.
+ *
+ * CLIP_PAL_VISION_MODEL (e.g. "opencode/subq-savant-1.4-free") puts one
+ * explicit model first for image requests; the rest of the chain stays.
  */
 export function loadModels({ env = process.env, now = Date.now() } = {}) {
   const paths = opencodePaths(env);
   const config = readJsoncFile(paths.config);
   const auth = readAuthEntries({ authPath: paths.auth, dbPath: paths.db });
   const catalog = readCatalog({ dbPath: paths.db });
-
-  return modelChain(config).map((ref) => {
-    const { provider: providerInfo, model: modelInfo } = catalogEntry(
-      catalog,
-      ref.providerID,
-      ref.id,
-    );
-    const provider = providerConfig(config, ref.providerID);
-    const baseURL =
-      provider?.options?.baseURL ||
-      provider?.baseURL ||
-      providerInfo?.settings?.baseURL ||
-      DEFAULT_BASE_URLS[ref.providerID] ||
-      null;
-    const { key, reason } = credentialKey(auth.get(ref.providerID), now);
-    return {
-      provider: ref.providerID,
-      model: ref.id,
-      baseURL: baseURL ? String(baseURL).replace(/\/+$/, "") : null,
-      apiKey: key,
-      reason: baseURL ? reason : "no base URL",
-      kind: apiKind(providerInfo, modelInfo),
-    };
-  });
+  let refs = modelChain(config);
+  const override = parseModelRef(env.CLIP_PAL_VISION_MODEL);
+  if (override) {
+    const key = modelKey(override);
+    refs = [override, ...refs.filter((ref) => modelKey(ref) !== key)];
+  }
+  return refs.map((ref) => resolveModelEntry(ref, { config, auth, catalog, now }));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -376,14 +420,51 @@ export function endpointFor(entry) {
   return `${base}${entry.kind === "responses" ? "/responses" : "/chat/completions"}`;
 }
 
+/** Chat-completions content parts: text plus image data URLs. */
+export function buildChatContent(prompt, images = []) {
+  if (!Array.isArray(images) || images.length === 0) return prompt;
+  return [
+    { type: "text", text: String(prompt ?? "") },
+    ...images.map((image) => ({
+      type: "image_url",
+      image_url: {
+        url: `data:${image.mimeType || image.mime || "image/jpeg"};base64,${image.base64}`,
+      },
+    })),
+  ];
+}
+
+/** Responses API content parts for multimodal input. */
+export function buildResponsesContent(prompt, images = []) {
+  return [
+    { type: "input_text", text: String(prompt ?? "") },
+    ...images.map((image) => ({
+      type: "input_image",
+      image_url: `data:${image.mimeType || image.mime || "image/jpeg"};base64,${image.base64}`,
+    })),
+  ];
+}
+
 /** The request opencode would send for this model's API flavour. */
-export function buildRequest(entry, { system, prompt }) {
+export function buildRequest(entry, { system, prompt, images = [] }) {
+  const hasImages = Array.isArray(images) && images.length > 0;
   if (entry.kind === "responses") {
-    return { model: entry.model, instructions: system, input: prompt, stream: false };
+    const request = { model: entry.model, instructions: system, stream: false };
+    if (hasImages) {
+      request.input = [
+        { role: "user", content: buildResponsesContent(prompt, images) },
+      ];
+    } else {
+      request.input = prompt;
+    }
+    return request;
   }
   const messages = [];
   if (system) messages.push({ role: "system", content: system });
-  messages.push({ role: "user", content: prompt });
+  messages.push({
+    role: "user",
+    content: hasImages ? buildChatContent(prompt, images) : prompt,
+  });
   return { model: entry.model, messages, stream: false };
 }
 

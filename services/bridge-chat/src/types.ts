@@ -38,6 +38,8 @@ export interface Capabilities {
   voice: boolean;
   stickers: boolean;
   mentions: boolean;
+  /** Open a 1:1 direct chat with a group message's sender (WhatsApp only). */
+  private_reply: boolean;
 }
 
 export const CAPABILITIES: Record<Source, Capabilities> = {
@@ -60,6 +62,7 @@ export const CAPABILITIES: Record<Source, Capabilities> = {
     voice: true,
     stickers: true,
     mentions: true,
+    private_reply: false,
   },
   discord: {
     text: true,
@@ -79,6 +82,7 @@ export const CAPABILITIES: Record<Source, Capabilities> = {
     voice: true,
     stickers: true,
     mentions: true,
+    private_reply: false,
   },
   slack: {
     text: true,
@@ -100,6 +104,7 @@ export const CAPABILITIES: Record<Source, Capabilities> = {
     // Slack has no sticker message type.
     stickers: false,
     mentions: true,
+    private_reply: false,
   },
   matrix: {
     text: true,
@@ -118,6 +123,7 @@ export const CAPABILITIES: Record<Source, Capabilities> = {
     voice: true,
     stickers: true,
     mentions: true,
+    private_reply: false,
   },
 };
 

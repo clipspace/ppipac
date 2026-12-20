@@ -88,6 +88,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
     history at the poll timestamp. Unit/server tests cover corrupt-file
     quarantine, 0600/atomic saves, retry, cleanup, alternate JID and concurrent
     merges.
+14. **Private reply from a group message.** Server/contracts expose
+    `POST /api/v1/chats/direct/from-message` and `capabilities.private_reply`
+    (WhatsApp only; others need bridge create-DM calls). Mobile UI wiring and a
+    real-WhatsApp send check are pending. Cross-chat quoting is not supported
+    by the WhatsApp bridge, so the DM must send plain text (optionally with a
+    textual quote prefix).
 
 ## Deployment notes
 

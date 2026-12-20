@@ -72,6 +72,7 @@ import {
   canCreateNativePoll,
   canCreatePoll,
   capabilitiesForChat,
+  normalizeChat,
   sourceLabel,
   supports,
   threadReplies,
@@ -149,7 +150,12 @@ import {
   senderLabel,
 } from "@/lib/sender-label";
 import { formatDueTime } from "@/lib/scheduling";
-import { useDraft } from "@/lib/local-prefs";
+import { readDraft, saveDraft, useDraft } from "@/lib/local-prefs";
+import { useI18n } from "@/lib/i18n";
+import {
+  privateReplyErrorKey,
+  quoteForPrivateReply,
+} from "@/lib/private-reply";
 import { usePreferences } from "@/lib/use-preferences";
 
 function optimisticMessage(
@@ -314,6 +320,7 @@ export default function ConversationScreen() {
   const { offline } = useOffline();
   const { accounts } = useAccounts();
   const { sources } = useSources();
+  const { t } = useI18n();
   const { draft, setDraft } = useDraft(chatId);
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
@@ -454,6 +461,8 @@ export default function ConversationScreen() {
   const quoteNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scheduledFor, setScheduledFor] = useState<string | null>(null);
   const [remindTarget, setRemindTarget] = useState<BetaMessage | null>(null);
+  /** Guards the "Reply privately" request against a double tap. */
+  const privateReplyPending = useRef(false);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSent = useRef(false);
   const readSent = useRef(false);
@@ -563,13 +572,13 @@ export default function ConversationScreen() {
     ? participants.length > 0
       ? `${participants.length} ${participants.length === 1 ? "member" : "members"}`
       : sourceLabel(chat?.source ?? "local")
-    : capabilities.presence
-      ? typing
-        ? "typing"
-        : online
+    : capabilities.typing && typing
+      ? t("chat.typing")
+      : capabilities.presence
+        ? online
           ? "online"
           : "offline"
-      : sourceLabel(chat?.source ?? "local");
+        : sourceLabel(chat?.source ?? "local");
   const participantNames = useMemo(
     () => participantLabels(participants),
     [participants],
@@ -1045,6 +1054,66 @@ export default function ConversationScreen() {
     [chatId, search, showQuoteNotice, stopTailPin],
   );
 
+  /**
+   * Open or reuse a 1:1 chat with the sender of a group message. Cross-chat
+   * reply quoting is rejected by the server, so context goes into the draft as
+   * a plain-text quote instead of a fake reply target.
+   */
+  const replyPrivately = useCallback(
+    async (message: BetaMessage) => {
+      setActionMessage(null);
+      if (privateReplyPending.current) return;
+      privateReplyPending.current = true;
+      setError(null);
+      try {
+        if (offline) {
+          setError(offlineCopy("create-chat"));
+          return;
+        }
+        showQuoteNotice(t("chat.directStarting"));
+        const opened = normalizeChat(
+          await api.openDirectChatFromMessage(message.id),
+        );
+        if (!opened) {
+          setQuoteNotice(null);
+          setError(t("chat.replyPrivatelyFailed"));
+          return;
+        }
+        await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+        const quote = quoteForPrivateReply({
+          text: message.text,
+          senderName: senderLabel(message, {
+            chatTitle,
+            direct: false,
+            names: participantNames,
+            phones: participantPhoneLabels,
+          }),
+          viewOnce: message.view_once,
+          deleted: message.deleted,
+        });
+        if (quote) {
+          const existing = await readDraft(opened.id);
+          await saveDraft(opened.id, quote + existing);
+        }
+        router.push({ pathname: "/(app)/chat/[id]", params: { id: opened.id } });
+      } catch (cause) {
+        setQuoteNotice(null);
+        setError(t(privateReplyErrorKey(cause)));
+      } finally {
+        privateReplyPending.current = false;
+      }
+    },
+    [
+      chatTitle,
+      offline,
+      participantNames,
+      participantPhoneLabels,
+      router,
+      showQuoteNotice,
+      t,
+    ],
+  );
+
   const threadCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const message of flatMessages) {
@@ -1123,6 +1192,17 @@ export default function ConversationScreen() {
     return () => subscription.remove();
   }, [refreshNewestPage, sendRead]);
 
+  const stopTyping = useCallback(() => {
+    if (typingTimer.current) {
+      clearTimeout(typingTimer.current);
+      typingTimer.current = null;
+    }
+    if (typingSent.current) {
+      typingSent.current = false;
+      void api.sendTyping(chatId, false).catch(() => {});
+    }
+  }, [chatId]);
+
   useEffect(() => {
     return () => {
       if (typingTimer.current) clearTimeout(typingTimer.current);
@@ -1134,18 +1214,26 @@ export default function ConversationScreen() {
   // The pin timer outlives a send by design; never past the screen.
   useEffect(() => () => stopTailPin(), [stopTailPin]);
 
-  const onTyping = useCallback(() => {
-    if (!capabilities.typing) return;
-    if (!typingSent.current) {
-      typingSent.current = true;
-      void api.sendTyping(chatId, true).catch(() => {});
-    }
-    if (typingTimer.current) clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => {
-      typingSent.current = false;
-      void api.sendTyping(chatId, false).catch(() => {});
-    }, 1_500);
-  }, [capabilities.typing, chatId]);
+  const onTyping = useCallback(
+    (active = true) => {
+      if (!capabilities.typing) return;
+      if (!active) {
+        stopTyping();
+        return;
+      }
+      if (!typingSent.current) {
+        typingSent.current = true;
+        void api.sendTyping(chatId, true).catch(() => {});
+      }
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      typingTimer.current = setTimeout(stopTyping, 1_500);
+    },
+    [capabilities.typing, chatId, stopTyping],
+  );
+
+  useEffect(() => {
+    if (!capabilities.typing) stopTyping();
+  }, [capabilities.typing, stopTyping]);
 
   const rememberChatMessage = useCallback(
     (message: BetaMessage) => {
@@ -2103,10 +2191,10 @@ export default function ConversationScreen() {
                 {multiAccount && account ? ` · ${account.display_name}` : ""}
                 {chat?.kind === "channel" ? " · channel" : ""}
               </AppText>
-              {typing && !directChat ? (
+              {capabilities.typing && typing && !directChat ? (
                 <>
                   <AppText variant="micro">·</AppText>
-                  <TypingDots />
+                  <TypingDots label={t("chat.typing")} />
                 </>
               ) : null}
             </View>
@@ -2338,10 +2426,12 @@ export default function ConversationScreen() {
       <MessageActionsSheet
         message={actionMessage}
         capabilities={capabilities}
+        chatKind={chat?.kind}
         source={chat?.source ?? "local"}
         userId={auth.user?.id}
         onClose={() => setActionMessage(null)}
         onReply={setReplyTo}
+        onReplyPrivately={replyPrivately}
         onEdit={setEditing}
         onDelete={deleteMessage}
         onReveal={revealMessage}

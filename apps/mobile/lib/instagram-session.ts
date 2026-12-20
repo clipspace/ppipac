@@ -219,6 +219,62 @@ export const INSTAGRAM_LOGIN_CLICK_SCRIPT = `(function () {
 true;`;
 
 /**
+ * Wipes the WebView's own page storage (localStorage/sessionStorage) when the
+ * sign-in sheet closes or finishes. Cookies are cleared separately through the
+ * native cookie manager.
+ */
+export const INSTAGRAM_CLEAR_STORAGE_SCRIPT = `(function () {
+  try { window.localStorage.clear(); } catch (e) {}
+  try { window.sessionStorage.clear(); } catch (e) {}
+})();
+true;`;
+
+/** Dependencies for clearing the Instagram login WebView; kept injectable for tests. */
+export interface InstagramBrowserClearDeps {
+  cookieManager: {
+    clearAll: (useWebKit?: boolean) => Promise<boolean>;
+    flush?: () => Promise<void>;
+  } | null;
+  injectScript?: (script: string) => void;
+  clearCache?: (includeDiskFiles: boolean) => void;
+  clearHistory?: () => void;
+  clearFormData?: () => void;
+}
+
+/**
+ * Clear everything the login WebView could have kept: cookies, WebView
+ * history/disk cache, form data, and DOM storage. Every step is best effort so
+ * one failed native bridge cannot leave the sheet open or crash sign-out.
+ */
+export async function clearInstagramBrowserData(
+  deps: InstagramBrowserClearDeps,
+): Promise<void> {
+  for (const step of [
+    () => deps.injectScript?.(INSTAGRAM_CLEAR_STORAGE_SCRIPT),
+    () => deps.clearHistory?.(),
+    () => deps.clearFormData?.(),
+    () => deps.clearCache?.(true),
+  ]) {
+    try {
+      step();
+    } catch {
+      // Best effort; continue clearing the remaining stores.
+    }
+  }
+  if (!deps.cookieManager) return;
+  try {
+    await deps.cookieManager.clearAll(true);
+  } catch {
+    // A cookie store that cannot be cleared must not crash the sheet.
+  }
+  try {
+    await deps.cookieManager.flush?.();
+  } catch {
+    // Flushing is best effort; the in-memory jar was still cleared.
+  }
+}
+
+/**
  * Runs before Instagram's own scripts. Plain Android WebView WebAuthn either
  * refuses or hands off to Credential Manager, which fails for instagram.com
  * because our package is not in Instagram's Digital Asset Links. Removing the

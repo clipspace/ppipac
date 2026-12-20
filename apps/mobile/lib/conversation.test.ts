@@ -156,6 +156,71 @@ describe("buildConversationItems", () => {
     expect(albums[0]!.key).toBe("album-a");
   });
 
+  it("keeps reacted and read photos out of albums so their chrome is not lost", () => {
+    const photo = (id: string, overrides: Partial<BetaMessage> = {}) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        media: { id: `m-${id}` } as BetaMessage["media"],
+        ...overrides,
+      });
+    // A reacted photo stays its own message row (reaction chips preserved).
+    const reacted = buildConversationItems([
+      photo("b"),
+      photo("a", {
+        reactions: [
+          {
+            emoji: "❤️",
+            sender_id: "u2",
+            timestamp: "2026-12-09T10:01:00.000Z",
+          },
+        ],
+      }),
+    ]);
+    expect(reacted.filter((item) => item.kind === "album")).toHaveLength(0);
+    expect(reacted.filter((item) => item.kind === "message")).toHaveLength(2);
+
+    // An outgoing photo with read receipts stays out too (seen-by preserved).
+    const read = buildConversationItems([
+      photo("b", { direction: "outgoing", sender_id: "me" }),
+      photo("a", {
+        direction: "outgoing",
+        sender_id: "me",
+        status: "read",
+        reads: [
+          {
+            remote_id: "u2@s.whatsapp.net",
+            name: "Bob",
+            read_at: "2026-12-09T10:01:00.000Z",
+          },
+        ],
+      }),
+    ]);
+    expect(read.filter((item) => item.kind === "album")).toHaveLength(0);
+    expect(read.filter((item) => item.kind === "message")).toHaveLength(2);
+
+    // Two plain photos on either side of an ineligible one stay separate.
+    const split = buildConversationItems([
+      photo("c"),
+      photo("b", {
+        reactions: [
+          {
+            emoji: "👍",
+            sender_id: "u2",
+            timestamp: "2026-12-09T10:01:00.000Z",
+          },
+        ],
+      }),
+      photo("a"),
+    ]);
+    expect(split.filter((item) => item.kind === "album")).toHaveLength(0);
+    expect(split.filter((item) => item.kind === "message")).toHaveLength(3);
+
+    // Still merges when the album members carry neither reactions nor reads.
+    const clean = buildConversationItems([photo("b"), photo("a")]);
+    expect(clean.filter((item) => item.kind === "album")).toHaveLength(1);
+  });
+
   it("does not merge across a text, a sender or the group window", () => {
     const photo = (id: string, timestamp?: string) =>
       message(id, {
