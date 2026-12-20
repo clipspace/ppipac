@@ -62,18 +62,19 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 7
+    const val VERSION = 8
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
     private const val CHAT = "c"
     private const val MESSAGE = "m"
     /**
-     * The row, the four preview-mark facts (v3), and the inbox filter/search
+     * The row, the four preview-mark facts (v3), the inbox filter/search
      * fields (v7): archived, pinned, snoozed_until, account_id, source and the
-     * newest message's text.
+     * newest message's text, and the newest message's own timestamp (v8) for
+     * the stale-head refresh.
      */
-    private const val CHAT_FIELDS = 20
+    private const val CHAT_FIELDS = 21
     /**
      * Eleven message fields, the attachment ref the bubble draws, the
      * missing-attachment reason/size pair (v4), and the poll JSON the card
@@ -174,7 +175,8 @@ object MessageCache {
         val index = chats.indexOfFirst { it.id == message.chatId }
         if (index < 0) return chats
         val current = chats[index]
-        val isNewest = timeValue(message.timestamp) >= timeValue(current.lastMessageAt.orEmpty())
+        val currentStamp = current.lastMessageTimestamp ?: current.lastMessageAt.orEmpty()
+        val isNewest = timeValue(message.timestamp) >= timeValue(currentStamp)
         val alreadyCounted = current.lastMessageId == message.id
         val muted = current.muted
         val unread = if (
@@ -203,6 +205,7 @@ object MessageCache {
                 lastMediaKind = message.media?.kind,
                 lastHasPoll = message.poll != null,
                 lastStatus = message.status,
+                lastMessageTimestamp = message.timestamp,
             )
             else -> current.copy(unreadCount = unread)
         }
@@ -323,6 +326,7 @@ object MessageCache {
             appendField(chat.accountId.orEmpty())
             appendField(chat.source)
             appendField(chat.lastMessageText.orEmpty())
+            appendField(chat.lastMessageTimestamp.orEmpty())
             append('\n')
         }
         cache.messages.forEach { (chatId, messages) ->
@@ -393,6 +397,7 @@ object MessageCache {
             accountId = unescape(fields[17]).ifEmpty { null },
             source = unescape(fields[18]).ifEmpty { "whatsapp" },
             lastMessageText = unescape(fields[19]).ifEmpty { null },
+            lastMessageTimestamp = unescape(fields[20]).ifEmpty { null },
         )
     }
 

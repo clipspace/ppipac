@@ -47,6 +47,14 @@ data class Chat(
      * addition to the stored preview, as `index.tsx` does.
      */
     val lastMessageText: String? = null,
+    /**
+     * The newest message's own timestamp (`last_message.timestamp` in the
+     * bootstrap row), beside the chat's `last_message_at`. The stale-head rule
+     * in `lib/message-cache.ts` compares the cached log against the newer of
+     * the two, because a `chat.updated` can move `last_message_at` without
+     * repeating the message body.
+     */
+    val lastMessageTimestamp: String? = null,
 )
 
 /**

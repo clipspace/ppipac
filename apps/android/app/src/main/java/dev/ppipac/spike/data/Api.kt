@@ -125,6 +125,7 @@ class Api {
                     lastHasPoll = last?.poll != null,
                     lastStatus = last?.status,
                     lastMessageText = last?.text,
+                    lastMessageTimestamp = last?.timestamp,
                 ) to last,
             )
         }

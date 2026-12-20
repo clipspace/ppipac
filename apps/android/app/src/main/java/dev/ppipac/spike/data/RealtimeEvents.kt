@@ -137,6 +137,7 @@ object RealtimeEvents {
                     lastHasPoll = message.poll != null,
                     lastStatus = message.status,
                     lastMessageText = message.text,
+                    lastMessageTimestamp = message.timestamp,
                 )
             }
         }

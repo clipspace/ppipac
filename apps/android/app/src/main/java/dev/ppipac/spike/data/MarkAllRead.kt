@@ -65,6 +65,8 @@ fun applyReadChats(rows: List<Chat>, chats: List<Chat>): List<Chat> {
                 lastMediaKind = existing.lastMediaKind,
                 lastHasPoll = existing.lastHasPoll,
                 lastStatus = existing.lastStatus,
+                lastMessageText = existing.lastMessageText,
+                lastMessageTimestamp = existing.lastMessageTimestamp,
             )
         }
     }

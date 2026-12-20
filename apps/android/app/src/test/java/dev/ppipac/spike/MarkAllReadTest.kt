@@ -23,6 +23,8 @@ class MarkAllReadTest {
         lastDirection: String? = "incoming",
         lastKind: String? = "text",
         lastStatus: String? = null,
+        lastMessageText: String? = "hi",
+        lastMessageTimestamp: String? = "2026-12-16T10:00:00Z",
     ) = Chat(
         id = id,
         title = title,
@@ -35,6 +37,8 @@ class MarkAllReadTest {
         lastDirection = lastDirection,
         lastKind = lastKind,
         lastStatus = lastStatus,
+        lastMessageText = lastMessageText,
+        lastMessageTimestamp = lastMessageTimestamp,
     )
 
     @Test
@@ -68,6 +72,8 @@ class MarkAllReadTest {
             lastDirection = null,
             lastKind = null,
             lastStatus = null,
+            lastMessageText = null,
+            lastMessageTimestamp = null,
         )
         val next = applyReadChats(rows, listOf(returned))
 
@@ -78,6 +84,8 @@ class MarkAllReadTest {
         assertEquals("incoming", a.lastDirection)
         assertEquals("read", a.lastStatus)
         assertEquals("hi", a.preview)
+        assertEquals("hi", a.lastMessageText)
+        assertEquals("2026-12-16T10:00:00Z", a.lastMessageTimestamp)
         assertEquals(1, next.first { it.id == "b" }.unreadCount)
     }
 

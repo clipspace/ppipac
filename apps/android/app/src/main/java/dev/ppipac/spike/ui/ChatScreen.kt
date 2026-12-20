@@ -83,6 +83,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -116,6 +117,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ppipac.spike.data.GROUP_GUTTER
 import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
 import dev.ppipac.spike.data.MEDIA_BUBBLE_PADDING
@@ -205,6 +209,8 @@ fun ChatScreen(
     onVotePoll: suspend (Message, List<String>) -> Unit,
     onClosePoll: suspend (Message) -> Unit,
     onLoadOlder: () -> Unit,
+    onChatResumed: () -> Unit,
+    onCheckStaleHead: () -> Unit,
     onRetry: (String) -> Unit,
     onRetryConnection: () -> Unit,
     onToggleHud: () -> Unit,
@@ -227,6 +233,45 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     /** The message whose reader list is open, or null when the sheet is closed. */
     var seenByMessage by remember { mutableStateOf<Message?>(null) }
+
+    /*
+     * Return to the foreground: refresh the newest page and the read receipt,
+     * as the AppState `active` listener does in `chat/[id].tsx` after a
+     * background/inactive pass. A fresh mount is not a resume; the open action
+     * already loads the newest page and marks read.
+     */
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, route.id) {
+        var backgrounded = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> backgrounded = true
+                Lifecycle.Event.ON_RESUME -> if (backgrounded) {
+                    backgrounded = false
+                    onChatResumed()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    /*
+     * The cached log is never refetched wholesale. When the inbox row knows a
+     * newer message than the log (cold start, a bridge that was offline), pull
+     * just the newest page once for that row version.
+     */
+    val headRow = state.chats.firstOrNull { it.id == route.id }
+    LaunchedEffect(
+        route.id,
+        headRow?.lastMessageTimestamp,
+        headRow?.lastMessageAt,
+        state.messages.lastOrNull()?.timestamp,
+        state.loadingMessages,
+    ) {
+        if (!state.loadingMessages) onCheckStaleHead()
+    }
 
     /**
      * Deadline (epoch ms) of the tail pin, 0 when idle, as `nextTailPin()` in

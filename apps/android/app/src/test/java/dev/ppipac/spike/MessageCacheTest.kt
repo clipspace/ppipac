@@ -48,6 +48,7 @@ class MessageCacheTest {
         lastMessageId = lastMessageId,
         lastDirection = lastDirection,
         lastStatus = lastStatus,
+        lastMessageTimestamp = "2026-12-14T09:00:00Z",
     )
 
     private fun message(
@@ -407,6 +408,8 @@ class MessageCacheTest {
         assertEquals("m-2", next.lastMessageId)
         // RN still moves the chat's activity stamp when the message is newest.
         assertEquals("2026-12-14T10:00:00Z", next.lastMessageAt)
+        // The last-message facts stay as they were, including its own stamp.
+        assertEquals("2026-12-14T09:00:00Z", next.lastMessageTimestamp)
     }
 
     @Test
@@ -417,6 +420,7 @@ class MessageCacheTest {
         assertEquals("new text", next.preview)
         assertEquals("m-new", next.lastMessageId)
         assertEquals("2026-12-14T10:00:00Z", next.lastMessageAt)
+        assertEquals("2026-12-14T10:00:00Z", next.lastMessageTimestamp)
     }
 
     @Test

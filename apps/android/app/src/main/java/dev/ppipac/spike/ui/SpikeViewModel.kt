@@ -180,6 +180,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var markAllStatusJob: Job? = null
     private var catchUpJob: Job? = null
     private val seenEvents = RealtimeEvents.SeenEvents()
+    /** The chat row version of the last stale-head fetch, as `headFetchRef`. */
+    private var headFetchKey: String? = null
     private var pending = 0
     private var uploadSeq = 0
     /** A locally verified DEK waiting for its server unlock confirmation. */
@@ -503,6 +505,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
         // What this device already saw, painted before the request answers.
         val stored = cache?.messages?.get(chat.id).orEmpty()
+        headFetchKey = null
         state = state.copy(
             route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind, chat.source),
             messages = stored,
@@ -533,7 +536,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val page = api.messages(chat.id, limit = 40)
+                val page = api.messages(chat.id, limit = MESSAGE_PAGE_LIMIT)
                 if ((state.route as? Route.Chat)?.id != chat.id) return@launch
                 state = state.copy(
                     messages = mergeNewestPage(state.messages, page.messages),
@@ -556,19 +559,85 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             // Marking read is a quiet background nicety; offline the copy is empty.
+            markChatReadNow(chat.id)
+        }
+    }
+
+    /**
+     * The open chat came back to the foreground: catch up the newest page and
+     * refresh the read receipt, as the AppState `active` listener in
+     * `chat/[id].tsx` does after a background/inactive pass. Best effort and
+     * silent; the socket and delta sync remain the live path.
+     */
+    fun onChatResumed() {
+        val route = state.route as? Route.Chat ?: return
+        if (state.demo) return
+        refreshNewestPage()
+        viewModelScope.launch { markChatReadNow(route.id) }
+    }
+
+    /**
+     * Pull just the newest page and merge it into the loaded log, as
+     * `refreshNewestPage()` in `chat/[id].tsx`: the older pages the reader can
+     * scroll back to stay untouched, and a failure is quiet because the next
+     * focus retries.
+     */
+    private fun refreshNewestPage() {
+        val route = state.route as? Route.Chat ?: return
+        if (state.demo) return
+        viewModelScope.launch {
             try {
-                api.markRead(chat.id)
-                state = state.copy(
-                    chats = state.chats.map { if (it.id == chat.id) it.copy(unreadCount = 0) else it },
-                )
+                val page = api.messages(route.id, limit = MESSAGE_PAGE_LIMIT)
+                if ((state.route as? Route.Chat)?.id != route.id) return@launch
+                state = state.copy(messages = mergeNewestPage(state.messages, page.messages))
                 rememberWorkspace()
             } catch (_: Exception) {
-                // The banner already explains why the unread badge is not clearing.
+                // Best effort; the socket and delta sync remain the live path.
             }
         }
     }
 
+    /**
+     * If the inbox row knows a newer message than the loaded log, pull just the
+     * newest page once for this row version, as the `staleHead` effect in
+     * `chat/[id].tsx`. A failure clears the key so the next row move retries.
+     */
+    fun refreshStaleHead() {
+        val route = state.route as? Route.Chat ?: return
+        if (state.demo || state.loadingMessages) return
+        val row = state.chats.firstOrNull { it.id == route.id } ?: return
+        val newest = state.messages.lastOrNull()?.timestamp
+        if (!isHeadStale(true, newest, row.lastMessageTimestamp, row.lastMessageAt)) return
+        val key = headFetchKey(route.id, row.lastMessageTimestamp, row.lastMessageAt)
+        if (headFetchKey == key) return
+        headFetchKey = key
+        viewModelScope.launch {
+            try {
+                val page = api.messages(route.id, limit = MESSAGE_PAGE_LIMIT)
+                if ((state.route as? Route.Chat)?.id != route.id) return@launch
+                state = state.copy(messages = mergeNewestPage(state.messages, page.messages))
+                rememberWorkspace()
+            } catch (_: Exception) {
+                if (headFetchKey == key) headFetchKey = null
+            }
+        }
+    }
+
+    /** Mark the open chat read and clear its local unread count, quietly. */
+    private suspend fun markChatReadNow(chatId: String) {
+        try {
+            api.markRead(chatId)
+            state = state.copy(
+                chats = state.chats.map { if (it.id == chatId) it.copy(unreadCount = 0) else it },
+            )
+            rememberWorkspace()
+        } catch (_: Exception) {
+            // The banner already explains why the unread badge is not clearing.
+        }
+    }
+
     fun back() {
+        headFetchKey = null
         state = state.copy(
             route = Route.Inbox,
             messages = emptyList(),
@@ -588,7 +657,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(loadingOlder = true)
         viewModelScope.launch {
             try {
-                val page = api.messages(route.id, before = cursor, limit = 40)
+                val page = api.messages(route.id, before = cursor, limit = MESSAGE_PAGE_LIMIT)
                 val known = state.messages.mapTo(HashSet()) { it.id }
                 val older = page.messages.filter { it.id !in known }
                 state = state.copy(
@@ -1100,7 +1169,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         if (state.loadingMessages) return
         viewModelScope.launch {
             try {
-                val page = api.messages(route.id, limit = 40)
+                val page = api.messages(route.id, limit = MESSAGE_PAGE_LIMIT)
                 val optimistic = state.messages.filter { it.pending || it.failed }
                 val history = state.messages.filterNot { it.pending || it.failed }
                 state = state.copy(
@@ -1280,6 +1349,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                                 lastMediaKind = it.lastMediaKind,
                                 lastHasPoll = it.lastHasPoll,
                                 lastStatus = it.lastStatus,
+                                lastMessageTimestamp = it.lastMessageTimestamp,
                             )
                         } else {
                             it

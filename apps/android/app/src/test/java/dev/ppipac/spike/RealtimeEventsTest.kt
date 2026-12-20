@@ -63,6 +63,7 @@ class RealtimeEventsTest {
         lastHasPoll = false,
         lastStatus = "sent",
         lastMessageText = "old text",
+        lastMessageTimestamp = "2026-12-19T08:00:00Z",
     )
 
     @Test
@@ -233,6 +234,7 @@ class RealtimeEventsTest {
         assertEquals("media", updated.lastKind)
         assertTrue(updated.lastHasPoll)
         assertEquals("read", updated.lastStatus)
+        assertEquals("2026-12-19T09:00:00Z", updated.lastMessageTimestamp)
         assertEquals(rows[1], next.first { it.id == "c2" })
     }
 
