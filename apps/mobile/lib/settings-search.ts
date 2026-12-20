@@ -43,7 +43,6 @@ export const SECTION_ROW_KEYS: Record<
     { label: "Automatic unlock" },
     { label: "Quick PIN" },
     { label: "Turn off quick PIN" },
-    { label: "Device unlock" },
     { label: "Fingerprint unlock" },
     { label: "Face unlock" },
     { label: "Device PIN" },
@@ -107,7 +106,6 @@ export const SECTION_ROW_KEYS: Record<
   ],
   backup: [
     { label: "Download backup" },
-    { label: "Backup ready" },
   ],
   feedback: [
     { label: "Send feedback" },
@@ -326,9 +324,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "translation",
     "translations",
     "translate",
-    "app icon",
     "launcher",
-    "icon",
     "pinch",
     "zoom",
     "photo",
@@ -358,12 +354,14 @@ function groupTitle(group: SettingsGroupId): string {
   return SETTINGS_GROUPS.find((entry) => entry.id === group)?.title ?? group;
 }
 
-function rowSearchText(
+function rowSearchTexts(
   entry: SettingsRowSearchEntry,
   translateRow: (key: TranslationKey) => string,
-): string {
-  if (typeof entry === "string") return translateRow(entry);
-  return entry.label;
+): string[] {
+  if (typeof entry !== "string") return [entry.label];
+  const localized = translateRow(entry);
+  const english = translate("en", entry);
+  return localized === english ? [localized] : [localized, english];
 }
 
 function searchableText(
@@ -371,8 +369,8 @@ function searchableText(
   translateRow: (key: TranslationKey) => string,
 ): string {
   const keywords = SETTINGS_SEARCH_KEYWORDS[row.id] ?? [];
-  const rowTexts = (SECTION_ROW_KEYS[row.id] ?? []).map((entry) =>
-    rowSearchText(entry, translateRow),
+  const rowTexts = (SECTION_ROW_KEYS[row.id] ?? []).flatMap((entry) =>
+    rowSearchTexts(entry, translateRow),
   );
   return [
     row.title,

@@ -96,10 +96,21 @@ export default function SettingsScreen() {
 
   const rows = sections(state, t);
   const visibleRows = filterSettingsSections(rows, query, t);
-  const visibleGroups = SETTINGS_GROUPS.map((group) => ({
-    group,
-    rows: visibleRows.filter((row) => row.group === group.id),
-  })).filter((entry) => entry.rows.length > 0);
+  // Keep the filter's priority order (title matches first) even when two
+  // groups are interleaved, instead of re-partitioning into SETTINGS_GROUPS.
+  const visibleGroups: Array<{
+    group: (typeof SETTINGS_GROUPS)[number];
+    rows: typeof visibleRows;
+  }> = [];
+  for (const row of visibleRows) {
+    const last = visibleGroups[visibleGroups.length - 1];
+    if (last && last.group.id === row.group) {
+      last.rows.push(row);
+      continue;
+    }
+    const group = SETTINGS_GROUPS.find((entry) => entry.id === row.group);
+    if (group) visibleGroups.push({ group, rows: [row] });
+  }
   const trimmedQuery = query.trim();
 
   return (

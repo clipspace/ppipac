@@ -142,6 +142,8 @@ describe("settings search", () => {
     expect(ids("Jazyk", czech)).toEqual(["device"]);
     expect(ids("Jazyk rozhraní", czech)).toEqual(["device"]);
     expect(ids("Vibrace", czech)).toContain("notifications");
+    // English aliases stay searchable even when rows render in Czech.
+    expect(ids("interface", czech)).toEqual(["device"]);
   });
 
   it("finds device rows and synonyms from app icon to update", () => {
