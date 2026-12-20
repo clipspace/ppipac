@@ -412,6 +412,8 @@ export const tr: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Hesapları aç",
   "experimental.openSettings": "Deneysel ayarları aç",
   "experimental.retry": "Yeniden dene",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Daha fazla yükle",
   "experimental.feed.loading": "Instagram akışı yükleniyor",
   "experimental.feed.loadingMore": "Daha fazla yükleniyor…",

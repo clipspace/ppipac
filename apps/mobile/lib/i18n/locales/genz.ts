@@ -344,6 +344,8 @@ export const genz: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Open Accounts 👥",
   "experimental.openSettings": "Open Experimental settings ⚙️",
   "experimental.retry": "Retry 🔁",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Load more ⬇️",
   "experimental.feed.loading": "Loading Instagram feed ⏳",
   "experimental.feed.loadingMore": "Loading more… ⏳",

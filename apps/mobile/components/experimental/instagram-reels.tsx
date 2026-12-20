@@ -41,8 +41,8 @@ import {
   compactInstagramCount,
   instagramFeedError,
   instagramRelativeTime,
-  mergeInstagramPage,
   reelShouldPlay,
+  walkInstagramNextPage,
 } from "@/lib/experimental-instagram";
 import { initials, truncate } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -716,7 +716,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         ) {
           return;
         }
-        setInitialError(instagramFeedError(cause));
+        setInitialError(instagramFeedError(cause, "reels"));
       } finally {
         if (request === generationRef.current) {
           busyFirstRef.current = false;
@@ -743,20 +743,22 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
       setLoadingMore(true);
       setLoadMoreError(null);
       try {
-        const page = await api.instagramReels(
-          accountId,
+        // Bound empty pages and stop on repeated cursors: walking them used to
+        // loop forever on end-reached and re-render on every response.
+        const merged = await walkInstagramNextPage(
+          itemsRef.current,
           cursor,
-          controller.signal,
+          (nextCursor) =>
+            api.instagramReels(accountId, nextCursor, controller.signal),
+          {
+            maxEmptyPageHops: MAX_EMPTY_PAGE_HOPS,
+            isCancelled: () =>
+              !aliveRef.current ||
+              request !== generationRef.current ||
+              controller.signal.aborted,
+          },
         );
         if (!aliveRef.current || request !== generationRef.current) return;
-        // Stop auto-loading on a page with no new ids or a repeated cursor:
-        // walking it would loop forever on end-reached.
-        const merged = mergeInstagramPage(
-          itemsRef.current,
-          page.items,
-          cursor,
-          page.next_cursor,
-        );
         itemsRef.current = merged.items;
         setItems(merged.items);
         cursorRef.current = merged.nextCursor;
@@ -770,7 +772,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
           return;
         }
         loadMoreBlockedRef.current = true;
-        setLoadMoreError(instagramFeedError(cause));
+        setLoadMoreError(instagramFeedError(cause, "reels"));
       } finally {
         if (request === generationRef.current) {
           loadingMoreRef.current = false;
@@ -841,6 +843,14 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   }, []);
 
   const handleEndReached = useCallback(() => {
+    if (
+      busyFirstRef.current ||
+      loadingMoreRef.current ||
+      loadMoreBlockedRef.current ||
+      cursorRef.current === null
+    ) {
+      return;
+    }
     void loadMore();
   }, [loadMore]);
 

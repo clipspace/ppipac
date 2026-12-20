@@ -9,7 +9,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { api, isUnsupported } from "./api";
-import { DEFAULT_SOURCES } from "./beta";
+import { normalizeAccounts, DEFAULT_SOURCES } from "./beta";
 import { queryClient, queryKeys, useCachedData } from "./query";
 import type { BridgeAccount, SourceInfo } from "./types";
 
@@ -23,13 +23,21 @@ export interface SourcesState {
   supported: boolean;
 }
 
+/**
+ * Normalize accounts read back from the persisted query cache. A cache written
+ * by an older build can be missing `capabilities` (or camelCase fields); the
+ * settings/experimental gate must never crash on that shape, and screens need
+ * a complete BridgeAccount.
+ */
+export function normalizeAccountsState(state: AccountsState): AccountsState {
+  const accounts = normalizeAccounts(state.accounts);
+  return { accounts, supported: state.supported };
+}
+
 export function readAccountsState(): AccountsState {
-  return (
-    queryClient.getQueryData<AccountsState>(queryKeys.accounts) ?? {
-      accounts: [],
-      supported: true,
-    }
-  );
+  const cached = queryClient.getQueryData<AccountsState>(queryKeys.accounts);
+  if (!cached) return { accounts: [], supported: true };
+  return normalizeAccountsState(cached);
 }
 
 export function readAccounts(): BridgeAccount[] {
@@ -38,7 +46,7 @@ export function readAccounts(): BridgeAccount[] {
 
 export function setAccountsCache(accounts: BridgeAccount[], supported = true): void {
   queryClient.setQueryData<AccountsState>(queryKeys.accounts, {
-    accounts,
+    accounts: normalizeAccounts(accounts),
     supported,
   });
 }
@@ -96,7 +104,7 @@ export function useAccounts(): AccountsState & {
   error: unknown;
   refetch: () => void;
 } {
-  const query = useQuery<AccountsState>({
+  const query = useQuery<AccountsState, unknown, AccountsState>({
     queryKey: queryKeys.accounts,
     queryFn: async () => {
       try {
@@ -106,6 +114,7 @@ export function useAccounts(): AccountsState & {
         throw error;
       }
     },
+    select: normalizeAccountsState,
     staleTime: 30_000,
     retry: false,
   });
@@ -145,5 +154,6 @@ export function useSources(): SourcesState & {
 
 /** Cached accounts for components that must not trigger a fetch (rows/sheets). */
 export function useCachedAccounts(): AccountsState {
-  return useCachedData<AccountsState>(queryKeys.accounts) ?? readAccountsState();
+  const cached = useCachedData<AccountsState>(queryKeys.accounts);
+  return cached ? normalizeAccountsState(cached) : readAccountsState();
 }

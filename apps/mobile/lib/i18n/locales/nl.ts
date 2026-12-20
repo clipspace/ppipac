@@ -412,6 +412,8 @@ export const nl: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Accounts openen",
   "experimental.openSettings": "Experimentele instellingen openen",
   "experimental.retry": "Opnieuw proberen",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Meer laden",
   "experimental.feed.loading": "Instagram-feed laden",
   "experimental.feed.loadingMore": "Meer laden…",

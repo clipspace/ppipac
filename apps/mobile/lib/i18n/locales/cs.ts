@@ -410,6 +410,8 @@ export const cs: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Otevřít účty",
   "experimental.openSettings": "Otevřít experimentální nastavení",
   "experimental.retry": "Zkusit znovu",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Načíst další",
   "experimental.feed.loading": "Načítání Instagram feedu",
   "experimental.feed.loadingMore": "Načítám další…",

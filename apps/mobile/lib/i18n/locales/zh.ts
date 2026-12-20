@@ -355,6 +355,8 @@ export const zh: Record<TranslationKey, string> = {
   "experimental.openAccounts": "打开账户",
   "experimental.openSettings": "打开实验性功能设置",
   "experimental.retry": "重试",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "加载更多",
   "experimental.feed.loading": "正在加载 Instagram 动态",
   "experimental.feed.loadingMore": "正在加载更多…",

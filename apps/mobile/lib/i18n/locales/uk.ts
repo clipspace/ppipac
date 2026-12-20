@@ -426,6 +426,8 @@ export const uk: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Відкрити акаунти",
   "experimental.openSettings": "Відкрити експериментальні налаштування",
   "experimental.retry": "Повторити",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Завантажити ще",
   "experimental.feed.loading": "Завантаження стрічки Instagram",
   "experimental.feed.loadingMore": "Завантаження…",

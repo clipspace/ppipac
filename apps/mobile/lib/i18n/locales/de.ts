@@ -424,6 +424,8 @@ export const de: Record<TranslationKey, string> = {
   "experimental.openAccounts": "Konten öffnen",
   "experimental.openSettings": "Experimentelle Einstellungen öffnen",
   "experimental.retry": "Erneut versuchen",
+  "experimental.error.title": "Instagram view ran into a problem",
+  "experimental.error.body": "This experimental view could not be drawn. Retry, or go back and try the other tab.",
   "experimental.loadMore": "Mehr laden",
   "experimental.feed.loading": "Instagram-Feed wird geladen",
   "experimental.feed.loadingMore": "Mehr wird geladen…",
