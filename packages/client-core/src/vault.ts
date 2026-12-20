@@ -16,6 +16,8 @@ import type { EncryptedVault, KekSource, Vault, VaultKdf } from "@ppipac/contrac
  */
 
 export const PIN_MIN_LENGTH = 6;
+/** Device-local quick PIN length; matches `QUICK_PIN_PATTERN` in the mobile app. */
+export const QUICK_PIN_MIN_LENGTH = 4;
 export const DEK_BYTES = 32;
 export const SALT_BYTES = 16;
 export const NONCE_BYTES = 24;
@@ -416,8 +418,8 @@ export async function wrapDekForPin(
   dek: Uint8Array,
   cost: KdfCost = DEFAULT_KDF,
 ): Promise<LocalKeyWrap> {
-  if (pin.length < PIN_MIN_LENGTH) {
-    throw new Error(`PIN must be at least ${PIN_MIN_LENGTH} characters`);
+  if (pin.length < QUICK_PIN_MIN_LENGTH) {
+    throw new Error(`PIN must be at least ${QUICK_PIN_MIN_LENGTH} characters`);
   }
   if (dek.length !== DEK_BYTES) {
     throw new VaultUnlockError("invalid_vault", "Unexpected DEK length");

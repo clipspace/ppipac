@@ -191,7 +191,7 @@ a deliberate weakening of the same-vault rule:
   unlock has "Ask for the password on launch" to turn it off; sign-out, a 401,
   five wrong quick PINs or a server change delete the copy.
 
-- **Quick PIN** — a 6–12 digit PIN seals a copy of the DEK with Argon2id
+- **Quick PIN** — a 4–12 digit PIN seals a copy of the DEK with Argon2id
   (`DEFAULT_KDF`, AAD `ppipac:v1:quick:<username>`) and the blob is kept in the
   OS keystore via `expo-secure-store`. Opening it derives the key locally.
 - **Fingerprint / face / device PIN** — the DEK copy is stored with
