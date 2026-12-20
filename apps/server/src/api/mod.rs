@@ -2987,18 +2987,23 @@ async fn send_message(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
+    let mut retry_existing: Option<Message> = None;
     if let Some(client_id) = client_id.as_deref() {
         if client_id.chars().count() > 200 {
             return Err(AppError::bad_request("invalid client_id"));
         }
         // A retry of a send already accepted (for example a timeout where the
         // HTTP response was lost) must return the original row, never a
-        // duplicate message or a second bridge send.
+        // duplicate message or a second bridge send. A failed row is the
+        // exception: the retry takes ownership and resends it.
         if let Some(existing) = storage
             .find_message_by_client_id(chat.id, client_id)
             .await?
         {
-            return Ok((StatusCode::CREATED, Json(existing)));
+            if existing.status != DeliveryStatus::Failed {
+                return Ok((StatusCode::CREATED, Json(existing)));
+            }
+            retry_existing = Some(existing);
         }
     }
     if let Some(thread_id) = input.thread_id.as_deref() {
@@ -3099,32 +3104,55 @@ async fn send_message(
         None => None,
     };
 
-    let message = storage
-        .insert_message(NewMessage {
-            client_id: client_id.clone(),
-            id: None,
-            chat_id: chat.id,
-            remote_id: None,
-            sender_id: Some(session.user.id.to_string()),
-            sender_name: Some(session.user.username.clone()),
-            sender_avatar: None,
-            direction: Direction::Outgoing,
-            kind,
-            text: message_text.clone(),
-            media_id: media.as_ref().map(|media| media.id),
-            timestamp: now(),
-            view_once: input.view_once,
-            reply_to: input.reply_to,
-            status: DeliveryStatus::Pending,
-            raw_metadata: None,
-            poll: poll.clone(),
-            thread_id: thread_id.clone(),
-            source,
-            account_id: chat.account_id,
-        })
-        .await?;
-
-    index_message(&state, session.user.id, &storage, &message).await;
+    let message = if let Some(existing) = retry_existing {
+        if storage.claim_failed_retry(existing.id).await? {
+            load_message(&storage, existing.id).await?
+        } else {
+            // Another retry already took ownership; return its current state.
+            let current = load_message(&storage, existing.id).await?;
+            return Ok((StatusCode::CREATED, Json(current)));
+        }
+    } else {
+        let (message, inserted) = storage
+            .claim_message(NewMessage {
+                client_id: client_id.clone(),
+                id: None,
+                chat_id: chat.id,
+                remote_id: None,
+                sender_id: Some(session.user.id.to_string()),
+                sender_name: Some(session.user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind,
+                text: message_text.clone(),
+                media_id: media.as_ref().map(|media| media.id),
+                timestamp: now(),
+                view_once: input.view_once,
+                reply_to: input.reply_to,
+                status: DeliveryStatus::Pending,
+                raw_metadata: None,
+                poll: poll.clone(),
+                thread_id: thread_id.clone(),
+                source,
+                account_id: chat.account_id,
+            })
+            .await?;
+        if !inserted {
+            // A concurrent request won the claim. Only a failed row is ours to
+            // retry; any other status means that request owns the send.
+            if message.status != DeliveryStatus::Failed {
+                return Ok((StatusCode::CREATED, Json(message)));
+            }
+            if !storage.claim_failed_retry(message.id).await? {
+                let current = load_message(&storage, message.id).await?;
+                return Ok((StatusCode::CREATED, Json(current)));
+            }
+            load_message(&storage, message.id).await?
+        } else {
+            index_message(&state, session.user.id, &storage, &message).await;
+            message
+        }
+    };
 
     // A local poll is mirrored as readable text on the network; a native poll
     // is sent as the network poll object.
@@ -14011,6 +14039,205 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{other_message}");
         assert_ne!(other_message["id"], first_id.as_str());
+    }
+
+    #[tokio::test]
+    async fn concurrent_sends_with_same_client_id_reach_the_bridge_once() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-race").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let body = json!({"text": "once", "client_id": "race-1"});
+
+        let (first, second) = tokio::join!(
+            server.json(json_request(Method::POST, &url, &body, Some(&token))),
+            server.json(json_request(Method::POST, &url, &body, Some(&token))),
+        );
+        assert_eq!(first.0, StatusCode::CREATED, "{}", first.1);
+        assert_eq!(second.0, StatusCode::CREATED, "{}", second.1);
+        assert_eq!(first.1["id"], second.1["id"]);
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retrying_a_failed_client_id_resends_through_the_bridge() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-failed").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "retry-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let id = first["id"].as_str().expect("id").to_owned();
+        let message_id: Uuid = id.parse().expect("uuid");
+        storage
+            .set_status(message_id, DeliveryStatus::Failed)
+            .await
+            .expect("mark failed");
+
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "retry-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], id.as_str());
+        assert_ne!(retried["status"], "failed", "{retried}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        let row = storage
+            .get_message(message_id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_ne!(row.status, DeliveryStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn retrying_a_sent_client_id_does_not_resend() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-sent").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "sent-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        assert_eq!(first["status"], "sent");
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "sent-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], first["id"]);
+        assert_eq!(retried["status"], "sent");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_retries_of_a_failed_client_id_resend_once() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-failed-race").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let body = json!({"text": "once", "client_id": "retry-race-1"});
+
+        let (status, first) = server
+            .json(json_request(Method::POST, &url, &body, Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let id = first["id"].as_str().expect("id").to_owned();
+        let message_id: Uuid = id.parse().expect("uuid");
+        storage
+            .set_status(message_id, DeliveryStatus::Failed)
+            .await
+            .expect("mark failed");
+
+        let (first, second) = tokio::join!(
+            server.json(json_request(Method::POST, &url, &body, Some(&token))),
+            server.json(json_request(Method::POST, &url, &body, Some(&token))),
+        );
+        assert_eq!(first.0, StatusCode::CREATED, "{}", first.1);
+        assert_eq!(second.0, StatusCode::CREATED, "{}", second.1);
+        assert_eq!(first.1["id"], id.as_str());
+        assert_eq!(second.1["id"], id.as_str());
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
     }
 
     /// A bridge id is not an ack: without a receipt the send stays pending, and

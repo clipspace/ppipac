@@ -1509,12 +1509,19 @@ impl UserStorage {
     /* --------------------------------------------------------------------- */
 
     pub async fn insert_message(&self, new: NewMessage) -> Result<Message, AppError> {
+        Ok(self.claim_message(new).await?.0)
+    }
+
+    /// Insert a message, returning `(message, true)` when this call created it.
+    /// All dedupe paths return the existing row with `false` so callers can
+    /// tell an owner from a retry racing against it.
+    pub async fn claim_message(&self, new: NewMessage) -> Result<(Message, bool), AppError> {
         if let Some(remote_id) = &new.remote_id {
             if let Some(existing) = self
                 .find_message_by_remote_id(new.chat_id, remote_id)
                 .await?
             {
-                return Ok(existing);
+                return Ok((existing, false));
             }
         }
         if let Some(client_id) = &new.client_id {
@@ -1522,7 +1529,7 @@ impl UserStorage {
                 .find_message_by_client_id(new.chat_id, client_id)
                 .await?
             {
-                return Ok(existing);
+                return Ok((existing, false));
             }
         }
 
@@ -1594,7 +1601,7 @@ impl UserStorage {
                         .find_message_by_remote_id(new.chat_id, remote_id)
                         .await?
                     {
-                        return Ok(existing);
+                        return Ok((existing, false));
                     }
                 }
                 if let Some(client_id) = &new.client_id {
@@ -1602,7 +1609,7 @@ impl UserStorage {
                         .find_message_by_client_id(new.chat_id, client_id)
                         .await?
                     {
-                        return Ok(existing);
+                        return Ok((existing, false));
                     }
                 }
                 return Err(AppError::conflict("message already exists"));
@@ -1628,9 +1635,11 @@ impl UserStorage {
         .await?;
 
         self.invalidate_chat_media();
-        self.get_message(id)
+        let message = self
+            .get_message(id)
             .await?
-            .ok_or_else(|| AppError::internal("message disappeared after insert"))
+            .ok_or_else(|| AppError::internal("message disappeared after insert"))?;
+        Ok((message, true))
     }
 
     pub async fn get_message(&self, id: Uuid) -> Result<Option<Message>, AppError> {
@@ -2565,6 +2574,24 @@ impl UserStorage {
             return Err(AppError::not_found("message not found"));
         }
         Ok(())
+    }
+
+    /// Move a `failed` message back to `pending` so one retry takes ownership.
+    ///
+    /// Returns `true` only for the caller that performed the transition; a
+    /// concurrent retry gets `false` and must return the existing row without
+    /// sending it through the bridge a second time.
+    pub async fn claim_failed_retry(&self, id: Uuid) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+        )
+        .bind(DeliveryStatus::Pending.as_str())
+        .bind(now_ms())
+        .bind(id.to_string())
+        .bind(DeliveryStatus::Failed.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Move a message's delivery status forward, never back.
