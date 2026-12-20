@@ -338,6 +338,52 @@ describe("mock adapter voice notes", () => {
       ephemeral: false,
     });
 
+    // Servers that send `kind: "voice"` with no explicit flag still become a
+    // push-to-talk audio note on WhatsApp.
+    const voiceKindId = "2f1c0000-0000-4000-8000-000000000098";
+    const voiceSend = await app.inject({
+      method: "POST",
+      url: `/sessions/${VOICE_USER_ID}/send`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media: {
+          id: voiceKindId,
+          kind: "voice",
+          mime_type: "audio/ogg",
+          file_name: null,
+          view_once: false,
+          duration_ms: 2_500,
+        },
+      },
+    });
+    expect(voiceSend.statusCode).toBe(200);
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "message") &&
+          event.user_id === VOICE_USER_ID &&
+          event.data.message.media?.id === voiceKindId,
+      ),
+    );
+    const voiceEcho = collector.events.find(
+      (event) =>
+        isType(event, "message") &&
+        event.user_id === VOICE_USER_ID &&
+        event.data.message.media?.id === voiceKindId,
+    );
+    if (voiceEcho === undefined || !isType(voiceEcho, "message")) {
+      throw new Error("missing voice-kind echo");
+    }
+    expect(voiceEcho.data.message.media).toMatchObject({
+      kind: "audio",
+      voice_note: true,
+      duration_ms: 2_500,
+    });
+
     await app.inject({
       method: "POST",
       url: `/sessions/${VOICE_USER_ID}/stop`,

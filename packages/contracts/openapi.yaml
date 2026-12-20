@@ -2067,6 +2067,10 @@ paths:
                   type: boolean
                   default: false
                   description: Archive and mark as view-once immediately.
+                voice_note:
+                  type: boolean
+                  default: false
+                  description: Mark an audio upload as a push-to-talk voice note.
       responses:
         "201":
           description: Stored media metadata
@@ -3870,7 +3874,7 @@ components:
 
     MessageKind:
       type: string
-      enum: [text, image, video, audio, document, sticker, system]
+      enum: [text, image, video, audio, document, sticker, system, poll, voice, call]
 
     MediaKind:
       type: string
@@ -3908,6 +3912,10 @@ components:
           minimum: 0
         thumbnail_available:
           type: boolean
+        voice_note:
+          type: boolean
+          default: false
+          description: True when an audio attachment is a push-to-talk voice note.
 
     Reaction:
       type: object

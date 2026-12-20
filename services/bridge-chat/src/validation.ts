@@ -240,8 +240,18 @@ export function parseSendRequest(body: unknown): SendRequest {
     throw new BadRequestError(`kind must be one of: ${SEND_KINDS.join(", ")}`);
   }
   const media = parseSendMedia(record["media"]);
-  const kind: MessageKind =
-    rawKind === "media" ? (media?.kind ?? "document") : (rawKind as MessageKind);
+  const requestedKind = rawKind === "media" ? null : (rawKind as MessageKind);
+  let kind: MessageKind = requestedKind ?? (media?.kind ?? "document");
+  if (
+    media !== null &&
+    (media.voice_note === true || requestedKind === "voice") &&
+    (media.kind === undefined || media.kind === "audio")
+  ) {
+    media.kind = "voice";
+  }
+  if (media?.kind === "voice" && (kind === "audio" || kind === "document")) {
+    kind = "voice";
+  }
   const poll = record["poll"] === undefined || record["poll"] === null
     ? null
     : parsePollInput(record["poll"]);
@@ -310,6 +320,13 @@ function parseSendMedia(value: unknown): SendMediaInput | null {
       throw new BadRequestError("media.waveform must be an array of numbers");
     }
     result.waveform = waveform as number[];
+  }
+  const voiceNote = record["voice_note"];
+  if (voiceNote !== undefined && voiceNote !== null) {
+    if (typeof voiceNote !== "boolean") {
+      throw new BadRequestError("media.voice_note must be a boolean");
+    }
+    result.voice_note = voiceNote;
   }
   return result;
 }

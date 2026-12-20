@@ -51,4 +51,38 @@ describe("HttpServerClient", () => {
     expect(uploaded.id).toBe(MEDIA_ID);
     expect(calls[1]).toBe(`${BASE}/internal/accounts/${ACCOUNT_ID}/media`);
   });
+
+  it("forwards voice_note on voice uploads", async () => {
+    let body = "";
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      body = await new Response(init?.body as BodyInit).text();
+      return new Response(
+        JSON.stringify({
+          media: {
+            id: MEDIA_ID,
+            kind: "audio",
+            mime_type: "audio/ogg",
+            size_bytes: 3,
+            voice_note: true,
+          },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    const client = new HttpServerClient({ token: "test", fetchImpl });
+    const uploaded = await client.uploadMedia(BASE, ACCOUNT_ID, {
+      buffer: Buffer.from([1, 2, 3]),
+      kind: "voice",
+      mimeType: "audio/ogg",
+      fileName: "voice.ogg",
+      width: null,
+      height: null,
+      durationMs: 1_000,
+      viewOnce: false,
+      voiceNote: true,
+    });
+    expect(body).toContain('name="voice_note"');
+    expect(body).toContain("true");
+    expect((uploaded as { voice_note?: boolean }).voice_note).toBe(true);
+  });
 });

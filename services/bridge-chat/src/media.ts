@@ -15,6 +15,7 @@ export interface UploadMediaInput {
   width?: number | null;
   height?: number | null;
   durationMs?: number | null;
+  voiceNote?: boolean;
 }
 
 /** Server media endpoints the bridge depends on. */
@@ -102,6 +103,10 @@ export class HttpMediaClient implements MediaClient {
     if (input.durationMs !== null && input.durationMs !== undefined) {
       form.append("duration_ms", String(input.durationMs));
     }
+    const voiceNote = input.voiceNote ?? (input.kind === "voice" ? true : undefined);
+    if (voiceNote !== undefined) {
+      form.append("voice_note", voiceNote ? "true" : "false");
+    }
 
     const response = await this.request(
       `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/media`,
@@ -183,6 +188,7 @@ function toMediaRef(
       ? value["size_bytes"]
       : input.buffer.byteLength;
   if (size > maxBytes) return null;
+  const voiceNote = input.voiceNote ?? (input.kind === "voice" ? true : undefined);
   return {
     id: value["id"],
     kind,
@@ -202,5 +208,10 @@ function toMediaRef(
       ? value["duration_ms"]
       : (input.durationMs ?? null),
     thumbnail_available: value["thumbnail_available"] === true,
+    ...(typeof value["voice_note"] === "boolean"
+      ? { voice_note: value["voice_note"] }
+      : voiceNote !== undefined
+        ? { voice_note: voiceNote }
+        : {}),
   };
 }

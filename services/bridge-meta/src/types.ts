@@ -86,7 +86,7 @@ export interface MetaStatus {
 /* Send / mutation requests                                                  */
 /* ------------------------------------------------------------------------- */
 
-export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
+export type MediaKind = "image" | "video" | "audio" | "voice" | "document" | "sticker";
 
 export interface SendMediaInput {
   id: string;
@@ -94,6 +94,9 @@ export interface SendMediaInput {
   mime_type: string;
   file_name: string | null;
   view_once: boolean;
+  /** True when an audio attachment is a push-to-talk voice note. */
+  voice_note?: boolean;
+  duration_ms?: number | null;
 }
 
 export interface QuickReply {
@@ -204,6 +207,7 @@ export interface MediaRef {
   height: number | null;
   duration_ms: number | null;
   thumbnail_available: boolean;
+  voice_note?: boolean;
 }
 
 export type ChatKind = "direct" | "group" | "channel" | "unknown";

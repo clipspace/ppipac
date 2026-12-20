@@ -431,6 +431,7 @@ pub struct Reminder {
 /* ------------------------------------------------------------------------- */
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct MediaRef {
     pub id: Uuid,
     pub kind: MediaKind,
@@ -448,6 +449,9 @@ pub struct MediaRef {
     pub viewed_at: Option<DateTime<Utc>>,
     pub revealed_at: Option<DateTime<Utc>>,
     pub ephemeral: bool,
+    /// True when an audio attachment is a push-to-talk voice note.
+    #[serde(default)]
+    pub voice_note: bool,
     /// Voice note waveform peaks, normalised 0-100.
     pub waveform: Option<Vec<u32>>,
     pub transcription: Option<String>,
@@ -607,6 +611,7 @@ pub struct ChatMediaPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Media {
     pub id: Uuid,
     pub kind: MediaKind,
@@ -624,6 +629,7 @@ pub struct Media {
     pub expires_at: Option<DateTime<Utc>>,
     pub revealed_at: Option<DateTime<Utc>>,
     pub ephemeral: bool,
+    pub voice_note: bool,
     pub waveform: Option<Vec<u32>>,
     pub transcription: Option<String>,
     pub transcription_status: Option<String>,
@@ -647,6 +653,7 @@ impl Media {
             viewed_at: self.viewed_at,
             revealed_at: self.revealed_at,
             ephemeral: self.ephemeral,
+            voice_note: self.voice_note,
             waveform: self.waveform.clone(),
             transcription: self.transcription.clone(),
             transcription_status: self.transcription_status.clone(),
@@ -1367,6 +1374,7 @@ pub struct NewMedia {
     pub view_once: bool,
     pub ephemeral: bool,
     pub expires_at: Option<DateTime<Utc>>,
+    pub voice_note: bool,
     pub waveform: Option<Vec<u32>>,
     pub transcription: Option<String>,
     pub transcription_status: Option<String>,

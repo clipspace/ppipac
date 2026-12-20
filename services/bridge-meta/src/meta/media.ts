@@ -39,6 +39,8 @@ export function mediaKindForAttachment(type: string): MediaKind {
       return "video";
     case "audio":
       return "audio";
+    case "voice":
+      return "voice";
     default:
       return "document";
   }
@@ -51,6 +53,7 @@ function defaultMimeType(kind: MediaKind): string {
     case "video":
       return "video/mp4";
     case "audio":
+    case "voice":
       return "audio/mpeg";
     case "sticker":
       return "image/webp";
