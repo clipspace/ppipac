@@ -356,21 +356,38 @@ function resolveModelEntry(ref, { config, auth, catalog, now }) {
  * base URL stay in the list with a `reason`, so the caller can log a clear
  * skip line instead of silently dropping a provider.
  *
- * CLIP_PAL_VISION_MODEL (e.g. "opencode/subq-savant-1.4-free") puts one
- * explicit model first for image requests; the rest of the chain stays.
+ * Returns `{ models, visionModels }`: `models` is the normal text chain and
+ * `visionModels` is the image-request chain. CLIP_PAL_VISION_MODEL (e.g.
+ * "opencode/subq-savant-1.4-free") only prepends to the vision chain; it never
+ * becomes the primary model for text requests.
  */
-export function loadModels({ env = process.env, now = Date.now() } = {}) {
+export function loadModelChains({ env = process.env, now = Date.now() } = {}) {
   const paths = opencodePaths(env);
   const config = readJsoncFile(paths.config);
   const auth = readAuthEntries({ authPath: paths.auth, dbPath: paths.db });
   const catalog = readCatalog({ dbPath: paths.db });
-  let refs = modelChain(config);
+  const refs = modelChain(config);
+  const resolve = (ref) => resolveModelEntry(ref, { config, auth, catalog, now });
+  const models = refs.map(resolve);
   const override = parseModelRef(env.CLIP_PAL_VISION_MODEL);
-  if (override) {
-    const key = modelKey(override);
-    refs = [override, ...refs.filter((ref) => modelKey(ref) !== key)];
-  }
-  return refs.map((ref) => resolveModelEntry(ref, { config, auth, catalog, now }));
+  if (!override) return { models, visionModels: models };
+  const key = modelKey(override);
+  const existing = models.find((entry) => `${entry.provider}/${entry.model}` === key);
+  const head = existing || resolve(override);
+  return {
+    models,
+    visionModels: [head, ...models.filter((entry) => entry !== head)],
+  };
+}
+
+/** Normal text model chain (never polluted by CLIP_PAL_VISION_MODEL). */
+export function loadModels(options = {}) {
+  return loadModelChains(options).models;
+}
+
+/** Image-request chain with CLIP_PAL_VISION_MODEL first when configured. */
+export function loadVisionModels(options = {}) {
+  return loadModelChains(options).visionModels;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -379,6 +396,9 @@ export function loadModels({ env = process.env, now = Date.now() } = {}) {
 
 // Mirrors subq-fallback/index.js: rate limit / overload / auth are retryable.
 export const UNUSABLE_STATUS = new Set([401, 403, 429, 502, 503, 529]);
+// With images attached, these request-level rejections usually mean the model
+// is text-only (or rejects multimodal content), so another model may work.
+export const UNUSABLE_VISION_STATUS = new Set([400, 415, 422]);
 const UNUSABLE_TYPES = new Set([
   "provider.rate-limit",
   "provider.overloaded",
@@ -391,11 +411,17 @@ const UNUSABLE_MESSAGE =
 /**
  * One failure is `{status, type, message, network}`. Same rules as the
  * plugin: a listed status, an auth/rate-limit/overload type, a matching
- * message, or a transport failure.
+ * message, or a transport failure. For image requests, 400/415/422 also fall
+ * through to the next model; for text requests they stay final.
  */
-export function isRetryable(failure) {
+export function isRetryable(failure, options = {}) {
   if (!failure || failure.ok) return false;
-  if (typeof failure.status === "number" && UNUSABLE_STATUS.has(failure.status)) return true;
+  const hasImages =
+    typeof options === "boolean" ? options : Boolean(options?.hasImages);
+  if (typeof failure.status === "number") {
+    if (UNUSABLE_STATUS.has(failure.status)) return true;
+    if (hasImages && UNUSABLE_VISION_STATUS.has(failure.status)) return true;
+  }
   if (typeof failure.type === "string") {
     if (UNUSABLE_TYPES.has(failure.type)) return true;
     if (UNUSABLE_TYPE.test(failure.type)) return true;
@@ -406,8 +432,8 @@ export function isRetryable(failure) {
 }
 
 /** Next model to try, or null when the chain is done or the error is final. */
-export function nextModel(models, index, failure) {
-  if (!isRetryable(failure)) return null;
+export function nextModel(models, index, failure, options = {}) {
+  if (!isRetryable(failure, options)) return null;
   return index + 1 < models.length ? index + 1 : null;
 }
 
@@ -565,6 +591,7 @@ export async function runChain(
   { log = () => {}, delayMs = 2000, call = callProvider, wait = sleep, timeoutMs } = {},
 ) {
   const failures = [];
+  const hasImages = Array.isArray(request?.images) && request.images.length > 0;
   let index = 0;
   while (index < models.length) {
     const entry = models[index];
@@ -581,7 +608,7 @@ export async function runChain(
     const status = result.status ?? "network";
     failures.push(`${entry.provider}/${entry.model}: ${status}`);
     log(`model failed {provider: ${entry.provider}, model: ${entry.model}, status: ${status}}`);
-    const next = nextModel(models, index, result);
+    const next = nextModel(models, index, result, { hasImages });
     if (next === null) break;
     if (delayMs > 0) await wait(delayMs);
     index = next;

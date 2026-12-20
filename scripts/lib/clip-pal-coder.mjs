@@ -2,9 +2,14 @@
 //
 // Message rule (explicit, so it can be tested and predicted):
 //   A message is a code-change request ("coder") ONLY when it is an explicit,
-//   actionable coding task: it starts with an imperative action verb / command
-//   (oprav, přidej, změň, uprav, commitni, zbuilduj, deploy, najdi v repu,
-//   uprav soubor, English fix / implement / refactor / add / commit / deploy…).
+//   actionable coding task. Unambiguous imperative verbs (oprav, přidej, změň,
+//   uprav, smaž, přejmenuj, commitni, zbuilduj, refaktoruj, deploy… English
+//   fix / implement / refactor / commit / deploy…) start a job on their own.
+//   Ambiguous verbs that also begin ordinary chat (najdi, napiš, zkontroluj,
+//   test, run, find, add, write…) need a second code signal in the same
+//   message: repo, app, ppipac, kód, soubor, commit, build, opencode, deploy,
+//   README, test, branch, endpoint, … ("najdi mi film" stays chat;
+//   "najdi v repu kde je avatar" is a coder job).
 //   Everything else goes to the normal chat model:
 //     - empty messages, greetings / thanks / short acknowledgements,
 //     - questions (ends with "?" or starts with a question word),
@@ -16,6 +21,8 @@
 //
 // Nothing here spawns a process or calls a model; see scripts/clip-pal-coder.mjs
 // for the worker.
+
+import { describeAttachment } from "./clip-pal-media.mjs";
 
 /** Strip ANSI colours a headless run may still emit. */
 export function plain(text) {
@@ -48,10 +55,34 @@ const QUESTION_START_RE =
 const LEAD_IN_RE =
   /^(hele|poslechni|prosim|please|zkus|zkusme|ok|okay|jo|no|ted|teda|tak|a|hmm+|btw)[\s,:;-]+/;
 
-// Imperative coding actions (folded, no diacritics). Only these start a coder
-// job; complaints and feature wishes never reach this list.
-const ACTION_START_RE =
-  /^(oprav|opravit|sprav|spravit|fix|fixni|fixnout|pridej|pridat|pridejmi|zmen|zmenit|uprav|upravit|smaz|smazat|prejmenuj|prejmenovat|vytvor|vytvorit|udelej|udeleat|napis|napsat|implementuj|implementovat|refaktoruj|refaktorovat|commitni|commitnout|commit|pushni|pushnout|push|nasad|nasadit|deployni|deployovat|deploy|zbuilduj|zbuildit|buildni|build|sestav|sestavit|najdi|najit|prohledej|prohledat|odstran|odstranit|presun|presunout|prepis|prepsat|zprovozni|zprovoznit|otestuj|otestovat|zkontroluj|zkontrolovat|dopln|doplnit|zapracuj|zapracovat|add|implement|refactor|remove|delete|rename|create|update|change|build|commit|push|deploy|fix|find|search|test|run|write|edit|modify|rewrite|replace|drop|check)\b/;
+// Imperative coding actions that already imply repo/app work (folded, no
+// diacritics). Complaints and feature wishes never reach this list.
+const STRONG_ACTION_START_RE =
+  /^(oprav|opravit|sprav|spravit|fix|fixni|fixnout|pridej|pridat|pridejmi|zmen|zmenit|uprav|upravit|smaz|smazat|prejmenuj|prejmenovat|vytvor|vytvorit|udelej|udeleat|implementuj|implementovat|refaktoruj|refaktorovat|commitni|commitnout|commit|pushni|pushnout|push|nasad|nasadit|deployni|deployovat|deploy|zbuilduj|zbuildit|buildni|build|sestav|sestavit|odstran|odstranit|presun|presunout|prepis|prepsat|zprovozni|zprovoznit|dopln|doplnit|zapracuj|zapracovat|implement|refactor|remove|delete|rename|create|update|change|modify|rewrite|replace|drop|edit)\b/;
+
+// Verbs that are also common in ordinary chat ("najdi mi film", "napiš
+// básničku", "zkontroluj mi účtenku"). They only start a coder job when the
+// message also carries a clear code signal below.
+const AMBIGUOUS_ACTION_START_RE =
+  /^(najdi|najit|hledej|hledat|prohledej|prohledat|napis|napsat|zkontroluj|zkontrolovat|otestuj|otestovat|testuj|test|run|find|search|check|add|write)\b/;
+
+// A second signal that the ambiguous verb is about this repo/app and not
+// ordinary chat. Folded (diacritics-free), word-bounded so "kávu" or
+// "básničku" never match.
+const CODE_SIGNAL_RE =
+  /\b(?:rep(?:o|u|a|em|ozitari\w*)|app\w*|apk\w*|aplikac\w*|ppipac|ka|kod\w*|soubor\w*|commit\w*|build\w*|opencode|deploy\w*|readme|test\w*|branch|beta|worktree\w*|git\w*|script\w*|skript\w*|funkc\w*|feature\w*|tlacitk\w*|obrazovk\w*|endpoint\w*|server\w*|backend\w*|frontend\w*|api|npm|node\w*|mjs|tsx?|typecheck|ui|bug\w*|chyb\w*)\b/;
+
+/**
+ * Where one incoming message should go: "coder" or "chat". Media attachments
+ * never force chat by themselves: an explicit coding caption ("oprav v kódu
+ * tohle") still routes to the coder worker; a media-only message or a chat
+ * caption stays chat.
+ */
+export function routeMessage(message, { coderEnabled = true } = {}) {
+  if (!coderEnabled) return "chat";
+  const text = typeof message === "string" ? message : message?.text;
+  return classifyMessage(text) === "coder" ? "coder" : "chat";
+}
 
 /**
  * Classify one incoming clip pal message: "coder" or "chat".
@@ -70,7 +101,13 @@ export function classifyMessage(text) {
     if (next === lead) break;
     lead = next;
   }
-  if (ACTION_START_RE.test(lead)) return "coder";
+  if (STRONG_ACTION_START_RE.test(lead)) return "coder";
+  if (AMBIGUOUS_ACTION_START_RE.test(lead)) {
+    // Check the rest of the message so the ambiguous verb itself ("test",
+    // "run", "find") cannot double as its own code signal.
+    const rest = lead.replace(AMBIGUOUS_ACTION_START_RE, "").trim();
+    return CODE_SIGNAL_RE.test(rest) ? "coder" : "chat";
+  }
   return "chat";
 }
 
@@ -91,8 +128,14 @@ export const OTHER_AGENTS = [
  * Instruction sent to a non-interactive opencode session.
  * Jachym's chat text is the change request; the rest is fixed repo context.
  */
-export function buildCoderPrompt(message, { sender = "user", genZ = false } = {}) {
+export function buildCoderPrompt(
+  message,
+  { sender = "user", genZ = false, attachments = [] } = {},
+) {
   const request = clip(String(message ?? "").trim(), 4000);
+  const mediaNotes = (Array.isArray(attachments) ? attachments : [])
+    .map(describeAttachment)
+    .filter(Boolean);
   return [
     `You are working in the ppipac repo (clip pal coder mode), branch beta.`,
     `This is a change request from ${clip(sender, 80)} sent through the clip pal chat.`,
@@ -102,6 +145,14 @@ export function buildCoderPrompt(message, { sender = "user", genZ = false } = {}
     `<<<`,
     request,
     `>>>`,
+    ...(mediaNotes.length
+      ? [
+          ``,
+          `The message also has media attachments that you CANNOT see or open here:`,
+          `  ${mediaNotes.join(" ")}`,
+          `Use only the text caption above. Never claim you looked at the image or media.`,
+        ]
+      : []),
     ``,
     `Repo rules:`,
     `- Stay on branch beta. Navigate with the \`pp\` function (never \`cd\` to the long absolute path).`,
