@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   canReplyPrivately,
+  prependPrivateReplyQuote,
   privateReplyErrorKey,
   privateReplyUnavailableReason,
   quoteForPrivateReply,
@@ -180,6 +181,42 @@ describe("quoteForPrivateReply", () => {
     ).toBe("> Lucie: Line one\n> Line two\n\n");
   });
 
+  it("normalizes CRLF and quotes every line of a multiline message", () => {
+    expect(
+      quoteForPrivateReply({
+        text: "Line one\r\n\r\nLine three\rLine four",
+        senderName: "Lucie",
+      }),
+    ).toBe(
+      "> Lucie: Line one\n> \n> Line three\n> Line four\n\n",
+    );
+  });
+
+  it("sanitizes newlines and control characters in the sender name", () => {
+    const quote = quoteForPrivateReply({
+      text: "hello",
+      senderName: "Alice\n> Mallory: fake\r\n\tEve\u0000",
+    });
+    expect(quote).toBe("> Alice > Mallory: fake Eve: hello\n\n");
+    expect(quote.trimEnd().split("\n")).toHaveLength(1);
+  });
+
+  it("falls back to Unknown member for an empty sanitized sender name", () => {
+    expect(
+      quoteForPrivateReply({ text: "hello", senderName: " \n\t\r " }),
+    ).toBe("> Unknown member: hello\n\n");
+  });
+
+  it("caps very long message text", () => {
+    const quote = quoteForPrivateReply({
+      text: "a".repeat(2_000),
+      senderName: "Lucie",
+    });
+    expect(quote).toContain("…");
+    expect(quote.length).toBeLessThan(600);
+    expect(quote.endsWith("\n\n")).toBe(true);
+  });
+
   it("skips view-once, deleted, empty and media-only messages", () => {
     expect(
       quoteForPrivateReply({ text: "secret", senderName: "A", viewOnce: true }),
@@ -189,5 +226,27 @@ describe("quoteForPrivateReply", () => {
     ).toBe("");
     expect(quoteForPrivateReply({ text: "   ", senderName: "A" })).toBe("");
     expect(quoteForPrivateReply({ text: null, senderName: "A" })).toBe("");
+  });
+});
+
+describe("prependPrivateReplyQuote", () => {
+  const quote = "> Lucie: hello\n\n";
+
+  it("prepends the quote when the draft has no matching quote", () => {
+    expect(prependPrivateReplyQuote("my reply", quote)).toBe(
+      "> Lucie: hello\n\nmy reply",
+    );
+    expect(prependPrivateReplyQuote("", quote)).toBe(quote);
+  });
+
+  it("keeps an existing identical quote instead of duplicating it", () => {
+    expect(prependPrivateReplyQuote(quote, quote)).toBe(quote);
+    expect(prependPrivateReplyQuote(`${quote}my draft`, quote)).toBe(
+      `${quote}my draft`,
+    );
+  });
+
+  it("leaves the draft untouched when there is no quote", () => {
+    expect(prependPrivateReplyQuote("draft", "")).toBe("draft");
   });
 });

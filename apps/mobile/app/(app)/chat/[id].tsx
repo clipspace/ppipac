@@ -153,6 +153,7 @@ import { formatDueTime } from "@/lib/scheduling";
 import { readDraft, saveDraft, useDraft } from "@/lib/local-prefs";
 import { useI18n } from "@/lib/i18n";
 import {
+  prependPrivateReplyQuote,
   privateReplyErrorKey,
   quoteForPrivateReply,
 } from "@/lib/private-reply";
@@ -1093,8 +1094,10 @@ export default function ConversationScreen() {
         });
         if (quote) {
           const existing = await readDraft(opened.id);
-          await saveDraft(opened.id, quote + existing);
+          const next = prependPrivateReplyQuote(existing, quote);
+          if (next !== existing) await saveDraft(opened.id, next);
         }
+        setQuoteNotice(null);
         router.push({ pathname: "/(app)/chat/[id]", params: { id: opened.id } });
       } catch (cause) {
         setQuoteNotice(null);

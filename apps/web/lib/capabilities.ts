@@ -136,7 +136,8 @@ export const LOCAL_CAPABILITIES: Capabilities = {
 
 /**
  * A 1:1 ppipac room has a single peer, so the server mirrors receipts, edits,
- * deletes, reactions, typing and photos into the other account's vault.
+ * deletes, reactions, typing, mentions and photos into the other account's
+ * vault.
  */
 export const LOCAL_DIRECT_CAPABILITIES: Capabilities = {
   ...LOCAL_CAPABILITIES,
@@ -147,6 +148,7 @@ export const LOCAL_DIRECT_CAPABILITIES: Capabilities = {
   typing: true,
   media: true,
   attachments: true,
+  mentions: true,
 };
 
 export function emptyCapabilities(): Capabilities {
@@ -231,6 +233,9 @@ export function capabilityNotice(
   source: ChatSource,
 ): string | null {
   if (source === "local") {
+    if (capabilities.media) {
+      return "Server-local 1:1 rooms mirror read receipts, edits, deletes, reactions, typing and mentions between their two accounts. Photos are copied to the other account's vault. Replies and polls do not fan out.";
+    }
     return "Server-local rooms copy text only. Attachments, replies and polls are not copied. A 1:1 room mirrors read receipts, edits, deletes and reactions between its two accounts; the shared lobby has no single peer.";
   }
   if (capabilities.threads) return null;

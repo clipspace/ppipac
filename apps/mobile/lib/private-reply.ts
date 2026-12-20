@@ -82,6 +82,33 @@ export function privateReplyErrorKey(cause: unknown): TranslationKey {
   return "chat.replyPrivatelyFailed";
 }
 
+const MAX_SENDER_NAME_LENGTH = 80;
+const MAX_QUOTE_TEXT_LENGTH = 500;
+
+function truncateQuoted(value: string, max: number): string {
+  if (value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+/** Keep a sender label on one line so a name cannot forge extra quote lines. */
+function sanitizeSenderName(value: string | null | undefined): string {
+  const cleaned = (value ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned === "") return "Unknown member";
+  return truncateQuoted(cleaned, MAX_SENDER_NAME_LENGTH);
+}
+
+/** Normalize line breaks, strip control characters and cap the quoted body. */
+function sanitizeQuoteText(value: string): string {
+  const cleaned = value
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    .trim();
+  return truncateQuoted(cleaned, MAX_QUOTE_TEXT_LENGTH);
+}
+
 /**
  * Plain-text context prefix for the private chat's draft.
  *
@@ -96,9 +123,25 @@ export function quoteForPrivateReply(input: {
   deleted?: boolean;
 }): string {
   if (input.viewOnce || input.deleted) return "";
-  const text = input.text?.trim() ?? "";
+  if ((input.text ?? "").trim() === "") return "";
+  const text = sanitizeQuoteText(input.text ?? "");
   if (text === "") return "";
-  const sender = input.senderName?.trim() || "Unknown member";
-  const quoted = text.replace(/\r\n/g, "\n").replace(/\n/g, "\n> ");
-  return `> ${sender}: ${quoted}\n\n`;
+  const sender = sanitizeSenderName(input.senderName);
+  const quoted = text
+    .split("\n")
+    .map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`))
+    .join("\n");
+  return `${quoted}\n\n`;
+}
+
+/**
+ * Add a private-reply quote to an existing draft exactly once. Retrying the
+ * action (or opening the same chat again) must not stack duplicate quotes.
+ */
+export function prependPrivateReplyQuote(
+  existing: string,
+  quote: string,
+): string {
+  if (quote === "") return existing;
+  return existing.startsWith(quote) ? existing : quote + existing;
 }
