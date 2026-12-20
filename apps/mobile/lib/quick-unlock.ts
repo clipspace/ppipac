@@ -28,6 +28,8 @@ import {
   zeroize,
   type LocalKeyWrap,
 } from "@ppipac/client-core";
+
+import { translateCurrent } from "./i18n/locales";
 import type { EncryptedVault } from "@ppipac/contracts";
 
 import {
@@ -174,10 +176,10 @@ export async function enableQuickPin(
   dek: Uint8Array,
 ): Promise<void> {
   if (!isQuickUnlockSupported()) {
-    throw new QuickUnlockError("unsupported", "Quick unlock needs the native app.");
+    throw new QuickUnlockError("unsupported", translateCurrent("quickUnlock.unsupported"));
   }
   if (!QUICK_PIN_PATTERN.test(pin)) {
-    throw new Error("The quick PIN must be 4 to 12 digits.");
+    throw new Error(translateCurrent("quickUnlock.pinLength"));
   }
   const wrap = await wrapDekForPin(username, pin, dek);
   await SecureStore.setItemAsync(PIN_KEY, JSON.stringify(wrap));
@@ -192,27 +194,30 @@ export async function enableQuickPin(
  */
 export async function enableQuickBio(dek: Uint8Array): Promise<void> {
   if (!isQuickUnlockSupported()) {
-    throw new QuickUnlockError("unsupported", "Quick unlock needs the native app.");
+    throw new QuickUnlockError("unsupported", translateCurrent("quickUnlock.unsupported"));
   }
   const value = bytesToBase64(dek);
+  const prompt = translateCurrent("quickUnlock.confirmDevice");
   try {
     await SecureStore.setItemAsync(BIO_KEY, value, {
       requireAuthentication: true,
-      authenticationPrompt: "Confirm device unlock for ppipac",
+      authenticationPrompt: prompt,
     });
     const check = await SecureStore.getItemAsync(BIO_KEY, {
       requireAuthentication: true,
-      authenticationPrompt: "Confirm device unlock for ppipac",
+      authenticationPrompt: prompt,
     });
-    if (check !== value) throw new Error("The OS returned a different key.");
+    if (check !== value) {
+      throw new Error(translateCurrent("quickUnlock.differentKey"));
+    }
   } catch (error) {
     await SecureStore.deleteItemAsync(BIO_KEY).catch(() => undefined);
     if (isCancel(error)) {
-      throw new QuickUnlockError("canceled", "Device unlock was canceled.");
+      throw new QuickUnlockError("canceled", translateCurrent("quickUnlock.canceled"));
     }
     throw new QuickUnlockError(
       "unsupported",
-      "This device could not protect the key. Set a screen lock (PIN, pattern or fingerprint) and try again.",
+      translateCurrent("quickUnlock.protectFailed"),
     );
   }
   const meta = await readMeta();
@@ -235,7 +240,7 @@ export async function enableQuickDevice(dek: Uint8Array): Promise<void> {
   if (!isQuickUnlockSupported()) {
     throw new QuickUnlockError(
       "unsupported",
-      "Automatic unlock needs the native app.",
+      translateCurrent("quickUnlock.autoUnsupported"),
     );
   }
   await SecureStore.setItemAsync(DEVICE_KEY, bytesToBase64(dek));
@@ -328,7 +333,7 @@ function checkDek(vault: EncryptedVault, dek: Uint8Array, username: string): voi
     zeroize(dek);
     throw new QuickUnlockError(
       "stale",
-      "The saved key no longer matches this vault. Unlock with your password and set quick unlock up again.",
+      translateCurrent("quickUnlock.staleKey"),
     );
   }
 }
@@ -345,7 +350,7 @@ export async function openQuickPin(
     if (!raw) throw new Error("missing");
     wrap = JSON.parse(raw) as LocalKeyWrap;
   } catch {
-    throw new QuickUnlockError("missing", "No quick PIN is saved on this device.");
+    throw new QuickUnlockError("missing", translateCurrent("quickUnlock.noPin"));
   }
 
   let dek: Uint8Array;
@@ -357,14 +362,14 @@ export async function openQuickPin(
       await disableQuickPin();
       throw new QuickUnlockError(
         "wiped",
-        "Too many wrong quick PINs. The quick PIN was removed; unlock with your account password.",
+        translateCurrent("quickUnlock.wiped"),
         0,
       );
     }
     await writeMeta({ ...meta, failed: attempt.failed });
     throw new QuickUnlockError(
       "wrong_pin",
-      "That quick PIN is not right.",
+      translateCurrent("quickUnlock.wrongPin"),
       attempt.remaining,
     );
   }
@@ -398,20 +403,20 @@ export async function openQuickBio(
   try {
     stored = await SecureStore.getItemAsync(BIO_KEY, {
       requireAuthentication: true,
-      authenticationPrompt: "Unlock ppipac",
+      authenticationPrompt: translateCurrent("quickUnlock.unlock"),
     });
   } catch (error) {
     if (isCancel(error)) {
-      throw new QuickUnlockError("canceled", "Device unlock was canceled.");
+      throw new QuickUnlockError("canceled", translateCurrent("quickUnlock.canceled"));
     }
     throw new QuickUnlockError(
       "missing",
-      "This device could not unlock the saved key. Use your account password.",
+      translateCurrent("quickUnlock.couldNotUnlock"),
     );
   }
   if (!stored) {
     await disableQuickBio();
-    throw new QuickUnlockError("missing", "No device unlock is saved on this device.");
+    throw new QuickUnlockError("missing", translateCurrent("quickUnlock.missing"));
   }
 
   let dek: Uint8Array;
@@ -419,7 +424,7 @@ export async function openQuickBio(
     dek = base64ToBytes(stored);
   } catch {
     await disableQuickBio();
-    throw new QuickUnlockError("stale", "The saved key is unreadable.");
+    throw new QuickUnlockError("stale", translateCurrent("quickUnlock.unreadable"));
   }
   try {
     checkDek(vault, dek, username);
@@ -439,11 +444,13 @@ export interface DeviceUnlock {
 
 /** Names the strongest enrolled device lock so the UI does not overpromise. */
 export async function deviceUnlock(): Promise<DeviceUnlock> {
-  if (!isQuickUnlockSupported()) return { available: false, label: "device unlock" };
+  if (!isQuickUnlockSupported()) {
+    return { available: false, label: translateCurrent("quickUnlock.deviceUnlockLower") };
+  }
   try {
     const level = await LocalAuthentication.getEnrolledLevelAsync();
     if (level === LocalAuthentication.SecurityLevel.NONE) {
-      return { available: false, label: "device unlock" };
+      return { available: false, label: translateCurrent("quickUnlock.deviceUnlockLower") };
     }
     const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
     // expo-secure-store seals the key behind Android's BIOMETRIC_STRONG, which
@@ -451,13 +458,13 @@ export async function deviceUnlock(): Promise<DeviceUnlock> {
     // (Android classes face as weak, so the prompt never falls back to it).
     // Name the fingerprint first instead of scaring people with "face unlock".
     if (types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)) {
-      return { available: true, label: "Fingerprint unlock" };
+      return { available: true, label: translateCurrent("quickUnlock.fingerprint") };
     }
     if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
-      return { available: true, label: "Face unlock" };
+      return { available: true, label: translateCurrent("quickUnlock.face") };
     }
-    return { available: true, label: "Device PIN" };
+    return { available: true, label: translateCurrent("quickUnlock.devicePin") };
   } catch {
-    return { available: false, label: "device unlock" };
+    return { available: false, label: translateCurrent("quickUnlock.deviceUnlockLower") };
   }
 }

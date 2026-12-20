@@ -8,6 +8,7 @@
  * - what each failure stage is called, so the screen never shows a silent or
  *   mislabelled failure.
  */
+import { translate, translateCurrent, type TranslationKey } from "./i18n/locales";
 import { progressLine, type DownloadProgress } from "./update-progress";
 import {
   compareVersions,
@@ -28,18 +29,22 @@ export interface UpdateFailure {
   reason: string;
 }
 
-const STAGE_LABEL: Record<UpdateFailureStage, string> = {
-  manifest: "Manifest",
-  download: "Download",
-  checksum: "Checksum",
-  installer: "Installer",
-  apply: "Apply",
+const STAGE_LABEL_KEYS: Record<UpdateFailureStage, TranslationKey> = {
+  manifest: "updates.stageManifest",
+  download: "updates.stageDownload",
+  checksum: "updates.stageChecksum",
+  installer: "updates.stageInstaller",
+  apply: "updates.stageApply",
 };
 
 /** `Manifest failed: …`, `Checksum failed: …` — never a bare "Try again". */
 export function updateFailureLine(failure: UpdateFailure): string {
-  const reason = failure.reason.trim() || "Unknown error";
-  return `${STAGE_LABEL[failure.stage]} failed: ${reason}`;
+  const reason =
+    failure.reason.trim() || translateCurrent("updates.unknownError");
+  return translateCurrent("updates.failureLine", {
+    stage: translateCurrent(STAGE_LABEL_KEYS[failure.stage]),
+    reason,
+  });
 }
 
 /** A typed failure so `downloadAndInstall` can carry its stage to the UI. */
@@ -48,7 +53,7 @@ export class UpdateFailureError extends Error {
   readonly reason: string;
 
   constructor(stage: UpdateFailureStage, reason: string) {
-    const clean = reason.trim() || "Unknown error";
+    const clean = reason.trim() || translateCurrent("updates.unknownError");
     super(updateFailureLine({ stage, reason: clean }));
     this.name = "UpdateFailureError";
     this.stage = stage;
@@ -256,13 +261,13 @@ export function checksumFailureCopy(
   switch (verdict.reason) {
     case "missing-expected":
     case "invalid-expected":
-      return "The update manifest has no valid SHA-256 checksum, so the file was deleted.";
+      return translateCurrent("updates.checksumMissing");
     case "missing-actual":
     case "invalid-actual":
-      return "The downloaded file could not be checksummed, so it was deleted.";
+      return translateCurrent("updates.checksumFailed");
     case "mismatch":
     default:
-      return "The downloaded APK does not match the manifest checksum. It was deleted.";
+      return translateCurrent("updates.checksumMismatch");
   }
 }
 
@@ -296,16 +301,14 @@ export function installPermissionState(
   return "unknown";
 }
 
-export const INSTALL_PERMISSION_COPY =
-  "Android needs permission to install unknown apps. In settings, allow Install unknown apps for ppipac, then come back and tap Install.";
+export const INSTALL_PERMISSION_COPY = translate("en", "updates.installPermissionCopy");
 
-export const INSTALLER_OPENED_COPY =
-  "Android's installer was opened. Confirm the install there — ppipac has not installed anything yet.";
+export const INSTALLER_OPENED_COPY = translate("en", "updates.installerOpenedCopy");
 
-export const INSTALLER_OPENED_TITLE = "Installer opened";
+export const INSTALLER_OPENED_TITLE = translate("en", "updates.titleDone");
 
 export function installPermissionCopy(state: InstallPermissionState): string | null {
-  if (state === "denied") return INSTALL_PERMISSION_COPY;
+  if (state === "denied") return translateCurrent("updates.installPermissionCopy");
   return null;
 }
 

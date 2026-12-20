@@ -9,6 +9,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { accountStatusLabel, accountsForSource, sourceLabel } from "@/lib/beta";
+import { useI18n } from "@/lib/i18n";
 import { AppText } from "@/components/ui/app-text";
 import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
@@ -62,6 +63,7 @@ export function SourceRail({
   activeAccountId,
   onSelectAccount,
 }: SourceRailProps) {
+  const { t } = useI18n();
   const visibleAccounts = accountsForSource(accounts, activeSource);
 
   return (
@@ -70,10 +72,10 @@ export function SourceRail({
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.rail}
-        accessibilityLabel="Filter conversations by source"
+        accessibilityLabel={t("a11y.filterBySource")}
       >
         <RailChip
-          label="All"
+          label={t("a11y.all")}
           active={activeSource === "all"}
           onPress={() => onSelectSource("all")}
         />
@@ -92,10 +94,10 @@ export function SourceRail({
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.accounts}
-          accessibilityLabel="Switch account"
+          accessibilityLabel={t("a11y.switchAccount")}
         >
           <AccountChip
-            label="All accounts"
+            label={t("a11y.allAccounts")}
             active={activeAccountId === "all"}
             onPress={() => onSelectAccount("all")}
           />

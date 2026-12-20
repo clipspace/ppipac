@@ -5,6 +5,7 @@ import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import type { BetaMessage } from "@/lib/types";
 import { waveformBars } from "@/lib/beta";
 import { formatDuration } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -32,6 +33,7 @@ export function VoiceNote({
   /** Downloads the clip and returns its local URI; absent for view-once. */
   onPrepare?: () => Promise<string | null>;
 }) {
+  const { t } = useI18n();
   const [showTranscript, setShowTranscript] = useState(false);
   const [localUri, setLocalUri] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -57,7 +59,8 @@ export function VoiceNote({
       : 0;
   const playedBars = Math.round(progress * bars.length);
   const elapsed = formatDuration(Math.round(status.currentTime * 1000));
-  const timeLabel = status.currentTime > 0 ? elapsed : duration || "Audio";
+  const timeLabel =
+    status.currentTime > 0 ? elapsed : duration || t("media.kind.audio");
 
   async function toggle() {
     if (!onPrepare) {
@@ -91,10 +94,13 @@ export function VoiceNote({
           accessibilityRole="button"
           accessibilityLabel={
             inline
-              ? `Voice message${duration ? `, ${duration}` : ""}. ${
-                  status.playing ? "Playing. Tap to pause." : "Tap to play."
-                }`
-              : `Voice message${duration ? `, ${duration}` : ""}. Opens in your audio app.`
+              ? t("voice.messagePlaying", {
+                  duration: duration ? `, ${duration}` : "",
+                  action: status.playing ? t("voice.playing") : t("voice.tapToPlay"),
+                })
+              : t("voice.messageOpens", {
+                  duration: duration ? `, ${duration}` : "",
+                })
           }
           style={({ pressed }) => [
             styles.play,
@@ -122,7 +128,7 @@ export function VoiceNote({
         {inline ? (
           <View
             style={styles.wave}
-            accessibilityLabel="Playback progress"
+            accessibilityLabel={t("a11y.playbackProgress")}
             accessibilityElementsHidden
             importantForAccessibility="no"
           >
@@ -164,10 +170,12 @@ export function VoiceNote({
             color={colors.muted}
             style={styles.transcriptToggle}
             accessibilityLabel={
-              showTranscript ? "Hide transcript" : "Show transcript"
+              showTranscript
+                ? t("voice.hideTranscript")
+                : t("voice.showTranscript")
             }
           >
-            {showTranscript ? "Hide transcript" : "Transcript"}
+            {showTranscript ? t("voice.hideTranscript") : t("voice.transcript")}
           </TextButton>
         </View>
       ) : null}

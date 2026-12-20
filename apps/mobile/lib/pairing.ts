@@ -10,6 +10,7 @@
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
 import { formatCountdown } from "./format";
+import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import type { PairingCode } from "./types";
 
 /**
@@ -99,68 +100,66 @@ export interface PairingFailureCopy {
   action: PairingFailureAction;
 }
 
-const COPIES: Record<PairingFailureKind, PairingFailureCopy> = {
+const COPY_KEYS: Record<
+  PairingFailureKind,
+  { title: TranslationKey; body: TranslationKey; action: PairingFailureAction }
+> = {
   expired: {
-    kind: "expired",
-    title: "That code expired",
-    body:
-      "WhatsApp ended the attempt before the code was confirmed. Get a new code and type it straight away.",
+    title: "pairing.fail.expiredTitle",
+    body: "pairing.fail.expiredBody",
     action: "new_code",
   },
   rejected: {
-    kind: "rejected",
-    title: "WhatsApp refused the attempt",
-    body:
-      "Usually this means too many codes in a row. Wait a minute, then try again, or scan the QR code.",
+    title: "pairing.fail.rejectedTitle",
+    body: "pairing.fail.rejectedBody",
     action: "new_code",
   },
   rate_limited: {
-    kind: "rate_limited",
-    title: "Too many attempts",
-    body:
-      "WhatsApp is limiting pairing right now. Wait a few minutes, or scan the QR code instead.",
+    title: "pairing.fail.rateTitle",
+    body: "pairing.fail.rateBody",
     action: "qr",
   },
   wrong_number: {
-    kind: "wrong_number",
-    title: "WhatsApp didn't accept this number",
-    body:
-      "Check that the number has WhatsApp and includes the country code, or scan the QR code instead.",
+    title: "pairing.fail.wrongTitle",
+    body: "pairing.fail.wrongBody",
     action: "edit_number",
   },
   unavailable: {
-    kind: "unavailable",
-    title: "WhatsApp didn't send a code",
-    body: "The handshake stalled. Try again, or scan the QR code instead.",
+    title: "pairing.fail.unavailableTitle",
+    body: "pairing.fail.unavailableBody",
     action: "new_code",
   },
   device_removed: {
-    kind: "device_removed",
-    title: "Device removed",
-    body:
-      "This device was unlinked from another phone. Link again to reconnect.",
+    title: "pairing.fail.removedTitle",
+    body: "pairing.fail.removedBody",
     action: "new_code",
   },
   logged_out: {
-    kind: "logged_out",
-    title: "Logged out",
-    body: "WhatsApp logged this device out. Link it again.",
+    title: "pairing.fail.loggedOutTitle",
+    body: "pairing.fail.loggedOutBody",
     action: "new_code",
   },
   network: {
-    kind: "network",
-    title: "Connection lost",
-    body:
-      "The link to WhatsApp dropped. Try again — a code is only good for about a minute.",
+    title: "pairing.fail.networkTitle",
+    body: "pairing.fail.networkBody",
     action: "new_code",
   },
   unknown: {
-    kind: "unknown",
-    title: "The link didn't finish",
-    body: "Get a new code and type it straight away, or scan the QR code instead.",
+    title: "pairing.fail.unknownTitle",
+    body: "pairing.fail.unknownBody",
     action: "new_code",
   },
 };
+
+function copyFor(kind: PairingFailureKind): PairingFailureCopy {
+  const keys = COPY_KEYS[kind];
+  return {
+    kind,
+    title: translateCurrent(keys.title),
+    body: translateCurrent(keys.body),
+    action: keys.action,
+  };
+}
 
 const CODE_TO_KIND: Record<string, PairingFailureKind> = {
   pairing_expired: "expired",
@@ -189,16 +188,17 @@ export function pairingFailureCopy(
   const kind = status.last_error_code
     ? CODE_TO_KIND[status.last_error_code]
     : undefined;
-  if (kind !== undefined) return COPIES[kind];
+  if (kind !== undefined) return copyFor(kind);
 
   if (status.state === "error") {
+    const unknown = copyFor("unknown");
     if (status.last_error) {
       return {
-        ...COPIES.unknown,
-        body: `${status.last_error} Get a new code and type it straight away, or scan the QR code instead.`,
+        ...unknown,
+        body: `${status.last_error} ${unknown.body}`,
       };
     }
-    return COPIES.unknown;
+    return unknown;
   }
   return null;
 }

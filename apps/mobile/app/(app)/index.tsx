@@ -371,11 +371,11 @@ export default function ChatListScreen() {
       // reason where the username was typed.
       if (offline) throw new Error(offlineCopy("create-chat"));
       const chat = normalizeChat(await api.openDirectChat(username));
-      if (!chat) throw new Error("The server returned an unreadable chat.");
+      if (!chat) throw new Error(t("chat.unreadableChat"));
       await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
       router.push({ pathname: "/(app)/chat/[id]", params: { id: chat.id } });
     },
-    [offline, router],
+    [offline, router, t],
   );
 
   /**
@@ -509,15 +509,15 @@ export default function ChatListScreen() {
         tone: "signal",
         text:
           updated.length === 0
-            ? "Nothing was unread."
+            ? t("chat.nothingWasUnread")
             : updated.length === 1
-              ? "1 chat marked read."
-              : `${updated.length} chats marked read.`,
+              ? t("chat.markedReadOne")
+              : t("chat.markedReadOther", { count: updated.length }),
       });
     } catch (cause) {
       setMarkAllStatus({ tone: "danger", text: describeError(cause) });
     }
-  }, []);
+  }, [t]);
 
   const confirmMarkAllRead = useCallback(() => {
     dialog.show(planMarkAllRead(() => void markAllRead()));
@@ -609,7 +609,7 @@ export default function ChatListScreen() {
           clearLabel={t("chat.clearSearch")}
           onLeadingPress={() => router.push("/(app)/search")}
           leadingPressLabel={t("chat.searchAllMessages")}
-          leadingPressHint="Opens full message search"
+          leadingPressHint={t("chat.searchHint")}
           trailing={
             <IconButton
               icon="settings"
@@ -674,15 +674,15 @@ export default function ChatListScreen() {
             tone={whatsapp?.state === "error" ? "danger" : "warn"}
             action={
               <TextButton onPress={() => router.push("/(app)/connect")} color={colors.ink}>
-                Connect
+                {t("chat.connect")}
               </TextButton>
             }
           >
             {whatsapp?.state === "pairing"
-              ? "WhatsApp is pairing. Finish on the pairing screen."
+              ? t("chat.whatsappPairing")
               : whatsapp?.state === "error"
-                ? (whatsapp.last_error ?? "The WhatsApp bridge reported an error.")
-                : "WhatsApp is disconnected. Messages sync when it reconnects."}
+                ? (whatsapp.last_error ?? t("chat.bridgeError"))
+                : t("chat.whatsappDisconnected")}
           </Notice>
         </View>
       ) : null}
@@ -696,11 +696,14 @@ export default function ChatListScreen() {
                 onPress={() => router.push("/(app)/accounts")}
                 color={colors.ink}
               >
-                Fix
+                {t("chat.fix")}
               </TextButton>
             }
           >
-            {`${accountError.display_name}: ${accountError.last_error ?? "the bridge reported an error."}`}
+            {t("chat.accountError", {
+              name: accountError.display_name,
+              error: accountError.last_error ?? t("chat.bridgeErrorFallback"),
+            })}
           </Notice>
         </View>
       ) : null}
@@ -836,7 +839,7 @@ export default function ChatListScreen() {
     },
     {
       key: "mark-all-read",
-      label: "Mark all as read",
+      label: t("chat.markAllRead"),
       icon: "checks" as const,
       onPress: () => {
         setFabOpen(false);
@@ -856,7 +859,7 @@ export default function ChatListScreen() {
             tone={markAllStatus.tone}
             action={
               <TextButton onPress={() => setMarkAllStatus(null)} color={colors.ink}>
-                Dismiss
+                {t("common.dismiss")}
               </TextButton>
             }
           >
@@ -870,7 +873,7 @@ export default function ChatListScreen() {
             tone="danger"
             action={
               <TextButton onPress={() => setAssistantError(null)} color={colors.ink}>
-                Dismiss
+                {t("common.dismiss")}
               </TextButton>
             }
           >
@@ -941,7 +944,7 @@ export default function ChatListScreen() {
               style={styles.actionRow}
             >
               <Icon name="chat" size={18} color={colors.ink} />
-              <AppText variant="body">Open conversation</AppText>
+              <AppText variant="body">{t("chat.openConversation")}</AppText>
             </Pressable>
             <Rule />
             <Pressable
@@ -960,8 +963,8 @@ export default function ChatListScreen() {
               <Icon name="pin" size={18} color={colors.ink} />
               <AppText variant="body">
                 {prefs[actionRow.chat.id]?.pinned || actionRow.chat.pinned
-                  ? "Unpin"
-                  : "Pin to top"}
+                  ? t("chat.unpin")
+                  : t("chat.pinToTop")}
               </AppText>
             </Pressable>
             <Rule />
@@ -977,7 +980,7 @@ export default function ChatListScreen() {
                 style={styles.actionRow}
               >
                 <Icon name="clock" size={18} color={colors.ink} />
-                <AppText variant="body">Unsnooze</AppText>
+                <AppText variant="body">{t("chat.unsnooze")}</AppText>
               </Pressable>
             ) : (
               <Pressable
@@ -990,7 +993,7 @@ export default function ChatListScreen() {
                 style={styles.actionRow}
               >
                 <Icon name="clock" size={18} color={colors.ink} />
-                <AppText variant="body">Snooze…</AppText>
+                <AppText variant="body">{t("chat.snoozeEllipsis")}</AppText>
               </Pressable>
             )}
             <Rule />
@@ -1003,7 +1006,7 @@ export default function ChatListScreen() {
               style={styles.actionRow}
             >
               <Icon name="clock" size={18} color={colors.ink} />
-              <AppText variant="body">Scheduled messages</AppText>
+              <AppText variant="body">{t("chat.scheduledMessages")}</AppText>
             </Pressable>
             <Rule />
             <Pressable
@@ -1015,14 +1018,14 @@ export default function ChatListScreen() {
               style={styles.actionRow}
             >
               <Icon name="bell" size={18} color={colors.ink} />
-              <AppText variant="body">Reminders</AppText>
+              <AppText variant="body">{t("reminders.title")}</AppText>
             </Pressable>
             {canLeaveGroup(actionRow.chat) ? (
               <>
                 <Rule />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={leaveBusy ? "Leaving group" : "Leave group"}
+                  accessibilityLabel={leaveBusy ? t("chat.leavingGroup") : t("chat.leaveGroup")}
                   accessibilityState={{ disabled: leaveBusy, busy: leaveBusy }}
                   disabled={leaveBusy}
                   onPress={() => {
@@ -1039,7 +1042,7 @@ export default function ChatListScreen() {
                     <Icon name="logout" size={18} color={colors.danger} />
                   )}
                   <AppText variant="body" color={colors.danger}>
-                    {leaveBusy ? "Leaving…" : "Leave group"}
+                    {leaveBusy ? t("chat.leaving") : t("chat.leaveGroup")}
                   </AppText>
                 </Pressable>
               </>

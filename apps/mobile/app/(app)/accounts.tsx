@@ -30,7 +30,6 @@ import { SourceGlyph } from "@/components/ui/source-glyph";
 import {
   accountDisplayError,
   accountRowAction,
-  DISCORD_PASSWORD_SIGN_IN_HINT,
   isTimeoutFailure,
 } from "@/lib/accounts-copy";
 import {
@@ -1040,7 +1039,7 @@ export default function AccountsScreen() {
           ) : null}
           {selected === "discord" ? (
             <Reveal delay={fieldDelay(0)} distance={4}>
-              <AppText variant="micro">{DISCORD_PASSWORD_SIGN_IN_HINT}</AppText>
+              <AppText variant="micro">{t("accounts.discordPasswordHint")}</AppText>
             </Reveal>
           ) : null}
 

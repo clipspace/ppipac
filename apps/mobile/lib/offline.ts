@@ -13,6 +13,8 @@
  * app on a plane shows the last known state until the next request.
  */
 
+import { translateCurrent, type TranslationKey } from "./i18n/locales";
+
 export type Connectivity = "online" | "offline";
 
 export interface ConnectivitySnapshot {
@@ -121,35 +123,30 @@ export type OfflineAction = (typeof OFFLINE_ACTIONS)[number];
  * nicety, and a line about it would interrupt reading for no benefit — the
  * calm banner already explains why the unread badge is not clearing.
  */
-const ACTION_COPY: Record<OfflineAction, string> = {
-  "send-message": "You're offline. Sending needs a connection.",
-  "send-media": "You're offline. Sending media needs a connection.",
-  vote: "You're offline. Voting needs a connection.",
-  mute: "You're offline. Changing notifications needs a connection.",
-  delete: "You're offline. Deleting needs a connection.",
-  clear: "You're offline. Clearing needs a connection.",
-  react: "You're offline. Reacting needs a connection.",
-  "create-chat": "You're offline. Starting a conversation needs a connection.",
-  "update-check": "You're offline. Checking for updates needs a connection.",
-  "edit-message": "You're offline. Editing needs a connection.",
-  unlock: "You're offline. Unlocking needs a connection.",
-  "mark-read": "",
+const ACTION_KEYS: Record<OfflineAction, TranslationKey | null> = {
+  "send-message": "offline.sendMessage",
+  "send-media": "offline.sendMedia",
+  vote: "offline.vote",
+  mute: "offline.mute",
+  delete: "offline.delete",
+  clear: "offline.clear",
+  react: "offline.react",
+  "create-chat": "offline.createChat",
+  "update-check": "offline.updateCheck",
+  "edit-message": "offline.editMessage",
+  unlock: "offline.unlock",
+  "mark-read": null,
 };
 
 export function offlineCopy(action: OfflineAction): string {
-  return ACTION_COPY[action];
+  const key = ACTION_KEYS[action];
+  return key ? translateCurrent(key) : "";
 }
 
 /** True for actions whose failure is deliberately silent (see `ACTION_COPY`). */
 export function isQuietOfflineAction(action: OfflineAction): boolean {
-  return ACTION_COPY[action] === "";
+  return ACTION_KEYS[action] === null;
 }
-
-const NOTICE_LINES = new Set(
-  OFFLINE_ACTIONS.map((action) => ACTION_COPY[action]).filter(
-    (copy) => copy !== "",
-  ),
-);
 
 /**
  * Whether a message already on screen is one of these lines. Surfaces use it to
@@ -157,7 +154,11 @@ const NOTICE_LINES = new Set(
  * offline is not an error the person caused.
  */
 export function isOfflineNotice(text: string | null | undefined): boolean {
-  return typeof text === "string" && NOTICE_LINES.has(text);
+  if (typeof text !== "string") return false;
+  return OFFLINE_ACTIONS.some((action) => {
+    const key = ACTION_KEYS[action];
+    return key !== null && translateCurrent(key) === text;
+  });
 }
 
 /**
@@ -166,9 +167,8 @@ export function isOfflineNotice(text: string | null | undefined): boolean {
  */
 export function offlineEmptyCopy(): { title: string; body: string } {
   return {
-    title: "Offline. Nothing cached on this device.",
-    body:
-      "No conversations are cached from the last sync yet. They load as soon as the connection is back.",
+    title: translateCurrent("offline.emptyTitle"),
+    body: translateCurrent("offline.emptyBody"),
   };
 }
 
@@ -221,5 +221,7 @@ export function offlineBanner(
   now: number = Date.now(),
 ): string {
   const stamp = formatLastSync(lastContactAt, now);
-  return stamp ? `Offline · last synced ${stamp}` : "Offline · no sync yet";
+  return stamp
+    ? translateCurrent("offline.bannerSynced", { stamp })
+    : translateCurrent("offline.bannerNoSync");
 }

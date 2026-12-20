@@ -91,7 +91,7 @@ import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Checkbox } from "./ui/checkbox";
 import { Icon, type IconName } from "./ui/icons";
-import { IconButton, TextButton } from "./ui/button";
+import { IconButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { PressableScale } from "./ui/pressable-scale";
 import { ProgressBar } from "./ui/progress-bar";
@@ -161,6 +161,8 @@ interface Staged {
   previewUri?: string;
   /** From the asset's MIME while uploading, from the media ref afterwards. */
   kind: MediaKind;
+  /** Recorded in the voice bar, so the upload is sent as a WhatsApp voice note. */
+  voiceNote?: boolean;
   /** The picker's byte count, shown while `media` is absent. */
   size?: number;
   upload: UploadState;
@@ -297,6 +299,9 @@ export const Composer = memo(function Composer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  /** Frozen clock value while a take is paused; null means it is running. */
+  const [recordingPausedAt, setRecordingPausedAt] = useState<number | null>(null);
+  const recordingPaused = recordingPausedAt !== null;
   const [imageInputFocused, setImageInputFocused] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -565,7 +570,11 @@ export const Composer = memo(function Composer({
    * its ring are visible for the whole transfer instead of appearing at the
    * end. Returns the key the progress events address.
    */
-  function stageUpload(asset: UploadAsset, kind: MediaKind): string {
+  function stageUpload(
+    asset: UploadAsset,
+    kind: MediaKind,
+    options: { voiceNote?: boolean } = {},
+  ): string {
     const key = nextUploadKey();
     const next: Staged = {
       key,
@@ -573,6 +582,7 @@ export const Composer = memo(function Composer({
       name: asset.name,
       ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
       kind,
+      ...(options.voiceNote ? { voiceNote: true } : {}),
       ...(asset.size !== undefined ? { size: asset.size } : {}),
       upload: UPLOAD_START,
     };
@@ -853,16 +863,39 @@ export const Composer = memo(function Composer({
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
       recorder.record();
+      setRecordingPausedAt(null);
       setRecording(true);
     } catch {
       setError(t("composer.recordingFailed"));
+      setRecordingPausedAt(null);
       setRecording(false);
+    }
+  }
+
+  function pauseRecording() {
+    if (!recording || recordingPaused) return;
+    try {
+      recorder.pause();
+      setRecordingPausedAt(recorderState.durationMillis);
+    } catch {
+      setError(t("composer.recordingFailed"));
+    }
+  }
+
+  function resumeRecording() {
+    if (!recording || !recordingPaused) return;
+    try {
+      recorder.record();
+      setRecordingPausedAt(null);
+    } catch {
+      setError(t("composer.recordingFailed"));
     }
   }
 
   async function stopRecording(discard: boolean) {
     if (!recording) return;
     setRecording(false);
+    setRecordingPausedAt(null);
     try {
       await recorder.stop();
       const uri = recorder.uri;
@@ -875,10 +908,11 @@ export const Composer = memo(function Composer({
       };
       beginUpload();
       setProgress(0);
-      const uploadKey = stageUpload(asset, "audio");
+      const uploadKey = stageUpload(asset, "audio", { voiceNote: true });
       try {
         const media = await uploadAsset(asset, {
           kind: "audio",
+          voiceNote: true,
           onProgress: (percent) => {
             setProgress(percent);
             applyUpload(uploadKey, { type: "progress", percent });
@@ -1227,17 +1261,76 @@ export const Composer = memo(function Composer({
 
       {recording ? (
         <View style={styles.recordingBar}>
-          <View style={styles.recordingDot} />
-          <AppText variant="micro" color={colors.ink} style={styles.recordingClock}>
-            {t("composer.recording")} {formatDuration(recorderState.durationMillis)}
+          <View
+            style={[
+              styles.recordingDot,
+              recordingPaused ? styles.recordingDotPaused : null,
+            ]}
+          />
+          <AppText
+            variant="micro"
+            color={recordingPaused ? colors.muted : colors.ink}
+            style={styles.recordingClock}
+          >
+            {t("composer.recording")}{" "}
+            {formatDuration(recordingPausedAt ?? recorderState.durationMillis)}
           </AppText>
           <View style={styles.recordingSpacer} />
-          <TextButton onPress={() => void stopRecording(true)} color={colors.moss}>
-            {t("composer.cancelRecording")}
-          </TextButton>
-          <TextButton onPress={() => void stopRecording(false)}>
-            {t("composer.stopRecording")}
-          </TextButton>
+          <Pressable
+            onPress={() => {
+              tapLight();
+              void stopRecording(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t("composer.cancelRecording")}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.recordingButton,
+              pressed ? { opacity: 0.6 } : null,
+            ]}
+          >
+            <Icon name="trash" size={19} color={colors.danger} />
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              tapLight();
+              if (recordingPaused) resumeRecording();
+              else pauseRecording();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              recordingPaused
+                ? t("composer.resumeRecording")
+                : t("composer.pauseRecording")
+            }
+            accessibilityState={{ selected: recordingPaused }}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.recordingButton,
+              pressed ? { opacity: 0.6 } : null,
+            ]}
+          >
+            <Icon
+              name={recordingPaused ? "play" : "pause"}
+              size={19}
+              color={colors.ink}
+            />
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              tapLight();
+              void stopRecording(false);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t("composer.stopRecording")}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.recordingButton,
+              pressed ? { opacity: 0.6 } : null,
+            ]}
+          >
+            <Icon name="stop" size={19} color={colors.ink} />
+          </Pressable>
         </View>
       ) : null}
 
@@ -1653,7 +1746,7 @@ const styles = StyleSheet.create({
   recordingBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 20,
     paddingTop: 8,
   },
@@ -1663,8 +1756,16 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: colors.danger ?? "#e8897d",
   },
+  recordingDotPaused: { opacity: 0.35 },
   recordingClock: { fontFamily: fonts.uiMedium, fontVariant: ["tabular-nums"] },
   recordingSpacer: { flex: 1 },
+  recordingButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   attachSheet: { gap: 14 },
   attachGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   attachTileWrap: { width: "22%", alignItems: "center", gap: 6 },

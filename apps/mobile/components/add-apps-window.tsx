@@ -34,6 +34,7 @@ import {
   type AddAppsPhase,
   type Rect,
 } from "@/lib/add-apps";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
@@ -90,6 +91,7 @@ export function AddAppsWindow({
   footer?: ReactNode;
   children?: ReactNode;
 }) {
+  const { t } = useI18n();
   const reduced = useReducedMotion();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -244,7 +246,7 @@ export function AddAppsWindow({
                   <View style={styles.header}>
                     <IconButton
                       icon="back"
-                      label="Back"
+                      label={t("common.back")}
                       onPress={onBack}
                       disabled={busy}
                     />

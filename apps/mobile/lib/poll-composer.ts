@@ -6,6 +6,7 @@
  */
 
 import { sourceLabel } from "./beta";
+import { translateCurrent } from "./i18n/locales";
 import type { ChatSource } from "./types";
 
 export interface PollComposerView {
@@ -38,9 +39,10 @@ export function pollComposerPresentation(
     showAudienceOptions: true,
     showExpiryOptions,
     defaultAnonymous: false,
-    subtitle: `${native ? "Native poll on " : "Local ppipac poll on "}${sourceLabel(source)}`,
-    note: native
-      ? "The poll is created on the network. Votes happen there; a bot cannot vote on your behalf."
-      : "Votes are stored in ppipac. The bridge posts a readable summary to the chat, and results stay editable here.",
+    subtitle: translateCurrent(
+      native ? "poll.subtitleNative" : "poll.subtitleLocal",
+      { source: sourceLabel(source) },
+    ),
+    note: translateCurrent(native ? "poll.noteNative" : "poll.noteLocal"),
   };
 }

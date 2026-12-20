@@ -26,6 +26,7 @@ import {
   pollVoteAffordance,
 } from "@/lib/poll-text";
 import { isOfflineNotice } from "@/lib/offline";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -59,6 +60,7 @@ export function PollCard({
   onVote,
   onClose,
 }: PollCardProps) {
+  const { t } = useI18n();
   const mine = useMemo(() => selectedPollOptions(poll, userId), [poll, userId]);
   const [selected, setSelected] = useState<string[]>(mine);
   const [pending, setPending] = useState(false);
@@ -155,19 +157,19 @@ export function PollCard({
               disabled={!acceptingVotes || submitting}
               accessibilityRole={poll.multiple ? "checkbox" : "radio"}
               accessibilityState={{ checked, disabled: !acceptingVotes || submitting }}
-              accessibilityLabel={`${option.text}. ${
-                tally.known ? `${count} ${count === 1 ? "vote" : "votes"}` : "no votes seen on this device"
-              }.${
-                checked
+              accessibilityLabel={t("poll.voteA11y", {
+                option: option.text,
+                count: tally.known
+                  ? t(count === 1 ? "poll.voteOne" : "poll.voteOther", { count })
+                  : t("poll.noVotesShort"),
+                vote: checked
                   ? acceptingVotes
-                    ? " Your vote, double tap to change or remove it."
-                    : " Your vote."
-                  : ""
-              }`}
+                    ? t("poll.optionYourVoteChange")
+                    : t("poll.optionYourVote")
+                  : "",
+              })}
               accessibilityHint={
-                acceptingVotes
-                  ? "Double tap to vote. Double tap the option you chose to take the vote back."
-                  : undefined
+                acceptingVotes ? t("poll.optionHint") : undefined
               }
               style={({ pressed }) => [
                 styles.option,
@@ -212,7 +214,7 @@ export function PollCard({
               </View>
               {checked && settled ? (
                 <AppText variant="micro" color={colors.mutedStrong} style={styles.yourVote}>
-                  Your vote
+                  {t("poll.yourVote")}
                 </AppText>
               ) : null}
               {voters.length > 0 ? (
@@ -235,20 +237,20 @@ export function PollCard({
           color={colors.moss}
           style={styles.action}
           onPress={() => setVotesOpen(true)}
-          accessibilityLabel="View votes"
+          accessibilityLabel={t("poll.viewVotes")}
         >
-          View votes
+          {t("poll.viewVotes")}
         </TextButton>
       ) : null}
 
       <View style={styles.footer}>
         <AppText variant="micro" color={colors.muted}>
           {pollFooter(poll, tally)}
-          {poll.anonymous && tally.known ? " · voter names hidden" : ""}
+          {poll.anonymous && tally.known ? t("poll.votersHidden") : ""}
         </AppText>
         {submitting ? (
           <AppText variant="micro" color={colors.muted}>
-            Saving…
+            {t("poll.saving")}
           </AppText>
         ) : hint ? (
           <AppText variant="micro" color={colors.muted}>
@@ -272,9 +274,13 @@ export function PollCard({
           disabled={submitting}
           style={styles.action}
           onPress={() => void cast(selected, mine)}
-          accessibilityLabel={removing ? "Remove vote" : "Vote"}
+          accessibilityLabel={removing ? t("poll.removeVote") : t("poll.vote")}
         >
-          {submitting ? "Saving…" : removing ? "Remove vote" : "Vote"}
+          {submitting
+            ? t("poll.saving")
+            : removing
+              ? t("poll.removeVote")
+              : t("poll.vote")}
         </TextButton>
       ) : null}
 
@@ -284,9 +290,9 @@ export function PollCard({
           disabled={busy}
           color={colors.moss}
           style={styles.action}
-          accessibilityLabel="Close poll"
+          accessibilityLabel={t("poll.close")}
         >
-          {busy ? "Closing…" : "Close poll"}
+          {busy ? t("poll.closing") : t("poll.close")}
         </TextButton>
       ) : null}
 
@@ -296,7 +302,7 @@ export function PollCard({
         maxHeightRatio={0.72}
         header={
           <View style={styles.votesHeader}>
-            <AppText variant="title">Votes</AppText>
+            <AppText variant="title">{t("poll.votesTitle")}</AppText>
             <AppText variant="micro" color={colors.muted} numberOfLines={2}>
               {poll.question}
             </AppText>
@@ -327,7 +333,7 @@ export function PollCard({
                   <SenderAvatar
                     chatId={chatId ?? ""}
                     senderId={voter.id}
-                    title={voter.name ?? "Unknown voter"}
+                    title={voter.name ?? t("poll.unknownVoter")}
                     size={26}
                     enabled={chatId !== undefined}
                     enlarge={false}
@@ -337,7 +343,7 @@ export function PollCard({
                     style={styles.voterName}
                     numberOfLines={1}
                   >
-                    {voter.name ?? "Unknown voter"}
+                    {voter.name ?? t("poll.unknownVoter")}
                   </AppText>
                 </View>
               ))}

@@ -10,6 +10,7 @@
 import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
+import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import {
   ownReactionEmoji,
   reactionEmojiKey,
@@ -686,9 +687,9 @@ export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
 export function loginFailureNote(source: Source): string | null {
   switch (source) {
     case "instagram":
-      return "Instagram needs a fresh sign-in in the in-app browser. Open Instagram, sign in with your password, then try again.";
+      return translateCurrent("beta.loginInstagram");
     case "discord":
-      return "Discord wants a captcha from this server. Sign in again with your email and password; QR sign-in is currently refused by Discord.";
+      return translateCurrent("beta.loginDiscord");
     default:
       return null;
   }
@@ -717,12 +718,12 @@ export function loginErrorText(
   message: string,
 ): string | null {
   if (code === "login_not_supported") {
-    return "This source signs in directly and has no login code. Connect it again with the right credentials.";
+    return translateCurrent("err.loginNotSupported");
   }
   if (status === 409) {
     return message && message !== code
       ? message
-      : "This source does not support an interactive login.";
+      : translateCurrent("err.loginUnsupported");
   }
   return null;
 }
@@ -778,7 +779,7 @@ export function startedQrFlow(
     return {
       phase: "error",
       qr: null,
-      detail: detail ?? "The server did not return a QR code.",
+      detail: detail ?? translateCurrent("beta.qrNoCode"),
       expires_at: null,
     };
   }
@@ -1309,18 +1310,23 @@ export function ephemeralLabel(
   now = Date.now(),
 ): string | null {
   if (!message.ephemeral && !message.expires_at) return null;
-  if (!message.expires_at) return "Disappearing";
+  if (!message.expires_at) return translateCurrent("beta.ephemeralDisappearing");
   const expires = new Date(message.expires_at).getTime();
-  if (!Number.isFinite(expires)) return "Disappearing";
-  if (expires <= now) return "Expired";
+  if (!Number.isFinite(expires)) {
+    return translateCurrent("beta.ephemeralDisappearing");
+  }
+  if (expires <= now) return translateCurrent("beta.ephemeralExpired");
   const minutes = Math.max(1, Math.round((expires - now) / 60_000));
-  if (minutes < 60) return `Disappears in ${minutes} min`;
+  if (minutes < 60) {
+    return translateCurrent("beta.ephemeralMinutes", { minutes });
+  }
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `Disappears in ${hours} h`;
-  return `Disappears ${new Date(expires).toLocaleDateString("en-GB", {
+  if (hours < 48) return translateCurrent("beta.ephemeralHours", { hours });
+  const date = new Date(expires).toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
-  })}`;
+  });
+  return translateCurrent("beta.ephemeralDate", { date });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1656,18 +1662,21 @@ export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
 }
 
 export function pollExpiryLabel(poll: Poll, now = Date.now()): string {
-  if (poll.closed) return "Closed";
-  if (!poll.expires_at) return "No expiry";
-  if (pollExpired(poll, now)) return "Expired";
+  if (poll.closed) return translateCurrent("beta.pollClosed");
+  if (!poll.expires_at) return translateCurrent("beta.pollNoExpiry");
+  if (pollExpired(poll, now)) return translateCurrent("beta.pollExpired");
   const remaining = new Date(poll.expires_at).getTime() - now;
   const minutes = Math.max(1, Math.round(remaining / 60_000));
-  if (minutes < 60) return `Closes in ${minutes} min`;
+  if (minutes < 60) {
+    return translateCurrent("beta.pollClosesMinutes", { minutes });
+  }
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `Closes in ${hours} h`;
-  return `Closes ${new Date(poll.expires_at).toLocaleDateString("en-GB", {
+  if (hours < 48) return translateCurrent("beta.pollClosesHours", { hours });
+  const date = new Date(poll.expires_at).toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
-  })}`;
+  });
+  return translateCurrent("beta.pollClosesDate", { date });
 }
 
 export const POLL_EXPIRY_CHOICES = [
@@ -1696,20 +1705,28 @@ export interface PollDraft {
 
 export function validatePollDraft(draft: PollDraft): { ok: true; question: string; options: string[] } | { ok: false; error: string } {
   const question = draft.question.trim();
-  if (question.length === 0) return { ok: false, error: "A poll needs a question." };
+  if (question.length === 0) {
+    return { ok: false, error: translateCurrent("poll.errorQuestionRequired") };
+  }
   if (question.length > 500) {
-    return { ok: false, error: "Keep the question under 500 characters." };
+    return { ok: false, error: translateCurrent("poll.errorQuestionTooLong") };
   }
   const options = draft.options.map((option) => option.trim()).filter(Boolean);
-  if (options.length < 2) return { ok: false, error: "Add at least two options." };
-  if (options.length > 10) return { ok: false, error: "A poll can have at most ten options." };
+  if (options.length < 2) {
+    return { ok: false, error: translateCurrent("poll.errorMinOptions") };
+  }
+  if (options.length > 10) {
+    return { ok: false, error: translateCurrent("poll.errorMaxOptions") };
+  }
   const seen = new Set<string>();
   for (const option of options) {
     const key = option.toLowerCase();
-    if (seen.has(key)) return { ok: false, error: "Each option must be different." };
+    if (seen.has(key)) {
+      return { ok: false, error: translateCurrent("poll.errorDuplicateOptions") };
+    }
     seen.add(key);
     if (option.length > 200) {
-      return { ok: false, error: "Keep each option under 200 characters." };
+      return { ok: false, error: translateCurrent("poll.errorOptionTooLong") };
     }
   }
   return { ok: true, question, options };
@@ -1816,13 +1833,13 @@ export function chatMatchesFilters(
 export function accountStatusLabel(status: AccountStatus): string {
   switch (status) {
     case "connected":
-      return "Connected";
+      return translateCurrent("beta.statusConnected");
     case "connecting":
-      return "Connecting";
+      return translateCurrent("beta.statusConnecting");
     case "error":
-      return "Error";
+      return translateCurrent("beta.statusError");
     default:
-      return "Disconnected";
+      return translateCurrent("beta.statusDisconnected");
   }
 }
 
@@ -1941,11 +1958,11 @@ export function groupMemberActions(input: {
 export function groupMemberActionLabel(action: GroupMemberAction): string {
   switch (action) {
     case "promote":
-      return "Make admin";
+      return translateCurrent("beta.actionPromote");
     case "demote":
-      return "Remove admin";
+      return translateCurrent("beta.actionDemote");
     case "remove":
-      return "Remove from group";
+      return translateCurrent("beta.actionRemove");
   }
 }
 
@@ -1953,12 +1970,13 @@ export function groupMemberActionLabel(action: GroupMemberAction): string {
 /* Missing media                                                              */
 /* -------------------------------------------------------------------------- */
 
-const MEDIA_KIND_LABELS: Record<string, string> = {
-  image: "Photo",
-  sticker: "Sticker",
-  video: "Video",
-  audio: "Audio",
-  document: "Document",
+const MEDIA_KIND_LABELS: Record<string, TranslationKey> = {
+  image: "media.kind.photo",
+  sticker: "media.kind.sticker",
+  video: "media.kind.video",
+  audio: "media.kind.audio",
+  voice: "media.kind.audio",
+  document: "media.kind.document",
 };
 
 /** Human size for a media placeholder, e.g. `12 MB` or `640 KB`. */
@@ -2001,8 +2019,9 @@ export function mediaUnavailableText(
   kind: string,
   rawMetadata: Record<string, unknown> | null | undefined,
 ): MediaUnavailableText | null {
-  const label = MEDIA_KIND_LABELS[kind];
-  if (label === undefined) return null;
+  const labelKey = MEDIA_KIND_LABELS[kind];
+  if (labelKey === undefined) return null;
+  const label = translateCurrent(labelKey);
   const raw = rawMetadata ?? {};
   const rawReason =
     typeof raw.media_unavailable_reason === "string"
@@ -2016,8 +2035,8 @@ export function mediaUnavailableText(
   const subject = size === null ? label : `${label} (${size})`;
   if (rawReason === null) {
     return {
-      title: `${label} unavailable`,
-      detail: "This attachment was not archived.",
+      title: translateCurrent("beta.mediaUnavailableTitle", { label }),
+      detail: translateCurrent("beta.mediaUnavailableDetail"),
     };
   }
   const { reason, status } = parseMediaReason(rawReason);
@@ -2025,36 +2044,39 @@ export function mediaUnavailableText(
     case "history_skipped":
       return {
         title: subject,
-        detail: "Older history media was not downloaded.",
+        detail: translateCurrent("beta.mediaHistorySkipped"),
       };
     case "upload_failed":
       if (status === 413) {
-        return { title: subject, detail: "Too large to archive on your server." };
+        return { title: subject, detail: translateCurrent("beta.mediaTooLarge") };
       }
       if (status === 423) {
         return {
           title: subject,
-          detail: "Your vault was locked when it arrived.",
+          detail: translateCurrent("beta.mediaVaultLocked"),
         };
       }
       return {
         title: subject,
         detail:
           status === null
-            ? "Your server rejected it."
-            : `Your server rejected it (${status}).`,
+            ? translateCurrent("beta.mediaRejected")
+            : translateCurrent("beta.mediaRejectedStatus", { status }),
       };
     case "fetch_failed":
       if (status === 403 || status === 404 || status === 410) {
-        return { title: subject, detail: "Expired on WhatsApp." };
+        return { title: subject, detail: translateCurrent("beta.mediaExpired") };
       }
-      return { title: subject, detail: "WhatsApp didn't provide this file." };
+      return { title: subject, detail: translateCurrent("beta.mediaNotProvided") };
     case "no_media_url":
     case "no_media_key":
-      return { title: subject, detail: "WhatsApp didn't provide this file." };
+      return { title: subject, detail: translateCurrent("beta.mediaNotProvided") };
     case "unreadable":
-      return { title: subject, detail: "It couldn't be decrypted." };
+      return { title: subject, detail: translateCurrent("beta.mediaUnreadable") };
     default:
-      return { title: subject, detail: "This attachment was not archived." };
+      return {
+        title: subject,
+        detail: translateCurrent("beta.mediaUnavailableDetail"),
+      };
   }
 }

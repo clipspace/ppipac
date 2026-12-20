@@ -12,6 +12,7 @@ import type { MediaKind } from "@ppipac/contracts";
 import type { ShareIntent, ShareIntentFile } from "expo-share-intent";
 
 import { isSharePathname, type AuthStatus } from "./auth-route";
+import { translateCurrent } from "./i18n/locales";
 import type { UploadAsset } from "./types";
 
 /** One entry as `expo-sharing`'s Android receiver returns it. */
@@ -367,13 +368,13 @@ export function decideShareIntentRoute(input: {
 export function pendingShareNotice(status: AuthStatus): string | null {
   switch (status) {
     case "signed_out":
-      return "You shared something to ppipac. Sign in to finish sending it.";
+      return translateCurrent("share.pendingSignedOut");
     case "locked":
-      return "You shared something to ppipac. Unlock to finish sending it.";
+      return translateCurrent("share.pendingLocked");
     case "restore_failed":
-      return "A shared item is waiting. Continue offline or try again and it will open.";
+      return translateCurrent("share.pendingRestoreFailed");
     case "needs_setup":
-      return "A shared item is waiting. Choose your server to continue.";
+      return translateCurrent("share.pendingNeedsSetup");
     default:
       return null;
   }

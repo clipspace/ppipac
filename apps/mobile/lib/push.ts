@@ -4,6 +4,7 @@ import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 
 import { api } from "./api";
+import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
 import { NOTIFICATION_ACTIONS } from "./notification-actions";
 import { shouldNotifyUpdate, updateNoticeBody } from "./update-notice";
@@ -86,7 +87,7 @@ export async function registerPushToken(): Promise<void> {
     if (status !== "granted") return;
 
     await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-      name: "Messages",
+      name: translateCurrent("push.channelMessages"),
       importance: Notifications.AndroidImportance.HIGH,
       // No `sound`: omitting it keeps the system default notification sound.
       // `sound: null` would make the channel silent.
@@ -104,14 +105,20 @@ export async function registerPushToken(): Promise<void> {
     await Notifications.setNotificationCategoryAsync(CATEGORY_ID, [
       {
         identifier: NOTIFICATION_ACTIONS.reply,
-        buttonTitle: "Reply",
-        textInput: { submitButtonTitle: "Send", placeholder: "Message" },
+        buttonTitle: translateCurrent("push.actionReply"),
+        textInput: {
+          submitButtonTitle: translateCurrent("push.actionSend"),
+          placeholder: translateCurrent("push.placeholderMessage"),
+        },
       },
       {
         identifier: NOTIFICATION_ACTIONS.markRead,
-        buttonTitle: "Mark as Read",
+        buttonTitle: translateCurrent("push.actionMarkRead"),
       },
-      { identifier: NOTIFICATION_ACTIONS.mute, buttonTitle: "Mute" },
+      {
+        identifier: NOTIFICATION_ACTIONS.mute,
+        buttonTitle: translateCurrent("push.actionMute"),
+      },
     ]).catch(() => {});
 
     const token = await Notifications.getDevicePushTokenAsync();
@@ -265,7 +272,7 @@ async function postUpdateNotice(
     if (lastNotified === undefined) lastNotified = await kv.getItem(UPDATE_NOTIFIED_KEY);
     if (!shouldNotifyUpdate({ autoUpdate, id, lastNotified })) return;
     await Notifications.setNotificationChannelAsync(UPDATE_CHANNEL_ID, {
-      name: "Updates",
+      name: translateCurrent("push.channelUpdates"),
       importance: Notifications.AndroidImportance.LOW,
       sound: null,
       enableVibrate: false,

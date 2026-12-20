@@ -37,8 +37,6 @@ import {
   browserFallbackUrl,
   chooseUpdatePath,
   failureFrom,
-  INSTALL_PERMISSION_COPY,
-  INSTALLER_OPENED_COPY,
   updateFailureLine,
   type UpdateFailure,
   type UpdateFailureStage,
@@ -1030,9 +1028,9 @@ export function UpdateGate() {
         : phase === "paused"
           ? pausedCopy(pauseReason ?? "restart")
           : phase === "permission"
-            ? INSTALL_PERMISSION_COPY
+            ? t("updates.installPermissionCopy")
             : phase === "done"
-              ? INSTALLER_OPENED_COPY
+              ? t("updates.installerOpenedCopy")
               : failure
                 ? updateFailureLine(failure)
                 : t("updates.installFailed");

@@ -1,6 +1,7 @@
 import type { DeliveryStatus } from "@ppipac/contracts";
 
 import { formatPhone } from "./format";
+import { translateCurrent } from "./i18n/locales";
 import type { MessageRead } from "./types";
 
 /** What a reader with no name and no phone fallback is called. Never the LID. */
@@ -23,7 +24,7 @@ export function readerLabel(reader: ReaderLike): string {
   if (reader.remote_id.endsWith("@s.whatsapp.net") && /^\d+$/.test(token)) {
     return formatPhone(`+${token}`);
   }
-  return UNKNOWN_READER;
+  return translateCurrent("seen.someone");
 }
 
 /**
@@ -41,15 +42,19 @@ export function seenBySummary(
   const others = labels.length - shown.length;
   if (others > 0) {
     // The tail is a count, not a name: `Ina, Adam, Áďa and 21 others`.
-    return `Seen by ${shown.join(", ")} and ${others} ${
-      others === 1 ? "other" : "others"
-    }`;
+    return translateCurrent(
+      others === 1 ? "seen.andOther" : "seen.andOthers",
+      { names: shown.join(", "), count: others },
+    );
   }
   const joined =
     shown.length === 1
-      ? shown[0]
-      : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
-  return `Seen by ${joined}`;
+      ? (shown[0] ?? "")
+      : translateCurrent("seen.joinAnd", {
+          names: shown.slice(0, -1).join(", "),
+          last: shown[shown.length - 1] ?? "",
+        });
+  return translateCurrent("seen.by", { names: joined });
 }
 
 

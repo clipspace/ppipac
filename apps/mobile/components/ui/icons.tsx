@@ -32,6 +32,7 @@ export type IconName =
   | "document"
   | "play"
   | "pause"
+  | "stop"
   | "volume"
   | "volumeOff"
   | "download"
@@ -226,6 +227,9 @@ export function Icon({
           <Rect x={7} y={5} width={3.5} height={14} rx={1} {...stroke} />
           <Rect x={13.5} y={5} width={3.5} height={14} rx={1} {...stroke} />
         </>
+      ) : null}
+      {name === "stop" ? (
+        <Rect x={6} y={6} width={12} height={12} rx={2} {...stroke} />
       ) : null}
       {name === "volume" || name === "volumeOff" ? (
         <>

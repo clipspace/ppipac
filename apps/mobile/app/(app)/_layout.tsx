@@ -9,11 +9,13 @@ import { InAppNotice } from "@/components/in-app-notice";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute, isSharePathname } from "@/lib/auth-route";
+import { useI18n } from "@/lib/i18n";
 import { shouldShowOnboarding } from "@/lib/onboarding";
 import { useShareIntentValue } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 
 export default function WorkspaceLayout() {
+  const { t } = useI18n();
   const { status } = useAuth();
   const { hasShareIntent } = useShareIntentValue();
   const pathname = usePathname();
@@ -21,10 +23,10 @@ export default function WorkspaceLayout() {
 
   const decision = decideAuthRoute(status, "app", pathname, { pendingShare });
   if (decision.kind === "boot") {
-    return <BootScreen message="Opening the workspace…" />;
+    return <BootScreen message={t("boot.openingWorkspace")} />;
   }
   if (decision.kind === "pending-share") {
-    return <BootScreen message="Opening your share…" />;
+    return <BootScreen message={t("boot.openingShare")} />;
   }
   if (decision.kind === "redirect") {
     return <AuthRedirect href={decision.href} />;

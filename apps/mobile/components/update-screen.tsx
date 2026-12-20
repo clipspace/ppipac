@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/components/ui/app-text";
 import { ProgressRing } from "@/components/ui/progress-ring";
 import { ringInnerRadius } from "@/lib/progress-ring";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
 
 export type UpdateScreenPhase =
@@ -16,14 +17,14 @@ export type UpdateScreenPhase =
   | "permission"
   | "ready";
 
-const TITLES: Record<UpdateScreenPhase, string> = {
-  prompt: "Update available",
-  downloading: "Downloading update…",
-  paused: "Download paused",
-  done: "Installer opened",
-  error: "Update interrupted",
-  permission: "Allow installs",
-  ready: "Update ready",
+const TITLES: Record<UpdateScreenPhase, TranslationKey> = {
+  prompt: "updates.titlePrompt",
+  downloading: "updates.titleDownloading",
+  paused: "updates.titlePaused",
+  done: "updates.titleDone",
+  error: "updates.titleError",
+  permission: "updates.titlePermission",
+  ready: "updates.titleReady",
 };
 
 /**
@@ -60,7 +61,7 @@ export function UpdateScreen({
   notes,
   progress,
   indeterminate = false,
-  closeLabel = "Close",
+  closeLabel,
   primary,
   secondary,
   link,
@@ -94,6 +95,7 @@ export function UpdateScreen({
   /** Android's back gesture; same rules as `onClose`. */
   onDismiss?: () => void;
 }) {
+  const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const size = Math.max(180, Math.min(width - 104, 300));
@@ -134,7 +136,7 @@ export function UpdateScreen({
           />
           <View style={styles.headerCopy}>
             <AppText variant="section" numberOfLines={1}>
-              {TITLES[phase]}
+              {t(TITLES[phase])}
             </AppText>
             <AppText variant="meta" numberOfLines={1}>
               {subtitle ?? `ppipac · v${version}`}
@@ -146,7 +148,7 @@ export function UpdateScreen({
           <View
             style={{ width: size, height: size }}
             accessibilityRole="progressbar"
-            accessibilityLabel={TITLES[phase]}
+            accessibilityLabel={t(TITLES[phase])}
             accessibilityValue={
               indeterminate
                 ? undefined
@@ -243,19 +245,20 @@ export function UpdateScreen({
           {onClose ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={closeLabel}
+              accessibilityLabel={closeLabel ?? t("updates.close")}
               onPress={onClose}
               style={({ pressed }) => [
                 styles.close,
                 pressed ? { opacity: 0.7 } : null,
               ]}
             >
-              <AppText variant="button">{closeLabel}</AppText>
+              <AppText variant="button">
+                {closeLabel ?? t("updates.close")}
+              </AppText>
             </Pressable>
           ) : (
             <AppText variant="micro" style={styles.required}>
-              This build has to be installed before ppipac can talk to your
-              server again.
+              {t("updates.requiredInstall")}
             </AppText>
           )}
           {link ? (

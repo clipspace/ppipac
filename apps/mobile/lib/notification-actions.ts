@@ -57,6 +57,9 @@ export interface NotificationResponseInput {
 }
 
 /** What an inline reply leaves behind once its send attempt resolves. */
+import { translateCurrent } from "./i18n/locales";
+import type { ChatRow } from "./types";
+
 export interface ReplySendOutcome {
   /** Text to keep as a draft, or null when the message went out. */
   draft: { chatId: string; text: string } | null;
@@ -74,8 +77,11 @@ export function planReplySendOutcome(
   sent: boolean,
 ): ReplySendOutcome {
   return sent
-    ? { draft: null, notice: "Sent" }
-    : { draft: { chatId, text }, notice: "Reply not sent - saved as draft" };
+    ? { draft: null, notice: translateCurrent("format.sent") }
+    : {
+        draft: { chatId, text },
+        notice: translateCurrent("notifications.replyNotSent"),
+      };
 }
 
 /** The steps to run, in order. The first is always `dismiss`. */

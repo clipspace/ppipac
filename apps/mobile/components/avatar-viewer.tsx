@@ -42,6 +42,7 @@ import {
   shareFile,
 } from "@/lib/media";
 import { motion } from "@/lib/motion";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
 
@@ -327,15 +328,21 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
       );
       if (action === "save") {
         const outcome = await savePhotoFile(uri, {
-          dialogTitle: "Save photo",
+          dialogTitle: translateCurrent("a11y.photoSaveTitle"),
           mimeType: AVATAR_MIME,
         });
-        if (outcome === "gallery") setNotice("Saved to Photos");
-        else if (outcome === "opened")
-          setNotice("The photo opened in a new tab — save it from there.");
+        if (outcome === "gallery") {
+          setNotice(translateCurrent("a11y.savedToPhotos"));
+        } else if (outcome === "opened") {
+          setNotice(
+            translateCurrent("media.openedInNewTab", {
+              kind: translateCurrent("picker.photo"),
+            }),
+          );
+        }
       } else {
         await shareFile(uri, {
-          dialogTitle: "Share photo",
+          dialogTitle: translateCurrent("a11y.photoShareTitle"),
           mimeType: AVATAR_MIME,
         });
       }
@@ -343,9 +350,11 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
       setExportError(
         cause instanceof Error && cause.message
           ? cause.message
-          : action === "save"
-            ? "The photo could not be saved."
-            : "The photo could not be shared.",
+          : translateCurrent(
+              action === "save"
+                ? "a11y.savePhotoFailed"
+                : "a11y.sharePhotoFailed",
+            ),
       );
     } finally {
       setExporting(null);
@@ -560,11 +569,13 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                     ref={zoomRef}
                     source={{ uri: request.uri, headers: api.mediaHeaders() }}
                     resetKey={request.uri}
-                    accessibilityLabel={`Profile photo of ${request.title}`}
+                    accessibilityLabel={translateCurrent("a11y.profilePhotoOf", {
+                      title: request.title,
+                    })}
                     accessibilityHint={
                       device.pinchZoom
-                        ? "Pinch or double-tap to zoom. Tap to close at rest."
-                        : "Double-tap to zoom. Tap to close at rest."
+                        ? translateCurrent("a11y.photoCloseHint")
+                        : translateCurrent("a11y.photoCloseHintDouble")
                     }
                     pinchEnabled={device.pinchZoom}
                     allowDownscaling
@@ -591,7 +602,7 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                     </AppText>
                     <IconButton
                       icon="close"
-                      label="Close photo"
+                      label={translateCurrent("a11y.closePhoto")}
                       color={colors.text}
                       onPress={close}
                     />
@@ -604,14 +615,18 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                   {exporting ? (
                     <View style={styles.progress}>
                       <AppText variant="micro" color={colors.text}>
-                        {exporting.action === "save" ? "Saving" : "Preparing"} photo ·{" "}
-                        {Math.round(exporting.progress * 100)}%
+                        {translateCurrent(
+                          exporting.action === "save"
+                            ? "avatar.saving"
+                            : "avatar.preparing",
+                          { progress: Math.round(exporting.progress * 100) },
+                        )}
                       </AppText>
                       <ProgressBar
                         value={exporting.progress}
                         height={3}
                         live={exporting.progress === 0}
-                        label="Downloading the profile photo"
+                        label={translateCurrent("a11y.downloadingPhoto")}
                       />
                     </View>
                   ) : null}
@@ -623,18 +638,18 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                   <View style={styles.actions}>
                     <PhotoAction
                       icon="download"
-                      label="Save photo"
-                      text="Save"
-                      hint="Saves the photo to your gallery, or opens the system save sheet when this build has no gallery access."
+                      label={translateCurrent("a11y.savePhoto")}
+                      text={translateCurrent("common.save")}
+                      hint={translateCurrent("a11y.savePhotoHint")}
                       busy={exporting?.action === "save"}
                       disabled={Boolean(exporting)}
                       onPress={() => void exportPhoto("save")}
                     />
                     <PhotoAction
                       icon="share"
-                      label="Share photo"
-                      text="Share"
-                      hint="Opens the system share sheet"
+                      label={translateCurrent("a11y.sharePhoto")}
+                      text={translateCurrent("common.share")}
+                      hint={translateCurrent("a11y.sharePhotoHint")}
                       busy={exporting?.action === "share"}
                       disabled={Boolean(exporting)}
                       onPress={() => void exportPhoto("share")}
@@ -642,8 +657,8 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                   </View>
                   <AppText variant="micro" style={styles.zoomHint}>
                     {device.pinchZoom
-                      ? "Pinch or double-tap to zoom"
-                      : "Double-tap to zoom"}
+                      ? translateCurrent("a11y.zoomPhotoHint")
+                      : translateCurrent("a11y.zoomPhotoHintDouble")}
                   </AppText>
                 </Animated.View>
               ) : null}

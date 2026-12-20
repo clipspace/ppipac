@@ -29,44 +29,45 @@ import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts, radius } from "@/lib/theme";
 
-const FIELDS: { value: RuleField; label: string }[] = [
-  { value: "source", label: "Source" },
-  { value: "account_id", label: "Account" },
-  { value: "chat_id", label: "Chat" },
-  { value: "sender", label: "Sender" },
-  { value: "text", label: "Text" },
-  { value: "kind", label: "Kind" },
-  { value: "has_media", label: "Media" },
-  { value: "is_group", label: "Group" },
-  { value: "time_window", label: "Time (UTC)" },
+const FIELDS: { value: RuleField; labelKey: TranslationKey }[] = [
+  { value: "source", labelKey: "rules.field.source" },
+  { value: "account_id", labelKey: "rules.field.account_id" },
+  { value: "chat_id", labelKey: "rules.field.chat_id" },
+  { value: "sender", labelKey: "rules.field.sender" },
+  { value: "text", labelKey: "rules.field.text" },
+  { value: "kind", labelKey: "rules.field.kind" },
+  { value: "has_media", labelKey: "rules.field.has_media" },
+  { value: "is_group", labelKey: "rules.field.is_group" },
+  { value: "time_window", labelKey: "rules.field.time_window" },
 ];
 
-const OPERATORS: { value: RuleOperator; label: string }[] = [
-  { value: "eq", label: "equals" },
-  { value: "neq", label: "not equal" },
-  { value: "contains", label: "contains" },
-  { value: "prefix", label: "starts with" },
-  { value: "in", label: "in list" },
-  { value: "gt", label: "after" },
-  { value: "lt", label: "before" },
+const OPERATORS: { value: RuleOperator; labelKey: TranslationKey }[] = [
+  { value: "eq", labelKey: "rules.op.eq" },
+  { value: "neq", labelKey: "rules.op.neq" },
+  { value: "contains", labelKey: "rules.op.contains" },
+  { value: "prefix", labelKey: "rules.op.prefix" },
+  { value: "in", labelKey: "rules.op.in" },
+  { value: "gt", labelKey: "rules.op.gt" },
+  { value: "lt", labelKey: "rules.op.lt" },
 ];
 
 type ActionType = RuleAction["type"];
 
-const ACTIONS: { value: ActionType; label: string }[] = [
-  { value: "add_label", label: "Add label" },
-  { value: "remove_label", label: "Remove label" },
-  { value: "archive", label: "Archive" },
-  { value: "mute", label: "Mute" },
-  { value: "pin", label: "Pin" },
-  { value: "star", label: "Star" },
-  { value: "mark_read", label: "Mark read" },
-  { value: "forward", label: "Forward" },
-  { value: "webhook", label: "Webhook" },
-  { value: "supersede", label: "Supersede" },
+const ACTIONS: { value: ActionType; labelKey: TranslationKey }[] = [
+  { value: "add_label", labelKey: "rules.action.add_label" },
+  { value: "remove_label", labelKey: "rules.action.remove_label" },
+  { value: "archive", labelKey: "rules.action.archive" },
+  { value: "mute", labelKey: "rules.action.mute" },
+  { value: "pin", labelKey: "rules.action.pin" },
+  { value: "star", labelKey: "rules.action.star" },
+  { value: "mark_read", labelKey: "rules.action.mark_read" },
+  { value: "forward", labelKey: "rules.action.forward" },
+  { value: "webhook", labelKey: "rules.action.webhook" },
+  { value: "supersede", labelKey: "rules.action.supersede" },
 ];
 
 interface ConditionDraft {
@@ -159,16 +160,18 @@ function draftActions(builder: BuilderState): RuleActionSet {
   return { version: 1, actions };
 }
 
-function validate(builder: BuilderState): string | null {
-  if (!builder.name.trim()) return "Give the rule a name.";
-  if (builder.name.trim().length > 120) return "Names are limited to 120 characters.";
-  if (builder.conditions.length === 0) return "Add at least one condition.";
+type TranslateFn = (key: TranslationKey, params?: Record<string, string | number>) => string;
+
+function validate(builder: BuilderState, t: TranslateFn): string | null {
+  if (!builder.name.trim()) return t("rules.err.nameRequired");
+  if (builder.name.trim().length > 120) return t("rules.err.nameTooLong");
+  if (builder.conditions.length === 0) return t("rules.err.conditionRequired");
   for (const condition of builder.conditions) {
     if (!isBooleanField(condition.field) && !condition.value.trim()) {
-      return "Every condition needs a value.";
+      return t("rules.err.conditionValueRequired");
     }
   }
-  if (builder.actions.length === 0) return "Add at least one action.";
+  if (builder.actions.length === 0) return t("rules.err.actionRequired");
   for (const action of builder.actions) {
     if (
       (action.type === "add_label" ||
@@ -176,51 +179,59 @@ function validate(builder: BuilderState): string | null {
         action.type === "supersede") &&
       !action.label.trim()
     ) {
-      return "Label actions need a label.";
+      return t("rules.err.labelRequired");
     }
     if (action.type === "forward" && !action.chat_id) {
-      return "Choose a destination chat for the forward action.";
+      return t("rules.err.forwardDestination");
     }
     if (action.type === "webhook") {
       if (!/^https?:\/\//i.test(action.url.trim())) {
-        return "Webhook URLs must start with http:// or https://.";
+        return t("rules.err.webhookUrl");
       }
       if (action.secret.length < 16) {
-        return "Webhook secrets must be at least 16 characters.";
+        return t("rules.err.webhookSecret");
       }
     }
   }
   return null;
 }
 
-function describeCondition(condition: RuleCondition): string {
-  const operator =
-    OPERATORS.find((entry) => entry.value === condition.op)?.label ?? condition.op;
+function describeCondition(condition: RuleCondition, t: TranslateFn): string {
+  const fieldKey = `rules.field.${condition.field}` as TranslationKey;
+  const field = t(fieldKey);
+  const operatorKey = OPERATORS.find((entry) => entry.value === condition.op)?.labelKey;
+  const operator = operatorKey ? t(operatorKey) : condition.op;
   const value = Array.isArray(condition.value)
     ? condition.value.join(", ")
     : String(condition.value);
-  return `${condition.field} ${operator} ${value}`;
+  return `${field} ${operator} ${value}`;
 }
 
-function describeGroup(group: RuleConditionGroup): string {
+function describeGroup(group: RuleConditionGroup, t: TranslateFn): string {
   const rows = group.all ?? group.any ?? [];
-  const joiner = group.all ? " and " : " or ";
-  const text = rows.map(describeCondition).join(joiner);
-  return group.not ? `not (${text})` : text;
+  const joiner = t(group.all ? "rules.group.allJoiner" : "rules.group.anyJoiner");
+  const text = rows.map((condition) => describeCondition(condition, t)).join(joiner);
+  return group.not ? t("rules.group.not", { text }) : text;
 }
 
-function describeAction(action: RuleAction, titles: Map<string, string>): string {
+function describeAction(
+  action: RuleAction,
+  titles: Map<string, string>,
+  t: TranslateFn,
+): string {
   switch (action.type) {
     case "add_label":
-      return `label +${action.label}`;
+      return t("rules.describe.labelAdd", { label: action.label });
     case "remove_label":
-      return `label −${action.label}`;
+      return t("rules.describe.labelRemove", { label: action.label });
     case "forward":
-      return `forward → ${titles.get(action.chat_id) ?? action.chat_id}`;
+      return t("rules.describe.forward", {
+        title: titles.get(action.chat_id) ?? action.chat_id,
+      });
     case "webhook":
-      return "webhook";
+      return t("rules.describe.webhook");
     case "supersede":
-      return `supersede +${action.label}`;
+      return t("rules.describe.supersede", { label: action.label });
     default:
       return action.type.replaceAll("_", " ");
   }
@@ -303,6 +314,7 @@ function ChipRow<T extends string>({
 export default function RulesScreen() {
   const router = useRouter();
   const dialog = useDialog();
+  const { t } = useI18n();
   /** Android needs the IME height by hand; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
   const [rules, setRules] = useState<RuleModel[]>([]);
@@ -341,6 +353,18 @@ export default function RulesScreen() {
   }, [load]);
 
   const titles = new Map(chats.map((chat) => [chat.id, chat.title]));
+  const fieldOptions = FIELDS.map((entry) => ({
+    value: entry.value,
+    label: t(entry.labelKey),
+  }));
+  const operatorOptions = OPERATORS.map((entry) => ({
+    value: entry.value,
+    label: t(entry.labelKey),
+  }));
+  const actionOptions = ACTIONS.map((entry) => ({
+    value: entry.value,
+    label: t(entry.labelKey),
+  }));
 
   async function toggle(rule: RuleModel) {
     setBusyId(rule.id);
@@ -377,12 +401,12 @@ export default function RulesScreen() {
 
   function confirmDelete(rule: RuleModel) {
     dialog.show({
-      title: "Delete rule?",
-      message: `“${rule.name}” and its run history are removed from this server.`,
+      title: t("rules.deleteTitle"),
+      message: t("rules.deleteMessage", { name: rule.name }),
       actions: [
-        { label: "Cancel", cancel: true },
+        { label: t("common.cancel"), cancel: true },
         {
-          label: "Delete",
+          label: t("common.delete"),
           destructive: true,
           onPress: () => {
             setBusyId(rule.id);
@@ -436,7 +460,7 @@ export default function RulesScreen() {
 
   async function runPreview() {
     if (!builder) return;
-    const problem = validate(builder);
+    const problem = validate(builder, t);
     if (problem) {
       setBuilderError(problem);
       return;
@@ -460,7 +484,7 @@ export default function RulesScreen() {
 
   async function save() {
     if (!builder) return;
-    const problem = validate(builder);
+    const problem = validate(builder, t);
     if (problem) {
       setBuilderError(problem);
       return;
@@ -496,16 +520,22 @@ export default function RulesScreen() {
   return (
     <Screen>
       <View style={styles.header}>
-        <IconButton icon="back" label="Back" onPress={() => router.back()} />
+        <IconButton icon="back" label={t("common.back")} onPress={() => router.back()} />
         <View style={styles.headerBody}>
-          <AppText variant="title">Rules</AppText>
+          <AppText variant="title">{t("rules.title")}</AppText>
           <AppText variant="micro">
             {loading
-              ? "Reading rules…"
-              : `${rules.length} ${rules.length === 1 ? "rule" : "rules"} · run on the server`}
+              ? t("rules.reading")
+              : t(rules.length === 1 ? "rules.countOne" : "rules.countOther", {
+                  count: rules.length,
+                })}
           </AppText>
         </View>
-        <IconButton icon="retry" label="Refresh rules" onPress={() => void load()} />
+        <IconButton
+          icon="retry"
+          label={t("rules.refresh")}
+          onPress={() => void load()}
+        />
       </View>
       <Rule />
       <ScrollView
@@ -521,11 +551,7 @@ export default function RulesScreen() {
       >
         {error ? <Notice tone="danger">{error}</Notice> : null}
 
-        <AppText variant="meta">
-          Rules evaluate when a message arrives, including history imports and
-          messages you send. Actions stay on this instance unless you add a signed
-          webhook.
-        </AppText>
+        <AppText variant="meta">{t("rules.intro")}</AppText>
 
         {!builder ? (
           <Button
@@ -536,14 +562,14 @@ export default function RulesScreen() {
               setPreview(null);
             }}
           >
-            New rule
+            {t("rules.new")}
           </Button>
         ) : null}
 
         {loading ? (
-          <AppText variant="meta">Loading rules…</AppText>
+          <AppText variant="meta">{t("rules.loading")}</AppText>
         ) : rules.length === 0 && !builder ? (
-          <AppText variant="readingTitle">Nothing automated yet.</AppText>
+          <AppText variant="readingTitle">{t("rules.empty")}</AppText>
         ) : null}
 
         {rules.map((rule, index) => (
@@ -561,17 +587,18 @@ export default function RulesScreen() {
                 variant="micro"
                 color={rule.enabled ? colors.signal : colors.moss}
               >
-                {rule.enabled ? "Enabled" : "Paused"}
+                {rule.enabled ? t("rules.enabled") : t("rules.paused")}
               </AppText>
             </View>
             <AppText variant="micro">
-              When {describeGroup(rule.conditions)}
+              {t("rules.when", { summary: describeGroup(rule.conditions, t) })}
             </AppText>
             <AppText variant="micro">
-              Then{" "}
-              {rule.actions.actions
-                .map((action) => describeAction(action, titles))
-                .join(", ")}
+              {t("rules.then", {
+                summary: rule.actions.actions
+                  .map((action) => describeAction(action, titles, t))
+                  .join(", "),
+              })}
             </AppText>
             <View style={styles.ruleActions}>
               <TextButton
@@ -579,20 +606,20 @@ export default function RulesScreen() {
                 disabled={index === 0 || busyId === rule.id}
                 color={index === 0 ? colors.moss : colors.ink}
               >
-                Up
+                {t("rules.up")}
               </TextButton>
               <TextButton
                 onPress={() => void move(rule, 1)}
                 disabled={index === rules.length - 1 || busyId === rule.id}
                 color={index === rules.length - 1 ? colors.moss : colors.ink}
               >
-                Down
+                {t("rules.down")}
               </TextButton>
               <TextButton
                 onPress={() => void toggle(rule)}
                 disabled={busyId === rule.id}
               >
-                {rule.enabled ? "Pause" : "Enable"}
+                {rule.enabled ? t("rules.pause") : t("rules.enable")}
               </TextButton>
               <TextButton
                 onPress={() => {
@@ -602,39 +629,37 @@ export default function RulesScreen() {
                   setRuns(null);
                 }}
               >
-                Edit
+                {t("rules.edit")}
               </TextButton>
               <TextButton
                 onPress={() => void showRuns(rule)}
                 disabled={busyId === rule.id}
               >
-                Activity
+                {t("rules.activity")}
               </TextButton>
               <TextButton
                 onPress={() => confirmDelete(rule)}
                 disabled={busyId === rule.id}
                 color={colors.danger}
               >
-                Delete
+                {t("common.delete")}
               </TextButton>
             </View>
             {runs?.ruleId === rule.id ? (
               <Reveal style={styles.runs} distance={4}>
                 <View style={styles.ruleTitleRow}>
-                  <AppText variant="label">Recent activity</AppText>
+                  <AppText variant="label">{t("rules.recentActivity")}</AppText>
                   <TextButton onPress={() => setRuns(null)} color={colors.moss}>
-                    Close
+                    {t("common.close")}
                   </TextButton>
                 </View>
                 {runs.runs.length === 0 ? (
-                  <AppText variant="micro">
-                    No matched messages yet. Only matches are recorded.
-                  </AppText>
+                  <AppText variant="micro">{t("rules.noMatches")}</AppText>
                 ) : (
                   runs.runs.map((run) => (
                     <AppText key={run.id} variant="micro">
                       {new Date(run.at).toLocaleString()} ·{" "}
-                      {run.actions.join(", ") || "no actions"}
+                      {run.actions.join(", ") || t("rules.noActions")}
                       {run.error ? ` · ${run.error}` : ""}
                     </AppText>
                   ))
@@ -648,7 +673,7 @@ export default function RulesScreen() {
           <Reveal style={styles.editor}>
             <View style={styles.ruleTitleRow}>
               <AppText variant="section">
-                {builder.id ? "Edit rule" : "New rule"}
+                {builder.id ? t("rules.editRule") : t("rules.new")}
               </AppText>
               <TextButton
                 onPress={() => {
@@ -658,28 +683,28 @@ export default function RulesScreen() {
                 }}
                 color={colors.moss}
               >
-                Cancel
+                {t("common.cancel")}
               </TextButton>
             </View>
 
             <Field
-              label="Name"
+              label={t("rules.name")}
               value={builder.name}
               onChangeText={(name) => {
                 setBuilder({ ...builder, name });
                 setBuilderError(null);
               }}
-              placeholder="Invoice triage"
+              placeholder={t("rules.namePlaceholder")}
               maxLength={120}
             />
 
             <View style={styles.row}>
-              <AppText variant="label">Enabled</AppText>
+              <AppText variant="label">{t("rules.enabledLabel")}</AppText>
               <Segmented
-                label="Rule enabled"
+                label={t("rules.enabledA11y")}
                 options={[
-                  { value: "on", label: "On" },
-                  { value: "off", label: "Off" },
+                  { value: "on", label: t("rules.on") },
+                  { value: "off", label: t("rules.off") },
                 ]}
                 value={builder.enabled ? "on" : "off"}
                 onChange={(value) =>
@@ -689,12 +714,12 @@ export default function RulesScreen() {
             </View>
 
             <View style={styles.row}>
-              <AppText variant="label">Match</AppText>
+              <AppText variant="label">{t("rules.match")}</AppText>
               <Segmented
-                label="Condition combination"
+                label={t("rules.combinationA11y")}
                 options={[
-                  { value: "all", label: "All" },
-                  { value: "any", label: "Any" },
+                  { value: "all", label: t("rules.all") },
+                  { value: "any", label: t("rules.any") },
                 ]}
                 value={builder.mode}
                 onChange={(mode) => {
@@ -704,13 +729,13 @@ export default function RulesScreen() {
               />
             </View>
 
-            <AppText variant="label">Conditions</AppText>
+            <AppText variant="label">{t("rules.conditions")}</AppText>
             {builder.conditions.map((condition, index) => (
               <View key={index} style={styles.subCard}>
-                <AppText variant="label">Field</AppText>
+                <AppText variant="label">{t("rules.fieldLabel")}</AppText>
                 <ChipRow
-                  label="Condition field"
-                  options={FIELDS}
+                  label={t("rules.fieldA11y")}
+                  options={fieldOptions}
                   value={condition.field}
                   onChange={(field) =>
                     updateCondition(index, {
@@ -720,34 +745,34 @@ export default function RulesScreen() {
                     })
                   }
                 />
-                <AppText variant="label">Operator</AppText>
+                <AppText variant="label">{t("rules.operator")}</AppText>
                 <ChipRow
-                  label="Condition operator"
-                  options={OPERATORS}
+                  label={t("rules.operatorA11y")}
+                  options={operatorOptions}
                   value={condition.op}
                   onChange={(op) => updateCondition(index, { op })}
                 />
                 {isBooleanField(condition.field) ? (
                   <Segmented
-                    label="Condition value"
+                    label={t("rules.valueA11y")}
                     options={[
-                      { value: "true", label: "True" },
-                      { value: "false", label: "False" },
+                      { value: "true", label: t("rules.true") },
+                      { value: "false", label: t("rules.false") },
                     ]}
                     value={booleanValue(condition) ? "true" : "false"}
                     onChange={(value) => updateCondition(index, { value })}
                   />
                 ) : (
                   <Field
-                    label="Value"
+                    label={t("rules.value")}
                     value={condition.value}
                     onChangeText={(value) => updateCondition(index, { value })}
                     placeholder={
                       condition.op === "in"
-                        ? "comma, separated, values"
+                        ? t("rules.valuePlaceholderComma")
                         : condition.field === "time_window"
-                          ? "09:00-17:00"
-                          : "value"
+                          ? t("rules.valuePlaceholderTime")
+                          : t("rules.valuePlaceholder")
                     }
                     autoCapitalize="none"
                   />
@@ -764,7 +789,7 @@ export default function RulesScreen() {
                   disabled={builder.conditions.length === 1}
                   color={colors.moss}
                 >
-                  Remove condition
+                  {t("rules.removeCondition")}
                 </TextButton>
               </View>
             ))}
@@ -776,15 +801,15 @@ export default function RulesScreen() {
                 })
               }
             >
-              Add condition
+              {t("rules.addCondition")}
             </TextButton>
 
-            <AppText variant="label">Actions</AppText>
+            <AppText variant="label">{t("rules.actions")}</AppText>
             {builder.actions.map((action, index) => (
               <View key={index} style={styles.subCard}>
                 <ChipRow
-                  label="Action type"
-                  options={ACTIONS}
+                  label={t("rules.actionTypeA11y")}
+                  options={actionOptions}
                   value={action.type}
                   onChange={(type) => updateAction(index, { type })}
                 />
@@ -792,16 +817,16 @@ export default function RulesScreen() {
                 action.type === "remove_label" ||
                 action.type === "supersede" ? (
                   <Field
-                    label="Label"
+                    label={t("rules.label")}
                     value={action.label}
                     onChangeText={(label) => updateAction(index, { label })}
-                    placeholder="Finance"
+                    placeholder={t("rules.labelPlaceholder")}
                     maxLength={40}
                   />
                 ) : null}
                 {action.type === "forward" ? (
                   <View style={styles.fieldGroup}>
-                    <AppText variant="label">Destination chat</AppText>
+                    <AppText variant="label">{t("rules.destinationChat")}</AppText>
                     <View style={styles.chatChips}>
                       {chats.map((chat) => {
                         const active = action.chat_id === chat.id;
@@ -833,18 +858,18 @@ export default function RulesScreen() {
                 {action.type === "webhook" ? (
                   <>
                     <Field
-                      label="Webhook URL"
+                      label={t("rules.webhookUrl")}
                       value={action.url}
                       onChangeText={(url) => updateAction(index, { url })}
-                      placeholder="https://example.test/ppipac"
+                      placeholder={t("rules.webhookUrlPlaceholder")}
                       autoCapitalize="none"
                       keyboardType="url"
                     />
                     <Field
-                      label="Secret"
+                      label={t("rules.secret")}
                       value={action.secret}
                       onChangeText={(secret) => updateAction(index, { secret })}
-                      placeholder="16+ characters"
+                      placeholder={t("rules.secretPlaceholder")}
                       autoCapitalize="none"
                       secureTextEntry
                     />
@@ -862,7 +887,7 @@ export default function RulesScreen() {
                   disabled={builder.actions.length === 1}
                   color={colors.moss}
                 >
-                  Remove action
+                  {t("rules.removeAction")}
                 </TextButton>
               </View>
             ))}
@@ -874,7 +899,7 @@ export default function RulesScreen() {
                 })
               }
             >
-              Add action
+              {t("rules.addAction")}
             </TextButton>
 
             {builderError ? (
@@ -885,31 +910,32 @@ export default function RulesScreen() {
 
             <View style={styles.row}>
               <Button variant="solid" onPress={() => void save()} loading={saving}>
-                {builder.id ? "Save changes" : "Create rule"}
+                {builder.id ? t("rules.saveChanges") : t("rules.create")}
               </Button>
               <Button
                 variant="outline"
                 onPress={() => void runPreview()}
                 loading={previewing}
               >
-                Preview matches
+                {t("rules.preview")}
               </Button>
             </View>
 
             {preview ? (
               <Reveal style={styles.preview} distance={4}>
                 <AppText variant="label">
-                  {preview.matched} of {preview.sampled} recent messages match
+                  {t("rules.previewCount", {
+                    matched: preview.matched,
+                    sampled: preview.sampled,
+                  })}
                 </AppText>
                 {preview.samples.length === 0 ? (
-                  <AppText variant="micro">
-                    Nothing matched. Preview only looks at the newest messages on
-                    this server.
-                  </AppText>
+                  <AppText variant="micro">{t("rules.previewEmpty")}</AppText>
                 ) : (
                   preview.samples.slice(0, 8).map((sample) => (
                     <AppText key={sample.message_id} variant="micro">
-                      {sample.chat_title} · {sample.preview || "Attachment"} ·{" "}
+                      {sample.chat_title} ·{" "}
+                      {sample.preview || t("common.attachment")} ·{" "}
                       {new Date(sample.timestamp).toLocaleString()}
                     </AppText>
                   ))

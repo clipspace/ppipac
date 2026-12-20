@@ -15,6 +15,7 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { formatTime } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import {
   noticeAccessibilityLabel,
@@ -42,6 +43,7 @@ const SWIPE_VELOCITY = 500;
  * message replaces the old banner instead of stacking.
  */
 export function InAppNotice() {
+  const { t } = useI18n();
   const realtime = useRealtime();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -130,7 +132,7 @@ export function InAppNotice() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={noticeAccessibilityLabel(notice, line)}
-            accessibilityHint="Opens the conversation"
+            accessibilityHint={t("a11y.opensConversation")}
             onPress={open}
             style={({ pressed }) => [styles.main, pressed ? styles.pressed : null]}
           >
@@ -158,7 +160,7 @@ export function InAppNotice() {
           </Pressable>
           <IconButton
             icon="close"
-            label="Dismiss notification"
+            label={t("a11y.dismissNotification")}
             size={16}
             color={colors.muted}
             onPress={dismiss}

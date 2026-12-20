@@ -9,6 +9,7 @@
  * testable in node.
  */
 
+import { translate, translateCurrent } from "./i18n/locales";
 import type { AccountLoginCaptcha } from "./types";
 
 /**
@@ -93,13 +94,11 @@ export function validCaptchaToken(raw: unknown): string | null {
 }
 
 /** Shown when Discord asks for a fresh captcha after refusing the last one. */
-export const CAPTCHA_REJECTED_MESSAGE = "Discord rejected that captcha; try again";
+export const CAPTCHA_REJECTED_MESSAGE = translate("en", "captcha.rejected");
 /** The bridge's first challenge sentence; not an error by itself. */
-export const CAPTCHA_CHALLENGE_MESSAGE =
-  "Discord wants a captcha; solve it to finish signing in.";
+export const CAPTCHA_CHALLENGE_MESSAGE = translate("en", "captcha.challenge");
 /** Shown inside the captcha sheet if hCaptcha posted nothing usable. */
-export const CAPTCHA_INVALID_MESSAGE =
-  "The captcha did not return a usable answer. Try again.";
+export const CAPTCHA_INVALID_MESSAGE = translate("en", "captcha.invalid");
 
 export type CaptchaSubmitPhase =
   | "start"
@@ -156,7 +155,7 @@ export function captchaSubmitFeedback(
     const message =
       detail && detail !== CAPTCHA_CHALLENGE_MESSAGE
         ? detail
-        : CAPTCHA_REJECTED_MESSAGE;
+        : translateCurrent("captcha.rejected");
     return { error: message, restart: false, clearCode: false };
   }
   return { error: null, restart: false, clearCode: false };
@@ -176,7 +175,7 @@ export function parseCaptchaMessage(raw: unknown): CaptchaMessage | null {
   if ("token" in record) {
     const token = validCaptchaToken(record.token);
     if (token) return { kind: "token", token };
-    return { kind: "error", message: CAPTCHA_INVALID_MESSAGE };
+    return { kind: "error", message: translateCurrent("captcha.invalid") };
   }
   const message = stringOrNull(record.error);
   if (message) return { kind: "error", message: message.slice(0, 300) };

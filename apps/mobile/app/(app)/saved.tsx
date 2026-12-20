@@ -11,6 +11,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { messageSnippet } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { colors, radius } from "@/lib/theme";
 import type { BetaMessage, ChatRow } from "@/lib/types";
@@ -23,6 +24,7 @@ function formatSavedAt(timestamp: string): string {
 
 export default function SavedScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const [messages, setMessages] = useState<BetaMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -90,16 +92,23 @@ export default function SavedScreen() {
   return (
     <Screen>
       <View style={styles.header}>
-        <IconButton icon="back" label="Back" onPress={() => router.back()} />
+        <IconButton icon="back" label={t("common.back")} onPress={() => router.back()} />
         <View style={styles.headerBody}>
-          <AppText variant="title">Saved</AppText>
+          <AppText variant="title">{t("saved.title")}</AppText>
           <AppText variant="micro">
             {loading
-              ? "Reading saved messages…"
-              : `${messages.length} saved ${messages.length === 1 ? "message" : "messages"} · kept on this server`}
+              ? t("saved.reading")
+              : t(
+                  messages.length === 1 ? "saved.countOne" : "saved.countOther",
+                  { count: messages.length },
+                )}
           </AppText>
         </View>
-        <IconButton icon="retry" label="Refresh saved messages" onPress={() => void load()} />
+        <IconButton
+          icon="retry"
+          label={t("saved.refreshA11y")}
+          onPress={() => void load()}
+        />
       </View>
       <Rule />
       <ScrollView contentContainerStyle={styles.list}>
@@ -110,8 +119,8 @@ export default function SavedScreen() {
         ) : null}
         {!loading && messages.length === 0 ? (
           <EmptyState
-            title="Nothing saved yet."
-            body="Open a conversation, long-press a message and choose Save message. Saved items are local to this ppipac server."
+            title={t("saved.emptyTitle")}
+            body={t("saved.emptyBody")}
             action={
               <Pressable
                 accessibilityRole="button"
@@ -122,7 +131,7 @@ export default function SavedScreen() {
                 ]}
               >
                 <AppText variant="label" color={colors.paper}>
-                  Back to conversations
+                  {t("saved.backToConversations")}
                 </AppText>
               </Pressable>
             }
@@ -130,13 +139,13 @@ export default function SavedScreen() {
         ) : null}
         {messages.map((message) => {
           const row = chatById.get(message.chat_id);
-          const title = row?.chat.title ?? "Unknown conversation";
+          const title = row?.chat.title ?? t("saved.unknownConversation");
           const source = row?.chat.source ?? message.source ?? "local";
           return (
             <View key={message.id} style={styles.item}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Open ${title}`}
+                accessibilityLabel={t("saved.openA11y", { title })}
                 onPress={() =>
                   router.push({
                     pathname: "/(app)/chat/[id]",
@@ -156,16 +165,16 @@ export default function SavedScreen() {
                 </View>
                 <AppText variant="body" numberOfLines={4} style={styles.snippet}>
                   {message.deleted
-                    ? "Deleted message — the archived copy stays on your server."
-                    : messageSnippet(message) || "Attachment"}
+                    ? t("saved.deleted")
+                    : messageSnippet(message) || t("common.attachment")}
                 </AppText>
                 <AppText variant="micro">
-                  Sent {formatSavedAt(message.timestamp)}
+                  {t("saved.sentAt", { time: formatSavedAt(message.timestamp) })}
                 </AppText>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Remove from saved"
+                accessibilityLabel={t("saved.removeA11y")}
                 disabled={busyId === message.id}
                 onPress={() => void remove(message)}
                 style={({ pressed }) => [
@@ -189,7 +198,7 @@ export default function SavedScreen() {
             ]}
           >
             <AppText variant="label">
-              {loadingMore ? "Loading…" : "Load older saved messages"}
+              {loadingMore ? t("common.loadingMore") : t("saved.loadOlder")}
             </AppText>
           </Pressable>
         ) : null}

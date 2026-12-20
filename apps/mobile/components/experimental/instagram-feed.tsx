@@ -40,6 +40,7 @@ import {
 } from "@/lib/experimental-instagram";
 import { formatDuration, initials } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { translateCurrent } from "@/lib/i18n/locales";
 import {
   colors,
   fonts,
@@ -68,13 +69,25 @@ function mediaAccessibilityLabel(
   index: number,
   total: number,
 ): string {
-  const kind = media.kind === "video" ? "Video" : "Photo";
-  const position = total > 1 ? ` ${index + 1} of ${total}` : "";
+  const kind =
+    media.kind === "video"
+      ? translateCurrent("media.kind.video")
+      : translateCurrent("media.kind.photo");
+  const position =
+    total > 1
+      ? translateCurrent("experimental.mediaPosition", {
+          index: index + 1,
+          total,
+        })
+      : "";
   const duration =
     media.kind === "video" ? formatDuration(media.duration_ms) : "";
-  return `${kind}${position} by ${item.author.username}${
-    duration ? `, ${duration}` : ""
-  }`;
+  return translateCurrent("experimental.mediaLabel", {
+    kind,
+    position,
+    username: item.author.username,
+    duration: duration ? `, ${duration}` : "",
+  });
 }
 
 function FeedSeparator() {
@@ -152,7 +165,7 @@ function SingleMedia({
       onPress={() => onOpenMedia(item, media)}
       accessibilityRole="button"
       accessibilityLabel={mediaAccessibilityLabel(item, media, 0, 1)}
-      accessibilityHint="Opens full screen"
+      accessibilityHint={translateCurrent("a11y.opensFullScreen")}
       style={({ pressed }) => [
         styles.mediaFrame,
         { width: cardWidth, aspectRatio: aspect },
@@ -225,7 +238,7 @@ function MediaCarousel({
               index,
               count,
             )}
-            accessibilityHint="Opens full screen"
+            accessibilityHint={translateCurrent("a11y.opensFullScreen")}
             style={({ pressed }) => [
               styles.mediaFrame,
               { width: cardWidth, height: frameHeight },
@@ -473,7 +486,7 @@ function FeedViewer({
   const label =
     item && media
       ? mediaAccessibilityLabel(item, media, 0, 1)
-      : "Instagram media";
+      : translateCurrent("experimental.instagramMedia");
 
   return (
     <Modal

@@ -12,11 +12,9 @@ import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Sheet } from "@/components/ui/sheet";
-import {
-  DISCORD_QR_REFUSED_NOTE,
-  qrFailureCopy,
-} from "@/lib/accounts-copy";
+import { qrFailureCopy } from "@/lib/accounts-copy";
 import { api, describeError } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import {
   applyQrResult,
   qrAcceptsScan,
@@ -53,6 +51,7 @@ export function AccountQrSheet({
   onPassword?: () => void;
 }) {
   const reduced = useReducedMotion();
+  const { t } = useI18n();
   const { width } = useWindowDimensions();
   const [flow, setFlow] = useState<AccountQrFlow | null>(null);
   const [starting, setStarting] = useState(false);
@@ -143,10 +142,10 @@ export function AccountQrSheet({
       maxHeightRatio={0.9}
     >
       <View style={styles.panel}>
-        <AppText variant="section">Scan to sign in</AppText>
-        <Notice tone="warn">{DISCORD_QR_REFUSED_NOTE}</Notice>
+        <AppText variant="section">{t("accounts.scanTitle")}</AppText>
+        <Notice tone="warn">{t("accounts.discordQrRefused")}</Notice>
         {scannable ? null : (
-          <AppText variant="meta">Discord approves this sign-in from your phone.</AppText>
+          <AppText variant="meta">{t("accounts.scanPhoneBody")}</AppText>
         )}
 
         {scannable && flow?.qr ? (
@@ -168,23 +167,25 @@ export function AccountQrSheet({
             </Animated.View>
             {flow.expires_at ? (
               <AppText variant="meta" accessibilityLiveRegion="polite">
-                Expires in {formatCountdown(secondsLeft)}
+                {t("accounts.expiresIn", { time: formatCountdown(secondsLeft) })}
               </AppText>
             ) : null}
             <AppText variant="meta" style={styles.steps}>
-              {flow.detail ?? "In the Discord app: open the QR scanner and approve."}
+              {flow.detail ?? t("accounts.scanSteps")}
             </AppText>
           </Animated.View>
         ) : flow === null && !error ? (
           <AppText variant="meta" color={colors.moss}>
-            Preparing QR code…
+            {t("accounts.preparingQr")}
           </AppText>
         ) : null}
 
-        {expired ? <Notice tone="warn">That code expired. Show a new one.</Notice> : null}
+        {expired ? (
+          <Notice tone="warn">{t("accounts.codeExpiredShowNew")}</Notice>
+        ) : null}
         {failed ? (
           <Notice tone="danger">
-            {qrFailureCopy(flow?.detail ?? "Discord did not finish the sign-in.")}
+            {qrFailureCopy(flow?.detail ?? t("accounts.discordFinishFailed"))}
           </Notice>
         ) : null}
         {error ? <Notice tone="danger">{error}</Notice> : null}
@@ -192,7 +193,7 @@ export function AccountQrSheet({
         {onPassword && (expired || failed || error) ? (
           <Button variant="signal" onPress={onPassword}>
             <AppText variant="button" color={colors.accentInk}>
-              Sign in with email and password
+              {t("accounts.signInWithEmail")}
             </AppText>
           </Button>
         ) : null}
@@ -205,12 +206,12 @@ export function AccountQrSheet({
             }}
             loading={starting}
           >
-            New QR code
+            {t("accounts.newQr")}
           </Button>
         ) : null}
 
         <TextButton onPress={onCancel} color={colors.danger}>
-          Cancel
+          {t("common.cancel")}
         </TextButton>
       </View>
     </Sheet>

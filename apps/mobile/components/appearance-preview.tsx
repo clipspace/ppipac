@@ -16,6 +16,7 @@
 import { Pressable, StyleSheet, View } from "react-native";
 
 import type { AppearancePreviewTokens } from "@/lib/appearance-preview";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -196,7 +197,7 @@ export function AppearanceCard({
   active: boolean;
   onPress: () => void;
 }) {
-  const label = [name, note, tag, active ? "Selected" : null]
+  const label = [name, note, tag, active ? translateCurrent("appearance.selected") : null]
     .filter(Boolean)
     .join(". ");
   return (

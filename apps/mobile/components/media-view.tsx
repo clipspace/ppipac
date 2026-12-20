@@ -81,6 +81,7 @@ function mediaKindKey(kind: string): TranslationKey {
     case "video":
       return "media.kind.video";
     case "audio":
+    case "voice":
       return "media.kind.audio";
     case "document":
       return "media.kind.document";
@@ -103,6 +104,7 @@ function kindIcon(kind: BetaMessage["kind"]): IconName {
     case "video":
       return "video";
     case "audio":
+    case "voice":
       return "audio";
     case "document":
       return "document";

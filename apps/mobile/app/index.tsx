@@ -9,11 +9,13 @@ import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
+import { useI18n } from "@/lib/i18n";
 import { pendingShareNotice } from "@/lib/share-intent";
 import { useShareIntentValue } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 
 export default function Entry() {
+  const { t } = useI18n();
   const auth = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -28,10 +30,10 @@ export default function Entry() {
     pendingShare,
   });
   if (decision.kind === "boot") {
-    return <BootScreen message="Opening…" />;
+    return <BootScreen message={t("boot.opening")} />;
   }
   if (decision.kind === "pending-share") {
-    return <BootScreen message="Opening your share…" />;
+    return <BootScreen message={t("boot.openingShare")} />;
   }
   if (decision.kind === "redirect") {
     return <AuthRedirect href={decision.href} />;
@@ -55,36 +57,34 @@ export default function Entry() {
             ppipac
           </AppText>
           <AppText variant="title" style={styles.title}>
-            Server unreachable.
+            {t("entry.serverUnreachable")}
           </AppText>
           <AppText variant="body" color={colors.moss} style={styles.body}>
-            {auth.restoreError ?? "Check the address and connection."}
+            {auth.restoreError ?? t("entry.checkAddress")}
           </AppText>
         </View>
 
         <View style={styles.actions}>
           {shareNotice ? <Notice tone="plain">{shareNotice}</Notice> : null}
-          <Notice tone="plain">
-            Cached chats stay. Messages stay hidden until unlocked.
-          </Notice>
+          <Notice tone="plain">{t("entry.cachedChats")}</Notice>
           {auth.hasStoredSession ? (
             <Button
               variant="signal"
               onPress={auth.continueOffline}
-              accessibilityLabel="Open the app offline with the cached conversations"
+              accessibilityLabel={t("entry.continueOfflineA11y")}
             >
-              Continue offline
+              {t("entry.continueOffline")}
             </Button>
           ) : null}
           <Button
             variant={auth.hasStoredSession ? "outline" : "signal"}
             onPress={() => void auth.retryRestore()}
-            accessibilityLabel="Try reaching the server again"
+            accessibilityLabel={t("entry.tryAgainA11y")}
           >
-            Try again
+            {t("common.tryAgain")}
           </Button>
           <TextButton onPress={() => router.push("/setup")} color={colors.moss}>
-            Server address
+            {t("entry.serverAddress")}
           </TextButton>
         </View>
       </View>

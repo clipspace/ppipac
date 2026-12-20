@@ -8,6 +8,8 @@
  * are copied into one request and never appear in a message or a log.
  */
 
+import { translate, translateCurrent } from "./i18n/locales";
+
 /** The page the sheet opens, and the URL the cookies are read for. */
 export const INSTAGRAM_WEB_ORIGIN = "https://www.instagram.com/";
 
@@ -34,20 +36,16 @@ export const INSTAGRAM_PAGE_PROBE_TYPE = "ppipac-instagram-page";
 export const INSTAGRAM_PASSKEY_BLOCKED_TYPE = "ppipac-instagram-passkey-blocked";
 
 /** Shown in the sheet before the person signs in. */
-export const INSTAGRAM_PASSWORD_ONLY_HINT =
-  "Passkeys aren't available in ppipac's browser. Type or paste your Instagram password and finish Instagram's 2FA step if it asks; if Instagram offers a passkey, choose 'Try another way' or 'Use password'.";
+export const INSTAGRAM_PASSWORD_ONLY_HINT = translate("en", "instagram.passwordOnlyHint");
 
 /** Shown when Instagram's page still tried to start a passkey flow. */
-export const INSTAGRAM_PASSKEY_BLOCKED_HINT =
-  "Passkeys aren't available in ppipac. Go back, choose 'Try another way', and sign in with your Instagram password and 2FA.";
+export const INSTAGRAM_PASSKEY_BLOCKED_HINT = translate("en", "instagram.passkeyBlockedHint");
 
 /** Shown if Android or iOS kills the WebView renderer mid-sign-in. */
-export const INSTAGRAM_BROWSER_STOPPED_HINT =
-  "Instagram's page stopped unexpectedly. Tap Reload and sign in again.";
+export const INSTAGRAM_BROWSER_STOPPED_HINT = translate("en", "instagram.browserStoppedHint");
 
 /** What Jáchym is told while the cookies exist but the page is not signed in. */
-export const INSTAGRAM_FINISH_SIGN_IN_HINT =
-  "Finish signing in on Instagram's page.";
+export const INSTAGRAM_FINISH_SIGN_IN_HINT = translate("en", "instagram.finishSignInHint");
 
 /**
  * Hosts the Instagram browser may visit, subdomains included. The login and
@@ -90,11 +88,10 @@ export type InstagramCookieResult =
   | { ok: false; missing: string[] };
 
 /** What the person is told when the browser has no Instagram session yet. */
-export const INSTAGRAM_NOT_SIGNED_IN = "Not signed in on Instagram yet.";
+export const INSTAGRAM_NOT_SIGNED_IN = translate("en", "instagram.notSignedIn");
 
 /** What the person is told when Instagram refused the cookies. */
-export const INSTAGRAM_SESSION_REJECTED =
-  "Instagram rejected the session. Sign in again.";
+export const INSTAGRAM_SESSION_REJECTED = translate("en", "instagram.sessionRejected");
 
 /**
  * Whether a navigation inside the Instagram browser is allowed.
@@ -805,14 +802,14 @@ export function instagramSessionError(error: unknown): string | null {
   const message = typeof record.message === "string" ? record.message : "";
   const text = `${code} ${message}`.toLowerCase();
   if (/web_session|sessionid|ds_user_id|csrftoken/.test(text)) {
-    return INSTAGRAM_NOT_SIGNED_IN;
+    return translateCurrent("instagram.notSignedIn");
   }
   if (
     /expired or signed out|rejected the browser session|did not accept that session|not signed in in the browser|login_required|checkpoint/.test(
       text,
     )
   ) {
-    return INSTAGRAM_SESSION_REJECTED;
+    return translateCurrent("instagram.sessionRejected");
   }
   return null;
 }
@@ -828,5 +825,5 @@ export function instagramLoginMessage(result: {
 }): string | null {
   if (result.state !== "error") return null;
   const detail = result.detail?.trim();
-  return detail ? detail : INSTAGRAM_SESSION_REJECTED;
+  return detail ? detail : translateCurrent("instagram.sessionRejected");
 }

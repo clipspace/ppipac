@@ -56,6 +56,8 @@ import type {
   WhatsAppStatus,
 } from "@ppipac/contracts";
 
+import { translateCurrent } from "./i18n/locales";
+import { uploadFormFields } from "./upload-fields";
 import { getCachedServerUrl } from "./settings";
 import {
   applyOutcome,
@@ -250,7 +252,9 @@ export async function probeConnectivity(): Promise<boolean> {
 }
 
 function requireClient(): ApiClient {
-  if (!client) throw new ApiError(0, "not_configured", "No server is configured.");
+  if (!client) {
+    throw new ApiError(0, "not_configured", translateCurrent("err.noServerConfigured"));
+  }
   return client;
 }
 
@@ -332,7 +336,7 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
   const state = typeof record?.state === "string" ? record.state : "";
   if (!state) {
-    throw new ApiError(500, "invalid_response", "Login response was invalid");
+    throw new ApiError(500, "invalid_response", translateCurrent("err.invalidLoginResponse"));
   }
   const detail =
     typeof record?.detail === "string" && record.detail.trim()
@@ -390,7 +394,7 @@ function normalizeQrStatus(raw: unknown): AccountQrStatus {
     raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
   const state = typeof record?.state === "string" ? record.state : "";
   if (!state) {
-    throw new ApiError(500, "invalid_response", "The QR status was empty");
+    throw new ApiError(500, "invalid_response", translateCurrent("err.emptyQrStatus"));
   }
   const detail =
     typeof record?.detail === "string" && record.detail.trim()
@@ -417,50 +421,50 @@ export function describeError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 0) {
       return error.code === "timeout"
-        ? "The server did not answer in time."
-        : "The server cannot be reached.";
+        ? translateCurrent("err.timeout")
+        : translateCurrent("err.unreachable");
     }
     const loginMessage = loginErrorText(error.code, error.status, error.message);
     if (loginMessage) return loginMessage;
     switch (error.code) {
       case "unsupported_capability":
-        return "This source does not support that action.";
+        return translateCurrent("err.unsupportedCapability");
       case "account_not_found":
-        return "That account is no longer on this server.";
+        return translateCurrent("err.accountNotFound");
       case "bridge_unavailable":
-        return "The bridge for this source is not reachable.";
+        return translateCurrent("err.bridgeUnavailable");
       case "poll_closed":
-        return "That poll is closed.";
+        return translateCurrent("err.pollClosed");
       case "already_voted":
-        return "You have already voted in this poll.";
+        return translateCurrent("err.alreadyVoted");
       case "plain_mode_unsupported":
-        return "Bridge accounts need encrypted storage. This account is in plain mode.";
+        return translateCurrent("err.plainModeUnsupported");
       case "index_building":
-        return "Search is still indexing. Try again in a moment.";
+        return translateCurrent("err.indexBuilding");
       default:
         break;
     }
     switch (error.status) {
       case 401:
-        return "Your session has ended. Sign in again.";
+        return translateCurrent("err.sessionEnded");
       case 403:
-        return "This action is not allowed on this account.";
+        return translateCurrent("err.forbidden");
       case 409:
-        return "That action conflicts with the current state.";
+        return translateCurrent("err.conflict");
       case 410:
-        return "This view-once media has already been opened.";
+        return translateCurrent("err.viewOnceOpened");
       case 423:
-        return "The vault is locked. Unlock to continue.";
+        return translateCurrent("err.vaultLocked");
       case 502:
-        return "The bridge for this source is not reachable.";
+        return translateCurrent("err.bridgeUnavailable");
       case 413:
-        return "That file is larger than this server accepts.";
+        return translateCurrent("err.fileTooLarge");
       default:
-        return error.message || "The request failed.";
+        return error.message || translateCurrent("err.requestFailed");
     }
   }
   if (error instanceof Error && error.message) return error.message;
-  return "The request failed.";
+  return translateCurrent("err.requestFailed");
 }
 
 /** What every group route answers: the metadata the bridge just reported. */
@@ -1082,13 +1086,16 @@ export const api = {
     options: {
       kind?: MediaKind;
       viewOnce?: boolean;
+      voiceNote?: boolean;
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {
     const currentToken = token;
     const origin = getApiBaseUrl();
     if (!currentToken) {
-      return Promise.reject(new ApiError(401, "unauthorized", "No session token"));
+      return Promise.reject(
+        new ApiError(401, "unauthorized", translateCurrent("err.noSessionToken")),
+      );
     }
 
     const form = new FormData();
@@ -1100,8 +1107,9 @@ export const api = {
         { uri: asset.uri, name: asset.name, type: asset.type } as unknown as Blob,
       );
     }
-    if (options.kind) form.append("kind", options.kind);
-    if (options.viewOnce) form.append("view_once", "true");
+    for (const [name, value] of uploadFormFields(options)) {
+      form.append(name, value);
+    }
 
     return new Promise<MediaRef>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -1128,7 +1136,13 @@ export const api = {
           noteContact();
           const response = data as MediaResponse | null;
           if (!response?.media) {
-            reject(new ApiError(500, "invalid_response", "Upload response was empty"));
+            reject(
+              new ApiError(
+                500,
+                "invalid_response",
+                translateCurrent("err.emptyUploadResponse"),
+              ),
+            );
             return;
           }
           options.onProgress?.(100);
@@ -1150,16 +1164,20 @@ export const api = {
       });
 
       xhr.addEventListener("error", () => {
-        noteFailure(new ApiError(0, "network_error", "Could not reach the ppipac server."));
-        reject(new ApiError(0, "network_error", "Could not reach the ppipac server."));
+        noteFailure(
+          new ApiError(0, "network_error", translateCurrent("err.couldNotReachServer")),
+        );
+        reject(
+          new ApiError(0, "network_error", translateCurrent("err.couldNotReachServer")),
+        );
       });
       xhr.addEventListener("timeout", () => {
-        noteFailure(new ApiError(0, "timeout", "The upload timed out."));
-        reject(new ApiError(0, "timeout", "The upload timed out."));
+        noteFailure(new ApiError(0, "timeout", translateCurrent("err.uploadTimedOut")));
+        reject(new ApiError(0, "timeout", translateCurrent("err.uploadTimedOut")));
       });
       // An abort is not evidence either way, so it does not touch connectivity.
       xhr.addEventListener("abort", () => {
-        reject(new ApiError(0, "aborted", "Upload cancelled."));
+        reject(new ApiError(0, "aborted", translateCurrent("err.uploadCancelled")));
       });
 
       xhr.send(form);

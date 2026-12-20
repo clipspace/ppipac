@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { StyleSheet, View } from "react-native";
 
+import { useI18n } from "@/lib/i18n";
 import { formatFullTimestamp } from "@/lib/format";
 import { readerLabel } from "@/lib/seen-by";
 import { colors } from "@/lib/theme";
@@ -22,6 +23,7 @@ export function SeenBySheet({
   message: BetaMessage | null;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   // The Sheet animates out after `message` is cleared, so the last list stays
   // on screen for that frame instead of flashing an empty sheet.
   const last = useRef<BetaMessage | null>(null);
@@ -34,21 +36,23 @@ export function SeenBySheet({
     <Sheet visible={message !== null} onClose={onClose} maxHeightRatio={0.72}>
       <View style={styles.topBar}>
         <View style={styles.titleBlock}>
-          <AppText variant="title">Seen by</AppText>
+          <AppText variant="title">{t("seen.title")}</AppText>
           <AppText variant="micro" color={colors.mutedStrong}>
-            {readers.length === 1 ? "1 person" : `${readers.length} people`}
+            {readers.length === 1
+              ? t("seen.countOne")
+              : t("seen.countOther", { count: readers.length })}
           </AppText>
         </View>
         <IconButton
           icon="close"
-          label="Close readers"
+          label={t("seen.close")}
           color={colors.mutedStrong}
           onPress={onClose}
         />
       </View>
       {readers.length === 0 ? (
         <AppText variant="body" color={colors.mutedStrong} style={styles.empty}>
-          WhatsApp has not sent any reader details for this message.
+          {t("seen.empty")}
         </AppText>
       ) : null}
       {readers.map((reader) => (

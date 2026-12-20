@@ -30,6 +30,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { afterGesture } from "@/lib/close-guard";
+import { translateCurrent } from "@/lib/i18n/locales";
 import { motion } from "@/lib/motion";
 import {
   viewerSwipeDirection,
@@ -145,7 +146,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       source,
       imageSize,
       accessibilityLabel,
-      accessibilityHint = "Pinch or double-tap to zoom, drag to move while zoomed",
+      accessibilityHint,
       onTap,
       onZoomedTap,
       onZoomChange,
@@ -748,10 +749,10 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           accessible
           accessibilityRole="image"
           accessibilityLabel={accessibilityLabel}
-          accessibilityHint={accessibilityHint}
+          accessibilityHint={accessibilityHint ?? translateCurrent("a11y.zoomHint")}
           accessibilityActions={[
-            { name: "increment", label: "Zoom in" },
-            { name: "decrement", label: "Zoom out" },
+            { name: "increment", label: translateCurrent("a11y.zoomIn") },
+            { name: "decrement", label: translateCurrent("a11y.zoomOut") },
           ]}
           onAccessibilityAction={handleAccessibilityAction}
         >

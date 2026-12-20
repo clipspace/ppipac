@@ -23,6 +23,7 @@ import {
   worstStatus,
 } from "@/lib/add-apps";
 import { motion } from "@/lib/motion";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
 import type {
   AccountStatus,
@@ -66,6 +67,7 @@ export function AddAppsLauncher({
   reduced?: boolean;
   onPick: (source: Source) => void;
 }) {
+  const { t } = useI18n();
   const idle = useSharedValue(0);
   const detail = progress ?? idle;
   const { width } = useWindowDimensions();
@@ -74,11 +76,11 @@ export function AddAppsLauncher({
   return (
     <View style={styles.launcher}>
       {!supported ? (
-        <Notice tone="warn">This server only supports WhatsApp.</Notice>
+        <Notice tone="warn">{t("accounts.whatsappOnly")}</Notice>
       ) : null}
       {notice ? <Notice tone="plain">{notice}</Notice> : null}
       <LauncherSection
-        title="Connected"
+        title={t("accounts.connectedTitle")}
         which="connected"
         accounts={accounts}
         whatsappConnected={whatsappConnected}
@@ -90,7 +92,7 @@ export function AddAppsLauncher({
         onPick={onPick}
       />
       <LauncherSection
-        title="Not connected"
+        title={t("accounts.notConnectedTitle")}
         which="disconnected"
         accounts={accounts}
         whatsappConnected={whatsappConnected}
@@ -205,6 +207,7 @@ function LauncherTile({
   reduced: boolean;
   onPick: (source: Source) => void;
 }) {
+  const { t } = useI18n();
   // The tile leaves (and returns) with an 18 ms stagger driven by the shared
   // `detail` progress, so no layout animation is needed and web behaves too.
   // `detail` runs for one quick duration; the delay is expressed as a fraction
@@ -235,10 +238,10 @@ function LauncherTile({
           accessibilityRole="button"
           accessibilityLabel={`${sourceLabel(source)}, ${
             !available
-              ? "unavailable"
+              ? t("accounts.unavailable")
               : connected
                 ? accountStatusLabel(status ?? "connected")
-                : "not connected"
+                : t("accounts.notConnectedLower")
           }`}
           containerStyle={styles.tile}
         >
@@ -255,7 +258,7 @@ function LauncherTile({
             color={connected ? colors.ink : colors.moss}
             style={styles.tileLabel}
           >
-            {available ? sourceLabel(source) : "Unavailable"}
+            {available ? sourceLabel(source) : t("accounts.unavailable")}
           </AppText>
         </PressableScale>
       </View>

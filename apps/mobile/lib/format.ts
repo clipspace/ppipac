@@ -5,6 +5,7 @@
 
 import type { MediaKind } from "@ppipac/contracts";
 
+import { translateCurrent } from "./i18n/locales";
 import {
   mentionIndexFromRefs,
   mentionSegments,
@@ -61,11 +62,11 @@ export function formatTime(value: string | number | Date): string {
 export function formatDayLabel(value: string | number | Date, now = new Date()): string {
   const date = toDate(value);
   if (!date) return "";
-  if (isSameDay(date, now)) return "Today";
+  if (isSameDay(date, now)) return translateCurrent("format.today");
 
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (isSameDay(date, yesterday)) return "Yesterday";
+  if (isSameDay(date, yesterday)) return translateCurrent("format.yesterday");
 
   return formatter({
     weekday: "long",
@@ -82,7 +83,7 @@ export function formatRelativeTime(value: string | number | Date, now = new Date
 
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (isSameDay(date, yesterday)) return "Yesterday";
+  if (isSameDay(date, yesterday)) return translateCurrent("format.yesterday");
 
   const days = Math.floor((now.getTime() - date.getTime()) / 86_400_000);
   if (days >= 0 && days < 7) {
@@ -201,17 +202,17 @@ export function truncate(text: string, max: number): string {
 export function mediaKindLabel(kind: MediaKind): string {
   switch (kind) {
     case "image":
-      return "Photo";
+      return translateCurrent("format.mediaPhoto");
     case "video":
-      return "Video";
+      return translateCurrent("format.mediaVideo");
     case "audio":
-      return "Audio";
+      return translateCurrent("format.mediaAudio");
     case "document":
-      return "Document";
+      return translateCurrent("format.mediaDocument");
     case "sticker":
-      return "Sticker";
+      return translateCurrent("format.mediaSticker");
     default:
-      return "Media";
+      return translateCurrent("format.mediaMedia");
   }
 }
 
@@ -272,19 +273,27 @@ export function isWhatsAppPlaceholder(text: string | null | undefined): boolean 
 
 export function messageSnippet(message: BetaMessage | null | undefined): string {
   if (!message) return "";
-  if (message.deleted) return "Message deleted";
+  if (message.deleted) return translateCurrent("format.messageDeleted");
   if (message.kind === "system") {
     if (!message.text) return "";
     if (isReactionOnlyText(message.text)) return "";
-    return isWhatsAppPlaceholder(message.text) ? "Message hasn't arrived" : message.text;
+    return isWhatsAppPlaceholder(message.text)
+      ? translateCurrent("format.messageNotArrived")
+      : message.text;
   }
   if (message.text && isWhatsAppPlaceholder(message.text)) {
-    return "Message hasn't arrived";
+    return translateCurrent("format.messageNotArrived");
   }
-  if (message.poll) return `Poll: ${message.poll.question}`;
+  if (message.poll) {
+    return translateCurrent("format.pollPrefix", {
+      question: message.poll.question,
+    });
+  }
   const media = message.media ? mediaKindLabel(message.media.kind) : null;
   if (message.view_once) {
-    return media ? `View-once ${media.toLowerCase()}` : "View-once media";
+    return media
+      ? translateCurrent("format.viewOnceMedia", { kind: media.toLowerCase() })
+      : translateCurrent("format.viewOnceGeneric");
   }
   // Persisted mention names resolve the quote/preview even when the member
   // list is not loaded; an unknown token degrades to a short honest form.
@@ -295,7 +304,7 @@ export function messageSnippet(message: BetaMessage | null | undefined): string 
   if (message.text) {
     return mentionSnippet(message.text, mentionIndexFromRefs(mentions));
   }
-  return media ?? "Message";
+  return media ?? translateCurrent("format.messageFallback");
 }
 
 export function chatPreview(
@@ -306,7 +315,9 @@ export function chatPreview(
     const snippet = messageSnippet(lastMessage);
     if (snippet) return snippet;
   }
-  return preview && !isReactionOnlyText(preview) ? preview : "No messages yet";
+  return preview && !isReactionOnlyText(preview)
+    ? preview
+    : translateCurrent("format.noMessagesYet");
 }
 
 /**
@@ -346,15 +357,15 @@ export function linkify(
 export function deliveryLabel(status: BetaMessage["status"]): string {
   switch (status) {
     case "pending":
-      return "Sending";
+      return translateCurrent("format.sending");
     case "sent":
-      return "Sent";
+      return translateCurrent("format.sent");
     case "delivered":
-      return "Delivered";
+      return translateCurrent("format.delivered");
     case "read":
-      return "Read";
+      return translateCurrent("format.read");
     case "failed":
-      return "Not sent";
+      return translateCurrent("format.notSent");
     default:
       return "";
   }

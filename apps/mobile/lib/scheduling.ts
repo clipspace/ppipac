@@ -39,6 +39,8 @@ export function nextSaturday(now: Date): Date {
   return atTime(next, 9);
 }
 
+import { translateCurrent } from "./i18n/locales";
+
 export const SCHEDULE_PRESETS: SchedulePreset[] = [
   {
     id: "later-today",
@@ -83,14 +85,16 @@ export function formatDueTime(value: string | Date, now = new Date()): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(date);
-  if (sameDay) return `Today at ${time}`;
-  if (date.toDateString() === tomorrow.toDateString()) return `Tomorrow at ${time}`;
+  if (sameDay) return translateCurrent("schedule.dueToday", { time });
+  if (date.toDateString() === tomorrow.toDateString()) {
+    return translateCurrent("schedule.dueTomorrow", { time });
+  }
   const day = new Intl.DateTimeFormat(undefined, {
     weekday: "short",
     month: "short",
     day: "numeric",
   }).format(date);
-  return `${day} at ${time}`;
+  return translateCurrent("schedule.dueAt", { day, time });
 }
 
 /** Relative minute label used by the scheduled list and reminders. */
@@ -101,12 +105,20 @@ export function relativeDueTime(
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   const diffMinutes = Math.round((date.getTime() - now.getTime()) / 60_000);
-  if (diffMinutes <= 0) return "Due now";
-  if (diffMinutes < 60) return `In ${diffMinutes} min`;
+  if (diffMinutes <= 0) return translateCurrent("schedule.dueNow");
+  if (diffMinutes < 60) {
+    return translateCurrent("schedule.inMinutes", { minutes: diffMinutes });
+  }
   if (diffMinutes < 24 * 60) {
     const hours = Math.round(diffMinutes / 60);
-    return `In ${hours} ${hours === 1 ? "hour" : "hours"}`;
+    return translateCurrent(
+      hours === 1 ? "schedule.inHoursOne" : "schedule.inHoursOther",
+      { hours },
+    );
   }
   const days = Math.round(diffMinutes / (24 * 60));
-  return `In ${days} ${days === 1 ? "day" : "days"}`;
+  return translateCurrent(
+    days === 1 ? "schedule.inDaysOne" : "schedule.inDaysOther",
+    { days },
+  );
 }

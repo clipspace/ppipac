@@ -2,6 +2,7 @@
 import type { Message } from "@ppipac/contracts";
 
 import { dayKey, formatDayLabel } from "./format";
+import { translateCurrent } from "./i18n/locales";
 import type { BetaMessage } from "./types";
 
 export type ConversationItem =
@@ -231,8 +232,8 @@ export function replyLabel(
   reply: BetaMessage | null | undefined,
   chatTitle: string,
 ): string {
-  if (!reply) return "Earlier message";
-  if (reply.direction === "outgoing") return "You";
+  if (!reply) return translateCurrent("message.earlierMessage");
+  if (reply.direction === "outgoing") return translateCurrent("chat.you");
   return chatTitle;
 }
 

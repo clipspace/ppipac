@@ -12,6 +12,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 import { quickScrollGrabberY } from "@/lib/media-picker";
 import { AppText } from "./ui/app-text";
@@ -45,6 +46,7 @@ export function GalleryScrollRail({
   onSeek: (index: number) => void;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { t } = useI18n();
   const [railHeight, setRailHeight] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<{ index: number; label: string } | null>(null);
@@ -150,7 +152,7 @@ export function GalleryScrollRail({
           style={[styles.grabberWrap, grabberStyle]}
           hitSlop={{ top: 10, bottom: 10, left: 14, right: 14 }}
           accessibilityRole="adjustable"
-          accessibilityLabel="Scroll through photos"
+          accessibilityLabel={t("a11y.scrollThroughPhotos")}
           accessibilityValue={{
             min: 1,
             max: safeCount,

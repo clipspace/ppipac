@@ -35,6 +35,7 @@ import {
   reactionEmojiGroups,
   sameReactionEmoji,
 } from "@/lib/reaction-emoji";
+import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
 import type { ChatSource } from "@/lib/types";
@@ -57,6 +58,7 @@ const EmojiCell = memo(function EmojiCell({
   size: number;
   onPick: (emoji: string) => void;
 }) {
+  const { t } = useI18n();
   return (
     <Pressable
       onPress={() => onPick(entry.char)}
@@ -64,12 +66,12 @@ const EmojiCell = memo(function EmojiCell({
       accessibilityRole="button"
       accessibilityState={{ selected }}
       accessibilityLabel={
-        selected ? `Remove reaction ${entry.name}` : `React with ${entry.name}`
+        selected
+          ? t("a11y.removeReaction", { name: entry.name })
+          : t("a11y.reactWith", { name: entry.name })
       }
       accessibilityHint={
-        selected
-          ? "Removes your reaction"
-          : "Sets your reaction on this message"
+        selected ? t("a11y.removesReaction") : t("a11y.setsReaction")
       }
       style={({ pressed }) => [
         styles.cell,
@@ -127,6 +129,7 @@ export function ReactionGallery({
   busy?: boolean;
   onPick: (emoji: string) => void;
 }) {
+  const { t } = useI18n();
   const reduced = useReducedMotion();
   const window = useWindowDimensions();
   const keyboardInset = useKeyboardInset();
@@ -223,15 +226,15 @@ export function ReactionGallery({
   const empty = activeQuery ? (
     <View style={styles.empty}>
       <AppText variant="meta" color={colors.moss}>
-        No emoji match “{trimmedQuery}”
+        {t("reaction.noMatch", { query: trimmedQuery })}
       </AppText>
       <Button
         variant="outline"
         size="sm"
         onPress={() => setQuery("")}
-        accessibilityLabel={`Clear search ${trimmedQuery}`}
+        accessibilityLabel={t("a11y.clearSearchNamed", { query: trimmedQuery })}
       >
-        Clear search
+        {t("reaction.clearSearch")}
       </Button>
     </View>
   ) : null;
@@ -239,7 +242,7 @@ export function ReactionGallery({
   return (
     <Animated.View
       entering={reduced ? undefined : FadeInDown.duration(motion.duration.quick)}
-      accessibilityLabel="Emoji gallery"
+      accessibilityLabel={t("a11y.emojiGallery")}
       onLayout={onLayout}
       style={styles.root}
     >
@@ -248,14 +251,16 @@ export function ReactionGallery({
           onPress={() => onPick(own)}
           disabled={busy}
           accessibilityRole="button"
-          accessibilityLabel={`Remove reaction ${ownEntry?.name ?? own}`}
+          accessibilityLabel={t("a11y.removeReaction", {
+            name: ownEntry?.name ?? own,
+          })}
           style={({ pressed }) => [
             styles.remove,
             pressed ? { backgroundColor: colors.wash } : null,
           ]}
         >
           <AppText variant="meta" color={colors.ink}>
-            Remove reaction
+            {t("reaction.remove")}
           </AppText>
           <Text allowFontScaling={false} style={styles.removeEmoji}>
             {own}
@@ -265,15 +270,15 @@ export function ReactionGallery({
 
       {restricted ? (
         <AppText variant="micro" color={colors.moss}>
-          Messenger only supports these 7 reactions.
+          {t("reaction.restricted")}
         </AppText>
       ) : (
         <SearchField
           value={query}
           onChangeText={setQuery}
-          placeholder="Search emoji"
-          accessibilityLabel="Search emoji"
-          clearLabel="Clear emoji search"
+          placeholder={t("a11y.searchEmoji")}
+          accessibilityLabel={t("a11y.searchEmoji")}
+          clearLabel={t("a11y.clearEmojiSearch")}
         />
       )}
 
@@ -284,8 +289,8 @@ export function ReactionGallery({
           accessibilityLiveRegion="polite"
         >
           {results.length === 0
-            ? "No results"
-            : `${results.length} emoji`}
+            ? t("a11y.noResults")
+            : t("reaction.emojiCount", { count: results.length })}
         </AppText>
       ) : null}
 
@@ -303,7 +308,7 @@ export function ReactionGallery({
         nestedScrollEnabled
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={empty}
-        accessibilityLabel="Emoji grid"
+        accessibilityLabel={t("a11y.emojiGrid")}
       />
     </Animated.View>
   );
