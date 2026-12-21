@@ -96,6 +96,28 @@ describe("mergePreferences", () => {
     expect(merged["notifications.mode"]).toBe("all");
   });
 
+  it("keeps any custom emoji palette JSON text and its empty default", () => {
+    const palette = JSON.stringify({
+      enabled: true,
+      quick: ["👍"],
+      emojis: ["🔥"],
+    });
+    const merged = mergePreferences({
+      "messaging.custom_emoji_palette": palette,
+    });
+    expect(merged["messaging.custom_emoji_palette"]).toBe(palette);
+
+    const cleared = mergePreferences({
+      "messaging.custom_emoji_palette": "",
+    });
+    expect(cleared["messaging.custom_emoji_palette"]).toBe("");
+
+    const wrongType = mergePreferences({
+      "messaging.custom_emoji_palette": { enabled: true },
+    });
+    expect(wrongType["messaging.custom_emoji_palette"]).toBe("");
+  });
+
   it("does not mutate the shared defaults object", () => {
     const merged = mergePreferences({ "privacy.incognito": true });
     expect(merged).not.toBe(PREFERENCE_DEFAULTS);

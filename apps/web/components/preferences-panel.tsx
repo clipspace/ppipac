@@ -191,6 +191,14 @@ export function PreferencesPanel() {
 
           <div className="mt-1 divide-y divide-rule">
             {group.keys.map((key) => {
+              // String preferences without enum options (such as JSON-text
+              // preferences) have no generic control here, so skip them.
+              if (
+                typeof PREFERENCE_DEFAULTS[key] === "string" &&
+                !(key in PREFERENCE_ENUM_OPTIONS)
+              ) {
+                return null;
+              }
               const labelId = `${controlId(key)}-label`;
               const hintId = `${controlId(key)}-hint`;
               const hint = hintFor(key);

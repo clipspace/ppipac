@@ -57,6 +57,7 @@ export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
       "messaging.scheduler",
       "messaging.rules",
       "messaging.gen_z_mode",
+      "messaging.custom_emoji_palette",
     ],
   },
   {
@@ -106,7 +107,14 @@ function isAcceptableValue(key: PreferenceKey, value: unknown): boolean {
   const fallback = PREFERENCE_DEFAULTS[key];
   if (typeof value !== typeof fallback) return false;
   if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "string") return value.trim().length > 0;
+  if (typeof value === "string") {
+    // The custom emoji palette is JSON text whose default "no custom palette"
+    // value is the empty string, so blank is a legitimate stored value there.
+    if (key === "messaging.custom_emoji_palette") {
+      return value.length === 0 || value.trim().length > 0;
+    }
+    return value.trim().length > 0;
+  }
   return true;
 }
 

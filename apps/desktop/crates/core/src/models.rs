@@ -165,6 +165,7 @@ pub fn default_preferences() -> UserPreferences {
         "messaging.local_polls": true,
         "messaging.scheduler": true,
         "messaging.rules": true,
+        "messaging.custom_emoji_palette": "",
         "notifications.mode": "all",
         "notifications.sound": true,
         "notifications.vibration": true,
