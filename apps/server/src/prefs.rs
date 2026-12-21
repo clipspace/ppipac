@@ -133,6 +133,8 @@ pub const PREFERENCES: &[PrefDef] = &[
     },
     // Per-user emoji reaction palette: JSON text
     // `{"enabled":bool,"quick":[string],"emojis":[string]}` or `""` for none.
+    // Validation is shape/type/limit only (no emoji knowledge); clients check
+    // emoji characters against their catalog and may drop unknown ones.
     PrefDef {
         key: KEY_CUSTOM_EMOJI_PALETTE,
         kind: PrefKind::EmojiPalette,
@@ -526,10 +528,40 @@ mod tests {
         let emojis: Vec<String> =
             vec!["x".repeat(EMOJI_PALETTE_MAX_ENTRY_BYTES); EMOJI_PALETTE_MAX_EMOJIS];
         let raw = json!({ "enabled": false, "quick": quick, "emojis": emojis }).to_string();
+        assert!(raw.len() <= EMOJI_PALETTE_MAX_JSON_BYTES);
         let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: raw });
         let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
         let resolved = resolve(&updates);
         assert!(resolved[KEY_CUSTOM_EMOJI_PALETTE].is_string());
+    }
+
+    #[test]
+    fn custom_emoji_palette_enforces_exact_json_size_boundary() {
+        let palette = r#"{"enabled":true,"quick":[],"emojis":[]}"#;
+        // Trailing whitespace keeps the text valid JSON while letting us hit
+        // the byte cap exactly regardless of the palette's own size.
+        let at_limit = format!(
+            "{palette}{}",
+            " ".repeat(EMOJI_PALETTE_MAX_JSON_BYTES - palette.len())
+        );
+        assert_eq!(at_limit.len(), EMOJI_PALETTE_MAX_JSON_BYTES);
+        let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: at_limit });
+        let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
+        // Stored in compact form, so the whitespace padding disappears.
+        let compact = json!({ KEY_CUSTOM_EMOJI_PALETTE: palette });
+        let expected = validate_patch(compact.as_object().expect("object")).expect("valid");
+        assert_eq!(updates, expected);
+
+        let past_limit = format!("{at_limit} ");
+        assert_eq!(past_limit.len(), EMOJI_PALETTE_MAX_JSON_BYTES + 1);
+        let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: past_limit });
+        let error = validate_patch(patch.as_object().expect("object"))
+            .expect_err("over-limit palette must be rejected");
+        assert!(
+            error.message().contains("at most 8192 bytes"),
+            "{}",
+            error.message()
+        );
     }
 
     #[test]
@@ -551,6 +583,7 @@ mod tests {
             " ".repeat(EMOJI_PALETTE_MAX_JSON_BYTES),
             r#"{"enabled":true,"quick":[],"emojis":[]}"#
         );
+        assert!(too_long.len() > EMOJI_PALETTE_MAX_JSON_BYTES);
         let long_entry = json!({
             "enabled": true,
             "quick": ["a".repeat(EMOJI_PALETTE_MAX_ENTRY_BYTES + 1)],

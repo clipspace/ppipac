@@ -3290,7 +3290,9 @@ components:
             JSON text `{"enabled":boolean,"quick":string[],"emojis":string[]}`
             (at most 6 quick, 120 emojis, each entry non-empty and <= 64 bytes
             without control characters, whole string <= 8192 bytes), or `""`
-            for no custom palette.
+            for no custom palette. The server validates only shape, types and
+            limits, not emoji characters; clients validate entries against
+            their emoji catalog and may drop unknown characters.
         "notifications.mode":
           type: string
           enum: [all, mentions, none]
