@@ -29,6 +29,7 @@ import dev.ppipac.spike.data.MessageCache
 import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Poll
+import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.RealtimeEvents
 import dev.ppipac.spike.data.UnlockKeyDecision
@@ -1233,6 +1234,23 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             state = state.copy(pollBusyId = null)
         }
+    }
+
+    /**
+     * Create a poll in the open chat. The server sends it where the chat lives
+     * and answers with the saved message; the log and the inbox rows take it
+     * in place, as `createPoll` in `chat/[id].tsx` inserts the answer into the
+     * message cache and remembers it. A failure propagates to the sheet so it
+     * can keep the draft open and print the reason.
+     */
+    suspend fun createPoll(poll: PollCreate) {
+        val route = state.route as? Route.Chat ?: return
+        val saved = api.createPoll(route.id, poll)
+        state = state.copy(
+            messages = MessageCache.insertMessage(state.messages, saved),
+            chats = MessageCache.applyMessageToChats(state.chats, saved, route.id),
+        )
+        rememberWorkspace()
     }
 
     /** Replace one message's poll on screen and in the cache, then save. */

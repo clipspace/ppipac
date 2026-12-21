@@ -413,6 +413,21 @@ class Api {
         return (json.optJSONObject("poll") ?: json).toPoll()
     }
 
+    /**
+     * `POST /chats/:id/polls` (`PollCreateRequest`): the server creates the
+     * poll, sends it where the chat lives and answers with the saved message.
+     */
+    suspend fun createPoll(chatId: String, poll: PollCreate): Message {
+        val body = JSONObject()
+            .put("question", poll.question)
+            .put("options", JSONArray(poll.options))
+            .put("multiple", poll.multiple)
+            .put("anonymous", poll.anonymous)
+            .put("expires_at", poll.expiresAt ?: JSONObject.NULL)
+        val json = JSONObject(request("POST", "/chats/${enc(chatId)}/polls", body = body))
+        return (json.optJSONObject("message") ?: json).toMessage()
+    }
+
     /** `wss://host/api/v1/ws?token=…`, exactly like `deriveWebSocketUrl`. */
     fun webSocketUrl(): String {
         val base = baseUrl

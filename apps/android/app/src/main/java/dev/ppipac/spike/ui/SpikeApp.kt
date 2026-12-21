@@ -62,6 +62,7 @@ fun SpikeApp(viewModel: SpikeViewModel, modifier: Modifier = Modifier) {
                     onOpenMedia = viewModel::openMedia,
                     onVotePoll = viewModel::votePoll,
                     onClosePoll = viewModel::closePoll,
+                    onCreatePoll = viewModel::createPoll,
                     onLoadOlder = viewModel::loadOlder,
                     onChatResumed = viewModel::onChatResumed,
                     onCheckStaleHead = viewModel::refreshStaleHead,

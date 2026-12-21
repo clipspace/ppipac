@@ -128,6 +128,7 @@ import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.MediaUnavailableText
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Poll
+import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.PollVoteAffordance
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.UploadPhase
@@ -208,6 +209,7 @@ fun ChatScreen(
     onOpenMedia: (Message) -> Unit,
     onVotePoll: suspend (Message, List<String>) -> Unit,
     onClosePoll: suspend (Message) -> Unit,
+    onCreatePoll: suspend (PollCreate) -> Unit,
     onLoadOlder: () -> Unit,
     onChatResumed: () -> Unit,
     onCheckStaleHead: () -> Unit,
@@ -233,6 +235,8 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     /** The message whose reader list is open, or null when the sheet is closed. */
     var seenByMessage by remember { mutableStateOf<Message?>(null) }
+    /** The poll composer sheet; its field state lives inside the sheet. */
+    var pollOpen by remember { mutableStateOf(false) }
 
     /*
      * Return to the foreground: refresh the newest page and the read receipt,
@@ -586,6 +590,7 @@ fun ChatScreen(
                     },
                     onAttachPhotos = onAttachPhotos,
                     onAttachFiles = onAttachFiles,
+                    onCreatePoll = { pollOpen = true },
                     onRemoveStaged = onRemoveStaged,
                     bottomInset = bottomInset,
                 )
@@ -603,6 +608,17 @@ fun ChatScreen(
     val openSeenBy = seenByMessage
     if (openSeenBy != null) {
         SeenBySheet(message = openSeenBy, onClose = { seenByMessage = null })
+    }
+    if (pollOpen) {
+        PollComposerSheet(
+            source = route.source,
+            // `Chat.native_polls` is the server's decision (with its
+            // single-account fallback); until the chat row parses it the
+            // WhatsApp-like source stands in (row 43).
+            nativePolls = route.source == "whatsapp",
+            onClose = { pollOpen = false },
+            onSubmit = onCreatePoll,
+        )
     }
 }
 
@@ -2350,6 +2366,7 @@ private fun Composer(
     onSend: () -> Unit,
     onAttachPhotos: (List<Uri>) -> Unit,
     onAttachFiles: (List<Uri>) -> Unit,
+    onCreatePoll: () -> Unit,
     onRemoveStaged: (String) -> Unit,
     bottomInset: WindowInsets,
 ) {
@@ -2407,6 +2424,10 @@ private fun Composer(
                     attachMenu = false
                     filePicker.launch("*/*")
                 }) { Text("File", color = Ppipac.accent) }
+                TextButton(onClick = {
+                    attachMenu = false
+                    onCreatePoll()
+                }) { Text("Poll", color = Ppipac.accent) }
             }
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
