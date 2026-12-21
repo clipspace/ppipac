@@ -138,6 +138,7 @@ object RealtimeEvents {
                     lastStatus = message.status,
                     lastMessageText = message.text,
                     lastMessageTimestamp = message.timestamp,
+                    lastMessageClientId = message.clientId,
                 )
             }
         }

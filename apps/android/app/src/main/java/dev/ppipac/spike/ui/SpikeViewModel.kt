@@ -118,6 +118,12 @@ data class UiState(
     val loadingOlder: Boolean = false,
     val hasOlder: Boolean = false,
     val cursor: String? = null,
+    /**
+     * Oldest timestamp of the newest page for the open chat. Rows strictly
+     * older belong to loaded older pages and survive a newest-page refresh;
+     * rows at or newer are checked by `preserveOptimisticOnPage`.
+     */
+    val newestPageOldestMs: Long? = null,
     val draft: String = "",
     /** Picked attachments, including uploads still running or failed. */
     val staged: List<StagedMedia> = emptyList(),
@@ -512,6 +518,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             loadingMessages = stored.isEmpty(),
             cursor = null,
             hasOlder = false,
+            newestPageOldestMs = cache?.newestPageOldest?.get(chat.id),
             draft = "",
             staged = emptyList(),
             viewOnce = false,
@@ -538,8 +545,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val page = api.messages(chat.id, limit = MESSAGE_PAGE_LIMIT)
                 if ((state.route as? Route.Chat)?.id != chat.id) return@launch
+                val merged = MessageCache.mergeNewestPage(
+                    existing = state.messages,
+                    page = page.messages,
+                    olderThanMs = state.newestPageOldestMs,
+                    now = System.currentTimeMillis(),
+                )
                 state = state.copy(
-                    messages = mergeNewestPage(state.messages, page.messages),
+                    messages = merged,
+                    newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
+                        ?: state.newestPageOldestMs,
                     loadingMessages = false,
                     hasOlder = page.hasMore,
                     cursor = page.nextCursor,
@@ -589,7 +604,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val page = api.messages(route.id, limit = MESSAGE_PAGE_LIMIT)
                 if ((state.route as? Route.Chat)?.id != route.id) return@launch
-                state = state.copy(messages = mergeNewestPage(state.messages, page.messages))
+                state = state.copy(
+                    messages = MessageCache.mergeNewestPage(
+                        existing = state.messages,
+                        page = page.messages,
+                        olderThanMs = state.newestPageOldestMs,
+                        now = System.currentTimeMillis(),
+                    ),
+                    newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
+                        ?: state.newestPageOldestMs,
+                )
                 rememberWorkspace()
             } catch (_: Exception) {
                 // Best effort; the socket and delta sync remain the live path.
@@ -615,7 +639,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val page = api.messages(route.id, limit = MESSAGE_PAGE_LIMIT)
                 if ((state.route as? Route.Chat)?.id != route.id) return@launch
-                state = state.copy(messages = mergeNewestPage(state.messages, page.messages))
+                state = state.copy(
+                    messages = MessageCache.mergeNewestPage(
+                        existing = state.messages,
+                        page = page.messages,
+                        olderThanMs = state.newestPageOldestMs,
+                        now = System.currentTimeMillis(),
+                    ),
+                    newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
+                        ?: state.newestPageOldestMs,
+                )
                 rememberWorkspace()
             } catch (_: Exception) {
                 if (headFetchKey == key) headFetchKey = null
@@ -641,6 +674,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(
             route = Route.Inbox,
             messages = emptyList(),
+            newestPageOldestMs = null,
             failure = null,
             staged = emptyList(),
             viewOnce = false,
@@ -1001,6 +1035,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val localIds = bodies.map { "local:${pending++}" }
+        val clientIds = bodies.map { MessageCache.createClientId() }
         val optimistic = bodies.mapIndexed { index, body ->
             Message(
                 id = localIds[index],
@@ -1016,13 +1051,19 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 media = body.media,
                 viewOnce = body.viewOnce,
                 pending = true,
+                clientId = clientIds[index],
             )
+        }
+        var nextChats = state.chats
+        optimistic.forEach { message ->
+            nextChats = MessageCache.applyMessageToChats(nextChats, message, route.id)
         }
         state = state.copy(
             draft = "",
             staged = emptyList(),
             viewOnce = false,
             attachError = null,
+            chats = nextChats,
             messages = state.messages + optimistic,
         )
         viewModelScope.launch {
@@ -1030,9 +1071,15 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             for ((index, body) in bodies.withIndex()) {
                 val localId = localIds[index]
                 try {
-                    val stored = api.send(route.id, body.text, body.media?.id, viewOnce = body.viewOnce)
+                    val stored = api.send(
+                        route.id,
+                        body.text,
+                        body.media?.id,
+                        viewOnce = body.viewOnce,
+                        clientId = clientIds[index],
+                    )
                     state = state.copy(
-                        messages = state.messages.map { if (it.id == localId) stored else it },
+                        messages = MessageCache.replaceOptimistic(state.messages, localId, stored),
                         failure = null,
                     )
                     patchChatPreview(stored)
@@ -1075,9 +1122,20 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     /** Re-send one failed row; media keeps the id it was uploaded under. */
     private fun retry(message: Message) {
         val route = state.route as? Route.Chat ?: return
+        // Retry carries the original idempotency key, so if the first attempt
+        // actually reached the server the answer is that row, not a duplicate.
+        val clientId = message.clientId ?: MessageCache.createClientId()
         state = state.copy(
             messages = state.messages.map {
-                if (it.id == message.id) it.copy(pending = true, failed = false) else it
+                if (it.id == message.id) {
+                    it.copy(
+                        clientId = it.clientId ?: clientId,
+                        pending = true,
+                        failed = false,
+                    )
+                } else {
+                    it
+                }
             },
         )
         viewModelScope.launch {
@@ -1087,9 +1145,10 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     message.text,
                     message.media?.id,
                     viewOnce = message.viewOnce,
+                    clientId = clientId,
                 )
                 state = state.copy(
-                    messages = state.messages.map { if (it.id == message.id) stored else it },
+                    messages = MessageCache.replaceOptimistic(state.messages, message.id, stored),
                     failure = null,
                 )
                 patchChatPreview(stored)
@@ -1165,15 +1224,21 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         rememberWorkspace()
     }
 
-    private fun refreshOpenChat() {        val route = state.route as? Route.Chat ?: return
+    private fun refreshOpenChat() {
+        val route = state.route as? Route.Chat ?: return
         if (state.loadingMessages) return
         viewModelScope.launch {
             try {
                 val page = api.messages(route.id, limit = MESSAGE_PAGE_LIMIT)
-                val optimistic = state.messages.filter { it.pending || it.failed }
-                val history = state.messages.filterNot { it.pending || it.failed }
                 state = state.copy(
-                    messages = mergeNewestPage(history, page.messages) + optimistic,
+                    messages = MessageCache.mergeNewestPage(
+                        existing = state.messages,
+                        page = page.messages,
+                        olderThanMs = state.newestPageOldestMs,
+                        now = System.currentTimeMillis(),
+                    ),
+                    newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
+                        ?: state.newestPageOldestMs,
                     hasOlder = page.hasMore,
                     cursor = page.nextCursor,
                 )
@@ -1344,11 +1409,13 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                             updated.copy(
                                 preview = it.preview,
                                 lastMessageId = it.lastMessageId,
+                                lastMessageClientId = it.lastMessageClientId,
                                 lastDirection = it.lastDirection,
                                 lastKind = it.lastKind,
                                 lastMediaKind = it.lastMediaKind,
                                 lastHasPoll = it.lastHasPoll,
                                 lastStatus = it.lastStatus,
+                                lastMessageText = it.lastMessageText,
                                 lastMessageTimestamp = it.lastMessageTimestamp,
                             )
                         } else {
@@ -1428,27 +1495,15 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyToLoadedLog(message: Message) {
         val route = state.route as? Route.Chat
         if (route?.id == message.chatId && !state.loadingMessages) {
-            val existing = state.messages.firstOrNull { it.id == message.id }
-            val applied = if (existing != null) {
-                message.copy(pending = existing.pending)
-            } else {
-                message
-            }
             state = state.copy(
-                messages = RealtimeEvents.insertLoadedMessage(state.messages, applied),
+                messages = MessageCache.insertMessage(state.messages, message),
             )
             return
         }
         val workspace = cache ?: return
         val page = workspace.messages[message.chatId] ?: return
-        val existing = page.firstOrNull { it.id == message.id }
-        val applied = if (existing != null) {
-            message.copy(pending = existing.pending)
-        } else {
-            message
-        }
         val updated = workspace.messages + (
-            message.chatId to RealtimeEvents.insertLoadedMessage(page, applied)
+            message.chatId to MessageCache.insertMessage(page, message)
             )
         cache = workspace.copy(messages = updated)
     }
@@ -1485,15 +1540,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Merge a fresh head page into the pages the device already has, oldest
-     * first like the list. The server's row wins for the same id; optimistic
-     * rows are handled by the caller.
+     * first like the list, through RN's `preserveOptimisticOnPage` rules (see
+     * `MessageCache.mergeNewestPage`).
      */
-    private fun mergeNewestPage(existing: List<Message>, page: List<Message>): List<Message> {
-        if (page.isEmpty()) return existing
-        val pageIds = page.mapTo(HashSet()) { it.id }
-        return (existing.filterNot { it.id in pageIds } + page)
-            .sortedBy { parseInstant(it.timestamp)?.toEpochMilli() ?: 0L }
-    }
+    private fun mergeNewestPage(existing: List<Message>, page: List<Message>): List<Message> =
+        MessageCache.mergeNewestPage(
+            existing = existing,
+            page = page,
+            olderThanMs = state.newestPageOldestMs,
+            now = System.currentTimeMillis(),
+        )
 
     /**
      * Snapshot what the device has seen. Written behind the same one second
@@ -1503,10 +1559,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val openChat = state.route as? Route.Chat
         val messages = LinkedHashMap(cache?.messages ?: emptyMap())
         if (openChat != null) messages[openChat.id] = state.messages
+        val pages = LinkedHashMap(cache?.newestPageOldest ?: emptyMap())
+        if (openChat != null) {
+            val boundary = state.newestPageOldestMs
+            if (boundary != null) pages[openChat.id] = boundary else pages.remove(openChat.id)
+        }
         cache = CachedWorkspace(
             savedAt = System.currentTimeMillis(),
             chats = state.chats,
             messages = messages,
+            newestPageOldest = pages,
         )
         scheduleSave()
     }

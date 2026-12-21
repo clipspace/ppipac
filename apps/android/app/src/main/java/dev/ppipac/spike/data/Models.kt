@@ -55,6 +55,12 @@ data class Chat(
      * repeating the message body.
      */
     val lastMessageTimestamp: String? = null,
+    /**
+     * The newest message's client idempotency key (`Message.client_id`), so
+     * the inbox preview can follow the optimistic `local:*` row across the
+     * saved echo's id swap (`applyMessageToChats` in `message-cache.ts`).
+     */
+    val lastMessageClientId: String? = null,
 )
 
 /**
@@ -139,6 +145,12 @@ data class Message(
      * sent none (1:1 chats, hidden receipts, older servers).
      */
     val reads: List<MessageRead> = emptyList(),
+    /**
+     * Client-generated idempotency key echoed from the send request
+     * (`Message.client_id` in `packages/contracts`); absent on bridge rows and
+     * older servers.
+     */
+    val clientId: String? = null,
 )
 
 data class MessagePage(
@@ -215,6 +227,7 @@ internal fun JSONObject.toMessage(): Message = Message(
     chatId = optString("chat_id"),
     senderId = optString("sender_id", ""),
     senderName = optStringOrNull("sender_name"),
+    clientId = optStringOrNull("client_id"),
     direction = optString("direction", "incoming"),
     kind = optString("kind", "text"),
     text = optStringOrNull("text"),

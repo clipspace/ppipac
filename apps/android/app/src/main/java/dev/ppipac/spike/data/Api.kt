@@ -126,6 +126,7 @@ class Api {
                     lastStatus = last?.status,
                     lastMessageText = last?.text,
                     lastMessageTimestamp = last?.timestamp,
+                    lastMessageClientId = last?.clientId,
                 ) to last,
             )
         }
@@ -156,11 +157,13 @@ class Api {
         text: String?,
         mediaId: String? = null,
         viewOnce: Boolean = false,
+        clientId: String? = null,
     ): Message {
         val body = JSONObject()
         if (!text.isNullOrBlank()) body.put("text", text)
         if (mediaId != null) body.put("media_ids", JSONArray().put(mediaId))
         if (viewOnce) body.put("view_once", true)
+        if (MessageCache.messageClientId(clientId) != null) body.put("client_id", clientId)
         val json = JSONObject(request("POST", "/chats/${enc(chatId)}/messages", body = body))
         // Some beta endpoints wrap the message in `{ "message": { … } }`.
         return (json.optJSONObject("message") ?: json).toMessage()
