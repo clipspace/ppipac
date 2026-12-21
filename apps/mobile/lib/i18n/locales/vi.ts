@@ -2122,4 +2122,6 @@ export const vi: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Bỏ {emoji}",
   "reaction.customPalette": "Tùy chỉnh",
   "prefs.messaging.custom_emoji_palette": "Bảng emoji tùy chỉnh",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Xóa bảng tùy chỉnh?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Xóa phản ứng nhanh và emoji trong trình chọn khỏi thiết bị này và tài khoản của bạn.",
 };

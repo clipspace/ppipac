@@ -15,6 +15,7 @@ import { renderToString } from "react-dom/server";
 const cacheMocks = vi.hoisted(() => ({
   clearLinkPreviewCaches: vi.fn(),
   purgeMediaCache: vi.fn(async () => undefined),
+  resetCustomEmojiPaletteForAccountChange: vi.fn(),
 }));
 
 const state = vi.hoisted(() => ({
@@ -149,6 +150,11 @@ vi.mock("./media", () => ({
   purgeMediaCache: cacheMocks.purgeMediaCache,
 }));
 
+vi.mock("./custom-emoji-palette-store", () => ({
+  resetCustomEmojiPaletteForAccountChange:
+    cacheMocks.resetCustomEmojiPaletteForAccountChange,
+}));
+
 vi.mock("./settings", () => ({
   clearSession: vi.fn(),
   loadServerUrl: vi.fn(async () => "http://server.test"),
@@ -221,6 +227,7 @@ beforeEach(() => {
   state.releaseForget = null;
   cacheMocks.clearLinkPreviewCaches.mockClear();
   cacheMocks.purgeMediaCache.mockClear();
+  cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
 });
 
 describe("signIn on a fresh device", () => {
@@ -361,27 +368,35 @@ describe("biometric prompt timeout", () => {
 });
 
 describe("session teardown caches", () => {
-  it("clears link previews and cached media on logout", async () => {
+  it("clears link previews, cached media and the local emoji palette on logout", async () => {
     const auth = captureAuth();
     await auth.signIn("alice", "correct horse");
     cacheMocks.clearLinkPreviewCaches.mockClear();
     cacheMocks.purgeMediaCache.mockClear();
+    cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
 
     await auth.logout();
 
     expect(cacheMocks.clearLinkPreviewCaches).toHaveBeenCalled();
     expect(cacheMocks.purgeMediaCache).toHaveBeenCalled();
+    expect(
+      cacheMocks.resetCustomEmojiPaletteForAccountChange,
+    ).toHaveBeenCalled();
   });
 
-  it("clears link previews and cached media when the server changes", async () => {
+  it("clears link previews, cached media and the local emoji palette when the server changes", async () => {
     const auth = captureAuth();
     await auth.signIn("alice", "correct horse");
     cacheMocks.clearLinkPreviewCaches.mockClear();
     cacheMocks.purgeMediaCache.mockClear();
+    cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
 
     await auth.changeServer("http://other.test");
 
     expect(cacheMocks.clearLinkPreviewCaches).toHaveBeenCalled();
     expect(cacheMocks.purgeMediaCache).toHaveBeenCalled();
+    expect(
+      cacheMocks.resetCustomEmojiPaletteForAccountChange,
+    ).toHaveBeenCalled();
   });
 });

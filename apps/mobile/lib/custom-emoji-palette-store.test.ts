@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ data: new Map<string, string>() }));
+const store = vi.hoisted(() => ({
+  data: new Map<string, string>(),
+  delayFor: new Map<string, number>(),
+}));
 const api = vi.hoisted(() => ({
   getPreferences: vi.fn(async () => ({}) as Record<string, unknown>),
   updatePreferences: vi.fn(async (patch: Record<string, unknown>) => ({
@@ -13,7 +16,14 @@ vi.mock("./settings", () => ({
   kvStore: {
     getItem: async (key: string) => store.data.get(key) ?? null,
     setItem: async (key: string, value: string) => {
+      const delay = store.delayFor.get(value) ?? 0;
+      if (delay > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      }
       store.data.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      store.data.delete(key);
     },
   },
 }));
@@ -28,6 +38,7 @@ const PREF_KEY = "messaging.custom_emoji_palette";
 
 beforeEach(() => {
   store.data.clear();
+  store.delayFor.clear();
   api.getPreferences.mockReset().mockResolvedValue({});
   api.updatePreferences
     .mockReset()
@@ -121,6 +132,48 @@ describe("custom emoji palette store", () => {
     });
   });
 
+  it("treats an empty object without the tombstone marker as absent and adopts the server", async () => {
+    const wire = '{"enabled":true,"quick":["🔥"],"emojis":["💀"]}';
+    for (const corrupt of [
+      "{}",
+      '{"enabled":true,"quick":["nope"],"emojis":[]}',
+      '{"enabled":false,"quick":[],"emojis":[]}',
+    ]) {
+      vi.resetModules();
+      store.data.clear();
+      store.data.set(STORE_KEY, corrupt);
+      api.getPreferences.mockReset().mockResolvedValue({ [PREF_KEY]: wire });
+      api.updatePreferences.mockClear();
+      const mod = await import("./custom-emoji-palette-store");
+      await mod.ensureCustomEmojiPaletteLoaded();
+      expect(mod.getCustomEmojiPalette(), corrupt).toEqual({
+        enabled: true,
+        quick: ["🔥"],
+        emojis: ["💀"],
+      });
+      expect(api.updatePreferences).not.toHaveBeenCalled();
+      expect(JSON.parse(store.data.get(STORE_KEY) ?? "null")).toEqual({
+        enabled: true,
+        quick: ["🔥"],
+        emojis: ["💀"],
+      });
+    }
+  });
+
+  it("drops a tombstone when the server is already empty", async () => {
+    store.data.set(STORE_KEY, '{"deleted":true}');
+    api.getPreferences.mockResolvedValue({ [PREF_KEY]: "" });
+    const mod = await import("./custom-emoji-palette-store");
+    await mod.ensureCustomEmojiPaletteLoaded();
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: false,
+      quick: [],
+      emojis: [],
+    });
+    expect(store.data.has(STORE_KEY)).toBe(false);
+    expect(api.updatePreferences).not.toHaveBeenCalled();
+  });
+
   it("resets a corrupt non-empty server value to the empty default", async () => {
     api.getPreferences.mockResolvedValue({ [PREF_KEY]: "not-json" });
     const mod = await import("./custom-emoji-palette-store");
@@ -181,6 +234,8 @@ describe("custom emoji palette store", () => {
     expect(api.updatePreferences).toHaveBeenLastCalledWith({
       "messaging.custom_emoji_palette": "",
     });
+    // The tombstone is removed once the server confirmed the clear.
+    expect(store.data.has(STORE_KEY)).toBe(false);
   });
 
   it("keeps a deleted palette deleted on the next launch when the push failed", async () => {
@@ -196,6 +251,7 @@ describe("custom emoji palette store", () => {
       quick: [],
       emojis: [],
     });
+    expect(store.data.get(STORE_KEY)).toBe('{"deleted":true}');
 
     // The server still has the old palette; a fresh launch must not adopt it.
     vi.resetModules();
@@ -209,6 +265,123 @@ describe("custom emoji palette store", () => {
     });
     expect(api.updatePreferences).toHaveBeenLastCalledWith({
       "messaging.custom_emoji_palette": "",
+    });
+    expect(store.data.has(STORE_KEY)).toBe(false);
+  });
+
+  it("forgets the local palette on logout without pushing and adopts the next account", async () => {
+    const wireA = '{"enabled":true,"quick":["🔥"],"emojis":["💀"]}';
+    store.data.set(STORE_KEY, wireA);
+    api.getPreferences.mockResolvedValue({ [PREF_KEY]: wireA });
+    const mod = await import("./custom-emoji-palette-store");
+    await mod.ensureCustomEmojiPaletteLoaded();
+    api.updatePreferences.mockClear();
+    queryClient.setQueryData.mockClear();
+
+    mod.resetCustomEmojiPaletteForAccountChange();
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: false,
+      quick: [],
+      emojis: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.data.has(STORE_KEY)).toBe(false);
+    expect(api.updatePreferences).not.toHaveBeenCalled();
+
+    const wireB = '{"enabled":false,"quick":["🎉"],"emojis":["😀"]}';
+    api.getPreferences.mockResolvedValue({ [PREF_KEY]: wireB });
+    await mod.ensureCustomEmojiPaletteLoaded();
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: false,
+      quick: ["🎉"],
+      emojis: ["😀"],
+    });
+    expect(api.updatePreferences).not.toHaveBeenCalled();
+    expect(JSON.parse(store.data.get(STORE_KEY) ?? "null")).toEqual({
+      enabled: false,
+      quick: ["🎉"],
+      emojis: ["😀"],
+    });
+  });
+
+  it("cancels an in-flight push after a logout reset", async () => {
+    let resolvePush: (value: Record<string, unknown>) => void = () => {};
+    api.updatePreferences.mockImplementationOnce(
+      () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+    const mod = await import("./custom-emoji-palette-store");
+    await mod.ensureCustomEmojiPaletteLoaded();
+    queryClient.setQueryData.mockClear();
+    const saving = mod.saveCustomEmojiPalette({
+      enabled: true,
+      quick: ["🔥"],
+      emojis: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.updatePreferences).toHaveBeenCalled();
+    mod.resetCustomEmojiPaletteForAccountChange();
+    resolvePush({ [PREF_KEY]: '{"enabled":true,"quick":["🔥"],"emojis":[]}' });
+    await saving;
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: false,
+      quick: [],
+      emojis: [],
+    });
+    expect(queryClient.setQueryData).not.toHaveBeenCalled();
+    expect(store.data.has(STORE_KEY)).toBe(false);
+  });
+
+  it("applies rapid consecutive saves in order", async () => {
+    const mod = await import("./custom-emoji-palette-store");
+    await mod.ensureCustomEmojiPaletteLoaded();
+    api.updatePreferences.mockClear();
+    const a = { enabled: true, quick: ["🔥"], emojis: [] };
+    const b = { enabled: true, quick: ["💀"], emojis: [] };
+    store.delayFor.set('{"enabled":true,"quick":["🔥"],"emojis":[]}', 30);
+    await Promise.all([
+      mod.saveCustomEmojiPalette(a),
+      mod.saveCustomEmojiPalette(b),
+    ]);
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: true,
+      quick: ["💀"],
+      emojis: [],
+    });
+    expect(JSON.parse(store.data.get(STORE_KEY) ?? "null")).toEqual({
+      enabled: true,
+      quick: ["💀"],
+      emojis: [],
+    });
+    expect(api.updatePreferences).toHaveBeenLastCalledWith({
+      [PREF_KEY]: '{"enabled":true,"quick":["💀"],"emojis":[]}',
+    });
+  });
+
+  it("applies rapid consecutive toggles in order", async () => {
+    const wire = '{"enabled":true,"quick":["🔥"],"emojis":["💀"]}';
+    store.data.set(STORE_KEY, wire);
+    api.getPreferences.mockResolvedValue({ [PREF_KEY]: wire });
+    const mod = await import("./custom-emoji-palette-store");
+    await mod.ensureCustomEmojiPaletteLoaded();
+    await Promise.all([
+      mod.setCustomEmojiPaletteEnabled(false),
+      mod.setCustomEmojiPaletteEnabled(true),
+    ]);
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: true,
+      quick: ["🔥"],
+      emojis: ["💀"],
+    });
+    expect(api.updatePreferences).toHaveBeenLastCalledWith({
+      [PREF_KEY]: wire,
+    });
+    expect(JSON.parse(store.data.get(STORE_KEY) ?? "null")).toEqual({
+      enabled: true,
+      quick: ["🔥"],
+      emojis: ["💀"],
     });
   });
 

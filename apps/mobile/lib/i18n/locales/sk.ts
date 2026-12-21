@@ -2122,4 +2122,6 @@ export const sk: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Odobrať {emoji}",
   "reaction.customPalette": "Vlastné",
   "prefs.messaging.custom_emoji_palette": "Vlastná emoji paleta",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Zmazať vlastnú paletu?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Odstráni tvoje rýchle reakcie a emoji vo výbere z tohto zariadenia aj z tvojho účtu.",
 };

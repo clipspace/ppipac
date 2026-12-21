@@ -2122,4 +2122,6 @@ export const nl: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "{emoji} verwijderen",
   "reaction.customPalette": "Eigen",
   "prefs.messaging.custom_emoji_palette": "Eigen emoji-palet",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Eigen palet verwijderen?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Verwijdert je snelle reacties en picker-emoji's van dit apparaat en je account.",
 };

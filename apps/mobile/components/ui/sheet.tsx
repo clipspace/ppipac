@@ -76,6 +76,7 @@ export function Sheet({
   initialSnapIndex = 0,
   dismissible = true,
   dragFromHandleOnly = false,
+  closeInPlace = false,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -106,6 +107,13 @@ export function Sheet({
    * grip alone is too thin a target, so the full-sheet pan stays attached.
    */
   dragFromHandleOnly?: boolean;
+  /**
+   * The `onClose` handler may keep the sheet open (e.g. a nested picker turns
+   * a back/backdrop/drag close into a return to the parent view). A drag past
+   * the dismiss threshold then calls `onClose` and springs the panel back
+   * instead of leaving it off-screen while the sheet is still visible.
+   */
+  closeInPlace?: boolean;
 }) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
@@ -367,6 +375,11 @@ export function Sheet({
             });
             if (target < 0) {
               runOnJS(callClose)();
+              if (closeInPlace) {
+                offset.value = reduced
+                  ? dragStart.value
+                  : withSpring(dragStart.value, motion.spring.snap);
+              }
               return;
             }
             const targetOffset =
@@ -390,12 +403,16 @@ export function Sheet({
             event.velocityY > DISMISS_VELOCITY
           ) {
             runOnJS(callClose)();
+            if (closeInPlace) {
+              drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
+            }
           } else {
             drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
           }
         }),
     [
       callClose,
+      closeInPlace,
       drag,
       dragActive,
       dragAnchor,

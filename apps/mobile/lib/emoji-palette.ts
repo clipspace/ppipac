@@ -34,7 +34,7 @@ export function emojiPalette(
   custom?: CustomEmojiPalette | null,
 ): EmojiPalette {
   if (custom?.enabled && custom.quick.length > 0) {
-    return { quick: custom.quick };
+    return Object.freeze({ quick: custom.quick });
   }
   return genZ ? GEN_Z_EMOJI_PALETTE : DEFAULT_EMOJI_PALETTE;
 }

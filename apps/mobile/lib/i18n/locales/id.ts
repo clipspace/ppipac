@@ -2122,4 +2122,6 @@ export const id: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Hapus {emoji}",
   "reaction.customPalette": "Kustom",
   "prefs.messaging.custom_emoji_palette": "Palet emoji kustom",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Hapus palet kustom?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Menghapus reaksi cepat dan emoji pemilih dari perangkat ini dan akunmu.",
 };

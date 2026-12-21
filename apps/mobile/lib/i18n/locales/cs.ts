@@ -2120,4 +2120,6 @@ export const cs: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Odebrat {emoji}",
   "reaction.customPalette": "Vlastní",
   "prefs.messaging.custom_emoji_palette": "Vlastní emoji paleta",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Smazat vlastní paletu?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Odebere tvoje rychlé reakce a emoji v pickeru z tohoto zařízení i z tvého účtu.",
 };

@@ -17,6 +17,13 @@ export const MAX_CUSTOM_QUICK_EMOJIS = 6;
 /** Stable section id used when the custom group is prepended to the picker. */
 export const CUSTOM_EMOJI_SECTION_ID = "custom";
 
+/**
+ * Device-local kv marker for an explicit Delete. It is written instead of an
+ * empty palette so a corrupt/empty record can never be mistaken for a delete,
+ * and it is removed once the cleared state is confirmed on the server.
+ */
+export const CUSTOM_EMOJI_PALETTE_TOMBSTONE = '{"deleted":true}';
+
 export interface CustomEmojiPalette {
   readonly enabled: boolean;
   readonly quick: readonly string[];
@@ -82,6 +89,22 @@ export function parseCustomEmojiPalette(raw: unknown): CustomEmojiPalette {
     }
   }
   return normalizeCustomEmojiPalette(raw);
+}
+
+/** Whether a kv record is the explicit-delete tombstone marker. */
+export function isCustomEmojiPaletteTombstone(raw: unknown): boolean {
+  let value = raw;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!text) return false;
+    try {
+      value = JSON.parse(text) as unknown;
+    } catch {
+      return false;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return (value as Record<string, unknown>).deleted === true;
 }
 
 /**

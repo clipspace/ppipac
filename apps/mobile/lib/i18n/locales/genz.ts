@@ -2054,4 +2054,6 @@ export const genz: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Remove {emoji}",
   "reaction.customPalette": "Custom",
   "prefs.messaging.custom_emoji_palette": "Custom emoji palette",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Delete your custom palette?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Yeets your quick reactions and picker emojis off this device and your account.",
 };

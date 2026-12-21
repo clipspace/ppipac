@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CUSTOM_EMOJI_PALETTE_TOMBSTONE,
   CUSTOM_EMOJI_SECTION_ID,
   EMPTY_CUSTOM_EMOJI_PALETTE,
   MAX_CUSTOM_EMOJI_PALETTE,
@@ -9,6 +10,7 @@ import {
   customEmojiSection,
   customQuickEmojis,
   hasCustomEmojiPalette,
+  isCustomEmojiPaletteTombstone,
   normalizeCustomEmojiPalette,
   parseCustomEmojiPalette,
   serializeCustomEmojiPalette,
@@ -133,6 +135,25 @@ describe("parse and serialize", () => {
     const wire = serializeCustomEmojiPalette(off);
     expect(wire).toContain('"enabled":false');
     expect(parseCustomEmojiPalette(wire)).toEqual(off);
+  });
+
+  it("recognizes the explicit delete tombstone tolerance-style", () => {
+    expect(CUSTOM_EMOJI_PALETTE_TOMBSTONE).toBe('{"deleted":true}');
+    expect(isCustomEmojiPaletteTombstone(CUSTOM_EMOJI_PALETTE_TOMBSTONE)).toBe(
+      true,
+    );
+    expect(
+      isCustomEmojiPaletteTombstone({ deleted: true, quick: ["🔥"] }),
+    ).toBe(true);
+    expect(
+      parseCustomEmojiPalette(CUSTOM_EMOJI_PALETTE_TOMBSTONE),
+    ).toBe(EMPTY_CUSTOM_EMOJI_PALETTE);
+    expect(isCustomEmojiPaletteTombstone("{}")).toBe(false);
+    expect(isCustomEmojiPaletteTombstone({ deleted: false })).toBe(false);
+    expect(isCustomEmojiPaletteTombstone("not-json")).toBe(false);
+    expect(isCustomEmojiPaletteTombstone("")).toBe(false);
+    expect(isCustomEmojiPaletteTombstone(null)).toBe(false);
+    expect(isCustomEmojiPaletteTombstone([true])).toBe(false);
   });
 });
 

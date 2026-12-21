@@ -2135,4 +2135,6 @@ export const ru: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Убрать {emoji}",
   "reaction.customPalette": "Свои",
   "prefs.messaging.custom_emoji_palette": "Своя палитра эмодзи",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Удалить свою палитру?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Удалит твои быстрые реакции и эмодзи из выбора с этого устройства и из твоего аккаунта.",
 };

@@ -2139,4 +2139,6 @@ export const it: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Rimuovi {emoji}",
   "reaction.customPalette": "Personalizzate",
   "prefs.messaging.custom_emoji_palette": "Palette di emoji personalizzata",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Eliminare la palette personalizzata?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Rimuove le tue reazioni rapide e le emoji del selettore da questo dispositivo e dal tuo account.",
 };

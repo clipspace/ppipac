@@ -44,6 +44,7 @@ import {
 import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
 import { clearLinkPreviewCaches } from "./link-preview-client";
+import { resetCustomEmojiPaletteForAccountChange } from "./custom-emoji-palette-store";
 import { purgeMediaCache } from "./media";
 import { translateCurrent } from "./i18n/locales";
 import { decideUnlockKey } from "./offline";
@@ -266,6 +267,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const clearSensitiveCaches = useCallback(() => {
     clearLinkPreviewCaches();
+    resetCustomEmojiPaletteForAccountChange();
     void purgeMediaCache().catch(() => undefined);
   }, []);
 

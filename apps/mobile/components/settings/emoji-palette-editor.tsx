@@ -22,6 +22,7 @@ import { FlashList, type FlashListRef } from "@shopify/flash-list";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { SearchField } from "@/components/ui/search-field";
 import { Sheet, SHEET_CONTENT_PADDING } from "@/components/ui/sheet";
 import {
@@ -59,6 +60,13 @@ import { colors, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
 type PickerTarget = "quick" | "emojis";
+
+/** A brand-new palette starts enabled; an existing one keeps its saved flag. */
+function seedDraft(): CustomEmojiPalette {
+  const stored = getCustomEmojiPalette();
+  if (hasCustomEmojiPalette(stored)) return stored;
+  return { ...EMPTY_CUSTOM_EMOJI_PALETTE, enabled: true };
+}
 
 const PickerHeaderRow = memo(function PickerHeaderRow({
   item,
@@ -190,6 +198,7 @@ export function EmojiPaletteEditor({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const dialog = useDialog();
   const saved = useCustomEmojiPalette();
   const window = useWindowDimensions();
   const keyboardInset = useKeyboardInset();
@@ -204,10 +213,10 @@ export function EmojiPaletteEditor({
   const draftRef = useRef<CustomEmojiPalette>(EMPTY_CUSTOM_EMOJI_PALETTE);
   const dirtyRef = useRef(false);
 
-  function commitDraft(next: CustomEmojiPalette) {
+  const commitDraft = useCallback((next: CustomEmojiPalette) => {
     draftRef.current = next;
     setDraft(next);
-  }
+  }, []);
 
   // Seed from the saved store every time the sheet opens; closing without
   // saving discards the draft.
@@ -217,21 +226,20 @@ export function EmojiPaletteEditor({
     setPickerTarget(null);
     setQuery("");
     setLimitHit(false);
-    commitDraft(getCustomEmojiPalette());
-  }, [visible]);
+    commitDraft(seedDraft());
+  }, [commitDraft, visible]);
 
   // If the kv read or server adoption finishes after the editor opened and
   // the user has not touched the draft yet, follow the newly loaded palette
   // instead of saving an empty or stale draft over it.
   useEffect(() => {
     if (!visible || dirtyRef.current) return;
-    commitDraft(saved);
-  }, [saved, visible]);
+    const stored = hasCustomEmojiPalette(saved) ? saved : seedDraft();
+    commitDraft(stored);
+  }, [commitDraft, saved, visible]);
 
   const existingSaved = hasCustomEmojiPalette(saved);
-  const canSave = hasCustomEmojiPalette(
-    normalizeCustomEmojiPalette({ ...draft, enabled: true }),
-  );
+  const canSave = hasCustomEmojiPalette(normalizeCustomEmojiPalette(draft));
 
   const contentWidth =
     measuredWidth ??
@@ -286,52 +294,55 @@ export function EmojiPaletteEditor({
     setLimitHit(false);
   }
 
-  function removeFromDraft(field: PickerTarget, emoji: string) {
-    setLimitHit(false);
-    dirtyRef.current = true;
-    const previous = draftRef.current;
-    commitDraft(
-      field === "quick"
-        ? {
-            ...previous,
-            quick: previous.quick.filter((value) => value !== emoji),
-          }
-        : {
-            ...previous,
-            emojis: previous.emojis.filter((value) => value !== emoji),
-          },
-    );
-  }
+  const removeFromDraft = useCallback(
+    (field: PickerTarget, emoji: string) => {
+      setLimitHit(false);
+      dirtyRef.current = true;
+      const previous = draftRef.current;
+      commitDraft(
+        field === "quick"
+          ? {
+              ...previous,
+              quick: previous.quick.filter((value) => value !== emoji),
+            }
+          : {
+              ...previous,
+              emojis: previous.emojis.filter((value) => value !== emoji),
+            },
+      );
+    },
+    [commitDraft],
+  );
 
-  function toggleEntry(entry: EmojiEntry) {
-    if (!pickerTarget) return;
-    const field = pickerTarget;
-    const previous = draftRef.current;
-    const list = previous[field];
-    if (list.includes(entry.char)) {
-      removeFromDraft(field, entry.char);
-      return;
-    }
-    const max =
-      field === "quick" ? MAX_CUSTOM_QUICK_EMOJIS : MAX_CUSTOM_EMOJI_PALETTE;
-    if (list.length >= max) {
-      setLimitHit(true);
-      return;
-    }
-    setLimitHit(false);
-    dirtyRef.current = true;
-    commitDraft(
-      field === "quick"
-        ? { ...previous, quick: [...list, entry.char] }
-        : { ...previous, emojis: [...list, entry.char] },
-    );
-  }
+  const toggleEntry = useCallback(
+    (entry: EmojiEntry) => {
+      if (!pickerTarget) return;
+      const field = pickerTarget;
+      const previous = draftRef.current;
+      const list = previous[field];
+      if (list.includes(entry.char)) {
+        removeFromDraft(field, entry.char);
+        return;
+      }
+      const max =
+        field === "quick" ? MAX_CUSTOM_QUICK_EMOJIS : MAX_CUSTOM_EMOJI_PALETTE;
+      if (list.length >= max) {
+        setLimitHit(true);
+        return;
+      }
+      setLimitHit(false);
+      dirtyRef.current = true;
+      commitDraft(
+        field === "quick"
+          ? { ...previous, quick: [...list, entry.char] }
+          : { ...previous, emojis: [...list, entry.char] },
+      );
+    },
+    [commitDraft, pickerTarget, removeFromDraft],
+  );
 
   function save() {
-    const next = normalizeCustomEmojiPalette({
-      ...draftRef.current,
-      enabled: true,
-    });
+    const next = normalizeCustomEmojiPalette(draftRef.current);
     if (!hasCustomEmojiPalette(next)) return;
     void saveCustomEmojiPalette(next);
     onClose();
@@ -342,23 +353,51 @@ export function EmojiPaletteEditor({
     onClose();
   }
 
-  const renderPickerItem = ({ item }: { item: EmojiGridItem }) => {
-    if (item.kind === "header") return <PickerHeaderRow item={item} />;
-    const row = item as EmojiRowItem;
-    return (
-      <View style={styles.gridRow}>
-        {row.entries.map((entry) => (
-          <PickerCell
-            key={entry.char}
-            entry={entry}
-            selected={selectedSet.has(entry.char)}
-            size={cellSize}
-            onToggle={toggleEntry}
-          />
-        ))}
-      </View>
-    );
-  };
+  function confirmRemove() {
+    dialog.show({
+      title: t("settings.appearance.customEmojiPaletteDeleteTitle"),
+      message: t("settings.appearance.customEmojiPaletteDeleteBody"),
+      actions: [
+        { label: t("common.cancel"), cancel: true },
+        {
+          label: t("common.delete"),
+          destructive: true,
+          onPress: remove,
+        },
+      ],
+    });
+  }
+
+  // Back, backdrop and drag return from the catalog picker to the editor
+  // instead of discarding the whole draft; explicit Save/Cancel/Delete close.
+  function handleSheetClose() {
+    if (pickerTarget) {
+      closePicker();
+      return;
+    }
+    onClose();
+  }
+
+  const renderPickerItem = useCallback(
+    ({ item }: { item: EmojiGridItem }) => {
+      if (item.kind === "header") return <PickerHeaderRow item={item} />;
+      const row = item as EmojiRowItem;
+      return (
+        <View style={styles.gridRow}>
+          {row.entries.map((entry) => (
+            <PickerCell
+              key={entry.char}
+              entry={entry}
+              selected={selectedSet.has(entry.char)}
+              size={cellSize}
+              onToggle={toggleEntry}
+            />
+          ))}
+        </View>
+      );
+    },
+    [cellSize, selectedSet, toggleEntry],
+  );
 
   const pickerEmpty =
     activeQuery && results && results.length === 0 ? (
@@ -397,7 +436,8 @@ export function EmojiPaletteEditor({
   return (
     <Sheet
       visible={visible}
-      onClose={onClose}
+      onClose={handleSheetClose}
+      closeInPlace={pickerTarget !== null}
       dragFromHandleOnly={pickerTarget !== null}
       header={header}
     >
@@ -410,6 +450,7 @@ export function EmojiPaletteEditor({
 
             <View
               style={styles.preview}
+              accessible
               accessibilityLabel={t(
                 "settings.appearance.customEmojiPaletteQuick",
               )}
@@ -507,7 +548,7 @@ export function EmojiPaletteEditor({
               {t("common.cancel")}
             </TextButton>
             {existingSaved ? (
-              <TextButton onPress={remove} color={colors.danger}>
+              <TextButton onPress={confirmRemove} color={colors.danger}>
                 {t("settings.appearance.customEmojiPaletteDelete")}
               </TextButton>
             ) : null}
@@ -578,7 +619,7 @@ export function EmojiPaletteEditor({
               keyExtractor={(item) => item.id}
               getItemType={(item) => item.kind}
               renderItem={renderPickerItem}
-              extraData={`${pickerTarget}:${draft.quick.join("")}:${draft.emojis.join("")}:${cellSize}`}
+              extraData={`${pickerTarget ?? ""}:${cellSize}:${JSON.stringify([draft.quick, draft.emojis])}`}
               style={{ height: gridHeight }}
               contentContainerStyle={styles.listContent}
               keyboardShouldPersistTaps="handled"

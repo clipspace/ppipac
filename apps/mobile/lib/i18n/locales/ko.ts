@@ -2065,4 +2065,6 @@ export const ko: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "{emoji} 제거",
   "reaction.customPalette": "사용자 지정",
   "prefs.messaging.custom_emoji_palette": "사용자 지정 이모지 팔레트",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "사용자 지정 팔레트를 삭제할까요?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "이 기기와 계정에서 빠른 반응과 선택기 이모지를 제거합니다.",
 };

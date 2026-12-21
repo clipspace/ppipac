@@ -2065,4 +2065,6 @@ export const zh: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "移除 {emoji}",
   "reaction.customPalette": "自定义",
   "prefs.messaging.custom_emoji_palette": "自定义 emoji 面板",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "删除自定义面板？",
+  "settings.appearance.customEmojiPaletteDeleteBody": "将从本设备和你的账户中移除快捷反应和选择器中的 emoji。",
 };

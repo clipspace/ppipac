@@ -2136,4 +2136,6 @@ export const uk: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "Прибрати {emoji}",
   "reaction.customPalette": "Власні",
   "prefs.messaging.custom_emoji_palette": "Власна палітра емодзі",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Видалити власну палітру?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Прибере твої швидкі реакції та емодзі з вибору з цього пристрою й твого акаунта.",
 };

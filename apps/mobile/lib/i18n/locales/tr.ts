@@ -2122,4 +2122,6 @@ export const tr: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "{emoji} kaldır",
   "reaction.customPalette": "Özel",
   "prefs.messaging.custom_emoji_palette": "Özel emoji paleti",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Özel palet silinsin mi?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Hızlı tepkilerini ve seçici emojilerini bu cihazdan ve hesabından kaldırır.",
 };

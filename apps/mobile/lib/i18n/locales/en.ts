@@ -2127,6 +2127,8 @@ export const en = {
   "a11y.removeCustomEmoji": "Remove {emoji}",
   "reaction.customPalette": "Custom",
   "prefs.messaging.custom_emoji_palette": "Custom emoji palette",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "Delete custom palette?",
+  "settings.appearance.customEmojiPaletteDeleteBody": "Removes your quick reactions and picker emojis from this device and your account.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

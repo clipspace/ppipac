@@ -2122,4 +2122,6 @@ export const ja: Record<TranslationKey, string> = {
   "a11y.removeCustomEmoji": "{emoji} を削除",
   "reaction.customPalette": "カスタム",
   "prefs.messaging.custom_emoji_palette": "カスタム絵文字パレット",
+  "settings.appearance.customEmojiPaletteDeleteTitle": "カスタムパレットを削除しますか？",
+  "settings.appearance.customEmojiPaletteDeleteBody": "この端末とアカウントからクイックリアクションとピッカーの絵文字を削除します。",
 };
