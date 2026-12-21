@@ -190,6 +190,10 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private val seenEvents = RealtimeEvents.SeenEvents()
     /** Per-chat send serialisation, as `sendQueueRef` in `chat/[id].tsx`. */
     private val sendQueue = ChatSendQueue()
+    /** Photo upload loops run one after another, as `uploadQueue` in `components/composer.tsx`. */
+    private val uploadQueue = SerialTaskQueue()
+    /** Batches copying or uploading now; [UiState.uploading] clears when it reaches 0. */
+    private var pendingUploads = 0
     /** The chat row version of the last stale-head fetch, as `headFetchRef`. */
     private var headFetchKey: String? = null
     private var pending = 0
@@ -720,15 +724,101 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     /* ------------------------------------------------------------ attachments */
 
     /**
-     * `pickImages()` / `pickDocument()` land here. Each URI is copied to the
-     * cache, uploaded on its own so the bar shows real per-file progress, then
-     * staged for the send button. Photos keep the picker's MIME type; a provider
-     * that reports none falls back to the caller's guess, exactly like
-     * `lib/media.ts`.
+     * `pickImages()` lands here. The cap is checked synchronously against the
+     * staged list before anything is staged, only the fitting prefix is
+     * copied and staged, and the upload loop is serialized with every other
+     * photo batch, as `uploadPhotos()` in `components/composer.tsx`: a batch
+     * that arrives mid-upload queues behind it instead of being dropped or
+     * starting a second loop. Photos keep the picker's MIME type; a provider
+     * that reports none falls back to `image/jpeg`, exactly like `lib/media.ts`.
      */
-    fun attachPhotos(uris: List<Uri>) = attach(uris, "image/jpeg")
+    fun attachPhotos(uris: List<Uri>) {
+        if (uris.isEmpty() || state.demo) return
+        if (state.offline) {
+            // The bytes have to leave the phone before the message can refer to
+            // them, so say it here instead of after a pointless copy.
+            state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
+            return
+        }
+        val batch = planPhotoBatch(uris, state.staged.size)
+        if (batch.isEmpty()) return
+        state = state.copy(attachError = null)
+        beginUpload()
+        viewModelScope.launch {
+            try {
+                // Copy every picked file first and put its chip in the strip
+                // before the first upload starts, so each ring is visible for
+                // the whole transfer instead of appearing at the end.
+                val assets = withContext(Dispatchers.IO) {
+                    batch.map { uri ->
+                        readAsset(uri, "image/jpeg")
+                            ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
+                    }
+                }
+                val entries = assets.map { asset ->
+                    uploadSeq += 1
+                    val key = "upload-$uploadSeq"
+                    val item = StagedMedia(
+                        key = key,
+                        media = null,
+                        name = asset.name,
+                        kind = kindForMime(asset.type),
+                        size = asset.file.length(),
+                        upload = UPLOAD_START,
+                    )
+                    state = state.copy(
+                        staged = (state.staged + item).take(MAX_PHOTO_ATTACHMENTS),
+                    )
+                    item to asset
+                }
+                uploadQueue.run {
+                    for ((item, asset) in entries) {
+                        state = state.copy(uploadProgress = 0)
+                        try {
+                            val media = api.uploadMedia(
+                                asset,
+                                item.kind,
+                                viewOnce = false,
+                            ) { percent ->
+                                viewModelScope.launch {
+                                    applyUpload(item.key, UploadEvent.Progress(percent))
+                                    if (state.uploading) state = state.copy(uploadProgress = percent)
+                                }
+                            }
+                            applyUpload(item.key, UploadEvent.Done, media)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            val message = error.message
+                                ?: "The attachment did not upload. It is still attached; try again."
+                            applyUpload(item.key, UploadEvent.Failed(message))
+                            state = state.copy(attachError = message)
+                        } finally {
+                            withContext(Dispatchers.IO) { asset.file.delete() }
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                state = state.copy(
+                    attachError = error.message
+                        ?: "The attachment did not upload. It is still attached; try again.",
+                )
+            } finally {
+                endUpload()
+            }
+        }
+    }
 
-    fun attachFiles(uris: List<Uri>) = attach(uris, null)
+    /**
+     * `pickDocument()` / `pickAudio()` land here. Each URI is copied to the
+     * cache, uploaded on its own so the bar shows real per-file progress, then
+     * staged for the send button. A provider that reports no MIME type falls
+     * back to `application/octet-stream`, exactly like `lib/media.ts`. Unlike
+     * the photo path, a pick is still refused while another upload runs.
+     */
+    fun attachFiles(uris: List<Uri>) = attachFile(uris)
 
     fun removeStaged(key: String) {
         val next = state.staged.filterNot { it.key == key }
@@ -754,7 +844,22 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun attach(uris: List<Uri>, fallbackMime: String?) {
+    /**
+     * Mark one upload batch active; [UiState.uploading] clears only when every
+     * queued batch has settled, as `beginUpload` / `endUpload` in
+     * `components/composer.tsx`.
+     */
+    private fun beginUpload() {
+        pendingUploads += 1
+        state = state.copy(uploading = true)
+    }
+
+    private fun endUpload() {
+        pendingUploads = (pendingUploads - 1).coerceAtLeast(0)
+        if (pendingUploads == 0) state = state.copy(uploading = false, uploadProgress = 0)
+    }
+
+    private fun attachFile(uris: List<Uri>) {
         if (uris.isEmpty() || state.uploading || state.demo) return
         if (state.offline) {
             // The bytes have to leave the phone before the message can refer to
@@ -762,7 +867,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
             return
         }
-        state = state.copy(uploading = true, uploadProgress = 0, attachError = null)
+        state = state.copy(attachError = null, uploadProgress = 0)
+        beginUpload()
         viewModelScope.launch {
             try {
                 // Copy every picked file first and put its chip in the strip
@@ -770,7 +876,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 // the whole transfer instead of appearing at the end.
                 val assets = withContext(Dispatchers.IO) {
                     uris.map { uri ->
-                        readAsset(uri, fallbackMime)
+                        readAsset(uri, null)
                             ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
                     }
                 }
@@ -816,7 +922,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         ?: "The attachment did not upload. It is still attached; try again.",
                 )
             } finally {
-                state = state.copy(uploading = false, uploadProgress = 0)
+                endUpload()
             }
         }
     }
