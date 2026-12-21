@@ -118,33 +118,6 @@ class RealtimeEventsTest {
     }
 
     @Test
-    fun insertReplacesExistingIdInPlace() {
-        val existing = listOf(
-            message("m1", "2026-12-18T09:00:00Z", "old"),
-            message("m2", "2026-12-18T09:01:00Z", "second"),
-        )
-        val next = RealtimeEvents.insertLoadedMessage(
-            existing,
-            message("m1", "2026-12-18T09:00:00Z", "new"),
-        )
-        assertEquals(listOf("m1", "m2"), next.map { it.id })
-        assertEquals("new", next.first().text)
-    }
-
-    @Test
-    fun insertAddsNewMessageInChronologicalOrder() {
-        val existing = listOf(
-            message("m1", "2026-12-18T09:00:00Z"),
-            message("m3", "2026-12-18T09:02:00Z"),
-        )
-        val next = RealtimeEvents.insertLoadedMessage(
-            existing,
-            message("m2", "2026-12-18T09:01:00Z"),
-        )
-        assertEquals(listOf("m1", "m2", "m3"), next.map { it.id })
-    }
-
-    @Test
     fun messageUpdatedMergesTheStoredPollIntoTheIncomingMessage() {
         val stored = message("m1", "2026-12-19T09:00:00Z").copy(
             poll = poll(

@@ -269,6 +269,60 @@ class MessageCacheTest {
     }
 
     @Test
+    fun aFailedLocalRowDecodesAsRetryable() {
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf(
+                "chat-1" to listOf(
+                    message(
+                        id = "local:1:2",
+                        status = "failed",
+                        clientId = "cid-1",
+                        pending = false,
+                        failed = true,
+                    ),
+                ),
+            ),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+            ?.messages?.getValue("chat-1")?.single()
+        assertEquals("failed", decoded?.status)
+        assertTrue(decoded?.failed == true)
+        assertFalse(decoded?.pending == true)
+    }
+
+    @Test
+    fun aServerRowWithFailedStatusDecodesWithoutTryAgain() {
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf(
+                "chat-1" to listOf(message(id = "server-1", status = "failed", failed = true)),
+            ),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+            ?.messages?.getValue("chat-1")?.single()
+        assertEquals("failed", decoded?.status)
+        assertFalse(decoded?.failed == true)
+    }
+
+    @Test
+    fun failedAndRetryPatchesCarryThePersistedStatus() {
+        val pending = outgoing("local:1:2", clientId = "cid-1")
+        val failed = MessageCache.markFailed(pending)
+        assertEquals("failed", failed.status)
+        assertFalse(failed.pending)
+        assertTrue(failed.failed)
+        val retrying = MessageCache.markRetrying(failed)
+        assertEquals("pending", retrying.status)
+        assertTrue(retrying.pending)
+        assertFalse(retrying.failed)
+        assertTrue(MessageCache.isRetryableFailed(failed.id, failed.status))
+        assertFalse(MessageCache.isRetryableFailed("server-1", "failed"))
+    }
+
+    @Test
     fun aMissingAttachmentReasonSurvivesTheCache() {
         val cache = CachedWorkspace(
             savedAt = now,
@@ -669,8 +723,433 @@ class MessageCacheTest {
         assertEquals(2, next.unreadCount)
     }
 
+    /* ------------------------------------------- first-page preserve rules */
+
     @Test
-    fun aNewestPageKeepsAReconciledRowItDoesNotHaveYet() {
+    fun aFirstPageKeepsAnInFlightOptimisticSend() {
+        // Old, unkeyed and delivered: only the `local:*` id rule keeps it.
+        val temp = outgoing(
+            "local:1:2",
+            clientId = null,
+            text = "mine",
+            status = "delivered",
+            timestamp = "2026-12-20T08:00:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T09:59:00.000Z",
+                pending = false,
+            ),
+        )
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(temp),
+            page = page,
+            olderThanMs = null,
+            now = java.time.Instant.parse("2026-12-20T10:00:05.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("local:1:2", "server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageDropsThePlaceholderWhenThePageHasItsSavedRow() {
+        val temp = outgoing("local:1:2", clientId = "cid-1", text = "mine")
+        val saved = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            status = "sent",
+            text = "mine",
+            timestamp = "2026-12-20T10:00:00.000Z",
+            pending = false,
+        )
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(temp),
+            page = listOf(saved),
+            olderThanMs = null,
+            now = java.time.Instant.parse("2026-12-20T10:00:05.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-1"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageKeepsAReconciledRowItDoesNotHaveYet() {
+        val temp = outgoing("local:1:2", clientId = "cid-1", text = "mine")
+        val saved = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            status = "sent",
+            text = "mine",
+            timestamp = "2026-12-20T10:00:00.000Z",
+            pending = false,
+        )
+        val cached = MessageCache.replaceOptimistic(listOf(temp), temp.id, saved)
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T09:59:00.000Z",
+                pending = false,
+            ),
+        )
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = cached,
+            page = page,
+            olderThanMs = null,
+            now = java.time.Instant.parse("2026-12-20T10:00:05.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-0", "server-1"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageDoesNotResurrectAnOldCachedRow() {
+        val old = outgoing(
+            "server-old",
+            status = "delivered",
+            timestamp = "2026-12-20T08:00:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        // A boundary before the cached row puts it in the replaced page
+        // region, like a row that belonged to the old page 0.
+        val boundary = java.time.Instant.parse("2026-12-20T07:00:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(old),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageKeepsRecentAndPendingRowsThePageLacks() {
+        val keyed = outgoing(
+            "server-keyed",
+            clientId = "cid-keyed",
+            status = "delivered",
+            timestamp = "2026-12-20T06:00:00.000Z",
+            pending = false,
+        )
+        val plainOld = outgoing(
+            "server-plain-old",
+            status = "delivered",
+            timestamp = "2026-12-20T06:30:00.000Z",
+            pending = false,
+        )
+        val failed = outgoing(
+            "server-failed",
+            status = "failed",
+            timestamp = "2026-12-20T07:00:00.000Z",
+            pending = false,
+            failed = true,
+        )
+        val pending = outgoing(
+            "server-pending",
+            status = "pending",
+            timestamp = "2026-12-20T08:00:00.000Z",
+            pending = false,
+        )
+        val recent = outgoing(
+            "server-recent",
+            status = "delivered",
+            timestamp = "2026-12-20T09:58:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T05:00:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(keyed, plainOld, failed, pending, recent),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(
+            listOf("server-keyed", "server-failed", "server-pending", "server-recent", "server-0"),
+            merged.map { it.id },
+        )
+    }
+
+    @Test
+    fun aFirstPageDoesNotDuplicateARowByClientId() {
+        val temp = outgoing("local:1:2", clientId = "cid-1", text = "mine")
+        val saved = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            status = "pending",
+            text = "mine",
+            timestamp = "2026-12-20T10:00:00.000Z",
+            pending = false,
+        )
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(temp, saved),
+            page = listOf(saved),
+            olderThanMs = null,
+            now = java.time.Instant.parse("2026-12-20T10:00:05.000Z").toEpochMilli(),
+        )
+        assertEquals(1, merged.size)
+        assertEquals("server-1", merged.single().id)
+    }
+
+    @Test
+    fun aFirstPageLeavesOlderPagesUntouched() {
+        val older = outgoing(
+            "server-old",
+            status = "delivered",
+            timestamp = "2026-12-20T08:00:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T09:30:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(older),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:05:00.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-old", "server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageKeepsOneCopyWhenCachedRowsShareAClientIdAtTheBoundary() {
+        val saved = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            text = "mine",
+            timestamp = "2026-12-20T09:30:00.000Z",
+            pending = false,
+        )
+        val local = outgoing(
+            "local:1:2",
+            clientId = "cid-1",
+            text = "mine",
+            timestamp = "2026-12-20T09:30:00.000Z",
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T09:30:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(saved, local),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(1, merged.count { it.clientId == "cid-1" })
+        assertEquals(listOf("server-1", "server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageDropsAnOlderLocalRowCoveredByThePagesEcho() {
+        val local = outgoing(
+            "local:1:2",
+            clientId = "cid-1",
+            text = "mine",
+            timestamp = "2026-12-20T08:00:00.000Z",
+        )
+        val echo = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            text = "mine",
+            status = "sent",
+            timestamp = "2026-12-20T10:00:00.000Z",
+            pending = false,
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T09:30:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(local),
+            page = listOf(echo),
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-1"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageDropsABoundaryTiedRowThePageCovers() {
+        val tied = outgoing(
+            "server-tied",
+            status = "sent",
+            text = "old",
+            timestamp = "2026-12-20T09:30:00.000Z",
+            pending = false,
+        )
+        val fresher = outgoing(
+            "server-tied",
+            status = "read",
+            text = "new",
+            timestamp = "2026-12-20T09:30:00.000Z",
+            pending = false,
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T09:30:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(tied),
+            page = listOf(fresher),
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(1, merged.size)
+        assertEquals("new", merged.single().text)
+        assertEquals("read", merged.single().status)
+    }
+
+    @Test
+    fun aFirstPageKeepsARowJustBelowTheBoundary() {
+        val below = outgoing(
+            "server-below",
+            status = "delivered",
+            timestamp = "2026-12-20T09:29:59.000Z",
+            pending = false,
+        )
+        val above = outgoing(
+            "server-above",
+            status = "delivered",
+            timestamp = "2026-12-20T09:30:01.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T09:30:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(below, above),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-below", "server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageKeepsHistoryOlderThanTheFreshPageWhenNoBoundaryIsStored() {
+        val old = outgoing(
+            "server-old",
+            status = "delivered",
+            timestamp = "2026-12-20T08:00:00.000Z",
+            pending = false,
+        )
+        val older = outgoing(
+            "server-older",
+            status = "delivered",
+            timestamp = "2026-12-20T09:00:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(old, older),
+            page = page,
+            olderThanMs = null,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-old", "server-older", "server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPagePreservesOnlyOneCopyWhenCachedRowsShareAClientId() {
+        val saved = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            status = "delivered",
+            text = "mine",
+            timestamp = "2026-12-20T09:00:00.000Z",
+            pending = false,
+        )
+        val local = outgoing("local:1:2", clientId = "cid-1", text = "mine")
+        val page = listOf(
+            outgoing(
+                "server-0",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T05:00:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(saved, local),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(1, merged.count { it.clientId == "cid-1" })
+        assertEquals(listOf("server-1", "server-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun aFirstPageSortsSameTimestampRowsById() {
+        val cached = outgoing(
+            "server-b",
+            clientId = "cid-b",
+            status = "delivered",
+            timestamp = "2026-12-20T10:00:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-c",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+            outgoing(
+                "server-a",
+                status = "delivered",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val boundary = java.time.Instant.parse("2026-12-20T05:00:00.000Z").toEpochMilli()
+        val merged = MessageCache.preserveOptimisticOnPage(
+            existing = listOf(cached),
+            page = page,
+            olderThanMs = boundary,
+            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
+        )
+        assertEquals(listOf("server-a", "server-b", "server-c"), merged.map { it.id })
+    }
+
+    /* ---------------------------------------------- refresh union rules */
+
+    @Test
+    fun aNewestPageRefreshKeepsAReconciledRowItDoesNotHaveYet() {
         val temp = outgoing("local:1:2", clientId = "cid-1", text = "mine")
         val saved = outgoing(
             "server-1",
@@ -692,14 +1171,12 @@ class MessageCacheTest {
         val merged = MessageCache.mergeNewestPage(
             existing = cached,
             page = page,
-            olderThanMs = null,
-            now = java.time.Instant.parse("2026-12-20T10:00:05.000Z").toEpochMilli(),
         )
         assertEquals(listOf("server-0", "server-1"), merged.map { it.id })
     }
 
     @Test
-    fun aNewestPageDoesNotResurrectAnOldCachedRow() {
+    fun aNewestPageRefreshKeepsACachedRowThePageNoLongerCarries() {
         val old = outgoing(
             "server-old",
             status = "delivered",
@@ -717,14 +1194,12 @@ class MessageCacheTest {
         val merged = MessageCache.mergeNewestPage(
             existing = listOf(old),
             page = page,
-            olderThanMs = null,
-            now = java.time.Instant.parse("2026-12-20T10:00:00.000Z").toEpochMilli(),
         )
-        assertEquals(listOf("server-0"), merged.map { it.id })
+        assertEquals(listOf("server-old", "server-0"), merged.map { it.id })
     }
 
     @Test
-    fun aNewestPageDoesNotDuplicateARowByClientId() {
+    fun aNewestPageRefreshDoesNotDuplicateARowByClientId() {
         val temp = outgoing("local:1:2", clientId = "cid-1", text = "mine")
         val saved = outgoing(
             "server-1",
@@ -737,37 +1212,217 @@ class MessageCacheTest {
         val merged = MessageCache.mergeNewestPage(
             existing = listOf(temp, saved),
             page = listOf(saved),
-            olderThanMs = null,
-            now = java.time.Instant.parse("2026-12-20T10:00:05.000Z").toEpochMilli(),
         )
         assertEquals(1, merged.size)
         assertEquals("server-1", merged.single().id)
     }
 
     @Test
-    fun aNewestPageLeavesOlderPagesUntouched() {
-        val older = outgoing(
-            "server-old",
-            status = "delivered",
-            timestamp = "2026-12-20T08:00:00.000Z",
+    fun aNewestPageRefreshSupersedesItsCachedCopy() {
+        val cached = outgoing(
+            "server-1",
+            status = "sent",
+            text = "old",
+            timestamp = "2026-12-20T10:00:00.000Z",
             pending = false,
         )
         val page = listOf(
             outgoing(
-                "server-0",
+                "server-1",
+                status = "read",
+                text = "edited",
+                timestamp = "2026-12-20T10:00:00.000Z",
+                pending = false,
+            ),
+        )
+        val merged = MessageCache.mergeNewestPage(
+            existing = listOf(cached),
+            page = page,
+        )
+        assertEquals(1, merged.size)
+        assertEquals("edited", merged.single().text)
+        assertEquals("read", merged.single().status)
+    }
+
+    @Test
+    fun aNewestPageRefreshSortsSameTimestampRowsById() {
+        val cached = outgoing(
+            "server-b",
+            status = "delivered",
+            timestamp = "2026-12-20T10:00:00.000Z",
+            pending = false,
+        )
+        val page = listOf(
+            outgoing(
+                "server-a",
                 status = "delivered",
                 timestamp = "2026-12-20T10:00:00.000Z",
                 pending = false,
             ),
         )
-        val boundary = java.time.Instant.parse("2026-12-20T09:30:00.000Z").toEpochMilli()
-        val merged = MessageCache.mergeNewestPage(
-            existing = listOf(older),
-            page = page,
-            olderThanMs = boundary,
-            now = java.time.Instant.parse("2026-12-20T10:05:00.000Z").toEpochMilli(),
+        val merged = MessageCache.mergeNewestPage(existing = listOf(cached), page = page)
+        assertEquals(listOf("server-a", "server-b"), merged.map { it.id })
+    }
+
+    @Test
+    fun unparseableTimestampsStillMatchByContentLikeRn() {
+        val temp = outgoing(
+            "local:1:2",
+            clientId = "cid-1",
+            text = "hello",
+            timestamp = "not-a-timestamp",
         )
-        assertEquals(listOf("server-old", "server-0"), merged.map { it.id })
+        val badEcho = outgoing(
+            "server-1",
+            status = "sent",
+            text = "hello",
+            timestamp = "also-not-a-timestamp",
+            pending = false,
+        )
+        // RN's `timeValue` maps NaN to 0, so two unparseable stamps are 0 ms
+        // apart and reconcile by content.
+        val matched = MessageCache.insertMessage(listOf(temp), badEcho)
+        assertEquals(1, matched.size)
+        assertEquals("server-1", matched.single().id)
+        // A parseable stamp is far from 0 unless it is within 60 s of the epoch.
+        val farEcho = badEcho.copy(timestamp = "2026-12-20T10:00:00.000Z")
+        assertEquals(2, MessageCache.insertMessage(listOf(temp), farEcho).size)
+        val nearZeroEcho = badEcho.copy(timestamp = "1970-01-01T00:00:10Z")
+        assertEquals(1, MessageCache.insertMessage(listOf(temp), nearZeroEcho).size)
+    }
+
+    @Test
+    fun insertMessageReplacesAnExistingIdInPlace() {
+        val existing = listOf(
+            message(id = "m1", timestamp = "2026-12-18T09:00:00Z", text = "old"),
+            message(id = "m2", timestamp = "2026-12-18T09:01:00Z", text = "second"),
+        )
+        val next = MessageCache.insertMessage(
+            existing,
+            message(id = "m1", timestamp = "2026-12-18T09:00:00Z", text = "new"),
+        )
+        assertEquals(listOf("m1", "m2"), next.map { it.id })
+        assertEquals("new", next.first().text)
+    }
+
+    @Test
+    fun insertMessageAddsANewMessageInChronologicalOrder() {
+        val existing = listOf(
+            message(id = "m1", timestamp = "2026-12-18T09:00:00Z"),
+            message(id = "m3", timestamp = "2026-12-18T09:02:00Z"),
+        )
+        val next = MessageCache.insertMessage(
+            existing,
+            message(id = "m2", timestamp = "2026-12-18T09:01:00Z"),
+        )
+        assertEquals(listOf("m1", "m2", "m3"), next.map { it.id })
+    }
+
+    @Test
+    fun insertMessageSortsSameTimestampRowsById() {
+        val existing = listOf(
+            message(id = "server-c", timestamp = "2026-12-18T09:00:00Z"),
+            message(id = "server-b", timestamp = "2026-12-18T09:00:00Z"),
+        )
+        val next = MessageCache.insertMessage(
+            existing,
+            message(id = "server-a", timestamp = "2026-12-18T09:00:00Z"),
+        )
+        assertEquals(listOf("server-a", "server-b", "server-c"), next.map { it.id })
+    }
+
+    @Test
+    fun anOlderPageIsPrependedOldestFirstAndDropsKnownIds() {
+        val existing = listOf(
+            outgoing(
+                "server-4",
+                status = "delivered",
+                timestamp = "2026-12-20T09:03:00.000Z",
+                pending = false,
+            ),
+        )
+        val page = listOf(
+            outgoing(
+                "server-2b",
+                status = "delivered",
+                timestamp = "2026-12-20T09:01:00.000Z",
+                pending = false,
+            ),
+            outgoing(
+                "server-2a",
+                status = "delivered",
+                timestamp = "2026-12-20T09:01:00.000Z",
+                pending = false,
+            ),
+            outgoing(
+                "server-1",
+                status = "delivered",
+                timestamp = "2026-12-20T09:00:00.000Z",
+                pending = false,
+            ),
+            outgoing(
+                "server-4",
+                status = "delivered",
+                timestamp = "2026-12-20T09:03:00.000Z",
+                pending = false,
+            ),
+        )
+        val merged = MessageCache.prependOlderPage(existing, page)
+        assertEquals(
+            listOf("server-1", "server-2a", "server-2b", "server-4"),
+            merged.map { it.id },
+        )
+    }
+
+    @Test
+    fun aSettledLeftChatPatchesItsLogSnapshotsChatsAndKeepsPageBoundaries() {
+        val otherLog = listOf(message(id = "other-1", chatId = "chat-2"))
+        val stale = CachedWorkspace(
+            savedAt = 1_000L,
+            chats = listOf(chat(preview = "old preview")),
+            messages = mapOf(
+                "chat-1" to listOf(message(id = "m-1")),
+                "chat-2" to otherLog,
+            ),
+            newestPageOldest = mapOf(
+                "chat-1" to 1_766_000_000_000L,
+                "chat-2" to 1_765_000_000_000L,
+            ),
+        )
+        val patchedLog = listOf(
+            message(id = "m-1"),
+            message(id = "local:9", status = "failed"),
+        )
+        val freshChats = listOf(
+            chat(preview = "fresh preview").copy(lastMessageId = "local:9"),
+        )
+        val next = MessageCache.withPatchedLog(
+            workspace = stale,
+            chats = freshChats,
+            chatId = "chat-1",
+            messages = patchedLog,
+            savedAt = 2_000L,
+        )
+        assertEquals(2_000L, next.savedAt)
+        assertEquals(freshChats, next.chats)
+        assertEquals(patchedLog, next.messages.getValue("chat-1"))
+        assertEquals(otherLog, next.messages.getValue("chat-2"))
+        assertEquals(stale.newestPageOldest, next.newestPageOldest)
+    }
+
+    @Test
+    fun aSettledChatWithNoCachedLogInsertsItsLog() {
+        val patchedLog = listOf(message(id = "local:1", status = "failed"))
+        val next = MessageCache.withPatchedLog(
+            workspace = null,
+            chats = listOf(chat()),
+            chatId = "chat-1",
+            messages = patchedLog,
+            savedAt = 3_000L,
+        )
+        assertEquals(patchedLog, next.messages.getValue("chat-1"))
+        assertTrue(next.newestPageOldest.isEmpty())
+        assertEquals(3_000L, next.savedAt)
     }
 
     private class MemoryStore(private var raw: String?) : CacheStore {

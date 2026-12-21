@@ -159,6 +159,37 @@ object MessageCache {
     }
 
     /**
+     * The patch RN applies to a local optimistic row whose send threw:
+     * `pending: false`, `failed: true` and the persisted `status: "failed"`
+     * (`chat/[id].tsx`'s send/retry catch). The status is what survives the
+     * cache; [isRetryableFailed] turns it back into the local flag on decode.
+     */
+    fun markFailed(message: Message): Message = message.copy(
+        pending = false,
+        failed = true,
+        status = "failed",
+    )
+
+    /**
+     * The patch RN applies when a failed local row is retried: back to
+     * `pending`, clearing the local failure flags so the row shows the sending
+     * tick again (`status: "pending"` in `chat/[id].tsx`'s retry).
+     */
+    fun markRetrying(message: Message): Message = message.copy(
+        pending = true,
+        failed = false,
+        status = "pending",
+    )
+
+    /**
+     * Only a local `local:*` row that failed is retryable; a server-id row with
+     * `status = "failed"` keeps its "Not sent" line but no "Try again" button
+     * (row 29).
+     */
+    fun isRetryableFailed(id: String, status: String): Boolean =
+        status == "failed" && isOptimisticId(id)
+
+    /**
      * Apply a receipt to an inbox row's last-message preview, exactly
      * `applyReceiptToChats()` in `apps/mobile/lib/message-cache.ts`.
      *
@@ -192,7 +223,11 @@ object MessageCache {
      * the saved echo of an optimistic `local:*` row. Older servers do not echo
      * `client_id`, so the same content inside the match window is the fallback.
      */
-    private fun looksLikeOutgoingEcho(temporary: Message, incoming: Message): Boolean {
+    private fun looksLikeOutgoingEcho(
+        temporary: Message,
+        incoming: Message,
+        times: MutableMap<String, Long>,
+    ): Boolean {
         if (isOptimisticId(incoming.id)) return false
         if (!isOptimisticId(temporary.id)) return false
         if (temporary.chatId != incoming.chatId) return false
@@ -206,19 +241,28 @@ object MessageCache {
         // RN also compares reply_to and thread_id; this port does not model
         // those fields yet (rows 23/66).
         if (normalizedMediaId(temporary) != normalizedMediaId(incoming)) return false
-        val tempAt = timeValue(temporary.timestamp)
-        val incomingAt = timeValue(incoming.timestamp)
+        // RN's `Number.isFinite` guard in `message-cache.ts` is dead code:
+        // `timeValue()` maps NaN to 0, so two unparseable stamps are 0 ms apart
+        // just like any other pair inside the match window.
+        val tempAt = timeValue(temporary.timestamp, times)
+        val incomingAt = timeValue(incoming.timestamp, times)
         return kotlin.math.abs(tempAt - incomingAt) <= OUTGOING_MATCH_WINDOW_MS
     }
 
     /** The closest optimistic echo candidate, insertion order on a tie. */
-    private fun findCompatibleOptimisticIndex(messages: List<Message>, incoming: Message): Int? {
+    private fun findCompatibleOptimisticIndex(
+        messages: List<Message>,
+        incoming: Message,
+        times: MutableMap<String, Long>,
+    ): Int? {
         var bestIndex: Int? = null
         var bestDistance = Long.MAX_VALUE
+        val incomingAt = timeValue(incoming.timestamp, times)
         for ((index, message) in messages.withIndex()) {
             if (message.id == incoming.id) continue
-            if (!looksLikeOutgoingEcho(message, incoming)) continue
-            val distance = kotlin.math.abs(timeValue(message.timestamp) - timeValue(incoming.timestamp))
+            if (!looksLikeOutgoingEcho(message, incoming, times)) continue
+            val at = timeValue(message.timestamp, times)
+            val distance = kotlin.math.abs(at - incomingAt)
             if (distance < bestDistance) {
                 bestDistance = distance
                 bestIndex = index
@@ -246,10 +290,26 @@ object MessageCache {
      * `insertMessage()` in `message-cache.ts`: reconcile by server id, then by
      * client idempotency key, then by content against a pending outgoing
      * `local:*` row (older servers without `client_id`). Every row that
-     * represents the same message is removed and one row survives at the
-     * primary slot, kept chronological oldest-first like `UiState.messages`.
+     * represents the same message is removed and the reconciled row is
+     * inserted at its chronological slot by [insertionIndex]; equal-timestamp
+     * rows therefore order by id. The log stays oldest-first with
+     * `(timestamp ASC, id ASC)`, RN's newest-first sort reversed.
      */
     fun insertMessage(messages: List<Message>, incoming: Message): List<Message> {
+        val times = HashMap<String, Long>()
+        return insertMessage(chronologically(messages, times), incoming, times)
+    }
+
+    /**
+     * [messages] must already be chronological; the result keeps that order by
+     * binary insertion instead of re-sorting, and [times] carries the parsed
+     * timestamps across a merge loop so each stamp is parsed once.
+     */
+    private fun insertMessage(
+        messages: List<Message>,
+        incoming: Message,
+        times: MutableMap<String, Long>,
+    ): List<Message> {
         val incomingClient = messageClientId(incoming)
         val exactIndex = messages.indexOfFirst { it.id == incoming.id }.takeIf { it >= 0 }
         val byClientIndex = if (incomingClient != null) {
@@ -259,10 +319,12 @@ object MessageCache {
         } else {
             null
         }
-        val optimisticIndex = findCompatibleOptimisticIndex(messages, incoming)
+        val optimisticIndex = findCompatibleOptimisticIndex(messages, incoming, times)
         val primaryIndex = exactIndex ?: byClientIndex ?: optimisticIndex
         if (primaryIndex == null) {
-            return (messages + incoming).sortedBy { timeValue(it.timestamp) }
+            val next = messages.toMutableList()
+            next.add(insertionIndex(messages, incoming, times), incoming)
+            return next
         }
         val primary = messages[primaryIndex]
         val removeIds = mutableSetOf(primary.id)
@@ -284,16 +346,9 @@ object MessageCache {
         } else {
             mergeSavedMessage(primary, incoming)
         }
-        var mappedIndex = primaryIndex
-        for (index in 0 until primaryIndex) {
-            if (messages[index].id in removeIds) mappedIndex -= 1
-        }
         val kept = messages.filterNot { it.id in removeIds }.toMutableList()
-        kept.add(
-            mappedIndex.coerceIn(0, kept.size),
-            reconciled,
-        )
-        return kept.sortedBy { timeValue(it.timestamp) }
+        kept.add(insertionIndex(kept, reconciled, times), reconciled)
+        return kept
     }
 
     /**
@@ -318,23 +373,79 @@ object MessageCache {
         return insertMessage(withoutTemporary, reconciled)
     }
 
+    private const val NO_TIME = Long.MIN_VALUE
+
     private fun validTimeValue(raw: String): Long? = try {
         java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
     } catch (_: Exception) {
         null
     }
 
-    private fun isRecentRow(message: Message, now: Long): Boolean {
-        val at = validTimeValue(message.timestamp) ?: return false
+    /** Parse once per timestamp for one insert/merge pass; caches failures too. */
+    private fun parsedTime(raw: String, times: MutableMap<String, Long>): Long? {
+        val cached = times[raw]
+        if (cached != null) return if (cached == NO_TIME) null else cached
+        val parsed = validTimeValue(raw)
+        times[raw] = parsed ?: NO_TIME
+        return parsed
+    }
+
+    private fun timeValue(raw: String, times: MutableMap<String, Long>): Long =
+        parsedTime(raw, times) ?: 0L
+
+    /**
+     * The Kotlin log is chronological oldest-first: `(timestamp ASC, id ASC)`,
+     * RN's newest-first `(timestamp DESC, id DESC)` reversed.
+     */
+    private fun chronologically(
+        messages: List<Message>,
+        times: MutableMap<String, Long>,
+    ): List<Message> = messages.sortedWith(
+        compareBy<Message>({ timeValue(it.timestamp, times) }, { it.id }),
+    )
+
+    /** First slot where [message] belongs in an already chronological [messages]. */
+    private fun insertionIndex(
+        messages: List<Message>,
+        message: Message,
+        times: MutableMap<String, Long>,
+    ): Int {
+        val at = timeValue(message.timestamp, times)
+        var low = 0
+        var high = messages.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            val other = messages[mid]
+            val otherAt = timeValue(other.timestamp, times)
+            if (otherAt < at || (otherAt == at && other.id < message.id)) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    private fun isRecentRow(
+        message: Message,
+        now: Long,
+        times: MutableMap<String, Long>,
+    ): Boolean {
+        // `Number.isFinite(new Date(...).getTime())` in `message-cache.ts`.
+        val at = parsedTime(message.timestamp, times) ?: return false
         return kotlin.math.abs(now - at) <= PRESERVE_RECENT_WINDOW_MS
     }
 
-    private fun shouldPreserveCachedRow(message: Message, now: Long): Boolean {
+    private fun shouldPreserveCachedRow(
+        message: Message,
+        now: Long,
+        times: MutableMap<String, Long>,
+    ): Boolean {
         if (isOptimisticId(message.id)) return true
         if (message.pending || message.failed) return true
         if (message.status == "pending" || message.status == "failed") return true
         if (messageClientId(message) != null) return true
-        return isRecentRow(message, now)
+        return isRecentRow(message, now, times)
     }
 
     private fun coveredBy(message: Message, saved: Message): Boolean {
@@ -344,40 +455,115 @@ object MessageCache {
     }
 
     /**
-     * `preserveOptimisticOnPage()` in `message-cache.ts`: merge a freshly
-     * fetched newest page without wiping a bubble that was sent or reconciled
-     * mid-flight. Rows the page knows by id/client_id supersede cached copies;
-     * an unmatched cached row survives only when it is optimistic, pending or
-     * failed, carries a client id, or is within the five-minute window.
-     * [olderThanMs] is the previous newest page's oldest stamp: rows strictly
-     * older belong to already-loaded older pages and stay untouched.
-     * Returns the log chronological oldest-first.
+     * `preserveOptimisticOnPage()` in `message-cache.ts`, used by the
+     * infinite query's first-page fetch (`pageParam === null` in
+     * `chat/[id].tsx`): replace the newest-page region of the cached log with
+     * the fresh page.
+     *
+     * [olderThanMs] is the previous newest page's oldest stamp, the port's
+     * stand-in for RN's page index. When it is null, the fresh page's own
+     * oldest stamp ([pageOldestMs]) is the boundary instead; without one every
+     * cached row is in the replaced region.
+     *
+     * Candidates are the page-region rows (`timestamp >= boundary`) plus the
+     * optimistic `local:*` rows from older history, matching RN's page-0 rows
+     * plus optimistic rows from older pages. Each candidate is skipped when the
+     * page or an already-kept candidate covers it by id or client id, and is
+     * kept only when [shouldPreserveCachedRow] passes (optimistic, pending or
+     * failed, carries a client id, or within the five-minute window). Older
+     * non-optimistic rows stay untouched. The final concatenation dedupes by
+     * id with the fresh page winning. Returns the log chronological
+     * oldest-first: `(timestamp ASC, id ASC)`.
      */
-    fun mergeNewestPage(
+    fun preserveOptimisticOnPage(
         existing: List<Message>,
         page: List<Message>,
         olderThanMs: Long?,
         now: Long,
     ): List<Message> {
-        val olderHistory = if (olderThanMs == null) {
-            emptyList()
-        } else {
-            existing.filter { timeValue(it.timestamp) < olderThanMs }
+        val times = HashMap<String, Long>()
+        val boundary = olderThanMs ?: pageOldestMs(page)
+        val olderHistory = ArrayList<Message>()
+        val pageRegion = ArrayList<Message>()
+        for (message in existing) {
+            if (boundary != null && timeValue(message.timestamp, times) < boundary) {
+                olderHistory.add(message)
+            } else {
+                pageRegion.add(message)
+            }
         }
-        val candidates = if (olderThanMs == null) {
-            existing
-        } else {
-            existing.filter { timeValue(it.timestamp) >= olderThanMs }
-        }
+        val candidates = pageRegion + olderHistory.filter { isOptimisticId(it.id) }
         val preserved = ArrayList<Message>()
         for (candidate in candidates) {
-            if (!shouldPreserveCachedRow(candidate, now)) continue
+            if (!shouldPreserveCachedRow(candidate, now, times)) continue
             if (page.any { coveredBy(candidate, it) }) continue
             if (preserved.any { coveredBy(candidate, it) }) continue
             preserved.add(candidate)
         }
-        return (page + preserved + olderHistory).sortedBy { timeValue(it.timestamp) }
+        val merged = LinkedHashMap<String, Message>()
+        for (message in olderHistory) {
+            if (!isOptimisticId(message.id)) merged[message.id] = message
+        }
+        for (message in page) merged[message.id] = message
+        for (message in preserved) if (message.id !in merged) merged[message.id] = message
+        return chronologically(merged.values.toList(), times)
     }
+
+    /**
+     * `mergeMessages()` in `message-cache.ts`, used by the stale-head refresh
+     * (`chat/[id].tsx:685-695`), `refreshNewestPage()` (`:712-727`) and the
+     * delta-sync catch-up: fold the fresh page into the cached log through
+     * [insertMessage]'s reconciliation, keeping every cached row the page does
+     * not supersede (unlike [preserveOptimisticOnPage], nothing is dropped).
+     * The parsed-timestamp cache is shared across the whole loop and each row
+     * is placed by binary insertion instead of re-sorting the log. Returns the
+     * log chronological oldest-first: `(timestamp ASC, id ASC)`.
+     */
+    fun mergeNewestPage(
+        existing: List<Message>,
+        page: List<Message>,
+    ): List<Message> {
+        if (page.isEmpty()) return existing
+        val times = HashMap<String, Long>()
+        var merged = chronologically(existing, times)
+        for (message in page) merged = insertMessage(merged, message, times)
+        return merged
+    }
+
+    /**
+     * Prepend one fetched older page to the loaded log. The server answers
+     * newest-first (`timestamp DESC, id DESC`); rows the log already has by id
+     * are dropped and the rest go through the same chronological order as the
+     * log (`(timestamp ASC, id ASC)`).
+     */
+    fun prependOlderPage(existing: List<Message>, page: List<Message>): List<Message> {
+        if (page.isEmpty()) return existing
+        val known = existing.mapTo(HashSet()) { it.id }
+        val older = page.filter { it.id !in known }
+        if (older.isEmpty()) return existing
+        val times = HashMap<String, Long>()
+        return chronologically(existing + older, times)
+    }
+
+    /**
+     * Snapshot one chat's log into the durable workspace, as RN's
+     * `rememberChatMessage` and the message-cache write do: [chats] replaces
+     * the cached inbox rows, [messages] replaces the log of [chatId] (inserting
+     * it when the cache had none), and every other chat's log plus the
+     * newest-page boundaries stay intact.
+     */
+    fun withPatchedLog(
+        workspace: CachedWorkspace?,
+        chats: List<Chat>,
+        chatId: String,
+        messages: List<Message>,
+        savedAt: Long,
+    ): CachedWorkspace = CachedWorkspace(
+        savedAt = savedAt,
+        chats = chats,
+        messages = (workspace?.messages ?: emptyMap()) + (chatId to messages),
+        newestPageOldest = workspace?.newestPageOldest ?: emptyMap(),
+    )
 
     /** Oldest parseable timestamp in a page, the next page boundary. */
     fun pageOldestMs(page: List<Message>): Long? =
@@ -472,11 +658,7 @@ object MessageCache {
     }
 
     /** `timeValue()` in `message-cache.ts`: epoch millis, 0 when unparseable. */
-    private fun timeValue(raw: String): Long = try {
-        java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
-    } catch (_: Exception) {
-        0L
-    }
+    private fun timeValue(raw: String): Long = validTimeValue(raw) ?: 0L
 
     /**
      * Merge live reader notices into the message log, exactly
@@ -678,6 +860,7 @@ object MessageCache {
         val id = unescape(fields[2])
         if (chatId.isEmpty() || id.isEmpty()) return null
         val mediaId = unescape(fields[13])
+        val status = unescape(fields[9])
         val media = if (mediaId.isEmpty()) {
             null
         } else {
@@ -705,8 +888,11 @@ object MessageCache {
             // An empty string and an absent body render the same on every surface.
             text = unescape(fields[7]).ifEmpty { null },
             timestamp = unescape(fields[8]),
-            status = unescape(fields[9]),
+            status = status,
             deleted = fields[10] == "true",
+            // The format persists `status` only; a failed local row comes back
+            // retryable so "Not sent" + "Try again" survive a restart.
+            failed = isRetryableFailed(id, status),
             media = media,
             viewOnce = fields[11] == "true",
             viewedAt = unescape(fields[12]).ifEmpty { null },

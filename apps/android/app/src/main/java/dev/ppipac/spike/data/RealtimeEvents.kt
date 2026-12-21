@@ -74,23 +74,6 @@ object RealtimeEvents {
     }
 
     /**
-     * `insertMessage` in `lib/message-cache.ts`: replace a message with the
-     * same id in place, otherwise add it and keep the log chronological
-     * (oldest first, like `UiState.messages`).
-     */
-    fun insertLoadedMessage(messages: List<Message>, message: Message): List<Message> {
-        val index = messages.indexOfFirst { it.id == message.id }
-        if (index >= 0) {
-            return messages.mapIndexed { i, existing ->
-                if (i == index) message else existing
-            }
-        }
-        return (messages + message).sortedBy {
-            parseInstant(it.timestamp)?.toEpochMilli() ?: 0L
-        }
-    }
-
-    /**
      * A whole message arriving through `message.updated` or `poll.updated`:
      * when the stored message and the incoming one both carry a poll, fold the
      * incoming poll into the stored one so the local ballot and the known

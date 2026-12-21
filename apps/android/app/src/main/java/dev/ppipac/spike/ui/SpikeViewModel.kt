@@ -60,6 +60,7 @@ import dev.ppipac.spike.data.toChatParticipants
 import dev.ppipac.spike.data.toMessage
 import dev.ppipac.spike.data.toPoll
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -186,6 +187,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var markAllStatusJob: Job? = null
     private var catchUpJob: Job? = null
     private val seenEvents = RealtimeEvents.SeenEvents()
+    /** Per-chat send serialisation, as `sendQueueRef` in `chat/[id].tsx`. */
+    private val sendQueue = ChatSendQueue()
     /** The chat row version of the last stale-head fetch, as `headFetchRef`. */
     private var headFetchKey: String? = null
     private var pending = 0
@@ -545,7 +548,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val page = api.messages(chat.id, limit = MESSAGE_PAGE_LIMIT)
                 if ((state.route as? Route.Chat)?.id != chat.id) return@launch
-                val merged = MessageCache.mergeNewestPage(
+                val merged = MessageCache.preserveOptimisticOnPage(
                     existing = state.messages,
                     page = page.messages,
                     olderThanMs = state.newestPageOldestMs,
@@ -608,8 +611,6 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     messages = MessageCache.mergeNewestPage(
                         existing = state.messages,
                         page = page.messages,
-                        olderThanMs = state.newestPageOldestMs,
-                        now = System.currentTimeMillis(),
                     ),
                     newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
                         ?: state.newestPageOldestMs,
@@ -643,8 +644,6 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     messages = MessageCache.mergeNewestPage(
                         existing = state.messages,
                         page = page.messages,
-                        olderThanMs = state.newestPageOldestMs,
-                        now = System.currentTimeMillis(),
                     ),
                     newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
                         ?: state.newestPageOldestMs,
@@ -692,10 +691,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val page = api.messages(route.id, before = cursor, limit = MESSAGE_PAGE_LIMIT)
-                val known = state.messages.mapTo(HashSet()) { it.id }
-                val older = page.messages.filter { it.id !in known }
                 state = state.copy(
-                    messages = older + state.messages,
+                    messages = MessageCache.prependOlderPage(state.messages, page.messages),
                     loadingOlder = false,
                     hasOlder = page.hasMore,
                     cursor = page.nextCursor,
@@ -1026,12 +1023,13 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         /*
-         * Media has to reach the server before the message can refer to it, so
-         * an offline send keeps the draft and the staged chips where they are
-         * (same rule as `submit()` in `components/composer.tsx`).
+         * `submit()` in `components/composer.tsx` refuses every send while
+         * offline and keeps the draft, the staged chips and view-once where
+         * they are; `chat/[id].tsx`'s send guard says the same. Media would
+         * also have to reach the server before a message could refer to it.
          */
-        if (state.staged.isNotEmpty() && state.offline) {
-            state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
+        if (state.offline) {
+            state = state.copy(failure = offlineCopy(OfflineAction.SendMessage))
             return
         }
         val localIds = bodies.map { "local:${pending++}" }
@@ -1063,51 +1061,62 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             staged = emptyList(),
             viewOnce = false,
             attachError = null,
+            failure = null,
             chats = nextChats,
             messages = state.messages + optimistic,
         )
+        /*
+         * Persist the optimistic rows and chat preview right away, as RN
+         * inserts the temp row into the query cache synchronously
+         * (`chat/[id].tsx`). If the reader leaves before `api.send` settles,
+         * the cached log already carries the `local:*` row the failure or echo
+         * patch looks for.
+         */
+        rememberWorkspace()
+        /*
+         * The optimistic rows are on screen now. The network requests wait
+         * behind this chat's queue, body after body, as the composer hands
+         * every body to the chained `sendQueueRef` in `chat/[id].tsx`. Every
+         * body is sent and settles independently (`Promise.allSettled`): a
+         * failure marks only its own row and the bodies after it still go out.
+         */
         viewModelScope.launch {
-            var failedAtIndex = -1
-            for ((index, body) in bodies.withIndex()) {
-                val localId = localIds[index]
-                try {
-                    val stored = api.send(
-                        route.id,
-                        body.text,
-                        body.media?.id,
-                        viewOnce = body.viewOnce,
-                        clientId = clientIds[index],
-                    )
-                    state = state.copy(
-                        messages = MessageCache.replaceOptimistic(state.messages, localId, stored),
-                        failure = null,
-                    )
-                    patchChatPreview(stored)
-                    rememberWorkspace()
-                } catch (error: Exception) {
-                    failedAtIndex = index
-                    state = state.copy(
-                        messages = state.messages.map {
-                            if (it.id == localId) it.copy(pending = false, failed = true) else it
-                        },
-                        failure = if (isNetworkFailure(error)) {
-                            offlineCopy(OfflineAction.SendMedia)
-                        } else {
-                            describe(error)
-                        },
-                    )
-                    break
-                }
-            }
-            /*
-             * RN's `for (… of bodies) await onSend(…)` stops at the first
-             * failure. The rows after it never left optimistically, so they are
-             * dropped here too rather than pretending they are queued.
-             */
-            if (failedAtIndex >= 0) {
-                val unsent = localIds.drop(failedAtIndex + 1).toSet()
-                if (unsent.isNotEmpty()) {
-                    state = state.copy(messages = state.messages.filterNot { it.id in unsent })
+            sendQueue.run(route.id) {
+                for ((index, body) in bodies.withIndex()) {
+                    val localId = localIds[index]
+                    try {
+                        val stored = api.send(
+                            route.id,
+                            body.text,
+                            body.media?.id,
+                            viewOnce = body.viewOnce,
+                            clientId = clientIds[index],
+                        )
+                        patchChatPreview(stored)
+                        if (patchSettledLog(route.id) { messages ->
+                                MessageCache.replaceOptimistic(messages, localId, stored)
+                            }) {
+                            rememberWorkspace()
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        val open = patchSettledLog(route.id) { messages ->
+                            messages.map {
+                                if (it.id == localId) MessageCache.markFailed(it) else it
+                            }
+                        }
+                        if (open) {
+                            state = state.copy(
+                                failure = if (isNetworkFailure(error)) {
+                                    offlineCopy(OfflineAction.SendMessage)
+                                } else {
+                                    describe(error)
+                                },
+                            )
+                            rememberWorkspace()
+                        }
+                    }
                 }
             }
         }
@@ -1122,48 +1131,60 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     /** Re-send one failed row; media keeps the id it was uploaded under. */
     private fun retry(message: Message) {
         val route = state.route as? Route.Chat ?: return
+        if (state.offline) {
+            // Keep the failed bubble as it is; the text is still there to
+            // retry once the connection is back (`chat/[id].tsx`).
+            state = state.copy(failure = offlineCopy(OfflineAction.SendMessage))
+            return
+        }
         // Retry carries the original idempotency key, so if the first attempt
         // actually reached the server the answer is that row, not a duplicate.
         val clientId = message.clientId ?: MessageCache.createClientId()
         state = state.copy(
             messages = state.messages.map {
                 if (it.id == message.id) {
-                    it.copy(
-                        clientId = it.clientId ?: clientId,
-                        pending = true,
-                        failed = false,
-                    )
+                    MessageCache.markRetrying(it).copy(clientId = it.clientId ?: clientId)
                 } else {
                     it
                 }
             },
+            failure = null,
         )
         viewModelScope.launch {
-            try {
-                val stored = api.send(
-                    route.id,
-                    message.text,
-                    message.media?.id,
-                    viewOnce = message.viewOnce,
-                    clientId = clientId,
-                )
-                state = state.copy(
-                    messages = MessageCache.replaceOptimistic(state.messages, message.id, stored),
-                    failure = null,
-                )
-                patchChatPreview(stored)
-                rememberWorkspace()
-            } catch (error: Exception) {
-                state = state.copy(
-                    messages = state.messages.map {
-                        if (it.id == message.id) it.copy(pending = false, failed = true) else it
-                    },
-                    failure = if (isNetworkFailure(error)) {
-                        offlineCopy(OfflineAction.SendMedia)
-                    } else {
-                        describe(error)
-                    },
-                )
+            sendQueue.run(route.id) {
+                try {
+                    val stored = api.send(
+                        route.id,
+                        message.text,
+                        message.media?.id,
+                        viewOnce = message.viewOnce,
+                        clientId = clientId,
+                    )
+                    patchChatPreview(stored)
+                    if (patchSettledLog(route.id) { messages ->
+                            MessageCache.replaceOptimistic(messages, message.id, stored)
+                        }) {
+                        rememberWorkspace()
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    val open = patchSettledLog(route.id) { messages ->
+                        messages.map {
+                            if (it.id == message.id) MessageCache.markFailed(it) else it
+                        }
+                    }
+                    if (open) {
+                        state = state.copy(
+                            failure = if (isNetworkFailure(error)) {
+                                offlineCopy(OfflineAction.SendMessage)
+                            } else {
+                                describe(error)
+                            },
+                        )
+                        rememberWorkspace()
+                    }
+                }
             }
         }
     }
@@ -1234,8 +1255,6 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     messages = MessageCache.mergeNewestPage(
                         existing = state.messages,
                         page = page.messages,
-                        olderThanMs = state.newestPageOldestMs,
-                        now = System.currentTimeMillis(),
                     ),
                     newestPageOldestMs = MessageCache.pageOldestMs(page.messages)
                         ?: state.newestPageOldestMs,
@@ -1528,6 +1547,36 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         refreshOpenChat()
     }
 
+    /**
+     * Patch one chat's log after a send settled. While that chat is still the
+     * open one its visible log is updated and the caller snapshots it; once the
+     * reader moved to another chat or the inbox, the row is patched into the
+     * cached log for [chatId] (an absent log starts empty so the row is still
+     * kept), the current inbox rows are snapshotted into the workspace, the
+     * page boundaries stay intact, and a save is scheduled. Returns true when
+     * the open chat's visible log was patched.
+     */
+    private fun patchSettledLog(
+        chatId: String,
+        update: (List<Message>) -> List<Message>,
+    ): Boolean {
+        val route = state.route as? Route.Chat
+        if (route?.id == chatId) {
+            state = state.copy(messages = update(state.messages))
+            return true
+        }
+        val page = cache?.messages?.get(chatId).orEmpty()
+        cache = MessageCache.withPatchedLog(
+            workspace = cache,
+            chats = state.chats,
+            chatId = chatId,
+            messages = update(page),
+            savedAt = System.currentTimeMillis(),
+        )
+        scheduleSave()
+        return false
+    }
+
     private fun patchChatPreview(message: Message) {
         state = state.copy(
             chats = MessageCache.applyMessageToChats(
@@ -1537,19 +1586,6 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             ),
         )
     }
-
-    /**
-     * Merge a fresh head page into the pages the device already has, oldest
-     * first like the list, through RN's `preserveOptimisticOnPage` rules (see
-     * `MessageCache.mergeNewestPage`).
-     */
-    private fun mergeNewestPage(existing: List<Message>, page: List<Message>): List<Message> =
-        MessageCache.mergeNewestPage(
-            existing = existing,
-            page = page,
-            olderThanMs = state.newestPageOldestMs,
-            now = System.currentTimeMillis(),
-        )
 
     /**
      * Snapshot what the device has seen. Written behind the same one second
