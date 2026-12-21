@@ -20,13 +20,27 @@ pub const KEY_READ_RECEIPTS: &str = "privacy.read_receipts";
 pub const KEY_WHATSAPP_READ_RECEIPTS: &str = "privacy.whatsapp_read_receipts";
 pub const KEY_TYPING: &str = "privacy.typing_indicators";
 pub const KEY_GEN_Z_MODE: &str = "messaging.gen_z_mode";
+pub const KEY_CUSTOM_EMOJI_PALETTE: &str = "messaging.custom_emoji_palette";
+
+/// Limits for the custom emoji palette preference. Shared with clients so they
+/// can keep the composer palette within what the server stores.
+pub const EMOJI_PALETTE_MAX_QUICK: usize = 6;
+pub const EMOJI_PALETTE_MAX_EMOJIS: usize = 120;
+pub const EMOJI_PALETTE_MAX_ENTRY_BYTES: usize = 64;
+pub const EMOJI_PALETTE_MAX_JSON_BYTES: usize = 8192;
 
 /// The type of a preference and, implicitly, how it is validated.
 #[derive(Debug, Clone, Copy)]
 pub enum PrefKind {
     Bool,
-    Int { min: i64, max: i64 },
+    Int {
+        min: i64,
+        max: i64,
+    },
     Choice(&'static [&'static str]),
+    /// JSON text with the custom emoji palette shape, stored and returned as
+    /// a string (`""` means no custom palette).
+    EmojiPalette,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +131,13 @@ pub const PREFERENCES: &[PrefDef] = &[
         kind: PrefKind::Bool,
         default: "false",
     },
+    // Per-user emoji reaction palette: JSON text
+    // `{"enabled":bool,"quick":[string],"emojis":[string]}` or `""` for none.
+    PrefDef {
+        key: KEY_CUSTOM_EMOJI_PALETTE,
+        kind: PrefKind::EmojiPalette,
+        default: "",
+    },
     PrefDef {
         key: "notifications.mode",
         kind: PrefKind::Choice(NOTIFICATION_MODE),
@@ -168,6 +189,7 @@ fn parse_canonical(def: &PrefDef, raw: &str) -> Option<Value> {
         PrefKind::Choice(allowed) => allowed
             .contains(&raw)
             .then(|| Value::String(raw.to_owned())),
+        PrefKind::EmojiPalette => validate_emoji_palette(raw).ok().map(Value::String),
     }
 }
 
@@ -199,7 +221,82 @@ fn canonical(def: &PrefDef, value: &Value) -> Result<String, AppError> {
             }
             Ok(choice.to_owned())
         }
+        PrefKind::EmojiPalette => {
+            let raw = value.as_str().ok_or_else(|| {
+                invalid(&format!(
+                    "a JSON string of at most {EMOJI_PALETTE_MAX_JSON_BYTES} bytes"
+                ))
+            })?;
+            validate_emoji_palette(raw).map_err(|reason| {
+                AppError::bad_request(format!("preference `{}` {reason}", def.key))
+            })
+        }
     }
+}
+
+fn emoji_palette_entries(
+    object: &Map<String, Value>,
+    field: &str,
+    max: usize,
+) -> Result<(), String> {
+    let entries = object
+        .get(field)
+        .ok_or_else(|| format!("requires `{field}` as an array of strings"))?;
+    let array = entries
+        .as_array()
+        .ok_or_else(|| format!("expects `{field}` to be an array of strings"))?;
+    if array.len() > max {
+        return Err(format!("allows at most {max} `{field}` entries"));
+    }
+    for entry in array {
+        let Some(text) = entry.as_str() else {
+            return Err(format!("expects `{field}` entries to be strings"));
+        };
+        let valid = !text.is_empty()
+            && text.len() <= EMOJI_PALETTE_MAX_ENTRY_BYTES
+            && !text.chars().any(char::is_control);
+        if !valid {
+            return Err(format!(
+                "expects `{field}` entries to be non-empty strings of at most \
+                 {EMOJI_PALETTE_MAX_ENTRY_BYTES} bytes without control characters"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the custom emoji palette JSON text and return its canonical
+/// compact form. `""` is the valid "no custom palette" value.
+fn validate_emoji_palette(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    if raw.len() > EMOJI_PALETTE_MAX_JSON_BYTES {
+        return Err(format!(
+            "expects at most {EMOJI_PALETTE_MAX_JSON_BYTES} bytes of JSON"
+        ));
+    }
+    let parsed: Value = serde_json::from_str(raw)
+        .map_err(|_| "expects a string containing a valid JSON object".to_owned())?;
+    let object = parsed
+        .as_object()
+        .ok_or_else(|| "expects a string containing a JSON object".to_owned())?;
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "enabled" | "quick" | "emojis"))
+    {
+        return Err(format!("does not allow field `{unknown}`"));
+    }
+    let enabled = object
+        .get("enabled")
+        .ok_or_else(|| "requires an `enabled` boolean".to_owned())?;
+    if !enabled.is_boolean() {
+        return Err("expects `enabled` to be true or false".to_owned());
+    }
+    emoji_palette_entries(object, "quick", EMOJI_PALETTE_MAX_QUICK)?;
+    emoji_palette_entries(object, "emojis", EMOJI_PALETTE_MAX_EMOJIS)?;
+    serde_json::to_string(&parsed)
+        .map_err(|_| "expects a string containing a valid JSON object".to_owned())
 }
 
 /// Merge stored values over the defaults. Unknown or corrupt rows are ignored
@@ -378,6 +475,150 @@ mod tests {
         );
         let stored = resolve(&updates);
         assert_eq!(stored[KEY_GEN_Z_MODE], json!(true));
+    }
+
+    #[test]
+    fn custom_emoji_palette_defaults_to_empty_string() {
+        let values = resolve(&[]);
+        assert_eq!(values[KEY_CUSTOM_EMOJI_PALETTE], json!(""));
+    }
+
+    #[test]
+    fn custom_emoji_palette_roundtrips_as_compact_json_text() {
+        let pretty = r#"{ "enabled": true, "quick": ["👍", "❤️"], "emojis": ["🔥", "😂"] }"#;
+        let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: pretty });
+        let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
+        assert_eq!(updates.len(), 1);
+        let stored = updates[0].1.clone();
+        assert!(!stored.contains(": "), "{stored}");
+        assert!(!stored.contains('\n'), "{stored}");
+        let parsed: Value = serde_json::from_str(&stored).expect("stored JSON");
+        assert_eq!(
+            parsed,
+            json!({"enabled": true, "quick": ["👍", "❤️"], "emojis": ["🔥", "😂"]})
+        );
+
+        // GET returns the string itself, never a nested object.
+        let resolved = resolve(&updates);
+        assert_eq!(resolved[KEY_CUSTOM_EMOJI_PALETTE], json!(stored));
+        assert!(resolved[KEY_CUSTOM_EMOJI_PALETTE].is_string());
+
+        // A stored value read back resolves to the same compact string.
+        let reparsed = resolve(&[(KEY_CUSTOM_EMOJI_PALETTE.to_owned(), pretty.to_owned())]);
+        assert_eq!(reparsed[KEY_CUSTOM_EMOJI_PALETTE], json!(stored));
+    }
+
+    #[test]
+    fn custom_emoji_palette_accepts_reset_to_empty_string() {
+        let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: "" });
+        let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
+        assert_eq!(
+            updates,
+            vec![(KEY_CUSTOM_EMOJI_PALETTE.to_owned(), String::new())]
+        );
+        let resolved = resolve(&updates);
+        assert_eq!(resolved[KEY_CUSTOM_EMOJI_PALETTE], json!(""));
+    }
+
+    #[test]
+    fn custom_emoji_palette_accepts_limits_and_duplicates() {
+        let quick: Vec<String> = vec!["👍".to_owned(); EMOJI_PALETTE_MAX_QUICK];
+        let emojis: Vec<String> =
+            vec!["x".repeat(EMOJI_PALETTE_MAX_ENTRY_BYTES); EMOJI_PALETTE_MAX_EMOJIS];
+        let raw = json!({ "enabled": false, "quick": quick, "emojis": emojis }).to_string();
+        let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: raw });
+        let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
+        let resolved = resolve(&updates);
+        assert!(resolved[KEY_CUSTOM_EMOJI_PALETTE].is_string());
+    }
+
+    #[test]
+    fn custom_emoji_palette_rejects_invalid_shapes_and_values() {
+        let too_many_quick = json!({
+            "enabled": true,
+            "quick": vec!["👍"; EMOJI_PALETTE_MAX_QUICK + 1],
+            "emojis": []
+        })
+        .to_string();
+        let too_many_emojis = json!({
+            "enabled": true,
+            "quick": [],
+            "emojis": vec!["👍"; EMOJI_PALETTE_MAX_EMOJIS + 1]
+        })
+        .to_string();
+        let too_long = format!(
+            "{} {}",
+            " ".repeat(EMOJI_PALETTE_MAX_JSON_BYTES),
+            r#"{"enabled":true,"quick":[],"emojis":[]}"#
+        );
+        let long_entry = json!({
+            "enabled": true,
+            "quick": ["a".repeat(EMOJI_PALETTE_MAX_ENTRY_BYTES + 1)],
+            "emojis": []
+        })
+        .to_string();
+
+        for (value, needle) in [
+            (json!(true), "expects a JSON string"),
+            (
+                json!({"enabled": true, "quick": [], "emojis": []}),
+                "expects a JSON string",
+            ),
+            (json!("not json"), "valid JSON object"),
+            (json!("[1, 2]"), "JSON object"),
+            (
+                json!(r#"{"enabled":"yes","quick":[],"emojis":[]}"#),
+                "`enabled` to be true or false",
+            ),
+            (
+                json!(r#"{"quick":[],"emojis":[]}"#),
+                "requires an `enabled` boolean",
+            ),
+            (json!(r#"{"enabled":true,"emojis":[]}"#), "requires `quick`"),
+            (json!(r#"{"enabled":true,"quick":[]}"#), "requires `emojis`"),
+            (
+                json!(r#"{"enabled":true,"quick":[],"emojis":[],"extra":1}"#),
+                "does not allow field `extra`",
+            ),
+            (
+                json!(r#"{"enabled":true,"quick":"👍","emojis":[]}"#),
+                "`quick` to be an array",
+            ),
+            (
+                json!(r#"{"enabled":true,"quick":["👍",1],"emojis":[]}"#),
+                "`quick` entries to be strings",
+            ),
+            (
+                json!(r#"{"enabled":true,"quick":[],"emojis":[""]}"#),
+                "non-empty strings",
+            ),
+            (
+                json!(r#"{"enabled":true,"quick":["a\nb"],"emojis":[]}"#),
+                "without control characters",
+            ),
+            (json!(too_many_quick), "at most 6 `quick`"),
+            (json!(too_many_emojis), "at most 120 `emojis`"),
+            (json!(long_entry), "at most 64 bytes"),
+            (json!(too_long), "at most 8192 bytes"),
+        ] {
+            let patch = json!({ KEY_CUSTOM_EMOJI_PALETTE: value });
+            let error = validate_patch(patch.as_object().expect("object"))
+                .expect_err(&format!("{value} must be rejected"));
+            assert!(
+                error.message().contains(needle),
+                "{value} produced {}",
+                error.message()
+            );
+        }
+    }
+
+    #[test]
+    fn corrupt_stored_emoji_palette_falls_back_to_default() {
+        let values = resolve(&[(
+            KEY_CUSTOM_EMOJI_PALETTE.to_owned(),
+            "{\"enabled\":true,".to_owned(),
+        )]);
+        assert_eq!(values[KEY_CUSTOM_EMOJI_PALETTE], json!(""));
     }
 
     #[test]

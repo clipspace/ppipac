@@ -3282,6 +3282,15 @@ components:
         "messaging.local_polls": { type: boolean, default: true }
         "messaging.scheduler": { type: boolean, default: true }
         "messaging.rules": { type: boolean, default: true }
+        "messaging.gen_z_mode": { type: boolean, default: false }
+        "messaging.custom_emoji_palette":
+          type: string
+          default: ""
+          description: |
+            JSON text `{"enabled":boolean,"quick":string[],"emojis":string[]}`
+            (at most 6 quick, 120 emojis, each entry non-empty and <= 64 bytes
+            without control characters, whole string <= 8192 bytes), or `""`
+            for no custom palette.
         "notifications.mode":
           type: string
           enum: [all, mentions, none]

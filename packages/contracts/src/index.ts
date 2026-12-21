@@ -89,6 +89,7 @@ export const PREFERENCE_KEYS = [
   "messaging.scheduler",
   "messaging.rules",
   "messaging.gen_z_mode",
+  "messaging.custom_emoji_palette",
   "notifications.mode",
   "notifications.sound",
   "notifications.vibration",
@@ -117,6 +118,14 @@ export const PREFERENCE_DEFAULTS: UserPreferences = {
   "messaging.scheduler": true,
   "messaging.rules": true,
   "messaging.gen_z_mode": false,
+  /**
+   * Custom emoji reaction palette, stored as JSON text (a string on the wire):
+   * `{"enabled":boolean,"quick":string[],"emojis":string[]}` with at most
+   * 6 `quick` entries, 120 `emojis` entries, each entry non-empty and up to
+   * 64 bytes without control characters, and the whole string at most
+   * 8192 bytes. `""` means no custom palette.
+   */
+  "messaging.custom_emoji_palette": "",
   "notifications.mode": "all",
   "notifications.sound": true,
   "notifications.vibration": true,
