@@ -63,6 +63,7 @@ export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
       "messaging.scheduler",
       "messaging.rules",
       "messaging.gen_z_mode",
+      "messaging.custom_emoji_palette",
     ],
   },
   {
@@ -122,10 +123,15 @@ export function hasPreferenceHint(key: PreferenceKey): key is PreferenceHintKey 
   return (PREFERENCE_HINT_KEYS as readonly string[]).includes(key);
 }
 
-export type PreferenceControl = "switch" | "choice" | "number";
+export type PreferenceControl = "switch" | "choice" | "number" | "custom";
 
-/** The control the settings screen should draw for a key. */
+/**
+ * The control the settings screen should draw for a key. A `custom` key is
+ * edited by its own screen (the custom emoji palette lives in Appearance), so
+ * the generic preference rows skip it instead of inventing a control.
+ */
 export function preferenceControl(key: PreferenceKey): PreferenceControl {
+  if (key === "messaging.custom_emoji_palette") return "custom";
   const fallback = PREFERENCE_DEFAULTS[key];
   if (typeof fallback === "boolean") return "switch";
   if (typeof fallback === "number") return "number";

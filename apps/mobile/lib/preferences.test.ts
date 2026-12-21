@@ -140,6 +140,13 @@ describe("preference groups", () => {
     }
   });
 
+  it("keeps the custom emoji palette custom-rendered in the messaging group", () => {
+    const messaging = PREFERENCE_GROUPS.find((group) => group.id === "messaging");
+    expect(messaging?.keys).toContain("messaging.custom_emoji_palette");
+    expect(preferenceControl("messaging.custom_emoji_palette")).toBe("custom");
+    expect(PREFERENCE_OPTIONS["messaging.custom_emoji_palette"]).toBeUndefined();
+  });
+
   it("keeps the WhatsApp read-receipt opt-in in the privacy group", () => {
     const privacy = PREFERENCE_GROUPS.find((group) => group.id === "privacy");
     expect(privacy?.keys).toContain("privacy.whatsapp_read_receipts");

@@ -30,6 +30,7 @@ import {
   removeWallpaperFiles,
   resetAppearanceExtras,
 } from "@/lib/appearance-extras";
+import { clearCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { setGenZEmojiMemes, setGenZMode } from "@/lib/gen-z";
 import { clearAllChatWallpapers } from "@/lib/local-prefs";
 import {
@@ -108,6 +109,7 @@ export function AppearanceSection() {
     await resetAppearanceExtras();
     await setGenZMode(false);
     await setGenZEmojiMemes(true);
+    await clearCustomEmojiPalette();
     reloadBundle();
   }
 

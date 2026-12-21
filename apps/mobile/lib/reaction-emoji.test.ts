@@ -37,6 +37,66 @@ describe("reaction emoji gallery data", () => {
     expect(GEN_Z_EMOJI_CHARS).toContain("✌️");
   });
 
+  it("prefers enabled custom quick reactions on non-restricted sources", () => {
+    const custom = { enabled: true, quick: ["🔥", "💀"], emojis: ["😀"] };
+    expect(quickReactionsFor("whatsapp", false, custom)).toEqual(["🔥", "💀"]);
+    expect(quickReactionsFor("instagram", true, custom)).toEqual(["🔥", "💀"]);
+    expect(quickReactionsFor(null, false, custom)).toEqual(["🔥", "💀"]);
+    expect(quickReactionsFor("whatsapp", true, { ...custom, enabled: false })).toBe(
+      GEN_Z_EMOJI_PALETTE.quick,
+    );
+    expect(quickReactionsFor("whatsapp", false, { ...custom, quick: [] })).toBe(
+      DEFAULT_EMOJI_PALETTE.quick,
+    );
+    const facebookQuick = quickReactionsFor("facebook", false, custom);
+    expect(facebookQuick).toHaveLength(6);
+    expect(facebookQuick).not.toContain("🔥");
+  });
+
+  it("prepends the custom section with its label and ordered entries", () => {
+    const palette = {
+      enabled: true,
+      quick: ["🔥", "💀"],
+      emojis: ["😀", "❤"],
+    };
+    const groups = reactionEmojiGroups("whatsapp", false, {
+      palette,
+      label: "Custom",
+    });
+    expect(groups[0]?.id).toBe("custom");
+    expect(groups[0]?.label).toBe("Custom");
+    expect(groups[0]?.emoji).toEqual(["😀", "❤️", "🔥", "💀"]);
+    expect(groups[0]?.entries.map((entry) => entry.char)).toEqual([
+      "😀",
+      "❤️",
+      "🔥",
+      "💀",
+    ]);
+    expect(groups[1]?.id).toBe("gen-z");
+    expect(groups.length).toBeGreaterThan(6);
+
+    const disabled = reactionEmojiGroups("whatsapp", false, {
+      palette: { ...palette, enabled: false },
+      label: "Custom",
+    });
+    expect(disabled[0]?.id).toBe("gen-z");
+
+    const facebook = reactionEmojiGroups("facebook", false, {
+      palette,
+      label: "Custom",
+    });
+    expect(facebook).toHaveLength(1);
+    expect(facebook[0]?.id).toBe("facebook");
+
+    expect(
+      reactionEmojisFor("whatsapp", false, { palette, label: "Custom" })[0],
+    ).toBe("😀");
+    expect(searchReactionEmoji("whatsapp", "fire").map((entry) => entry.char)).toContain(
+      "🔥",
+    );
+    expect(searchReactionEmoji("facebook", "fire")).toEqual([]);
+  });
+
   it("always puts the full Gen Z section first, then the rest of the catalog", () => {
     for (const genZ of [false, true]) {
       const groups = reactionEmojiGroups("whatsapp", genZ);

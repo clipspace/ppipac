@@ -50,4 +50,20 @@ describe("emoji palette", () => {
     expect(emojiPalette(true)).toBe(GEN_Z_EMOJI_PALETTE);
     expect(emojiPalette(true)).not.toBe(emojiPalette(false));
   });
+
+  it("prefers enabled custom quick reactions over both built-in palettes", () => {
+    const custom = { enabled: true, quick: ["🔥", "💀"], emojis: ["😀"] };
+    expect(emojiPalette(false, custom).quick).toEqual(["🔥", "💀"]);
+    expect(emojiPalette(true, custom).quick).toEqual(["🔥", "💀"]);
+    expect(emojiPalette(false, { ...custom, enabled: false })).toBe(
+      DEFAULT_EMOJI_PALETTE,
+    );
+    expect(emojiPalette(true, { ...custom, enabled: false })).toBe(
+      GEN_Z_EMOJI_PALETTE,
+    );
+    expect(emojiPalette(true, { ...custom, quick: [] })).toBe(
+      GEN_Z_EMOJI_PALETTE,
+    );
+    expect(emojiPalette(false, null)).toBe(DEFAULT_EMOJI_PALETTE);
+  });
 });

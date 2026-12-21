@@ -132,6 +132,9 @@ export function PreferenceRow({
   const pending = isPreferencePending(prefKey);
   const disabled = gated || pending || savingKeys.includes(prefKey);
   const control = preferenceControl(prefKey);
+  // Custom-rendered preferences (the emoji palette editor in Appearance) do
+  // not have a generic row.
+  if (control === "custom") return null;
 
   const copy = (
     <View style={styles.preferenceCopy}>
@@ -232,15 +235,17 @@ export function PreferenceGroupRows({
       {labelled ? (
         <AppText variant="label">{t(`prefs.group.${group.id}`)}</AppText>
       ) : null}
-      {group.keys.map((key) => (
-        <PreferenceRow
-          key={key}
-          prefKey={key}
-          preferences={preferences}
-          savingKeys={savingKeys}
-          onSave={onSave}
-        />
-      ))}
+      {group.keys
+        .filter((key) => preferenceControl(key) !== "custom")
+        .map((key) => (
+          <PreferenceRow
+            key={key}
+            prefKey={key}
+            preferences={preferences}
+            savingKeys={savingKeys}
+            onSave={onSave}
+          />
+        ))}
     </View>
   );
 }

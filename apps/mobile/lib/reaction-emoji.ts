@@ -17,7 +17,17 @@ import {
 } from "./emoji-catalog";
 import { emojiSections, searchEmoji } from "./emoji-search";
 import { emojiPalette } from "./emoji-palette";
+import {
+  customEmojiSection,
+  type CustomEmojiPalette,
+} from "./custom-emoji-palette";
 import type { Capabilities, ChatSource } from "./types";
+
+/** Optional custom palette group to prepend to the picker. */
+export interface ReactionCustomPalette {
+  palette: CustomEmojiPalette;
+  label: string;
+}
 
 export interface ReactionEmojiGroup {
   id: string;
@@ -71,9 +81,10 @@ const MESSENGER_ENTRIES: readonly EmojiEntry[] = Object.freeze(
 export function quickReactionsFor(
   source?: ChatSource | null,
   genZ = false,
+  custom?: CustomEmojiPalette | null,
 ): readonly string[] {
   if (source === "facebook") return FACEBOOK_QUICK;
-  return emojiPalette(genZ).quick;
+  return emojiPalette(genZ, custom).quick;
 }
 
 /**
@@ -85,6 +96,7 @@ export function quickReactionsFor(
 export function reactionEmojiGroups(
   source?: ChatSource | null,
   genZ = false,
+  custom?: ReactionCustomPalette | null,
 ): readonly ReactionEmojiGroup[] {
   void genZ;
   if (source === "facebook") {
@@ -97,20 +109,36 @@ export function reactionEmojiGroups(
       },
     ];
   }
-  return emojiSections(EMOJI_CATALOG).map((section) => ({
-    id: section.id,
-    label: section.label,
-    emoji: section.entries.map((entry) => entry.char),
-    entries: section.entries,
-  }));
+  const groups: ReactionEmojiGroup[] = emojiSections(EMOJI_CATALOG).map(
+    (section) => ({
+      id: section.id,
+      label: section.label,
+      emoji: section.entries.map((entry) => entry.char),
+      entries: section.entries,
+    }),
+  );
+  const customSection = custom
+    ? customEmojiSection(custom.palette, custom.label)
+    : null;
+  if (!customSection) return groups;
+  return [
+    {
+      id: customSection.id,
+      label: customSection.label,
+      emoji: customSection.entries.map((entry) => entry.char),
+      entries: customSection.entries,
+    },
+    ...groups,
+  ];
 }
 
 /** Flat emoji list for a source and palette, in gallery order. */
 export function reactionEmojisFor(
   source?: ChatSource | null,
   genZ = false,
+  custom?: ReactionCustomPalette | null,
 ): readonly string[] {
-  return reactionEmojiGroups(source, genZ).flatMap((group) => group.emoji);
+  return reactionEmojiGroups(source, genZ, custom).flatMap((group) => group.emoji);
 }
 
 /** Every emoji entry a source can actually send, in gallery order. */

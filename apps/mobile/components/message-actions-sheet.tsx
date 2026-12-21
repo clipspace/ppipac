@@ -14,6 +14,7 @@ import Animated, {
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
 import { useGenZMode } from "@/lib/gen-z";
+import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
 import { canReplyPrivately } from "@/lib/private-reply";
 import {
@@ -143,6 +144,7 @@ export function MessageActionsSheet({
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const genZ = useGenZMode();
+  const customPalette = useCustomEmojiPalette();
   const { t } = useI18n();
 
   // A different message should not inherit the previous sheet state.
@@ -181,7 +183,7 @@ export function MessageActionsSheet({
     deleted: active.deleted,
     hasHandler: Boolean(onReact),
   });
-  const quickReactions = quickReactionsFor(source, genZ);
+  const quickReactions = quickReactionsFor(source, genZ, customPalette);
   const ownReaction = ownReactionEmoji(active.reactions, userId);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
   const canMore =
@@ -370,6 +372,7 @@ export function MessageActionsSheet({
                 reactions={active.reactions}
                 userId={userId}
                 source={source}
+                customPalette={customPalette}
                 busy={busy}
                 onPick={(emoji) => void react(emoji)}
               />
