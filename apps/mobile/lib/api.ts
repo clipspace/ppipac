@@ -82,6 +82,10 @@ import {
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
 } from "./experimental-instagram";
+import {
+  normalizeInstagramMediaResponse,
+  type InlineInstagramMedia,
+} from "./instagram-reel-link";
 import { mergePreferences } from "./preferences";
 import type {
   AccountCreate,
@@ -1568,6 +1572,42 @@ export const api = {
       ),
     );
     return normalizeInstagramReelsPage(page);
+  },
+
+  /**
+   * Resolve one shared Instagram reel/post URL to a playable media item. The
+   * CDN URLs expire, so this is called on tap, never while rendering.
+   */
+  instagramMedia: async (
+    url: string,
+    accountId?: string | null,
+    signal?: AbortSignal,
+  ): Promise<InlineInstagramMedia> => {
+    if (!accountId) {
+      throw new ApiError(
+        409,
+        "instagram_account_missing",
+        translateCurrent("reels.unavailable"),
+      );
+    }
+    const raw = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media`,
+        {
+          query: { url },
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+    const media = normalizeInstagramMediaResponse(raw);
+    if (!media) {
+      throw new ApiError(
+        404,
+        "instagram_media_not_playable",
+        translateCurrent("reels.unavailable"),
+      );
+    }
+    return media;
   },
 
   /* ----------------------------------------------------------- bootstrap/sync */

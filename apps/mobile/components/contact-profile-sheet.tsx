@@ -1,10 +1,12 @@
 import { useRef } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import type { ChatParticipant, Contact } from "@ppipac/contracts";
+import type { ChatParticipant, ChatSource, Contact } from "@ppipac/contracts";
 
+import type { BetaChat } from "@/lib/types";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
+import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 import { senderProfile } from "@/lib/sender-label";
 import { colors, radius } from "@/lib/theme";
 import type { BetaMessage } from "@/lib/types";
@@ -56,6 +58,7 @@ function adminLabel(admin: ChatParticipant["admin"]): string {
 export function ContactProfileSheet({
   chatId,
   chatTitle,
+  source,
   sender,
   participants,
   contacts,
@@ -64,6 +67,8 @@ export function ContactProfileSheet({
   /** The group chat, used to fetch this sender's photo. */
   chatId: string;
   chatTitle: string;
+  /** The chat's source; WhatsApp chats can start a call, others cannot. */
+  source: ChatSource;
   sender: BetaMessage | null;
   participants: readonly ChatParticipant[];
   contacts: readonly Contact[];
@@ -94,12 +99,26 @@ export function ContactProfileSheet({
     ? t(roleKey as "contact.superAdmin" | "contact.groupAdmin")
     : "";
   const phone = profile.phone;
+  const contactId = contact?.id ?? participant?.id ?? senderId;
+  const sheetPhone = whatsappCallPhone({
+    chat: { id: chatId, title: chatTitle, kind: "direct", source } as BetaChat,
+    participants,
+    contacts,
+    messages: [active],
+  });
+  const dialablePhone = sheetPhone ?? phone;
 
   function copy() {
     if (!phone) return;
     Clipboard.setStringAsync(phone.replace(/[\s()-]/g, "")).catch(() => {});
     tapLight();
     onClose();
+  }
+
+  function dial() {
+    if (!dialablePhone) return;
+    tapLight();
+    void openWhatsAppCall(dialablePhone);
   }
 
   return (
@@ -143,6 +162,18 @@ export function ContactProfileSheet({
 
         {phone ? (
           <View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("call.button")}
+              onPress={dial}
+              style={({ pressed }) => [
+                styles.action,
+                pressed ? { backgroundColor: colors.wash } : null,
+              ]}
+            >
+              <Icon name="phone" size={19} color={colors.ink} />
+              <AppText variant="body">{t("call.button")}</AppText>
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("contact.copyNumber")}

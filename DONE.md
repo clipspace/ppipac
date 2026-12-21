@@ -6,6 +6,85 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### OTA `190bb6f6` (JS-only, 2026-12-20 ~23:58)
+
+- Final OTA published from `6d7add4` on top of OTA `c82840a2`, superseding it
+  and shipping `55654d4` French translations (all 18 non-English mobile locales
+  now translated and deployed): runtime `0.6.0` (expoClient version `0.6.28`),
+  id `190bb6f6-edf5-568d-af07-4a9aa6c84e9e`, createdAt
+  `2026-12-20T22:58:56.793Z`, launch asset
+  `_expo/static/js/android/index-a3323d3cb7dc639c9416894855896a7b.hbc`
+  (9,450,441 B), 49 assets, 11.37 MB, 51 files. Backup manifest
+  `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-235746.json`
+  (+ assets backup); `latest.json` unchanged (0.6.28 / versionCode 57, sha256
+  `68dc8264…a5fe5`); services not restarted (`ppipac-stack.service` active
+  since 23:23:32 CET); verified local + public HTTP 200 and hashes 50/50;
+  updates endpoint serves the new id; on-disk manifest readback matches id
+  `190bb6f6…` and launch `index-a3323d…hbc`.
+- Full test matrix after `fr`: server 420 passed/1 ignored, mobile 131
+  files/1739 tests, bridge-meta 149, bridge-chat 125, whatsapp-bridge 212,
+  contracts build + tsc, web tsc, locales 19×2029 keys parity, smoke 200/401.
+- Includes `c82840a2` content (mobile inline Instagram reel playback + Reels
+  entry `8de97b9`, follow-up `57d0c02`, `reels.*` translations `02689a6`) plus
+  `55654d4` finished French translations (2022 keys, 75 equal to English).
+  No APK/native change; real-device checks (reel inline playback/Reels entry,
+  live WhatsApp call event/notification, OTA pickup) remain pending.
+
+### OTA `c82840a2` (JS-only, 2026-12-20 ~23:42) — superseded by `190bb6f6`
+
+- Published on top of OTA `12be2921` for runtime `0.6.0` (expoClient
+  version `0.6.28`): id `c82840a2-2ed2-5d99-afc3-6a6ca03720c2`, createdAt
+  `2026-12-20T22:42:15.050Z`, launch asset
+  `_expo/static/js/android/index-08cdea64e8503940da9aa7cf03e9ad7e.hbc`
+  (9,346,256 B), 49 assets, 51 files, 11.25 MB; backup manifest
+  `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-234127.json`
+  (contains id `12be2921-30ec-5ba3-ab88-a9b96eb298b3`).
+- `latest.json` untouched (0.6.28 / versionCode 57); `ppipac-stack.service`
+  not restarted (still active since 23:23:32 CET); manifest and all assets on
+  disk verified. Includes mobile inline Instagram reel playback + Reels entry
+  (`8de97b9`), follow-up `57d0c02`, and `reels.*` translations (`02689a6`,
+  18 locales including `fr`). No APK/native change; device OTA pickup pending.
+  Finished French translations (`55654d4`, 2022 keys, 75 equal to English)
+  were merged after this OTA (23:54 CET) and shipped in final OTA `190bb6f6`.
+
+### Deploy `e6e6db4` + OTA `12be2921` (2026-12-20 ~23:23)
+
+Released from clean worktree commit `e6e6db4` (Jáchym asked to release the
+current batch without the in-progress reels mobile work). Deployed and
+OTA-published 2026-12-20 ~23:23:
+
+- Rebuilt & installed: server binary sha256 `a50d9946…97ea6`, contracts
+  `index.js` `0173aae6…545`, bridge-meta `server.js` `f5386f30…8191e`,
+  bridge-chat `4380ccff…57d6`, whatsapp-bridge `670ee9de…231a`, web BUILD_ID
+  `70037d28…6e4` (`next build --webpack`), client-core rebuilt.
+- DB backup `/tmp/opencode/server.db.pre-deploy-20261220-232313.bak` (+ a
+  consistent copy, integrity ok 1857 pages); `ppipac-stack.service` restarted
+  23:23:32 CET active; `/api/v1/health` ok (0.4.27); web/bridge/chat/meta
+  health 200; logs clean; new route
+  `/api/v1/accounts/x/instagram/media?url=` → 401 unauth (exists); schema
+  `media.voice_note` + `messages.client_id` present in clippal & jachymsolta
+  (ockotajny migrates on next unlock).
+- OTA runtime 0.6.0 published on top of `1ec16399`: id
+  `12be2921-30ec-5ba3-ab88-a9b96eb298b3`, createdAt
+  `2026-12-20T22:24:29.479Z`, launch
+  `_expo/static/js/android/index-489d33c28ef353517e19d728732f47c9.hbc`
+  (9,338,971 B), 49 assets, 11.26 MB, 51 files; backup manifest
+  `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-232356.json`;
+  `latest.json` untouched (0.6.28/57); verified local/public HTTP 200.
+- Includes delta translation of 7 `call.*` keys into 18 locales
+  (`e6e6db4`), mobile WhatsApp calls (`4073b37`), and the reels backend
+  (`be1f662`, `7a0a236`).
+- Vault locked after restart until Jáchym unlocks (PIN) and accepts OTA.
+
+**Deployed later in OTA `c82840a2` (2026-12-20 ~23:42), still in final OTA `190bb6f6` (2026-12-20 ~23:58):** `8de97b9` mobile
+inline Instagram reel playback in chat + Reels entry from the home action
+stack (30 files, 131 files/1739 tests), follow-up `57d0c02`, and `reels.*`
+translations `02689a6` (15 keys × 18 locales). Remaining: real-device checks
+(inline reel playback/Reels entry, live WhatsApp call event/notification, OTA
+pickup), full `baileys-voip` protocol calls awaiting Jáchym's decision, and no
+written independent review record for the reels follow-ups. `fr` translations
+`55654d4` landed after `c82840a2` and shipped in OTA `190bb6f6`.
+
 ### Post-0.6.28 fixes batch (2026-12-20)
 
 Deployed and OTA-published 2026-12-20 ~18:49–18:54 at `d065b6a` (server binary
@@ -21,6 +100,17 @@ Jáchym unlocks). OTA runtime 0.6.0 published on top of `eaa493e0`: id
 `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-185324.json`; `latest.json`
 unchanged (0.6.28/57). The full request checklist with statuses lives in
 [TODO.md](TODO.md#post-0628--jáchyms-requests-checklist-2026-12-20).
+
+**Status of later commits `f7d9ac3`…`02689a6`:** translations, send fixes,
+calls backend/mobile, and reels backend deployed 2026-12-20 ~23:23 at
+`e6e6db4` (server/bridges/web, OTA `12be2921`); reels mobile (`8de97b9`,
+`57d0c02`) and `reels.*` translations (`02689a6`) deployed via JS-only OTA
+`c82840a2` (2026-12-20 ~23:42) without restarting services. Finished French
+translations `55654d4` (2026-12-20 23:54 CET) landed after OTA `c82840a2`, so
+all 18 non-English locales are translated in the repo but `fr` needs the next
+OTA. Pending: real-device verification, the next OTA for `fr`, full
+`baileys-voip` calls decision, and a recorded independent review of the reels
+follow-ups.
 
 - **Instagram login timeout fixed.** Mobile uses 60 s timeouts for
   createAccount/startAccountLogin/verifyAccountLogin/accountAction(start),
@@ -58,9 +148,17 @@ unchanged (0.6.28/57). The full request checklist with statuses lives in
   (~228 keys) with cold-start locale flash fixed via sync `kv.getItemSync`
   (`dc90444`); chat/composer/media/sheets (~354 keys) (`dad669e`); rules,
   details, search and error copy (+824 keys, all 19 locales English
-  placeholders; mobile 1652 tests) (`c97fc11`). Translation of ~1650
-  English-placeholder keys per locale into all 18 non-English locales is in
-  progress in parallel.
+  placeholders; mobile 1652 tests) (`c97fc11`).
+- **All 18 non-English mobile locales translated.** Replaced ~1600–1660
+  English-placeholder keys per locale with real translations; 2007 keys per
+  locale and parity tests passing. Commits: `f7d9ac3` ru, `882420b` sk,
+  `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es,
+  `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja,
+  `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz,
+  `55654d4` fr (2022 keys, 75 equal to English). `fr` landed after OTA
+  `c82840a2` and shipped in final OTA `190bb6f6`; all 18 locales are
+  translated and deployed. The delta translations (`call.*` in
+  `e6e6db4`, `reels.*` in `02689a6`) cover all 18 locales including `fr`.
 - **Voice recording controls and voice notes.** Trash/pause-play/stop icons
   replace words, real pause via `recorder.pause()`, timer freeze, and
   `voice_note=true` on recording uploads including staged uploads
@@ -78,19 +176,39 @@ unchanged (0.6.28/57). The full request checklist with statuses lives in
 - **Idempotent sends, cache and entrance polish.** `client_id` contracts /
   server / DB / echo, optimistic reconcile by `client_id`, stable row key,
   Reanimated send animation and typing-bar ghost fix (mobile 1683, server 410)
-  (`8db7700`). Independent review passed with follow-ups still in progress:
-  atomic `client_id` claim race, failed-row retry, minor reconcile/animation
-  details.
+  (`8db7700`). Review follow-ups shipped: `4699d8b` atomic `client_id` claim +
+  failed-row retry (server 416→420 tests, clippy 0 new), `2f62763` reconcile
+  row preservation on page refetch, `7c9c8c8` send entrance only for local
+  sends.
+- **WhatsApp calls backend.** Bridge call events become one `kind:"call"`
+  message per call (missed/declined/answered, video flag, dedupe by `call_id`,
+  unknown caller chat upsert, locked-vault replay silent, call notification
+  copy; server 419 tests, WA bridge 212 tests) (`7157e90`). Mobile Call button
+  (`4073b37`) + call message rows + 7 `call.*` keys translated in `e6e6db4`
+  deployed 2026-12-20 ~23:23.
+- **Instagram reels.** Bridge-meta `GET /accounts/:id/instagram/media?shortcode=`
+  resolves shortcode→pk (149 tests, `be1f662`); server
+  `GET /api/v1/accounts/{id}/instagram/media?url=` plus contract wrapper
+  (420 tests, clippy 0 new, `7a0a236`), deployed in `e6e6db4`. Mobile inline
+  reel playback in chat (`LinkPreviewCard` + `expo-video`, `8de97b9`) and
+  Reels entry from the home action menu, follow-up `57d0c02`, and 15
+  `reels.*` keys translated in 18 locales (`02689a6`) deployed via OTA
+  `c82840a2`. No written independent review recorded; real-device check
+  pending.
 - **Contact and full chat-history search.** Server metadata search by phone,
   username, nickname, name plus nickname and `sender_name` match;
   `SearchResponse.chats` hits; mobile `lib/contact-search.ts` wired into inbox
   filter and share picker, global search chat hits, in-chat debounced server
   search merged with local; server 412 passed, mobile 1697, clippy 0 new
-  (`d065b6a`). Remaining: inline Instagram reel playback in chat (bridge-meta
-  single-media endpoint + server route + `LinkPreviewCard` inline `expo-video`
-  player) and Reels entry from the home action menu (design done),
-  WhatsApp-calls fallback decision, and translation of the ~1650 placeholder
-  keys into 18 locales.
+  (`d065b6a`).
+- **Post-deploy gaps.** Reels mobile (`8de97b9`, `57d0c02`) and `reels.*`
+  translations (`02689a6`) are deployed in OTA `c82840a2`, but real-device
+  checks (inline reel playback/Reels entry, live WhatsApp call event and
+  notification, OTA pickup) are still pending. All 18 non-English locales are
+  translated (`55654d4` fr added after OTA `c82840a2`), but `fr` needs the next
+  OTA. Full WhatsApp protocol calls (`baileys-voip`) were not shipped and
+  await Jáchym's decision. iOS/TestFlight stays blocked (no macOS/signing
+  pipeline) and desktop crate tests are skipped for disk space.
 
 ### 0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57 (2026-12-20)
 

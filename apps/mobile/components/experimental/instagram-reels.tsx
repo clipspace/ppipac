@@ -49,7 +49,7 @@ import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { colors, fonts, radius, space } from "@/lib/theme";
 import type { InstagramReelItem } from "@/lib/types";
-import { createPlaybackArbiter } from "@/lib/video-playback";
+import { sharedPlaybackArbiter } from "@/lib/video-playback";
 
 type VideoModule = typeof import("expo-video");
 
@@ -63,8 +63,8 @@ function loadVideoModule(): VideoModule | null {
 
 const videoModule = loadVideoModule();
 
-/** Shared across reels in this view so only one clip can ever play at once. */
-const playback = createPlaybackArbiter();
+/** App-wide arbitration so only one clip can ever play at once. */
+const playback = sharedPlaybackArbiter;
 
 const MAX_EMPTY_PAGE_HOPS = 10;
 

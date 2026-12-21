@@ -137,6 +137,8 @@ pub struct PendingMutation {
 /// The phone is notified right away; the words never touch the disk.
 #[derive(Debug, Clone)]
 pub struct PendingBridgeMessage {
+    /// `"message"` or `"call"`; the unlock replay dispatches on it.
+    pub kind: String,
     pub data: serde_json::Value,
     pub source: Source,
     pub account_id: Option<Uuid>,
@@ -1194,6 +1196,7 @@ mod tests {
 
     fn pending_bridge(timestamp_ms: i64) -> PendingBridgeMessage {
         PendingBridgeMessage {
+            kind: "message".to_owned(),
             data: serde_json::json!({ "timestamp_ms": timestamp_ms }),
             source: Source::Whatsapp,
             account_id: None,

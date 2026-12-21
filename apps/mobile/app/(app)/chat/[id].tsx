@@ -162,6 +162,7 @@ import {
   quoteForPrivateReply,
 } from "@/lib/private-reply";
 import { usePreferences } from "@/lib/use-preferences";
+import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 
 function optimisticMessage(
   chatId: string,
@@ -742,6 +743,22 @@ export default function ConversationScreen() {
   // stable when a message arrives and `MessageRow`'s memo survives.
   const mergedMessagesRef = useRef(mergedMessages);
   mergedMessagesRef.current = mergedMessages;
+
+  // A direct WhatsApp chat gets a call action only when the peer's number can
+  // honestly be resolved; groups, channels and other sources never do.
+  const callPhone = useMemo(
+    () =>
+      whatsappCallPhone({
+        chat,
+        participants,
+        contacts,
+        messages: mergedMessages,
+      }),
+    [chat, participants, contacts, mergedMessages],
+  );
+  const callPeer = useCallback(() => {
+    if (callPhone) void openWhatsAppCall(callPhone);
+  }, [callPhone]);
 
   // In-chat search queries the full history on the server (debounced, one
   // in-flight request at a time) and keeps the local loaded hits immediately.
@@ -2324,6 +2341,13 @@ export default function ConversationScreen() {
             </View>
           </View>
         </Pressable>
+        {callPhone ? (
+          <IconButton
+            icon="phone"
+            label={t("call.button")}
+            onPress={callPeer}
+          />
+        ) : null}
         <IconButton
           icon="search"
           label={t("chat.searchAllMessages")}
@@ -2543,6 +2567,7 @@ export default function ConversationScreen() {
       <ContactProfileSheet
         chatId={chatId}
         chatTitle={chatTitle}
+        source={chat?.source ?? "local"}
         sender={profileSender}
         participants={participants}
         contacts={contacts}

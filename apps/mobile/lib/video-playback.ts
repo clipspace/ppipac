@@ -179,3 +179,10 @@ export function createPlaybackArbiter() {
 }
 
 export type PlaybackArbiter = ReturnType<typeof createPlaybackArbiter>;
+
+/**
+ * App-wide arbiter shared by inline chat reels, the full-screen viewer and
+ * the reels pager, so playing one clip always pauses whichever clip was
+ * playing before, even across surfaces.
+ */
+export const sharedPlaybackArbiter = createPlaybackArbiter();

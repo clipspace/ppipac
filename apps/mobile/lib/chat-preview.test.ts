@@ -69,4 +69,15 @@ describe("inbox preview semantics", () => {
       receipt: null,
     });
   });
+
+  it("gives a call a phone or video glyph", () => {
+    expect(
+      previewSemantics(message({ kind: "call", raw_metadata: { is_video: false } }))
+        .glyph,
+    ).toBe("phone");
+    expect(
+      previewSemantics(message({ kind: "call", raw_metadata: { is_video: true } }))
+        .glyph,
+    ).toBe("video");
+  });
 });

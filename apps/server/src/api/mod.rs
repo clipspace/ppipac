@@ -141,6 +141,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/accounts/{id}/instagram/feed", get(instagram_feed))
         .route("/accounts/{id}/instagram/reels", get(instagram_reels))
+        .route("/accounts/{id}/instagram/media", get(instagram_media))
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route(
@@ -1449,13 +1450,56 @@ fn media_body(kind: MediaKind) -> &'static str {
     }
 }
 
+fn call_notification_title(metadata: Option<&Value>) -> &'static str {
+    match metadata
+        .and_then(|value| value.get("status"))
+        .and_then(Value::as_str)
+    {
+        Some("missed") => "Missed call",
+        Some("declined") => "Declined call",
+        _ => "Call",
+    }
+}
+
+fn call_notification_caller(
+    metadata: Option<&Value>,
+    sender_name: Option<&str>,
+    chat_title: &str,
+) -> String {
+    if let Some(name) = sender_name.map(str::trim).filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    if let Some(phone) = metadata
+        .and_then(|value| value.get("caller_phone_number"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|phone| !phone.is_empty())
+    {
+        return phone.to_owned();
+    }
+    let conversation = chat_title.trim();
+    if conversation.is_empty() {
+        "Unknown caller".to_owned()
+    } else {
+        conversation.to_owned()
+    }
+}
+
 /// The message line on its own, without the `Sender: ` prefix: what a
 /// `MessagingStyle` bubble shows under the sender's name.
-fn notification_content(kind: MessageKind, text: Option<&str>, media: Option<&MediaRef>) -> String {
+fn notification_content(
+    kind: MessageKind,
+    text: Option<&str>,
+    media: Option<&MediaRef>,
+    metadata: Option<&Value>,
+) -> String {
     // A poll notification reads like WhatsApp's "sent a poll": never put the
     // question, options or votes into the shade.
     if kind == MessageKind::Poll {
         return "sent a poll".to_owned();
+    }
+    if kind == MessageKind::Call {
+        return call_notification_title(metadata).to_owned();
     }
     // A view-once photo must not put its caption or "Photo" into the shade;
     // the banner only says that there is something to open.
@@ -1486,7 +1530,18 @@ fn notification_text(
     kind: MessageKind,
     text: Option<&str>,
     media: Option<&MediaRef>,
+    metadata: Option<&Value>,
 ) -> (String, String) {
+    if kind == MessageKind::Call {
+        let title = call_notification_title(metadata);
+        let caller = call_notification_caller(metadata, sender_name, chat_title);
+        let is_video = metadata
+            .and_then(|value| value.get("is_video"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let label = if is_video { "Video call" } else { "Call" };
+        return (title.to_owned(), format!("{caller} · {label}"));
+    }
     let sender = sender_name.map(str::trim).filter(|name| !name.is_empty());
     let conversation = chat_title.trim();
     let title = if conversation.is_empty() {
@@ -1494,7 +1549,7 @@ fn notification_text(
     } else {
         conversation.to_owned()
     };
-    let content = notification_content(kind, text, media);
+    let content = notification_content(kind, text, media, metadata);
     let body = match sender {
         Some(name) if kind == MessageKind::Poll || !name.eq_ignore_ascii_case(&title) => {
             format!("{name}: {content}")
@@ -1578,8 +1633,10 @@ pub(crate) async fn notify_incoming(
     let is_poll = message.kind == MessageKind::Poll;
     let text = message.text.as_deref();
     let media = message.media.as_ref();
-    let (title, body) = notification_text(chat_title, sender_name, message.kind, text, media);
-    let content = notification_content(message.kind, text, media);
+    let metadata = message.raw_metadata.as_ref();
+    let (title, body) =
+        notification_text(chat_title, sender_name, message.kind, text, media, metadata);
+    let content = notification_content(message.kind, text, media, metadata);
     // Polls never mention anyone; don't let a question containing `@name`
     // bypass the mentions-only notification filter or carry its text along.
     let mention_text = if is_poll { None } else { text };
@@ -1644,7 +1701,7 @@ pub(crate) async fn notify_locked_local(
     pending: &crate::local::PendingLocal,
 ) {
     let (title, body) = locked_local_notification(pending);
-    let content = notification_content(pending.kind, pending.text.as_deref(), None);
+    let content = notification_content(pending.kind, pending.text.as_deref(), None, None);
     deliver_push(
         state,
         user,
@@ -1705,6 +1762,7 @@ fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, S
         pending.kind,
         pending.text.as_deref(),
         media_ref.as_ref(),
+        None,
     )
 }
 
@@ -1717,6 +1775,9 @@ async fn queue_locked_event(
     context: EventContext,
     scope_key: &str,
 ) -> Result<Json<Value>, AppError> {
+    if envelope.kind == "call" {
+        return queue_locked_call_event(state, user, envelope, context, scope_key).await;
+    }
     if envelope.kind != "message" {
         // Edits, receipts, typing and presence only make sense against stored
         // data; queueing them would just replay stale state later.
@@ -1744,6 +1805,7 @@ async fn queue_locked_event(
         .push_bridge(
             user.id,
             crate::local::PendingBridgeMessage {
+                kind: "message".to_owned(),
                 data,
                 source: context.source,
                 account_id: context.account_id,
@@ -1776,8 +1838,14 @@ async fn queue_locked_event(
             event.message.kind,
             text.as_deref(),
             media.as_ref(),
+            event.raw_metadata.as_ref(),
         );
-        let content = notification_content(event.message.kind, text.as_deref(), media.as_ref());
+        let content = notification_content(
+            event.message.kind,
+            text.as_deref(),
+            media.as_ref(),
+            event.raw_metadata.as_ref(),
+        );
         // No chat or message ids while the vault is locked, and no picture:
         // the signed media route resolves through storage that is not open.
         deliver_push(
@@ -1818,6 +1886,96 @@ async fn queue_locked_event(
     Ok(Json(json!({"ok": true, "queued": true})))
 }
 
+/// Park a terminal call while the vault is locked, wake the phone once with the
+/// same call banner the unlocked path would show, and replay it on unlock with
+/// notifications off so the call is stored without a second push.
+async fn queue_locked_call_event(
+    state: &AppState,
+    user: &User,
+    envelope: BridgeEventEnvelope,
+    context: EventContext,
+    scope_key: &str,
+) -> Result<Json<Value>, AppError> {
+    let data = envelope.data.clone();
+    let event: CallEvent = parse_event_data::<CallEvent>(envelope.data, "call")?;
+    let Some(status) = call_terminal_status(&event) else {
+        let _ = state
+            .db
+            .record_bridge_event(scope_key, &envelope.event_id, user.id)
+            .await?;
+        return Ok(Json(json!({"ok": true, "ignored": true})));
+    };
+    let timestamp_ms = envelope
+        .timestamp
+        .as_deref()
+        .map_or_else(now, parse_timestamp)
+        .timestamp_millis();
+    let queued = state
+        .local
+        .push_bridge(
+            user.id,
+            crate::local::PendingBridgeMessage {
+                kind: "call".to_owned(),
+                data,
+                source: context.source,
+                account_id: context.account_id,
+                timestamp_ms,
+            },
+        )
+        .await;
+    if !queued {
+        tracing::warn!(
+            user_id = %user.id,
+            event_id = %envelope.event_id,
+            %timestamp_ms,
+            "locked-vault queue refused a bridge call; not marking it delivered"
+        );
+        return Err(AppError::retry_later(
+            "the locked-vault queue is full and this event is older than the queued ones",
+        ));
+    }
+    let chat_title = call_chat_title(&event);
+    let metadata = call_metadata(&event, status);
+    let (title, body) = notification_text(
+        &chat_title,
+        None,
+        MessageKind::Call,
+        None,
+        None,
+        Some(&metadata),
+    );
+    let banner_text = notification_content(MessageKind::Call, None, None, Some(&metadata));
+    let call_timestamp_ms = parse_timestamp(&event.timestamp).timestamp_millis();
+    deliver_push(
+        state,
+        user,
+        None,
+        None,
+        title,
+        body,
+        None,
+        None,
+        None,
+        BannerMeta {
+            text: Some(banner_text),
+            sender_name: None,
+            sender_id: Some(event.sender_remote_id.clone()),
+            kind: Some(MessageKind::Call.as_str().to_owned()),
+            timestamp: Some(call_timestamp_ms.to_string()),
+            sender_avatar: None,
+            is_group: Some(event.is_group),
+            source: Some(context.source.as_str().to_owned()),
+            unread: None,
+        },
+    )
+    .await;
+    let _ = state
+        .db
+        .record_bridge_event(scope_key, &envelope.event_id, user.id)
+        .await?;
+    Ok(Json(json!({"ok": true, "queued": true})))
+}
+
 /// Replay messages that arrived while the vault was locked. The phone already
 /// saw a notification, so `notify` is off to avoid a second banner.
 pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
@@ -1838,16 +1996,26 @@ pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
             source: item.source,
             account_id: item.account_id,
         };
-        let event = match serde_json::from_value::<MessageEvent>(item.data.clone()) {
-            Ok(event) => event,
-            Err(error) => {
-                tracing::warn!(%error, "queued bridge message no longer parses");
-                continue;
+        let result = if item.kind == "call" {
+            match serde_json::from_value::<CallEvent>(item.data.clone()) {
+                Ok(event) => handle_call_event(state, &storage, user, event, context, false).await,
+                Err(error) => {
+                    tracing::warn!(%error, "queued bridge call no longer parses");
+                    continue;
+                }
+            }
+        } else {
+            match serde_json::from_value::<MessageEvent>(item.data.clone()) {
+                Ok(event) => {
+                    handle_bridge_message(state, &storage, user, event, context, false).await
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "queued bridge message no longer parses");
+                    continue;
+                }
             }
         };
-        if let Err(error) =
-            handle_bridge_message(state, &storage, user, event, context, false).await
-        {
+        if let Err(error) = result {
             tracing::debug!(
                 code = error.code(),
                 "could not replay a queued bridge message"
@@ -3793,6 +3961,97 @@ async fn instagram_reels(
         .await
         .map_err(instagram_browse_error)?;
     Ok(Json(page))
+}
+
+#[derive(Debug, Deserialize)]
+struct InstagramMediaQuery {
+    url: Option<String>,
+}
+
+/// Media lookup failures keep the browse mapping, except that a bridge 404
+/// means Instagram has no media for this shortcode (not a missing route).
+fn instagram_media_error(error: crate::bridge::BridgeError) -> AppError {
+    use crate::bridge::BridgeError;
+    match &error {
+        BridgeError::Status { status: 404 } => AppError::not_found("Instagram media not found."),
+        BridgeError::Rejected {
+            status: 404,
+            message,
+            ..
+        } => AppError::not_found(
+            message
+                .clone()
+                .unwrap_or_else(|| "Instagram media not found.".to_owned()),
+        ),
+        _ => instagram_browse_error(error),
+    }
+}
+
+/// Extract the media shortcode from a shared Instagram link without fetching
+/// anything. Only the known post/reel path shapes on Instagram hosts are
+/// accepted, so arbitrary URLs never reach the bridge.
+fn instagram_shortcode_from_url(raw: &str) -> Result<String, AppError> {
+    const INVALID_URL: &str = "expected an Instagram post or reel URL";
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(AppError::bad_request("url is required"));
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| AppError::bad_request(INVALID_URL))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return Err(AppError::bad_request(INVALID_URL));
+    }
+    if !matches!(
+        parsed.host_str(),
+        Some("instagram.com" | "www.instagram.com" | "m.instagram.com")
+    ) {
+        return Err(AppError::bad_request(
+            "only Instagram post or reel links are supported",
+        ));
+    }
+    let path = parsed.path();
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let mut parts = path.split('/');
+    if parts.next() != Some("") {
+        return Err(AppError::bad_request(INVALID_URL));
+    }
+    let kind = parts.next();
+    let shortcode = parts.next();
+    if parts.next().is_some()
+        || !matches!(kind, Some("reel" | "reels" | "p" | "tv"))
+        || !is_instagram_shortcode(shortcode.unwrap_or(""))
+    {
+        return Err(AppError::bad_request(INVALID_URL));
+    }
+    Ok(shortcode.unwrap_or("").to_owned())
+}
+
+fn is_instagram_shortcode(shortcode: &str) -> bool {
+    (5..=32).contains(&shortcode.len())
+        && shortcode
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+async fn instagram_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramMediaQuery>,
+) -> Result<Json<crate::bridge::InstagramMediaResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let shortcode = instagram_shortcode_from_url(query.url.as_deref().unwrap_or(""))?;
+    let item = state
+        .bridge_for(Source::Instagram)
+        .instagram_media_account(id, &shortcode)
+        .await
+        .map_err(instagram_media_error)?;
+    Ok(Json(crate::bridge::InstagramMediaResponse {
+        items: vec![item],
+    }))
 }
 
 /// The sign-in mode requested by an account's credentials. Missing means `bot`
@@ -8322,6 +8581,26 @@ struct PollEvent {
     poll: Poll,
 }
 
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct CallEvent {
+    chat_remote_id: String,
+    call_id: String,
+    sender_remote_id: String,
+    timestamp: String,
+    status: String,
+    #[serde(default)]
+    is_video: bool,
+    #[serde(default)]
+    is_group: bool,
+    #[serde(default)]
+    offline: bool,
+    #[serde(default)]
+    caller_phone_number: Option<String>,
+    #[serde(default)]
+    latency_ms: Option<u64>,
+}
+
 async fn find_chat_scoped(
     storage: &UserStorage,
     remote_id: &str,
@@ -8773,6 +9052,10 @@ async fn bridge_events(
             let data = parse_event_data::<PollEvent>(envelope.data, "poll")?;
             handle_poll_event(&state, &storage, user_id, data, context).await?;
         }
+        "call" => {
+            let data = parse_event_data::<CallEvent>(envelope.data, "call")?;
+            handle_call_event(&state, &storage, &user, data, context, true).await?;
+        }
         "contacts" => {
             let data = parse_event_data::<ContactsEvent>(envelope.data, "contacts")?;
             upsert_contacts_event(&storage, data.contacts, context).await?;
@@ -8839,10 +9122,10 @@ async fn bridge_events(
         }
         other => {
             // Kinds the bridge can emit that this build does not model yet
-            // (WhatsApp stories, call signalling, channels). Acknowledge them so
-            // the dispatcher stops retrying, but say so once with the kind — a
-            // silent 404/400 here is what sent receipts to the bin.
-            if matches!(other, "status" | "call" | "newsletter") {
+            // (WhatsApp stories, channels). Acknowledge them so the dispatcher
+            // stops retrying, but say so once with the kind — a silent 404/400
+            // here is what sent receipts to the bin.
+            if matches!(other, "status" | "newsletter") {
                 tracing::warn!(
                     kind = other,
                     event_id = %envelope.event_id,
@@ -9501,6 +9784,178 @@ async fn handle_receipt(
                 }
             }),
         );
+    }
+    Ok(())
+}
+
+fn call_terminal_status(event: &CallEvent) -> Option<&'static str> {
+    match event.status.as_str() {
+        "timeout" | "terminate" => Some("missed"),
+        "reject" => Some("declined"),
+        "accept" => Some("answered"),
+        _ => None,
+    }
+}
+
+fn call_status_rank(status: &str) -> u8 {
+    match status {
+        "answered" => 3,
+        "declined" => 2,
+        "missed" => 1,
+        _ => 0,
+    }
+}
+
+fn call_chat_title(event: &CallEvent) -> String {
+    if let Some(phone) = event
+        .caller_phone_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return phone.to_owned();
+    }
+    let sender = event.sender_remote_id.trim();
+    let user = sender.split_once('@').map_or(sender, |(user, _)| user);
+    let user = user.split(':').next().unwrap_or(user);
+    if !user.is_empty() {
+        return user.to_owned();
+    }
+    let remote = event.chat_remote_id.trim();
+    let user = remote.split_once('@').map_or(remote, |(user, _)| user);
+    user.to_owned()
+}
+
+fn call_metadata(event: &CallEvent, status: &str) -> Value {
+    let mut metadata = json!({
+        "call_id": event.call_id.clone(),
+        "status": status,
+        "is_video": event.is_video,
+        "is_group": event.is_group,
+    });
+    if let Some(phone) = event
+        .caller_phone_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        metadata["caller_phone_number"] = Value::String(phone.to_owned());
+    }
+    metadata
+}
+
+#[allow(clippy::too_many_lines)]
+async fn handle_call_event(
+    state: &AppState,
+    storage: &UserStorage,
+    user: &User,
+    event: CallEvent,
+    context: EventContext,
+    notify: bool,
+) -> Result<(), AppError> {
+    let Some(incoming_status) = call_terminal_status(&event) else {
+        tracing::debug!(
+            call_id = %event.call_id,
+            status = %event.status,
+            "non-terminal call status ignored"
+        );
+        return Ok(());
+    };
+    let chat_event = ChatEvent {
+        remote_id: event.chat_remote_id.clone(),
+        title: call_chat_title(&event),
+        kind: if event.is_group {
+            ChatKind::Group
+        } else {
+            ChatKind::Direct
+        },
+        lid_remote_id: None,
+        avatar_url: None,
+        pinned: None,
+        muted_until: None,
+        unread_count: None,
+        historical: false,
+    };
+    let chat = upsert_chat_event(storage, &chat_event, context).await?;
+    if chat.left_at.is_some() {
+        return Ok(());
+    }
+    let remote_id = format!("call:{}", event.call_id);
+    if let Some(existing) = storage
+        .find_message_by_remote_id(chat.id, &remote_id)
+        .await?
+    {
+        let existing_status = existing
+            .raw_metadata
+            .as_ref()
+            .and_then(|value| value.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or(incoming_status);
+        let existing_rank = call_status_rank(existing_status);
+        let next_status = if (event.status == "terminate" && existing_rank > 0)
+            || existing_rank > call_status_rank(incoming_status)
+        {
+            existing_status
+        } else {
+            incoming_status
+        };
+        let mut metadata = call_metadata(&event, next_status);
+        if event
+            .caller_phone_number
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+        {
+            if let Some(phone) = existing
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("caller_phone_number"))
+                .cloned()
+            {
+                metadata["caller_phone_number"] = phone;
+            }
+        }
+        if existing.raw_metadata.as_ref() == Some(&metadata) {
+            return Ok(());
+        }
+        storage.set_raw_metadata(existing.id, &metadata).await?;
+        let updated = load_message(storage, existing.id).await?;
+        index_message(state, user.id, storage, &updated).await;
+        broadcast_message(state, user.id, "message.updated", &updated);
+        return Ok(());
+    }
+    let metadata = call_metadata(&event, incoming_status);
+    let message = storage
+        .insert_message(NewMessage {
+            client_id: None,
+            id: None,
+            chat_id: chat.id,
+            remote_id: Some(remote_id),
+            sender_id: Some(event.sender_remote_id.clone()),
+            sender_name: None,
+            sender_avatar: None,
+            direction: Direction::Incoming,
+            kind: MessageKind::Call,
+            text: None,
+            media_id: None,
+            timestamp: parse_timestamp(&event.timestamp),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Delivered,
+            raw_metadata: Some(metadata),
+            poll: None,
+            thread_id: None,
+            source: context.source,
+            account_id: context.account_id,
+        })
+        .await?;
+    index_message(state, user.id, storage, &message).await;
+    storage.increment_unread(chat.id).await?;
+    broadcast_message(state, user.id, "message.new", &message);
+    let chat = load_chat(storage, chat.id).await?;
+    broadcast_chat(state, storage, user.id, chat.clone()).await?;
+    if notify {
+        notify_incoming(state, user, chat.id, &message, &chat.title, None).await;
     }
     Ok(())
 }
@@ -11387,6 +11842,7 @@ mod tests {
             MessageKind::Text,
             Some("see you at six"),
             None,
+            None,
         );
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: see you at six");
@@ -11398,51 +11854,137 @@ mod tests {
             MessageKind::Text,
             Some("@125413296730353 ty des taky ight"),
             None,
+            None,
         );
         assert_eq!(body, "Damian Losos: @1254… ty des taky ight");
 
         // A direct chat is already named after the sender, so the name is not
         // printed twice.
-        let (title, body) =
-            notification_text("Anna", Some("Anna"), MessageKind::Text, Some("hi"), None);
+        let (title, body) = notification_text(
+            "Anna",
+            Some("Anna"),
+            MessageKind::Text,
+            Some("hi"),
+            None,
+            None,
+        );
         assert_eq!(title, "Anna");
         assert_eq!(body, "hi");
 
         // A local direct room passes an empty title: the sender becomes it.
         let (title, body) =
-            notification_text("", Some("Anna"), MessageKind::Text, Some("hi"), None);
+            notification_text("", Some("Anna"), MessageKind::Text, Some("hi"), None, None);
         assert_eq!(title, "Anna");
         assert_eq!(body, "hi");
 
         let image = plain_image();
-        let (title, body) =
-            notification_text("Team", Some("Anna"), MessageKind::Image, None, Some(&image));
+        let (title, body) = notification_text(
+            "Team",
+            Some("Anna"),
+            MessageKind::Image,
+            None,
+            Some(&image),
+            None,
+        );
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: Photo");
 
         let mut voice = plain_image();
         voice.kind = MediaKind::Audio;
-        let (_, body) =
-            notification_text("Anna", Some("Anna"), MessageKind::Audio, None, Some(&voice));
+        let (_, body) = notification_text(
+            "Anna",
+            Some("Anna"),
+            MessageKind::Audio,
+            None,
+            Some(&voice),
+            None,
+        );
         assert_eq!(body, "Voice message");
 
         // Polls read like WhatsApp's "sent a poll" in groups and 1:1 chats, and
         // never leak the question or options into the banner.
-        let (title, body) =
-            notification_text("Team", Some("Kubík"), MessageKind::Poll, Some("Nga"), None);
+        let (title, body) = notification_text(
+            "Team",
+            Some("Kubík"),
+            MessageKind::Poll,
+            Some("Nga"),
+            None,
+            None,
+        );
         assert_eq!(title, "Team");
         assert_eq!(body, "Kubík: sent a poll");
-        let (title, body) =
-            notification_text("Kubík", Some("Kubík"), MessageKind::Poll, Some("Nga"), None);
+        let (title, body) = notification_text(
+            "Kubík",
+            Some("Kubík"),
+            MessageKind::Poll,
+            Some("Nga"),
+            None,
+            None,
+        );
         assert_eq!(title, "Kubík");
         assert_eq!(body, "Kubík: sent a poll");
         assert_eq!(
-            notification_content(MessageKind::Poll, Some("Nga"), None),
+            notification_content(MessageKind::Poll, Some("Nga"), None, None),
             "sent a poll"
         );
 
+        // Calls name the outcome in the title and the caller in the body.
+        let missed = json!({
+            "call_id": "CALL-1",
+            "status": "missed",
+            "is_video": true,
+            "is_group": false,
+            "caller_phone_number": "+15550001111",
+        });
+        let (title, body) = notification_text(
+            "Anna",
+            Some("Anna"),
+            MessageKind::Call,
+            None,
+            None,
+            Some(&missed),
+        );
+        assert_eq!(title, "Missed call");
+        assert_eq!(body, "Anna · Video call");
+        assert_eq!(
+            notification_content(MessageKind::Call, None, None, Some(&missed)),
+            "Missed call"
+        );
+        let answered = json!({
+            "call_id": "CALL-2",
+            "status": "answered",
+            "is_video": false,
+            "is_group": false,
+        });
+        let (title, body) = notification_text(
+            "Family",
+            Some("Kubík"),
+            MessageKind::Call,
+            None,
+            None,
+            Some(&answered),
+        );
+        assert_eq!(title, "Call");
+        assert_eq!(body, "Kubík · Call");
+        let declined = json!({
+            "call_id": "CALL-3",
+            "status": "declined",
+            "is_video": false,
+            "is_group": false,
+        });
+        let (title, body) = notification_text(
+            "+15550001111",
+            None,
+            MessageKind::Call,
+            None,
+            None,
+            Some(&declined),
+        );
+        assert_eq!(title, "Declined call");
+        assert_eq!(body, "+15550001111 · Call");
+
         // The locked-vault envelope carries neither a chat nor a sender.
-        let (title, body) = notification_text("", None, MessageKind::Text, None, None);
+        let (title, body) = notification_text("", None, MessageKind::Text, None, None, None);
         assert_eq!(title, "ppipac");
         assert_eq!(body, "New message");
     }
@@ -15690,12 +16232,13 @@ mod tests {
             notification_content(
                 MessageKind::Image,
                 Some("look at this secret"),
-                Some(&media)
+                Some(&media),
+                None
             ),
             "Tap to view once"
         );
         assert_eq!(
-            notification_content(MessageKind::Image, None, Some(&media)),
+            notification_content(MessageKind::Image, None, Some(&media), None),
             "Tap to view once"
         );
         let (title, body) = notification_text(
@@ -15704,6 +16247,7 @@ mod tests {
             MessageKind::Image,
             Some("look at this secret"),
             Some(&media),
+            None,
         );
         assert_eq!(title, "Bob");
         assert_eq!(body, "Tap to view once");
@@ -24408,6 +24952,29 @@ mod tests {
         })
     }
 
+    fn call_event_data(
+        chat_remote: &str,
+        call_id: &str,
+        status: &str,
+        is_video: bool,
+        caller_phone: Option<&str>,
+    ) -> Value {
+        let mut data = json!({
+            "chat_remote_id": chat_remote,
+            "call_id": call_id,
+            "sender_remote_id": chat_remote,
+            "timestamp": "2026-12-02T18:00:00Z",
+            "status": status,
+            "is_video": is_video,
+            "is_group": false,
+            "offline": false,
+        });
+        if let Some(phone) = caller_phone {
+            data["caller_phone_number"] = json!(phone);
+        }
+        data
+    }
+
     #[tokio::test]
     async fn rules_crud_ownership_and_validation() {
         let server = TestServer::new().await;
@@ -25509,6 +26076,7 @@ mod tests {
                     .push_bridge(
                         user.id,
                         crate::local::PendingBridgeMessage {
+                            kind: "message".to_owned(),
                             data: json!({}),
                             source: Source::Whatsapp,
                             account_id: None,
@@ -27811,6 +28379,388 @@ mod tests {
         assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
     }
 
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn call_events_become_call_messages_and_notify_once() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "caller1").await;
+        let remote = "15550001111@s.whatsapp.net";
+
+        // Signalling statuses are ignored: no chat row, no message, no push.
+        for (index, status) in ["offer", "ringing", "preaccept", "transport", "relaylatency"]
+            .iter()
+            .enumerate()
+        {
+            let (code, body) = server
+                .json(bridge_event(
+                    &server,
+                    "call",
+                    user.id,
+                    &format!("evt-call-ring-{index}"),
+                    call_event_data(remote, "CALL-1", status, true, Some("+15550001111")),
+                ))
+                .await;
+            assert_eq!(code, StatusCode::OK, "{status}: {body}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "ringing must not notify"
+        );
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert!(
+            body["chats"].as_array().expect("chats").is_empty(),
+            "ringing must not create a chat: {body}"
+        );
+
+        // timeout -> missed call: unknown caller chat is created and notified once.
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-timeout",
+                call_event_data(remote, "CALL-1", "timeout", true, Some("+15550001111")),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a terminal call notifies once"
+        );
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1, "{body}");
+        assert_eq!(chats[0]["title"], "+15550001111");
+        assert_eq!(chats[0]["last_message_preview"], "Call");
+        assert_eq!(chats[0]["unread_count"], 1);
+        let chat_id = chats[0]["id"].as_str().expect("chat id").to_owned();
+
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        let first_id = messages[0]["id"].as_str().expect("id").to_owned();
+        assert_eq!(messages[0]["kind"], "call");
+        assert_eq!(messages[0]["direction"], "incoming");
+        assert!(messages[0]["text"].is_null(), "{body}");
+        assert_eq!(messages[0]["raw_metadata"]["call_id"], "CALL-1");
+        assert_eq!(messages[0]["raw_metadata"]["status"], "missed");
+        assert_eq!(messages[0]["raw_metadata"]["is_video"], true);
+        assert_eq!(messages[0]["raw_metadata"]["is_group"], false);
+        assert_eq!(
+            messages[0]["raw_metadata"]["caller_phone_number"],
+            "+15550001111"
+        );
+
+        // A repeated terminal status (new event id) leaves the row and push alone.
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-timeout-replay",
+                call_event_data(remote, "CALL-1", "timeout", true, Some("+15550001111")),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+
+        // accept + terminate update the same row to answered, no duplicate, no push.
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-accept",
+                call_event_data(remote, "CALL-1", "accept", true, Some("+15550001111")),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-terminate",
+                call_event_data(remote, "CALL-1", "terminate", true, None),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "status updates must not re-notify"
+        );
+
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "one row per call: {body}");
+        assert_eq!(messages[0]["id"], first_id);
+        assert_eq!(messages[0]["raw_metadata"]["status"], "answered");
+        assert_eq!(
+            messages[0]["raw_metadata"]["caller_phone_number"], "+15550001111",
+            "terminate without a phone keeps the stored caller"
+        );
+        assert_eq!(messages[0]["raw_metadata"]["is_video"], true);
+
+        // Replaying the same event id is answered as a duplicate.
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-accept",
+                call_event_data(remote, "CALL-1", "accept", true, Some("+15550001111")),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true, "{body}");
+    }
+
+    #[tokio::test]
+    async fn call_status_mapping_handles_declined_and_terminate_without_accept() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "caller2").await;
+        let remote = "15550002222@s.whatsapp.net";
+
+        // reject -> declined; terminate without a prior accept -> missed.
+        for (event_id, call_id, status) in [
+            ("evt-call-reject", "CALL-REJ", "reject"),
+            ("evt-call-terminate-alone", "CALL-TERM", "terminate"),
+        ] {
+            let (code, body) = server
+                .json(bridge_event(
+                    &server,
+                    "call",
+                    user.id,
+                    event_id,
+                    call_event_data(remote, call_id, status, false, None),
+                ))
+                .await;
+            assert_eq!(code, StatusCode::OK, "{status}: {body}");
+        }
+
+        // Unknown status and bogus call ids are ignored without a row.
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-unknown-status",
+                call_event_data(remote, "CALL-BOGUS", "bogus", false, None),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+
+        // A group call with no phone number falls back to the sender digits.
+        let group_remote = "120363-calls@g.us";
+        let mut group_data = call_event_data(group_remote, "CALL-GROUP", "timeout", false, None);
+        group_data["is_group"] = json!(true);
+        group_data["sender_remote_id"] = json!("15550003333@s.whatsapp.net");
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-group",
+                group_data,
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(remote, None)
+            .await
+            .expect("direct lookup")
+            .expect("direct call chat created");
+        assert_eq!(chat.title, "15550002222");
+        assert_eq!(chat.kind, ChatKind::Direct);
+        let page = storage
+            .list_messages(chat.id, None, 20, false, None)
+            .await
+            .expect("messages");
+        assert_eq!(page.messages.len(), 2, "bogus status must not create a row");
+        let declined = storage
+            .find_message_by_remote_id(chat.id, "call:CALL-REJ")
+            .await
+            .expect("declined lookup")
+            .expect("declined call");
+        assert_eq!(
+            declined
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("status")),
+            Some(&json!("declined"))
+        );
+        let terminated = storage
+            .find_message_by_remote_id(chat.id, "call:CALL-TERM")
+            .await
+            .expect("terminate lookup")
+            .expect("terminate-only call");
+        assert_eq!(
+            terminated
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("status")),
+            Some(&json!("missed"))
+        );
+
+        let group_chat = storage
+            .get_chat_by_remote_id_scoped(group_remote, None)
+            .await
+            .expect("group lookup")
+            .expect("group call chat created");
+        assert_eq!(group_chat.kind, ChatKind::Group);
+        assert_eq!(group_chat.title, "15550003333");
+        let group_call = storage
+            .find_message_by_remote_id(group_chat.id, "call:CALL-GROUP")
+            .await
+            .expect("group call lookup")
+            .expect("group call");
+        assert_eq!(
+            group_call
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("is_group")),
+            Some(&json!(true))
+        );
+    }
+
+    #[tokio::test]
+    async fn locked_vault_call_replays_without_second_notification() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user, key) = register_encrypted(&server, "caller3").await;
+        let dek = crypto::b64_encode(key.as_bytes());
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let remote = "15550004444@s.whatsapp.net";
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-locked",
+                call_event_data(remote, "CALL-LOCKED", "reject", false, None),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a locked vault still wakes the phone once"
+        );
+
+        // Unlock replays the call into storage without a second banner.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let mut replayed = None;
+        for _ in 0..100 {
+            if let Ok(Some(chat)) = storage.get_chat_by_remote_id_scoped(remote, None).await {
+                let found = storage
+                    .find_message_by_remote_id(chat.id, "call:CALL-LOCKED")
+                    .await
+                    .expect("replayed call lookup");
+                if let Some(message) = found {
+                    replayed = Some(message);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let message = replayed.expect("queued call was replayed after unlock");
+        assert_eq!(message.kind, MessageKind::Call);
+        assert_eq!(
+            message
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("status")),
+            Some(&json!("declined"))
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "replay must not send a second notification"
+        );
+
+        // The queued event id was recorded, so a bridge retry is a duplicate.
+        let (code, body) = server
+            .json(bridge_event(
+                &server,
+                "call",
+                user.id,
+                "evt-call-locked",
+                call_event_data(remote, "CALL-LOCKED", "reject", false, None),
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true, "{body}");
+    }
+
     /// Kinds the bridge emits but this server does not model are acknowledged
     /// (so the dispatcher does not retry them) while truly unknown kinds still
     /// fail with a named reason instead of a bare 404.
@@ -27819,7 +28769,7 @@ mod tests {
         let server = TestServer::new().await;
         let (_token, user) = register_plain(&server, "kinds-ignored").await;
 
-        for (index, kind) in ["status", "call", "newsletter"].iter().enumerate() {
+        for (index, kind) in ["status", "newsletter"].iter().enumerate() {
             let (status, body) = server
                 .json(bridge_event(
                     &server,
@@ -28295,6 +29245,235 @@ mod tests {
         let (status, body) = server.json(get_request(&too_long, &token)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"]["message"], "cursor is too long");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_media_route_resolves_shared_links_and_maps_errors() {
+        #[allow(clippy::type_complexity)]
+        let captured: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let media_sink = Arc::clone(&captured);
+        let media_route = Router::new().route(
+            "/accounts/{account}/instagram/media",
+            get(
+                move |Path(account): Path<String>,
+                      Query(query): Query<HashMap<String, String>>| {
+                    let sink = Arc::clone(&media_sink);
+                    async move {
+                        let shortcode = query.get("shortcode").cloned();
+                        sink.lock().expect("capture").push((
+                            format!("/accounts/{account}/instagram/media"),
+                            shortcode.clone(),
+                        ));
+                        match shortcode.as_deref() {
+                            Some("expiredabc") => (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({
+                                    "error": {
+                                        "code": "unauthorized",
+                                        "message": "Instagram signed this session out. Sign in again to reconnect.",
+                                    }
+                                })),
+                            )
+                                .into_response(),
+                            Some("missingabc") => (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({
+                                    "error": {
+                                        "code": "not_found",
+                                        "message": "Instagram media not found.",
+                                    }
+                                })),
+                            )
+                                .into_response(),
+                            _ => Json(json!({
+                                "items": [{
+                                    "id": "5001_42",
+                                    "caption": null,
+                                    "author": {
+                                        "pk": "42",
+                                        "username": "alice",
+                                        "full_name": "Alice",
+                                        "avatar_url": null,
+                                    },
+                                    "taken_at": 1_700_001_000,
+                                    "play_count": 100,
+                                    "like_count": 7,
+                                    "video_url": "https://cdn.example/reel.mp4",
+                                    "thumbnail_url": null,
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "duration_ms": 15_200,
+                                }],
+                            }))
+                            .into_response(),
+                        }
+                    }
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, media_route).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "media").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let other = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (bob_token, _bob) = register_plain(&server, "media-bob").await;
+
+        let media_request = |account_id: Uuid, link: &str, token: &str| {
+            let query: String = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("url", link)
+                .finish();
+            get_request(
+                &format!("/api/v1/accounts/{account_id}/instagram/media?{query}"),
+                token,
+            )
+        };
+
+        // A shared reel link with tracking query resolves its shortcode.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://www.instagram.com/reel/Dd4130dzCrh/?igsh=tracking",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["id"], "5001_42");
+        assert_eq!(
+            body["items"][0]["video_url"],
+            "https://cdn.example/reel.mp4"
+        );
+
+        // `/p/`, `/reels/` and `/tv/` links are accepted too.
+        for link in [
+            "https://instagram.com/p/Dd4130dzCrh",
+            "http://www.instagram.com/reels/Dd4130dzCrh/",
+            "https://m.instagram.com/tv/Dd4130dzCrh",
+        ] {
+            let (status, body) = server.json(media_request(account.id, link, &token)).await;
+            assert_eq!(status, StatusCode::OK, "{link}: {body}");
+        }
+        assert_eq!(
+            captured.lock().expect("capture").as_slice(),
+            [
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+                (
+                    format!("/accounts/{}/instagram/media", account.id),
+                    Some("Dd4130dzCrh".to_owned()),
+                ),
+            ]
+        );
+        let calls_after_success = captured.lock().expect("capture").len();
+
+        // Non-Instagram hosts and malformed or fake shortcodes are rejected
+        // before anything is sent to the bridge.
+        for link in [
+            "",
+            "https://evil.example/reel/Dd4130dzCrh",
+            "https://instagram.com.evil.example/reel/Dd4130dzCrh",
+            "ftp://instagram.com/reel/Dd4130dzCrh",
+            "https://instagram.com/user/alice",
+            "https://instagram.com/reel/abc",
+            "https://instagram.com/reel/bad!code",
+            "https://instagram.com/reel/Dd4130dzCrh/extra",
+            "https://instagram.com/reel/Dd4130dzCrh/extrashortcode",
+        ] {
+            let (status, body) = server.json(media_request(account.id, link, &token)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{link}: {body}");
+            assert_eq!(body["error"]["code"], "bad_request", "{link}: {body}");
+        }
+        let missing_url = get_request(
+            &format!("/api/v1/accounts/{}/instagram/media", account.id),
+            &token,
+        );
+        let (status, body) = server.json(missing_url).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            captured.lock().expect("capture").len(),
+            calls_after_success,
+            "invalid URLs must never reach the bridge"
+        );
+
+        // Cross-user and non-Instagram accounts are rejected by ownership.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://instagram.com/reel/Dd4130dzCrh",
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+        let (status, body) = server
+            .json(media_request(
+                other.id,
+                "https://instagram.com/reel/Dd4130dzCrh",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert_eq!(captured.lock().expect("capture").len(), calls_after_success);
+
+        // Bridge 401 becomes the session-expired code.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://instagram.com/reel/expiredabc",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"]["code"], "instagram_session_expired");
+        assert_eq!(
+            body["error"]["message"],
+            "Instagram signed this session out. Sign in again to reconnect."
+        );
+
+        // Bridge 404 means Instagram has no media for that shortcode.
+        let (status, body) = server
+            .json(media_request(
+                account.id,
+                "https://instagram.com/reel/missingabc",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "not_found");
+        assert_eq!(body["error"]["message"], "Instagram media not found.");
     }
 
     fn drain_ws_events(
@@ -29157,7 +30336,7 @@ mod tests {
         assert!(!row.ephemeral);
         assert!(row.expires_at.is_none());
         assert_eq!(
-            notification_content(copy.kind, copy.text.as_deref(), Some(media_ref)),
+            notification_content(copy.kind, copy.text.as_deref(), Some(media_ref), None),
             "a normal photo"
         );
         // A normal photo opens without the view-once `open=1` commit.

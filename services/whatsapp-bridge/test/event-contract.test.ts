@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { receiptEvent, reactionEvent } from "../src/whatsapp/extras.js";
+import { callEvent, receiptEvent, reactionEvent } from "../src/whatsapp/extras.js";
 
 /**
  * The bridge and the server are two languages with one wire contract. A drift
@@ -62,12 +62,12 @@ function serverStructFields(name: string): string[] {
 
 /**
  * Kinds the WhatsApp bridge deliberately emits but the server does not model
- * (stories, call signalling, channels). The server acknowledges them and logs
- * the kind, so they are dropped visibly rather than retried or 404'd. Every
- * other kind here must have a server arm, and an ignored kind must stay
- * unhandled — if the server starts consuming one, this list has to shrink.
+ * (stories, channels). The server acknowledges them and logs the kind, so they
+ * are dropped visibly rather than retried or 404'd. Every other kind here must
+ * have a server arm, and an ignored kind must stay unhandled — if the server
+ * starts consuming one, this list has to shrink.
  */
-const SERVER_IGNORES = ["status", "call", "newsletter"] as const;
+const SERVER_IGNORES = ["status", "newsletter"] as const;
 
 describe("bridge → server event contract", () => {
   it("handles every kind the bridge can emit (or documents the drop)", () => {
@@ -131,5 +131,39 @@ describe("bridge → server event contract", () => {
     ]) {
       expect(data).toHaveProperty(required);
     }
+  });
+
+  it("emits call fields under the names CallEvent deserializes", () => {
+    const declared = new Set(serverStructFields("CallEvent"));
+    const data = callEvent({
+      chatId: "15550002222@s.whatsapp.net",
+      from: "15550002222@s.whatsapp.net",
+      callerPn: "+15550002222",
+      isGroup: false,
+      id: "CALL-1",
+      date: new Date("2026-12-14T09:34:35.000Z"),
+      isVideo: true,
+      status: "timeout",
+      offline: false,
+      latencyMs: 12,
+    });
+    for (const key of Object.keys(data)) {
+      expect(declared.has(key), `server CallEvent has no ${key}`).toBe(true);
+    }
+    for (const required of [
+      "chat_remote_id",
+      "call_id",
+      "sender_remote_id",
+      "timestamp",
+      "status",
+      "is_video",
+      "is_group",
+      "offline",
+    ]) {
+      expect(data).toHaveProperty(required);
+    }
+    expect(data.chat_remote_id).toBe("15550002222@s.whatsapp.net");
+    expect(data.call_id).toBe("CALL-1");
+    expect(data.status).toBe("timeout");
   });
 });
