@@ -85,9 +85,9 @@ fun pollVoteCount(poll: Poll): Int {
  * `counts_partial` and carrying a tally row for every option); a complete
  * snapshot may lower counts or drop voters. A partial or sparse update is
  * merged monotonically: per-option counts never decrease, options are unioned,
- * and the result stays marked `counts_partial`. This instance's own ballot is
- * never in the network update, so [Poll.votes] is always kept. Network voter
- * identities (`Poll.voters` in RN) are not modelled in the port yet.
+ * voters are unioned by identity with known names preserved, and the result
+ * stays marked `counts_partial`. This instance's own ballot is never in the
+ * network update, so [Poll.votes] is always kept.
  */
 fun mergePollUpdate(current: Poll, incoming: Poll): Poll {
     if (!current.native || !incoming.native) return incoming
@@ -120,13 +120,55 @@ fun mergePollUpdate(current: Poll, incoming: Poll): Poll {
         }
         PollTotal(option.id, count)
     }
+    val voters: List<PollVoter> = when {
+        incoming.anonymous -> emptyList()
+        completeSnapshot -> {
+            val positive = totals.any { it.count > 0 }
+            // A public snapshot with positive counts but no voter list is an
+            // older bridge that reported totals only: keep the identities
+            // already shown.
+            if (incoming.voters.isEmpty() && positive && current.voters.isNotEmpty()) {
+                current.voters
+            } else {
+                incoming.voters.map { preservePollVoterName(it, current.voters) }
+            }
+        }
+        else -> {
+            val merged = current.voters
+                .map { it.copy(options = it.options.toList()) }
+                .toMutableList()
+            incoming.voters.forEach { voter ->
+                val position = merged.indexOfFirst { it.id == voter.id }
+                if (position >= 0) {
+                    val previous = merged[position]
+                    val oldName = previous.name?.trim()
+                    val name = voter.name?.takeIf { it.isNotBlank() } ?: oldName
+                    merged[position] = voter.copy(
+                        options = voter.options.toList(),
+                        name = name?.takeIf { it.isNotEmpty() },
+                    )
+                } else {
+                    merged.add(preservePollVoterName(voter, current.voters))
+                }
+            }
+            merged
+        }
+    }
     return incoming.copy(
         options = options,
         anonymous = current.anonymous || incoming.anonymous,
         totals = totals,
         votes = current.votes,
+        voters = if (current.anonymous || incoming.anonymous) emptyList() else voters,
         countsPartial = !completeSnapshot,
     )
+}
+
+/** Keep a name already known for this voter when the update omits it. */
+private fun preservePollVoterName(voter: PollVoter, known: List<PollVoter>): PollVoter {
+    if (!voter.name.isNullOrBlank()) return voter
+    val oldName = known.firstOrNull { it.id == voter.id }?.name?.trim()
+    return if (oldName.isNullOrEmpty()) voter else voter.copy(name = oldName)
 }
 
 fun pollPercent(count: Int, total: Int): Int {
@@ -217,19 +259,19 @@ fun pollVoteAffordance(
 }
 
 /**
- * Whether one of my polls may be closed from the card. Native and local
- * polls need their own capability; the port assumes the WhatsApp-like source
- * has both (row 43).
+ * Whether one of my polls may be closed from the card. Only a local poll can
+ * be closed from the app: a native poll belongs to the network (beta e4eb145).
+ * The local-polls capability is assumed on until the source matrix (row 43).
  */
 fun canClosePoll(
     poll: Poll,
     isMine: Boolean,
-    nativePolls: Boolean = true,
     localPolls: Boolean = true,
     now: Long = System.currentTimeMillis(),
 ): Boolean {
     if (!isMine || !pollIsOpen(poll, now)) return false
-    return if (poll.native) nativePolls else localPolls
+    if (poll.native) return false
+    return localPolls
 }
 
 /* ---------------------------------------------------------------- ballot */
@@ -296,11 +338,60 @@ fun applyPollVote(
     return voted.copy(totals = pollTotals(voted))
 }
 
-/** Named voters for one option; an anonymous poll never names anyone. */
-fun votersForOption(poll: Poll, optionId: String): List<PollVote> {
+/**
+ * The people a poll shows as having picked one option.
+ *
+ * A native poll carries [Poll.voters] (only when WhatsApp does not hide them);
+ * a local poll, or a server that predates the field, keeps identities on
+ * [Poll.votes] instead. An anonymous poll always answers with nobody: the
+ * counts stay, the names do not.
+ */
+fun votersForOption(poll: Poll, optionId: String): List<PollVoter> {
     if (poll.anonymous) return emptyList()
-    return poll.votes.filter { it.optionId == optionId && it.voterName != null }
+    if (poll.voters.isNotEmpty()) {
+        return poll.voters.filter { it.options.contains(optionId) }
+    }
+    val fromVotes = LinkedHashMap<String, PollVoter>()
+    poll.votes.forEach { vote ->
+        if (vote.optionId != optionId) return@forEach
+        val name = vote.voterName ?: return@forEach
+        val previous = fromVotes[vote.voterId]
+        fromVotes[vote.voterId] = PollVoter(
+            id = vote.voterId,
+            name = name,
+            options = (previous?.options ?: emptyList()) + optionId,
+        )
+    }
+    return fromVotes.values.toList()
 }
+
+/** One option's named voters, the groups the votes sheet lists. */
+data class PollVoterGroup(
+    val option: PollOption,
+    val count: Int,
+    val voters: List<PollVoter>,
+)
+
+/**
+ * The groups a "View votes" sheet lists: every option with at least one named
+ * voter, its tally count and the voters in the order the poll gave them. An
+ * anonymous poll, or one whose bridge never saw a name, lists nothing.
+ */
+fun pollVoterGroups(poll: Poll): List<PollVoterGroup> {
+    val tally = pollTally(poll)
+    return poll.options.mapNotNull { option ->
+        val voters = votersForOption(poll, option.id).filter { !it.name.isNullOrBlank() }
+        if (voters.isEmpty()) return@mapNotNull null
+        PollVoterGroup(
+            option = option,
+            count = tally.counts.firstOrNull { it.optionId == option.id }?.count ?: 0,
+            voters = voters,
+        )
+    }
+}
+
+/** Whether the card offers "View votes": a public poll with a named voter. */
+fun canViewPollVotes(poll: Poll): Boolean = !poll.anonymous && pollVoterGroups(poll).isNotEmpty()
 
 /* ------------------------------------------------------------------- copy */
 
@@ -366,7 +457,7 @@ fun pollFooter(poll: Poll, tally: PollTally, now: Long = System.currentTimeMilli
         val plural = if (tally.total == 1) "vote" else "votes"
         "${tally.total} $plural${if (tally.partial) " · partial" else ""}"
     } else {
-        "Votes hidden"
+        "No votes seen on this device"
     }
     val expiry = if (poll.closed || poll.expiresAt != null) pollExpiryLabel(poll, now) else ""
     return if (expiry.isEmpty()) votes else "$votes · $expiry"

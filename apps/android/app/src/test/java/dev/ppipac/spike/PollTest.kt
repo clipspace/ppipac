@@ -6,8 +6,11 @@ import dev.ppipac.spike.data.PollOption
 import dev.ppipac.spike.data.PollTotal
 import dev.ppipac.spike.data.PollVote
 import dev.ppipac.spike.data.PollVoteAffordance
+import dev.ppipac.spike.data.PollVoter
 import dev.ppipac.spike.data.applyPollVote
 import dev.ppipac.spike.data.ballotToSend
+import dev.ppipac.spike.data.canClosePoll
+import dev.ppipac.spike.data.canViewPollVotes
 import dev.ppipac.spike.data.mergePollTotals
 import dev.ppipac.spike.data.mergePollUpdate
 import dev.ppipac.spike.data.nextPollBallot
@@ -22,6 +25,7 @@ import dev.ppipac.spike.data.pollTally
 import dev.ppipac.spike.data.pollTotals
 import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteCount
+import dev.ppipac.spike.data.pollVoterGroups
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.selectedPollOptions
 import dev.ppipac.spike.data.voteErrorMessage
@@ -45,6 +49,7 @@ class PollTest {
         anonymous: Boolean = false,
         closed: Boolean = false,
         expiresAt: String? = null,
+        voters: List<PollVoter> = emptyList(),
     ) = Poll(
         id = "p1",
         question = "Lunch?",
@@ -56,6 +61,7 @@ class PollTest {
         native = native,
         countsPartial = countsPartial,
         votes = votes,
+        voters = voters,
         totals = totals,
     )
 
@@ -106,7 +112,7 @@ class PollTest {
         // The local ballot still merges, but the number is never rendered.
         assertEquals(1, tally.total)
         assertEquals("–", pollCountLabel(1, tally))
-        assertEquals("Votes hidden", pollFooter(poll, tally))
+        assertEquals("No votes seen on this device", pollFooter(poll, tally))
     }
 
     @Test
@@ -325,8 +331,106 @@ class PollTest {
     @Test
     fun namedVotersAreHiddenOnAnAnonymousPoll() {
         val votes = listOf(vote("o1", "a", "Anna"), vote("o1", "b"))
-        assertEquals(listOf("Anna"), votersForOption(poll(votes = votes), "o1").map { it.voterName })
+        assertEquals(listOf("Anna"), votersForOption(poll(votes = votes), "o1").map { it.name })
         assertTrue(votersForOption(poll(votes = votes, anonymous = true), "o1").isEmpty())
+    }
+
+    @Test
+    fun voterIdentitiesComeFromVotersFirstThenFromNamedVotes() {
+        val voters = listOf(
+            PollVoter("a", "Anna", listOf("o1", "o2")),
+            PollVoter("b", null, listOf("o2")),
+        )
+        val withVoters = poll(
+            voters = voters,
+            votes = listOf(vote("o1", "a", "Anna"), vote("o2", "c", "Cyril")),
+        )
+        assertEquals(listOf("a"), votersForOption(withVoters, "o1").map { it.id })
+        assertEquals(listOf("a", "b"), votersForOption(withVoters, "o2").map { it.id })
+
+        // A server that predates the field keeps identities on the votes.
+        val fromVotes = poll(votes = listOf(vote("o1", "a", "Anna"), vote("o1", "b")))
+        assertEquals(listOf("a"), votersForOption(fromVotes, "o1").map { it.id })
+    }
+
+    @Test
+    fun aPartialUpdateUnionsVotersByIdentityAndKeepsKnownNames() {
+        val current = poll(
+            native = true,
+            voters = listOf(PollVoter("a", "Anna", listOf("o1"))),
+            totals = listOf(PollTotal("o1", 2), PollTotal("o2", 1)),
+        )
+        val partial = poll(
+            native = true,
+            countsPartial = true,
+            voters = listOf(PollVoter("a", null, listOf("o1", "o2")), PollVoter("b", "Boris", listOf("o2"))),
+            totals = listOf(PollTotal("o1", 1)),
+        )
+        val merged = mergePollUpdate(current, partial)
+        assertEquals(listOf("a", "b"), merged.voters.map { it.id })
+        assertEquals(listOf("Anna", "Boris"), merged.voters.map { it.name })
+        assertEquals(listOf("o1", "o2"), merged.voters.first().options)
+    }
+
+    @Test
+    fun aCompleteSnapshotReplacesVotersUnlessItIsAnOlderTotalsOnlyBridge() {
+        val current = poll(
+            native = true,
+            voters = listOf(PollVoter("a", "Anna", listOf("o1"))),
+            totals = listOf(PollTotal("o1", 2), PollTotal("o2", 1)),
+        )
+        val complete = poll(
+            native = true,
+            voters = listOf(PollVoter("b", "Boris", listOf("o2"))),
+            totals = listOf(PollTotal("o1", 0), PollTotal("o2", 3)),
+        )
+        assertEquals(listOf("b"), mergePollUpdate(current, complete).voters.map { it.id })
+
+        val totalsOnly = poll(
+            native = true,
+            totals = listOf(PollTotal("o1", 4), PollTotal("o2", 0)),
+        )
+        assertEquals(listOf("a"), mergePollUpdate(current, totalsOnly).voters.map { it.id })
+    }
+
+    @Test
+    fun anonymityClearsVotersAndVoterGroupsListOnlyNamedPeople() {
+        val voters = listOf(
+            PollVoter("a", "Anna", listOf("o1")),
+            PollVoter("b", " ", listOf("o2")),
+            PollVoter("c", "Cyril", listOf("o2")),
+        )
+        val visible = poll(
+            native = true,
+            voters = voters,
+            totals = listOf(PollTotal("o1", 3), PollTotal("o2", 2)),
+        )
+        val groups = pollVoterGroups(visible)
+        assertEquals(listOf("o1", "o2"), groups.map { it.option.id })
+        assertEquals(listOf(3, 2), groups.map { it.count })
+        assertEquals(listOf("Anna"), groups[0].voters.map { it.name })
+        assertEquals(listOf("Cyril"), groups[1].voters.map { it.name })
+        assertTrue(canViewPollVotes(visible))
+        assertFalse(canViewPollVotes(visible.copy(anonymous = true)))
+        assertTrue(pollVoterGroups(visible.copy(anonymous = true)).isEmpty())
+
+        val hidden = poll(native = true, anonymous = true, voters = voters)
+        assertTrue(mergePollUpdate(hidden, visible).voters.isEmpty())
+    }
+
+    @Test
+    fun onlyMyLocalPollCanBeClosed() {
+        assertTrue(canClosePoll(poll(), isMine = true))
+        assertFalse(canClosePoll(poll(), isMine = false))
+        assertFalse(canClosePoll(poll(native = true), isMine = true))
+        assertFalse(canClosePoll(poll(closed = true), isMine = true))
+        assertFalse(canClosePoll(poll(), isMine = true, localPolls = false))
+    }
+
+    @Test
+    fun anUnknownTallyReadsAsNoVotesSeen() {
+        val unknown = poll(native = true, countsPartial = true)
+        assertEquals("No votes seen on this device", pollFooter(unknown, pollTally(unknown)))
     }
 
     @Test

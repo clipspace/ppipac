@@ -49,11 +49,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -130,12 +132,15 @@ import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.PollVoteAffordance
+import dev.ppipac.spike.data.PollVoter
+import dev.ppipac.spike.data.PollVoterGroup
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.UploadPhase
 import dev.ppipac.spike.data.albumCellSize
 import dev.ppipac.spike.data.ballotToSend
 import dev.ppipac.spike.data.canClosePoll
 import dev.ppipac.spike.data.canVoteInPoll
+import dev.ppipac.spike.data.canViewPollVotes
 import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
@@ -166,6 +171,7 @@ import dev.ppipac.spike.data.pollPrompt
 import dev.ppipac.spike.data.pollTally
 import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteFailure
+import dev.ppipac.spike.data.pollVoterGroups
 import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.sameConversationGroup
@@ -1872,6 +1878,7 @@ private fun PollCard(
     var selected by remember(poll.id) { mutableStateOf(mine) }
     var pending by remember(poll.id) { mutableStateOf(false) }
     var error by remember(poll.id) { mutableStateOf<String?>(null) }
+    var votesOpen by remember(poll.id) { mutableStateOf(false) }
     // A new ballot from the server (or the optimistic patch) is the truth;
     // only a rejected tap is rolled back locally.
     LaunchedEffect(mine) { selected = mine }
@@ -1888,6 +1895,10 @@ private fun PollCard(
     val changed = !sameBallot(selected, mine)
     val removing = mine.isNotEmpty() && selected.isEmpty()
     val canClose = canClosePoll(poll, isMine)
+    val canViewVotes = canViewPollVotes(poll)
+    val voterGroups = if (canViewVotes) pollVoterGroups(poll) else emptyList()
+    val footer = pollFooter(poll, tally) +
+        if (poll.anonymous && tally.known) " · voter names hidden" else ""
 
     fun cast(optionIds: List<String>, previous: List<String>) {
         if (!acceptingVotes || submitting) return
@@ -1954,9 +1965,15 @@ private fun PollCard(
                     acceptingVotes = acceptingVotes,
                     readOnly = affordance == PollVoteAffordance.ReadOnly,
                     multiple = poll.multiple,
-                    voters = votersForOption(poll, option.id),
+                    voters = votersForOption(poll, option.id)
+                        .filter { !it.name.isNullOrBlank() },
                     onClick = { press(option.id) },
                 )
+            }
+        }
+        if (canViewVotes) {
+            TextButton(onClick = { votesOpen = true }) {
+                Text("View votes", color = Ppipac.success)
             }
         }
         Row(
@@ -1965,7 +1982,7 @@ private fun PollCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = pollFooter(poll, tally),
+                text = footer,
                 style = pollMicro(),
                 color = Ppipac.muted,
                 modifier = Modifier.weight(1f),
@@ -1999,6 +2016,108 @@ private fun PollCard(
                 Text(if (busy) "Closing…" else "Close poll", color = Ppipac.success)
             }
         }
+        if (votesOpen) {
+            PollVotesSheet(poll = poll, groups = voterGroups, onClose = { votesOpen = false })
+        }
+    }
+}
+
+/**
+ * The votes sheet behind "View votes", `Sheet` in `poll-card.tsx`: the poll
+ * question, then one group per option with named voters (initials avatar and
+ * name). Anonymous polls and polls without a named voter never open it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PollVotesSheet(
+    poll: Poll,
+    groups: List<PollVoterGroup>,
+    onClose: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState()
+    val tally = pollTally(poll)
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = sheetState,
+        containerColor = Ppipac.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(
+                    text = "Votes",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
+                    color = Ppipac.text,
+                )
+                Text(
+                    text = poll.question,
+                    style = pollMicro(),
+                    color = Ppipac.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            groups.forEach { group ->
+                Column(Modifier.padding(top = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = group.option.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Ppipac.text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = pollCountLabel(group.count, tally),
+                            style = pollMicro(),
+                            color = Ppipac.muted,
+                        )
+                    }
+                    group.voters.forEach { voter ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .background(
+                                        Color(android.graphics.Color.parseColor(colorForKey(voter.id))),
+                                        CircleShape,
+                                    ),
+                            ) {
+                                Text(
+                                    text = initials(voter.name.orEmpty()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Ppipac.ground,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Text(
+                                text = voter.name ?: "Unknown voter",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Ppipac.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2016,7 +2135,7 @@ private fun PollOptionRow(
     acceptingVotes: Boolean,
     readOnly: Boolean,
     multiple: Boolean,
-    voters: List<dev.ppipac.spike.data.PollVote>,
+    voters: List<PollVoter>,
     onClick: () -> Unit,
 ) {
     // The result bar grows with a fraction instead of a width change, so a vote
@@ -2100,7 +2219,7 @@ private fun PollOptionRow(
                 )
             }
             if (voters.isNotEmpty()) {
-                val names = voters.mapNotNull { it.voterName }.take(4).joinToString(", ")
+                val names = voters.mapNotNull { it.name }.take(4).joinToString(", ")
                 Text(
                     text = names + if (voters.size > 4) " +${voters.size - 4}" else "",
                     style = pollMicro(),

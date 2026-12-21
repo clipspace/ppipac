@@ -1201,13 +1201,13 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         if (state.offline) throw Exception(offlineCopy(OfflineAction.Vote))
         state = state.copy(pollBusyId = message.id)
         val userId = state.userId.orEmpty()
-        patchPoll(message.id, applyPollVote(poll, optionIds, userId, null))
+        patchPoll(message, applyPollVote(poll, optionIds, userId, null))
         try {
-            patchPoll(message.id, api.votePoll(message.id, optionIds))
+            patchPoll(message, api.votePoll(message.id, optionIds))
         } catch (cause: Exception) {
             // The pre-vote poll is the rollback, independent of the network: a
             // refresh that also fails must not leave the refused vote cached.
-            patchPoll(message.id, poll)
+            patchPoll(message, poll)
             // A fresh read can still add the server's real ballot and totals;
             // it improves the rollback, but is never what performs it.
             val fresh = try {
@@ -1216,7 +1216,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 null
             }
             val restored = rollbackPollVote(poll, fresh)
-            if (restored != null && restored != poll) patchPoll(message.id, restored)
+            if (restored != null && restored != poll) {
+                patchPoll(message, restored)
+            }
             throw cause
         } finally {
             state = state.copy(pollBusyId = null)
@@ -1228,7 +1230,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         if (state.pollBusyId != null) return
         state = state.copy(pollBusyId = message.id)
         try {
-            patchPoll(message.id, api.closePoll(message.id))
+            patchPoll(message, api.closePoll(message.id))
         } catch (error: Exception) {
             state = state.copy(failure = describe(error))
         } finally {
@@ -1240,25 +1242,60 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
      * Create a poll in the open chat. The server sends it where the chat lives
      * and answers with the saved message; the log and the inbox rows take it
      * in place, as `createPoll` in `chat/[id].tsx` inserts the answer into the
-     * message cache and remembers it. A failure propagates to the sheet so it
-     * can keep the draft open and print the reason.
+     * message cache and remembers it. The chat is captured before the request,
+     * so an answer that arrives after the reader left lands in that chat's
+     * cached page instead of whatever is open now. A failure propagates to the
+     * sheet so it can keep the draft open and print the reason.
      */
     suspend fun createPoll(poll: PollCreate) {
-        val route = state.route as? Route.Chat ?: return
-        val saved = api.createPoll(route.id, poll)
+        val chatId = (state.route as? Route.Chat)?.id ?: return
+        val saved = api.createPoll(chatId, poll)
+        val route = state.route as? Route.Chat
+        if (route?.id == chatId && !state.loadingMessages) {
+            state = state.copy(messages = MessageCache.insertMessage(state.messages, saved))
+        } else {
+            val workspace = cache
+            val page = workspace?.messages?.get(chatId)
+            if (workspace != null && page != null) {
+                cache = workspace.copy(
+                    messages = workspace.messages +
+                        (chatId to MessageCache.insertMessage(page, saved)),
+                )
+            }
+        }
         state = state.copy(
-            messages = MessageCache.insertMessage(state.messages, saved),
-            chats = MessageCache.applyMessageToChats(state.chats, saved, route.id),
+            chats = MessageCache.applyMessageToChats(state.chats, saved, chatId),
         )
         rememberWorkspace()
     }
 
-    /** Replace one message's poll on screen and in the cache, then save. */
-    private fun patchPoll(messageId: String, poll: Poll) {
+    /**
+     * Replace one message's poll in the open log or in the page cached for its
+     * chat, refresh the inbox row and save. A response must land in the chat
+     * that asked for it even when the reader has already left it.
+     */
+    private fun patchPoll(message: Message, poll: Poll) {
+        val chatId = message.chatId
+        if ((state.route as? Route.Chat)?.id == chatId) {
+            state = state.copy(
+                messages = RealtimeEvents.patchLoadedPoll(state.messages, message.id, poll),
+            )
+        } else {
+            val workspace = cache
+            val page = workspace?.messages?.get(chatId)
+            if (workspace != null && page != null) {
+                val next = RealtimeEvents.patchLoadedPoll(page, message.id, poll)
+                if (next != page) {
+                    cache = workspace.copy(messages = workspace.messages + (chatId to next))
+                }
+            }
+        }
         state = state.copy(
-            messages = state.messages.map {
-                if (it.id == messageId) it.copy(poll = poll) else it
-            },
+            chats = MessageCache.applyMessageToChats(
+                state.chats,
+                message.copy(poll = poll),
+                chatId,
+            ),
         )
         rememberWorkspace()
     }

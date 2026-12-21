@@ -84,6 +84,18 @@ data class PollVote(
     val at: String = "",
 )
 
+/**
+ * One person's visible ballot on a native poll, `PollVoter` in
+ * `apps/mobile/lib/types.ts`. Only non-anonymous polls carry these; the name is
+ * resolved by the server and may be missing for a voter the chat knows nothing
+ * about.
+ */
+data class PollVoter(
+    val id: String,
+    val name: String? = null,
+    val options: List<String> = emptyList(),
+)
+
 data class PollTotal(val optionId: String, val count: Int)
 
 /**
@@ -106,6 +118,11 @@ data class Poll(
      */
     val countsPartial: Boolean = false,
     val votes: List<PollVote> = emptyList(),
+    /**
+     * Who voted for what on a native, non-anonymous poll, as far as the bridge
+     * could see. Empty on anonymous polls: WhatsApp never sends those names.
+     */
+    val voters: List<PollVoter> = emptyList(),
     val totals: List<PollTotal> = emptyList(),
 )
 
@@ -361,6 +378,37 @@ private fun normalizePollVotes(input: Any?): List<PollVote> {
     return votes
 }
 
+private fun normalizePollVoters(input: Any?, options: List<PollOption>): List<PollVoter> {
+    val array = input as? JSONArray ?: return emptyList()
+    val valid = options.map { it.id }.toSet()
+    val voters = ArrayList<PollVoter>(array.length())
+    for (index in 0 until array.length()) {
+        val record = array.optJSONObject(index) ?: continue
+        val id = record.optStringOrNull("id")
+            ?: record.optStringOrNull("voter_id")
+            ?: record.optStringOrNull("voterId")
+            ?: continue
+        val selected = ArrayList<String>()
+        val raw = record.opt("options") as? JSONArray
+        if (raw != null) {
+            for (optionIndex in 0 until raw.length()) {
+                val optionId = raw.opt(optionIndex) as? String ?: continue
+                if (valid.contains(optionId)) selected.add(optionId)
+            }
+        }
+        voters.add(
+            PollVoter(
+                id = id,
+                name = record.optStringOrNull("name")
+                    ?: record.optStringOrNull("voter_name")
+                    ?: record.optStringOrNull("voterName"),
+                options = selected,
+            ),
+        )
+    }
+    return voters
+}
+
 private fun normalizePollTotals(input: Any?, options: List<PollOption>): List<PollTotal> {
     if (input is JSONArray) {
         val totals = ArrayList<PollTotal>(input.length())
@@ -399,6 +447,7 @@ internal fun JSONObject.toPoll(): Poll? {
         native = optBoolean("native", false),
         countsPartial = opt("counts_partial") == true,
         votes = normalizePollVotes(opt("votes")),
+        voters = normalizePollVoters(opt("voters"), options),
         totals = normalizePollTotals(opt("totals"), options),
     )
 }
@@ -429,6 +478,19 @@ internal fun pollToJson(poll: Poll): JSONObject = JSONObject()
                         .put("voter_id", it.voterId)
                         .put("voter_name", it.voterName ?: JSONObject.NULL)
                         .put("at", it.at),
+                )
+            }
+        },
+    )
+    .put(
+        "voters",
+        JSONArray().apply {
+            poll.voters.forEach { voter ->
+                put(
+                    JSONObject()
+                        .put("id", voter.id)
+                        .put("name", voter.name ?: JSONObject.NULL)
+                        .put("options", JSONArray().apply { voter.options.forEach { put(it) } }),
                 )
             }
         },
