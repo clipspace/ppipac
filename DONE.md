@@ -6,6 +6,56 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### OTA `96326b8b` + manifest deep-link fix `749e761` (JS-only, 2026-12-21 ~07:42)
+
+- **Symptom:** Jáchym's device Diagnostics → "Last app error":
+  `Cannot make a deep link into a standalone app with no custom scheme defined`.
+- **Root cause:** the OTA manifest `extra.expoClient` written by
+  `apps/mobile/scripts/publish-ota.mjs` had only
+  `{name, slug, version, sdkVersion}`. On OTA-launched bundles
+  `expo-constants` returns that manifest's `extra.expoClient` as
+  `Constants.expoConfig`, so `expo-linking`'s `resolveScheme` throws (the
+  embedding/build config `apps/mobile/app.json:5` already had
+  `"scheme": "ppipac"` and the AndroidManifest intent filter already existed).
+  Consumers: `expo-router` `link/linking.js` `createURL('/')` (try/catch) and
+  `Unmatched.js` (unguarded), `expo-share-intent` `getScheme`. Recorded by
+  `apps/mobile/lib/crash-report.ts` `installCrashHandler` via
+  `ErrorUtils.setGlobalHandler` → kv `ppipac.lastCrash.v1` → shown in
+  `components/settings/device-section.tsx`.
+- **Fix `749e761`** (`fix(ota): carry scheme and android/ios ids in OTA manifest expoClient`):
+  `publish-ota.mjs` now loads the resolved public Expo config via
+  `npx expo config --type public --json`; new
+  `apps/mobile/scripts/ota-manifest.mjs` with whitelisted `buildExpoClient` +
+  `validateExpoClient` (throws if scheme / android.package /
+  ios.bundleIdentifier mismatch app config); emitted `extra.expoClient`: name,
+  slug, version, sdkVersion, runtimeVersion, scheme, orientation, platforms,
+  android {package, versionCode, permissions, blockedPermissions,
+  predictiveBackGestureEnabled}, ios {bundleIdentifier, supportsTablet,
+  infoPlist}; deliberately excludes `hostUri`, `googleServicesFile`, full
+  `extra`/`eas`, `plugins`, secrets. Tests
+  `apps/mobile/lib/ota-manifest.test.ts` (11 tests). No native rebuild / no
+  version bump.
+- **Independent audit findings:** required fields were `scheme` (missing,
+  highest risk), `android.package`/`ios.bundleIdentifier` (missing),
+  `runtimeVersion` (missing, used by device diagnostics
+  `device-section.tsx:155-156`); `hostUri` must stay absent; `expo-updates`
+  reads top-level manifest keys (unchanged shape).
+- **New OTA runtime 0.6.0:** id `96326b8b-0ab8-5cd7-affe-3037bcadebdb`,
+  createdAt `2026-12-21T06:42:02.389Z` (published from clean worktree at
+  `749e761`; supersedes `190bb6f6…`), launch
+  `_expo/static/js/android/index-11e6de1b7f74b06dace49e93a5d42846.hbc`
+  (9,471,785 B), 49 assets / 50 entries, 51 files / 11.39 MB; all modes 664;
+  hashes 50/50 local; verified live manifest `extra.expoClient.scheme ==
+  "ppipac"`, `runtimeVersion "0.6.0"`, `android.package` /
+  `ios.bundleIdentifier` `dev.ppipac.mobile`, forbidden-key grep none;
+  `/api/v1/updates/manifest` (local+public 200 multipart) serves the new id +
+  scheme + runtime + ids; `latest.json` unchanged (0.6.28/57, sha256
+  `68dc8264…`); services not restarted (active since 23:23:32); backups
+  `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261221-073110.json` +
+  `/tmp/opencode/ota-0.6.0-android-pre-deploy-20261221-073110/`.
+- **Pending:** device check — accept OTA `96326b8b`, restart, confirm
+  Diagnostics no longer logs the deep-link error.
+
 ### OTA `190bb6f6` (JS-only, 2026-12-20 ~23:58)
 
 - Final OTA published from `6d7add4` on top of OTA `c82840a2`, superseding it
