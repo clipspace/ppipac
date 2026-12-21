@@ -53,12 +53,12 @@ function samePalette(a: CustomEmojiPalette, b: CustomEmojiPalette): boolean {
 }
 
 /**
- * Push the palette to the account preference and seed the query cache. The
- * local record stays the source for the UI; offline/signed-out/older-server
- * failures are ignored and the next action or launch retries.
+ * Serialize server PATCHes so a reconcile push and a local save/delete cannot
+ * race: whichever action was issued later always reaches the server last.
  */
-async function pushPreference(palette: CustomEmojiPalette): Promise<void> {
-  const wire = serializeCustomEmojiPalette(palette);
+let pushChain: Promise<void> = Promise.resolve();
+
+async function doPushPreference(wire: string): Promise<void> {
   try {
     const [{ api }, { queryClient, queryKeys }] = await Promise.all([
       import("./api"),
@@ -74,15 +74,32 @@ async function pushPreference(palette: CustomEmojiPalette): Promise<void> {
 }
 
 /**
+ * Push the palette to the account preference and seed the query cache. The
+ * local record stays the source for the UI; offline/signed-out/older-server
+ * failures are ignored and the next action or launch retries.
+ */
+function pushPreference(palette: CustomEmojiPalette): Promise<void> {
+  const wire = serializeCustomEmojiPalette(palette);
+  const run = pushChain.then(() => doPushPreference(wire));
+  pushChain = run.catch(() => {});
+  return run;
+}
+
+/**
  * Merge the server preference with the local record once on launch.
  *
  * - Local non-empty wins and is pushed when the server differs.
- * - Local empty adopts a valid non-empty server palette.
+ * - Local absent adopts a valid non-empty server palette.
+ * - An explicit empty local record (after Delete, even if its server push
+ *   failed offline) wins over a stale server copy and clears it.
  * - A corrupt non-empty server value is normalized back to `""`.
  * Any local write during the fetch bumps `version`; the stale reply is then
  * ignored so it cannot resurrect a cleared palette.
  */
-async function reconcileWithServer(startVersion: number): Promise<void> {
+async function reconcileWithServer(
+  startVersion: number,
+  hadLocalRecord: boolean,
+): Promise<void> {
   try {
     const [{ api }, { queryClient, queryKeys }] = await Promise.all([
       import("./api"),
@@ -90,23 +107,23 @@ async function reconcileWithServer(startVersion: number): Promise<void> {
     ]);
     const preferences = await api.getPreferences();
     if (version !== startVersion) return;
+    queryClient.setQueryData(queryKeys.preferences, preferences);
     const rawServer = preferences?.["messaging.custom_emoji_palette"];
     const serverWire = typeof rawServer === "string" ? rawServer : "";
     const server = parseCustomEmojiPalette(serverWire);
     const local = state;
 
     if (hasCustomEmojiPalette(local)) {
-      if (!samePalette(local, server)) {
-        const wire = serializeCustomEmojiPalette(local);
-        const next = await api.updatePreferences({
-          "messaging.custom_emoji_palette": wire,
-        });
-        queryClient.setQueryData(queryKeys.preferences, next);
-      }
+      if (!samePalette(local, server)) await pushPreference(local);
       return;
     }
 
     if (hasCustomEmojiPalette(server)) {
+      if (hadLocalRecord) {
+        // The user deleted the palette (maybe offline); do not resurrect it.
+        await pushPreference(EMPTY_CUSTOM_EMOJI_PALETTE);
+        return;
+      }
       version += 1;
       state = server;
       notify();
@@ -124,10 +141,7 @@ async function reconcileWithServer(startVersion: number): Promise<void> {
     // The server holds a non-empty value that normalized to nothing (corrupt
     // JSON or only unknown emoji): reset it to the contract default.
     if (typeof rawServer === "string" && rawServer !== "") {
-      const next = await api.updatePreferences({
-        "messaging.custom_emoji_palette": "",
-      });
-      queryClient.setQueryData(queryKeys.preferences, next);
+      await pushPreference(EMPTY_CUSTOM_EMOJI_PALETTE);
     }
   } catch {
     // No session, no network or an older server: local palette still applies.
@@ -138,16 +152,31 @@ async function reconcileWithServer(startVersion: number): Promise<void> {
 function startLoad(): Promise<void> {
   if (loaded) return loading ?? Promise.resolve();
   loading ??= (async () => {
+    let hadLocalRecord = false;
     try {
       const raw = await kvStore.getItem(CUSTOM_EMOJI_PALETTE_STORE_KEY);
-      state = parseCustomEmojiPalette(raw);
+      if (raw !== null && raw !== undefined) {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            hadLocalRecord = true;
+            state = normalizeCustomEmojiPalette(parsed);
+          } else {
+            state = EMPTY_CUSTOM_EMOJI_PALETTE;
+          }
+        } catch {
+          state = EMPTY_CUSTOM_EMOJI_PALETTE;
+        }
+      } else {
+        state = EMPTY_CUSTOM_EMOJI_PALETTE;
+      }
     } catch {
       state = EMPTY_CUSTOM_EMOJI_PALETTE;
     }
     loaded = true;
     notify();
     const startVersion = version;
-    reconciling = reconcileWithServer(startVersion);
+    reconciling = reconcileWithServer(startVersion, hadLocalRecord);
   })();
   return loading;
 }

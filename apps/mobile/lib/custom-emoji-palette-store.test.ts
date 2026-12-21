@@ -183,6 +183,35 @@ describe("custom emoji palette store", () => {
     });
   });
 
+  it("keeps a deleted palette deleted on the next launch when the push failed", async () => {
+    const wire = '{"enabled":true,"quick":["🔥"],"emojis":["💀"]}';
+    store.data.set(STORE_KEY, wire);
+    api.getPreferences.mockResolvedValue({ [PREF_KEY]: wire });
+    const mod = await import("./custom-emoji-palette-store");
+    await mod.ensureCustomEmojiPaletteLoaded();
+    api.updatePreferences.mockRejectedValueOnce(new Error("offline"));
+    await mod.clearCustomEmojiPalette();
+    expect(mod.getCustomEmojiPalette()).toEqual({
+      enabled: false,
+      quick: [],
+      emojis: [],
+    });
+
+    // The server still has the old palette; a fresh launch must not adopt it.
+    vi.resetModules();
+    api.getPreferences.mockResolvedValue({ [PREF_KEY]: wire });
+    const fresh = await import("./custom-emoji-palette-store");
+    await fresh.ensureCustomEmojiPaletteLoaded();
+    expect(fresh.getCustomEmojiPalette()).toEqual({
+      enabled: false,
+      quick: [],
+      emojis: [],
+    });
+    expect(api.updatePreferences).toHaveBeenLastCalledWith({
+      "messaging.custom_emoji_palette": "",
+    });
+  });
+
   it("toggles enabled without losing the chosen emojis", async () => {
     const saved = { enabled: true, quick: ["🔥"], emojis: ["💀"] };
     const wire = JSON.stringify(saved);

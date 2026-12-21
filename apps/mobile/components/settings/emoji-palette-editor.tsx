@@ -201,16 +201,32 @@ export function EmojiPaletteEditor({
   const [limitHit, setLimitHit] = useState(false);
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const listRef = useRef<FlashListRef<EmojiGridItem>>(null);
+  const draftRef = useRef<CustomEmojiPalette>(EMPTY_CUSTOM_EMOJI_PALETTE);
+  const dirtyRef = useRef(false);
+
+  function commitDraft(next: CustomEmojiPalette) {
+    draftRef.current = next;
+    setDraft(next);
+  }
 
   // Seed from the saved store every time the sheet opens; closing without
   // saving discards the draft.
   useEffect(() => {
     if (!visible) return;
-    setDraft(getCustomEmojiPalette());
+    dirtyRef.current = false;
     setPickerTarget(null);
     setQuery("");
     setLimitHit(false);
+    commitDraft(getCustomEmojiPalette());
   }, [visible]);
+
+  // If the kv read or server adoption finishes after the editor opened and
+  // the user has not touched the draft yet, follow the newly loaded palette
+  // instead of saving an empty or stale draft over it.
+  useEffect(() => {
+    if (!visible || dirtyRef.current) return;
+    commitDraft(saved);
+  }, [saved, visible]);
 
   const existingSaved = hasCustomEmojiPalette(saved);
   const canSave = hasCustomEmojiPalette(
@@ -272,7 +288,9 @@ export function EmojiPaletteEditor({
 
   function removeFromDraft(field: PickerTarget, emoji: string) {
     setLimitHit(false);
-    setDraft((previous) =>
+    dirtyRef.current = true;
+    const previous = draftRef.current;
+    commitDraft(
       field === "quick"
         ? {
             ...previous,
@@ -288,7 +306,8 @@ export function EmojiPaletteEditor({
   function toggleEntry(entry: EmojiEntry) {
     if (!pickerTarget) return;
     const field = pickerTarget;
-    const list = draft[field];
+    const previous = draftRef.current;
+    const list = previous[field];
     if (list.includes(entry.char)) {
       removeFromDraft(field, entry.char);
       return;
@@ -300,15 +319,19 @@ export function EmojiPaletteEditor({
       return;
     }
     setLimitHit(false);
-    setDraft((previous) =>
+    dirtyRef.current = true;
+    commitDraft(
       field === "quick"
-        ? { ...previous, quick: [...previous.quick, entry.char] }
-        : { ...previous, emojis: [...previous.emojis, entry.char] },
+        ? { ...previous, quick: [...list, entry.char] }
+        : { ...previous, emojis: [...list, entry.char] },
     );
   }
 
   function save() {
-    const next = normalizeCustomEmojiPalette({ ...draft, enabled: true });
+    const next = normalizeCustomEmojiPalette({
+      ...draftRef.current,
+      enabled: true,
+    });
     if (!hasCustomEmojiPalette(next)) return;
     void saveCustomEmojiPalette(next);
     onClose();

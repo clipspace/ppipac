@@ -67,7 +67,7 @@ export const SECTION_ROW_KEYS: Record<
     { label: "Rounded" },
     { label: "Square" },
     { label: "Background for emoji-only messages" },
-    { label: "Custom emoji palette" },
+    "settings.appearance.customEmojiPalette",
     { label: "Gen Z mode" },
     { label: "Gen Z emoji memes" },
     { label: "Show the design picker again" },
