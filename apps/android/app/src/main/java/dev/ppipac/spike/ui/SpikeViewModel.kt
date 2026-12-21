@@ -46,6 +46,7 @@ import dev.ppipac.spike.data.applyPollVote
 import dev.ppipac.spike.data.markAllReadText
 import dev.ppipac.spike.data.decideUnlockKey
 import dev.ppipac.spike.data.isAlreadyViewedError
+import dev.ppipac.spike.data.isEphemeralDownload
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.kindForMime
 import dev.ppipac.spike.data.messageBodies
@@ -198,6 +199,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var headFetchKey: String? = null
     private var pending = 0
     private var uploadSeq = 0
+    /** One-shot view-once downloads waiting to be discarded on viewer close. */
+    private val oneShotFiles = HashSet<File>()
     /** A locally verified DEK waiting for its server unlock confirmation. */
     private var pendingServerDek: ByteArray? = null
     private var confirmingServerUnlock = false
@@ -283,6 +286,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     state = state.copy(vaultMs = System.currentTimeMillis() - now)
                 }
                 signedIn = true
+                // A fresh session never inherits cached media bytes; the RN
+                // client purges both cache folders in adoptSession/dropSession.
+                clearMediaCaches()
 
                 /*
                  * Hydrate before the network answers, so the last conversation
@@ -393,6 +399,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             state = state.copy(serverCheckPending = false)
             api.clearSession()
             realtime.stop()
+            clearMediaCaches()
             cache = cache?.copy(messages = emptyMap())
             scheduleSave(0L)
             state = UiState(server = state.server, failure = "The vault was locked. Sign in again.")
@@ -503,6 +510,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openChat(chat: Chat) {
+        releaseOneShotFiles()
         if (state.demo) {
             val messages = DemoData.messages(chat.id)
             state = state.copy(
@@ -593,6 +601,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
      * silent; the socket and delta sync remain the live path.
      */
     fun onChatResumed() {
+        // Returning from the external viewer/player is the viewer close: drop
+        // any one-shot view-once temp file before doing the catch-up refresh.
+        releaseOneShotFiles()
         val route = state.route as? Route.Chat ?: return
         if (state.demo) return
         refreshNewestPage()
@@ -675,6 +686,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun back() {
         headFetchKey = null
+        releaseOneShotFiles()
         state = state.copy(
             route = Route.Inbox,
             messages = emptyList(),
@@ -907,6 +919,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         applyUpload(item.key, UploadEvent.Done, media)
+                        // A non-photo attachment is one per message: it
+                        // replaces the strip once it lands, as in composer.tsx.
+                        state = state.copy(
+                            staged = stripAfterNonPhotoLanded(state.staged, item.key) { it.key },
+                        )
                     } catch (error: Exception) {
                         val message = error.message
                             ?: "The attachment did not upload. It is still attached; try again."
@@ -957,6 +974,32 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** App-private cache root holding the shared and one-shot media folders. */
+    private fun cacheRoot(): File = getApplication<Application>().cacheDir
+
+    /**
+     * `releaseAllOneShot()` from `components/media-view.tsx`: delete every
+     * one-shot view-once temp file once its viewer/player is done. Called when
+     * the chat resumes after an external viewer, when leaving/opening a chat,
+     * and before the next download.
+     */
+    private fun releaseOneShotFiles() {
+        if (oneShotFiles.isEmpty()) return
+        val files = oneShotFiles.toList()
+        oneShotFiles.clear()
+        val root = cacheRoot()
+        files.forEach { api.discardMediaDownload(it, root) }
+    }
+
+    /**
+     * `purgeMediaCache()` on logout / account switch / vault lock: drop both
+     * media cache folders and cancel in-flight downloads.
+     */
+    private fun clearMediaCaches() {
+        oneShotFiles.clear()
+        api.purgeMediaCache(cacheRoot())
+    }
+
     /**
      * Download the attachment and hand it to the platform, mirroring
      * `openFile()` in `components/media-view.tsx`. A view-once message spends
@@ -965,6 +1008,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     fun openMedia(message: Message) {
         val media = message.media ?: return
         if (state.downloadingMedia != null || state.demo) return
+        // A new open releases any previous one-shot file before downloading,
+        // exactly like openFile()'s releaseAllOneShot().
+        releaseOneShotFiles()
         val viewed = message.viewedAt != null
         // Frozen at tap time, as `viewerRequest` in media-view.tsx: the one
         // deliberate tap is a single `open=1` commit, never a reveal.
@@ -976,12 +1022,12 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             keepViewOnce = KEEP_VIEW_ONCE_DEFAULT,
         )
         val open = message.viewOnce && !viewed
+        val ephemeral = isEphemeralDownload(media, reveal = reveal, open = open)
         state = state.copy(downloadingMedia = media.id, downloadProgress = 0f, mediaNotice = null)
         viewModelScope.launch {
             var lastPercent = -1
             try {
-                val directory = File(getApplication<Application>().cacheDir, "media")
-                val file = api.downloadMedia(media, directory, reveal = reveal, open = open) { fraction ->
+                val file = api.downloadMedia(media, cacheRoot(), reveal = reveal, open = open) { fraction ->
                     val percent = (fraction * 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent
@@ -992,6 +1038,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                if (ephemeral) oneShotFiles.add(file)
                 if (open) recordView(message)
                 if (media.kind == "video") {
                     // `playMediaFile()`: a clip goes to something that actually
@@ -1618,6 +1665,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 api.clearSession()
                 realtime.stop()
                 clearPendingServerUnlock()
+                clearMediaCaches()
                 // Plaintext bodies and media refs do not outlive the vault.
                 cache = cache?.copy(messages = emptyMap())
                 scheduleSave(0L)
@@ -1780,6 +1828,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        releaseOneShotFiles()
         saveJob?.cancel()
         realtime.stop()
         super.onCleared()

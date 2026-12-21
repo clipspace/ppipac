@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Downloaded attachments live here and leave the app only through a read grant. -->
 <paths>
-    <cache-path name="media" path="media/" />
+    <!-- Shared downloads, one-shot view-once temp files: read grant only. -->
+    <cache-path name="media" path="ppipac-media/" />
+    <cache-path name="once" path="ppipac-once/" />
 </paths>

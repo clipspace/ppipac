@@ -1,9 +1,12 @@
 package dev.ppipac.spike.data
 
+import java.io.File
 import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -52,6 +55,37 @@ class Api {
 
     /** Shared by concurrent `downloadMedia()` calls for the same cache target. */
     private val mediaDownloads = MediaDownloadGate()
+    /** Active media downloads, so a logout purge can cancel them too. */
+    private val activeMediaCalls: MutableSet<Call> = Collections.synchronizedSet(HashSet())
+    private val oneShot = NextOneShot()
+    /** Bumped by [purgeMediaCache]; a pre-purge download must leave no bytes. */
+    @Volatile
+    private var mediaCacheEpoch: Long = 0L
+
+    /**
+     * `discardMediaDownload()`: best effort, and only a file inside the
+     * one-shot folder is ever removed. The shared cache stays untouched.
+     */
+    fun discardMediaDownload(file: File, cacheRoot: File) {
+        val onceDir = mediaCacheDirectory(cacheRoot, ephemeral = true)
+        if (!isOneShotFile(file, onceDir)) return
+        mediaDownloads.clearTainted(file)
+        deleteIfPresent(file)
+    }
+
+    /**
+     * `purgeMediaCache()`: drop every cached media file (both folders), cancel
+     * in-flight downloads, and bump the epoch so a download that started before
+     * the purge cannot leave its bytes behind after finishing.
+     */
+    fun purgeMediaCache(cacheRoot: File) {
+        mediaCacheEpoch += 1
+        mediaDownloads.clearAllTainted()
+        val calls = synchronized(activeMediaCalls) { activeMediaCalls.toList() }
+        calls.forEach { runCatching { it.cancel() } }
+        synchronized(activeMediaCalls) { activeMediaCalls.clear() }
+        purgeMediaDirectories(cacheRoot)
+    }
 
     @Volatile
     var baseUrl: String = DEFAULT_SERVER
@@ -237,115 +271,146 @@ class Api {
     }
 
     /**
-     * Download the bytes into `directory` and answer the local file, mirroring
-     * `downloadMedia()` in `lib/media.ts`: a cached copy is reused, the write is
-     * staged next to the target, and progress is 0..1 of the expected length.
+     * Download the bytes under the cache root and answer the local file,
+     * mirroring `downloadMedia()` in `lib/media.ts`: shared files land in
+     * `ppipac-media/` with a cache hit, while a one-shot view-once fetch goes
+     * to a unique file in `ppipac-once/` and never trusts a cached copy.
      */
     suspend fun downloadMedia(
         media: MediaRef,
-        directory: java.io.File,
+        cacheRoot: File,
         reveal: Boolean = false,
         open: Boolean = false,
         onProgress: (Float) -> Unit = {},
-    ): java.io.File = withContext(Dispatchers.IO) {
-        val target = java.io.File(directory, "${media.id}-${downloadFileName(media)}")
+    ): File = withContext(Dispatchers.IO) {
+        val ephemeral = isEphemeralDownload(media, reveal, open)
+        val directory = mediaCacheDirectory(cacheRoot, ephemeral)
+        val suffix = if (ephemeral) oneShot.next() else null
+        val target = mediaDownloadTarget(directory, media, suffix)
+        val epoch = mediaCacheEpoch
         mediaDownloads.join(
             key = mediaDownloadKey(target, reveal = reveal, open = open),
             target = target,
             onProgress = onProgress,
         ) { emit ->
-            downloadMediaTask(media, target, directory, reveal, open, emit)
+            downloadMediaTask(
+                media = media,
+                target = target,
+                directory = directory,
+                reveal = reveal,
+                open = open,
+                ephemeral = ephemeral,
+                epoch = epoch,
+                emit = emit,
+            )
         }
     }
 
     /**
      * The task behind one cache target. Mirrors `downloadMedia()` in
-     * `lib/media.ts`: the cache-hit check runs inside the shared task, a
-     * failed/interrupted write discards the partial file (and remembers a
-     * target whose cleanup failed so a later attempt never trusts it), and a
+     * `lib/media.ts`: the cache-hit check runs inside the shared task (shared
+     * files only), a failed/interrupted write discards the partial file (and
+     * remembers a target whose cleanup failed so a later attempt never trusts
+     * it), a purge cancels the call and rejects a pre-purge result, and a
      * successful download clears the taint.
      */
     private suspend fun downloadMediaTask(
         media: MediaRef,
-        target: java.io.File,
-        directory: java.io.File,
+        target: File,
+        directory: File,
         reveal: Boolean,
         open: Boolean,
+        ephemeral: Boolean,
+        epoch: Long,
         emit: (Float) -> Unit,
-    ): java.io.File {
-        val temporary = java.io.File(directory, "${target.name}.part")
+    ): File {
+        val temporary = File(directory, "${target.name}.part")
         var writing = false
+        fun cacheCleared(): ApiException =
+            ApiException(500, "cache_cleared", MEDIA_CACHE_CLEARED)
         fun discardPartial() {
             val cleaned = deleteIfPresent(temporary) and deleteIfPresent(target)
             if (cleaned) mediaDownloads.clearTainted(target) else mediaDownloads.markTainted(target)
         }
         try {
+            directory.mkdirs()
             if (mediaDownloads.isTainted(target)) {
                 if (!deleteIfPresent(target) || !deleteIfPresent(temporary)) {
                     throw ApiException(500, "write_failed", "The media could not be saved.")
                 }
                 mediaDownloads.clearTainted(target)
             }
-            if (target.exists()) {
+            if (!ephemeral && target.exists()) {
+                if (epoch != mediaCacheEpoch) throw cacheCleared()
                 emit(1f)
                 return target
             }
-            directory.mkdirs()
             val current = token ?: throw ApiException(401, "unauthorized", "No session token.")
             val request = Request.Builder()
                 .url(mediaUri(media.id, reveal = reveal, open = open))
                 .header("Authorization", "Bearer $current")
                 .get()
                 .build()
+            val call = mediaHttp.newCall(request)
+            activeMediaCalls.add(call)
             val response: Response = try {
-                mediaHttp.newCall(request).execute()
+                call.execute()
             } catch (error: IOException) {
+                activeMediaCalls.remove(call)
+                if (epoch != mediaCacheEpoch) throw cacheCleared()
                 val failure = ApiException(0, "network_error", "The server cannot be reached.")
                 onOutcome?.invoke(failure)
                 throw failure
             }
-            response.use { answer ->
-                val text = if (answer.isSuccessful) "" else answer.body?.string().orEmpty()
-                if (!answer.isSuccessful) {
-                    throw parseError(answer.code, text).let { error ->
-                        if (answer.code == 410) {
-                            ApiException(410, error.code, "This view-once media has already been opened.")
-                        } else {
-                            error
-                        }
-                    }
-                }
-                onOutcome?.invoke(null)
-                val bytes = answer.body ?: throw ApiException(500, "invalid_response", "The server returned no bytes.")
-                val total = bytes.contentLength()
-                writing = true
-                bytes.byteStream().use { input ->
-                    temporary.outputStream().use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var written = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            written += read
-                            if (total > 0) {
-                                emit((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+            try {
+                response.use { answer ->
+                    val text = if (answer.isSuccessful) "" else answer.body?.string().orEmpty()
+                    if (!answer.isSuccessful) {
+                        throw parseError(answer.code, text).let { error ->
+                            if (answer.code == 410) {
+                                ApiException(410, error.code, "This view-once media has already been opened.")
+                            } else {
+                                error
                             }
                         }
                     }
-                }
-                if (!temporary.renameTo(target)) {
-                    target.delete()
-                    if (!temporary.renameTo(target)) {
-                        throw ApiException(500, "write_failed", "The media could not be saved.")
+                    onOutcome?.invoke(null)
+                    val bytes = answer.body ?: throw ApiException(500, "invalid_response", "The server returned no bytes.")
+                    val total = bytes.contentLength()
+                    writing = true
+                    bytes.byteStream().use { input ->
+                        temporary.outputStream().use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var written = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                written += read
+                                if (total > 0) {
+                                    emit((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+                                }
+                            }
+                        }
                     }
+                    if (epoch != mediaCacheEpoch) throw cacheCleared()
+                    if (!temporary.renameTo(target)) {
+                        target.delete()
+                        if (!temporary.renameTo(target)) {
+                            throw ApiException(500, "write_failed", "The media could not be saved.")
+                        }
+                    }
+                    if (epoch != mediaCacheEpoch) throw cacheCleared()
+                    mediaDownloads.clearTainted(target)
+                    emit(1f)
                 }
-                mediaDownloads.clearTainted(target)
-                emit(1f)
+            } finally {
+                activeMediaCalls.remove(call)
             }
             return target
         } catch (cause: Throwable) {
             if (writing) discardPartial()
+            if (cause is IOException && epoch != mediaCacheEpoch) throw cacheCleared()
             throw cause
         }
     }

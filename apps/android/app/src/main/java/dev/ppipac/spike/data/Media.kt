@@ -1,6 +1,8 @@
 package dev.ppipac.spike.data
 
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 
 /**
@@ -148,6 +150,88 @@ internal fun mediaDownloadKey(
     open: Boolean,
 ): String = "${target.path}|${if (open) "open" else ""}|${if (reveal) "reveal" else ""}"
 
+/**
+ * Dedicated cache folders so logout/account switch can wipe every media byte:
+ * shared downloads in `ppipac-media/`, one-shot view-once files in
+ * `ppipac-once/`. Mirrors `lib/media.ts`.
+ */
+const val MEDIA_CACHE_DIR = "ppipac-media"
+const val ONE_SHOT_CACHE_DIR = "ppipac-once"
+const val MEDIA_CACHE_CLEARED = "The media cache was cleared."
+
+/**
+ * `ephemeral` in `downloadMedia()`: `open=1` spends a view-once message and
+ * writes a unique one-shot temp file the caller discards; a non-reveal request
+ * for a view-once item is treated the same way as defense in depth.
+ */
+internal fun isEphemeralDownload(media: MediaRef, reveal: Boolean, open: Boolean): Boolean =
+    open || (media.viewOnce && !reveal)
+
+internal fun mediaCacheDirectory(root: File, ephemeral: Boolean): File =
+    File(root, if (ephemeral) ONE_SHOT_CACHE_DIR else MEDIA_CACHE_DIR)
+
+private const val BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+/** JS `Math.random().toString(36).slice(2, 8)`: six base-36 digits. */
+internal fun oneShotRandomPart(random: Double): String {
+    val ceiling = 36.0 * 36.0 * 36.0 * 36.0 * 36.0 * 36.0
+    var value = (random.coerceIn(0.0, 1.0) * ceiling).toLong().coerceIn(0L, ceiling.toLong() - 1L)
+    val digits = CharArray(6)
+    for (index in digits.indices.reversed()) {
+        digits[index] = BASE36[(value % 36L).toInt()]
+        value /= 36L
+    }
+    return String(digits)
+}
+
+/** `${Date.now().toString(36)}-${seq}-${random}` from `nextOneShotName()`. */
+internal fun oneShotSuffix(nowMs: Long, seq: Int, randomPart: String): String =
+    "${nowMs.toString(36)}-$seq-$randomPart"
+
+internal fun nextOneShotSuffix(
+    nowMs: Long,
+    seq: Int,
+    random: () -> Double = { Math.random() },
+): String = oneShotSuffix(nowMs, seq, oneShotRandomPart(random()))
+
+/**
+ * The cache file name for a download: shared files are stable so the cache
+ * hits, while a one-shot file carries a unique token per fetch.
+ */
+internal fun mediaDownloadTarget(
+    directory: File,
+    media: MediaRef,
+    oneShotSuffix: String?,
+): File {
+    val safeName = downloadFileName(media)
+    val name = if (oneShotSuffix == null) {
+        "${media.id}-$safeName"
+    } else {
+        "${media.id}-$oneShotSuffix-$safeName"
+    }
+    return File(directory, name)
+}
+
+/** `discardMediaDownload()` only touches files in the one-shot folder. */
+internal fun isOneShotFile(file: File, oneShotDirectory: File): Boolean =
+    file.absolutePath.startsWith(oneShotDirectory.absolutePath + File.separator)
+
+internal fun discardOneShotFile(file: File, oneShotDirectory: File): Boolean =
+    isOneShotFile(file, oneShotDirectory) && deleteIfPresent(file)
+
+/** `purgeMediaCache()`'s two folders, best effort just like idempotent deletes. */
+internal fun purgeMediaDirectories(root: File) {
+    File(root, MEDIA_CACHE_DIR).deleteRecursively()
+    File(root, ONE_SHOT_CACHE_DIR).deleteRecursively()
+}
+
+/** One-shot name sequence shared by callers through [NextOneShot]. */
+internal class NextOneShot(private val clock: () -> Long = System::currentTimeMillis) {
+    private val seq = AtomicInteger(0)
+
+    fun next(): String = nextOneShotSuffix(clock(), seq.incrementAndGet())
+}
+
 /** `deleteAsync(idempotent: true)`: a missing file is already clean. */
 internal fun deleteIfPresent(file: java.io.File): Boolean =
     !file.exists() || file.delete()
@@ -179,6 +263,10 @@ internal class MediaDownloadGate {
 
     fun clearTainted(target: java.io.File) {
         synchronized(lock) { tainted.remove(target.path) }
+    }
+
+    fun clearAllTainted() {
+        synchronized(lock) { tainted.clear() }
     }
 
     suspend fun join(

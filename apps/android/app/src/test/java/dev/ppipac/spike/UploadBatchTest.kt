@@ -4,6 +4,7 @@ import dev.ppipac.spike.ui.MAX_PHOTO_ATTACHMENTS
 import dev.ppipac.spike.ui.SerialTaskQueue
 import dev.ppipac.spike.ui.planPhotoBatch
 import dev.ppipac.spike.ui.photoBatchRoom
+import dev.ppipac.spike.ui.stripAfterNonPhotoLanded
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -30,6 +31,20 @@ class UploadBatchTest {
         assertEquals(listOf("a", "b"), planPhotoBatch(listOf("a", "b", "c"), 8))
         assertEquals(emptyList<String>(), planPhotoBatch(listOf("a", "b", "c"), 10))
         assertEquals(listOf("a", "b", "c"), planPhotoBatch(listOf("a", "b", "c"), 0))
+    }
+
+    @Test
+    fun `a landed non-photo attachment replaces the strip`() {
+        val staged = listOf("p1", "p2", "doc")
+        assertEquals(
+            listOf("doc"),
+            stripAfterNonPhotoLanded(staged, "doc") { it },
+        )
+        // A file removed mid-flight leaves the rest of the strip untouched.
+        assertEquals(
+            staged,
+            stripAfterNonPhotoLanded(staged, "gone") { it },
+        )
     }
 
     @Test

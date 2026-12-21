@@ -32,6 +32,20 @@ fun <T> planPhotoBatch(
 ): List<T> = assets.take(photoBatchRoom(stagedCount, max))
 
 /**
+ * A non-photo attachment (file/audio) is one per message: once it lands it
+ * replaces the strip, exactly as `updateStaged` in `components/composer.tsx`
+ * does. If it was removed mid-flight, the rest of the strip stays untouched.
+ */
+fun <T> stripAfterNonPhotoLanded(
+    current: List<T>,
+    key: String,
+    keyOf: (T) -> String,
+): List<T> {
+    val uploaded = current.firstOrNull { keyOf(it) == key } ?: return current
+    return listOf(uploaded)
+}
+
+/**
  * Runs suspend tasks one at a time in call order, as `SerialTaskQueue` in
  * `lib/upload-batch.ts`: a task that throws releases the queue for the next one,
  * and the exception still reaches its own caller.
