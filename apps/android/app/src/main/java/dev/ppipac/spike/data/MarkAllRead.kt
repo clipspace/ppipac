@@ -34,6 +34,19 @@ fun planMarkAllRead(): MarkAllReadDialog = MarkAllReadDialog(
     ),
 )
 
+/** Adapt the mark-all-read plan to the shared dialog request model. */
+fun MarkAllReadDialog.toDialogRequest(onConfirm: () -> Unit): DialogRequest = DialogRequest(
+    title = title,
+    message = message,
+    actions = actions.map { action ->
+        DialogAction(
+            label = action.label,
+            onPress = if (action === confirm) onConfirm else null,
+            cancel = action.cancel,
+        )
+    },
+)
+
 /** The receipt line shown under the header after `POST /chats/read`. */
 fun markAllReadText(count: Int): String = when (count) {
     0 -> "Nothing was unread."

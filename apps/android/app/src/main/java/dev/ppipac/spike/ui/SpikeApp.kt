@@ -19,56 +19,59 @@ fun SpikeApp(viewModel: SpikeViewModel, modifier: Modifier = Modifier) {
     val state = viewModel.state
     var showHud by remember { mutableStateOf(false) }
     val toggleHud = { showHud = !showHud }
+    val dialogHost = rememberDialogHost()
 
     // System back leaves the conversation before it leaves the app, like the
     // router does in the Expo client.
     BackHandler(enabled = state.route is Route.Chat) { viewModel.back() }
 
-    Crossfade(targetState = state.route, animationSpec = tween(160), label = "route") { route ->
-        when (route) {
-            Route.Connect -> ConnectScreen(
-                state = state,
-                onConnect = viewModel::connect,
-                onLookAround = viewModel::lookAround,
-                onToggleHud = toggleHud,
-                showHud = showHud,
-                modifier = modifier,
-            )
+    PpipacDialogHost(dialogHost) {
+        Crossfade(targetState = state.route, animationSpec = tween(160), label = "route") { route ->
+            when (route) {
+                Route.Connect -> ConnectScreen(
+                    state = state,
+                    onConnect = viewModel::connect,
+                    onLookAround = viewModel::lookAround,
+                    onToggleHud = toggleHud,
+                    showHud = showHud,
+                    modifier = modifier,
+                )
 
-            Route.Inbox -> InboxScreen(
-                state = state,
-                onOpenChat = viewModel::openChat,
-                onRefresh = viewModel::refreshInbox,
-                onMarkAllRead = viewModel::markAllRead,
-                onDismissMarkAllStatus = viewModel::dismissMarkAllStatus,
-                onRetryConnection = viewModel::retryConnection,
-                onToggleHud = toggleHud,
-                showHud = showHud,
-                modifier = modifier,
-            )
+                Route.Inbox -> InboxScreen(
+                    state = state,
+                    onOpenChat = viewModel::openChat,
+                    onRefresh = viewModel::refreshInbox,
+                    onMarkAllRead = viewModel::markAllRead,
+                    onDismissMarkAllStatus = viewModel::dismissMarkAllStatus,
+                    onRetryConnection = viewModel::retryConnection,
+                    onToggleHud = toggleHud,
+                    showHud = showHud,
+                    modifier = modifier,
+                )
 
-            is Route.Chat -> ChatScreen(
-                route = route,
-                state = state,
-                onBack = viewModel::back,
-                onDraft = viewModel::updateDraft,
-                onViewOnce = viewModel::updateViewOnce,
-                onSend = viewModel::send,
-                onAttachPhotos = viewModel::attachPhotos,
-                onAttachFiles = viewModel::attachFiles,
-                onRemoveStaged = viewModel::removeStaged,
-                onOpenMedia = viewModel::openMedia,
-                onVotePoll = viewModel::votePoll,
-                onClosePoll = viewModel::closePoll,
-                onLoadOlder = viewModel::loadOlder,
-                onChatResumed = viewModel::onChatResumed,
-                onCheckStaleHead = viewModel::refreshStaleHead,
-                onRetry = viewModel::retryMessage,
-                onRetryConnection = viewModel::retryConnection,
-                onToggleHud = toggleHud,
-                showHud = showHud,
-                modifier = modifier,
-            )
+                is Route.Chat -> ChatScreen(
+                    route = route,
+                    state = state,
+                    onBack = viewModel::back,
+                    onDraft = viewModel::updateDraft,
+                    onViewOnce = viewModel::updateViewOnce,
+                    onSend = viewModel::send,
+                    onAttachPhotos = viewModel::attachPhotos,
+                    onAttachFiles = viewModel::attachFiles,
+                    onRemoveStaged = viewModel::removeStaged,
+                    onOpenMedia = viewModel::openMedia,
+                    onVotePoll = viewModel::votePoll,
+                    onClosePoll = viewModel::closePoll,
+                    onLoadOlder = viewModel::loadOlder,
+                    onChatResumed = viewModel::onChatResumed,
+                    onCheckStaleHead = viewModel::refreshStaleHead,
+                    onRetry = viewModel::retryMessage,
+                    onRetryConnection = viewModel::retryConnection,
+                    onToggleHud = toggleHud,
+                    showHud = showHud,
+                    modifier = modifier,
+                )
+            }
         }
     }
 }

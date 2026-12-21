@@ -62,7 +62,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -155,6 +154,7 @@ import dev.ppipac.spike.data.previewThumbnailAvailable
 import dev.ppipac.spike.data.videoLoadingLabel
 import dev.ppipac.spike.data.mediaUnavailableText
 import dev.ppipac.spike.data.messageTime
+import dev.ppipac.spike.data.openOnceDialog
 import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.nextPollBallot
 import dev.ppipac.spike.data.pollCountLabel
@@ -1203,7 +1203,7 @@ private fun Bubble(
     }
     // `showPoll` in message-row.tsx: a poll is a card, not a line of text.
     val showPoll = message.poll != null && !message.deleted
-    var confirmViewOnce by remember(message.id) { mutableStateOf(false) }
+    val dialog = LocalDialog.current
 
     // `timeInside` in message-row.tsx: ppipac stamps one bubble per run
     // (`meta.everyBubble` is false), and a failed send always keeps its row.
@@ -1447,7 +1447,7 @@ private fun Bubble(
                         progress = if (downloadingMedia == message.media.id) downloadProgress else 0f,
                         onOpen = {
                             if (message.viewOnce && message.viewedAt == null) {
-                                confirmViewOnce = true
+                                dialog.show(openOnceDialog { onOpenMedia(message) })
                             } else {
                                 onOpenMedia(message)
                             }
@@ -1547,27 +1547,6 @@ private fun Bubble(
         }
     }
 
-    if (confirmViewOnce) {
-        AlertDialog(
-            onDismissRequest = { confirmViewOnce = false },
-            title = { Text("Open this once?") },
-            text = {
-                Text("View-once media can only be opened once. Screenshots cannot be prevented.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmViewOnce = false
-                    onOpenMedia(message)
-                }) { Text("Open") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmViewOnce = false }) { Text("Cancel") }
-            },
-            containerColor = Ppipac.surface,
-            titleContentColor = Ppipac.text,
-            textContentColor = Ppipac.mutedStrong,
-        )
-    }
 }
 
 /**

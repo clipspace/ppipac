@@ -36,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +86,7 @@ import dev.ppipac.spike.data.offlineEmptyCopy
 import dev.ppipac.spike.data.planMarkAllRead
 import dev.ppipac.spike.data.rowMarks
 import dev.ppipac.spike.data.rowPreviewText
+import dev.ppipac.spike.data.toDialogRequest
 import dev.ppipac.spike.data.rowUnread
 import dev.ppipac.spike.data.truncate
 import dev.ppipac.spike.data.unreadDotSize
@@ -108,8 +108,8 @@ fun InboxScreen(
     modifier: Modifier = Modifier,
 ) {
     val insets by rememberInsets()
+    val dialog = LocalDialog.current
     var fabOpen by remember { mutableStateOf(false) }
-    var confirmMarkAll by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(InboxFilter.All) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -206,35 +206,13 @@ fun InboxScreen(
                 onToggle = { fabOpen = !fabOpen },
                 onMarkAllRead = {
                     fabOpen = false
-                    confirmMarkAll = true
+                    dialog.show(planMarkAllRead().toDialogRequest(onMarkAllRead))
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 18.dp),
             )
         }
-    }
-    if (confirmMarkAll) {
-        val dialog = remember { planMarkAllRead() }
-        AlertDialog(
-            onDismissRequest = { confirmMarkAll = false },
-            title = { Text(dialog.title) },
-            text = { Text(dialog.message) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    confirmMarkAll = false
-                    onMarkAllRead()
-                }) { Text(dialog.confirm.label) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmMarkAll = false }) {
-                    Text(dialog.cancel.label)
-                }
-            },
-            containerColor = Ppipac.surface,
-            titleContentColor = Ppipac.text,
-            textContentColor = Ppipac.mutedStrong,
-        )
     }
 }
 

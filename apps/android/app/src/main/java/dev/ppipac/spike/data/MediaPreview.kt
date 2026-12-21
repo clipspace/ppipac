@@ -90,3 +90,19 @@ fun needsReveal(
  * the RN client's default (`!== false` in `media-view.tsx`, i.e. kept).
  */
 const val KEEP_VIEW_ONCE_DEFAULT = true
+
+const val OPEN_ONCE_TITLE = "Open this once?"
+const val OPEN_ONCE_BODY =
+    "View-once media can only be opened once. Screenshots cannot be prevented."
+const val OPEN_ONCE_CONFIRM = "Open"
+const val OPEN_ONCE_CANCEL = "Cancel"
+
+/** The confirmation shown before a view-once attachment is opened. */
+fun openOnceDialog(onOpen: () -> Unit): DialogRequest = DialogRequest(
+    title = OPEN_ONCE_TITLE,
+    message = OPEN_ONCE_BODY,
+    actions = listOf(
+        DialogAction(label = OPEN_ONCE_CANCEL, cancel = true),
+        DialogAction(label = OPEN_ONCE_CONFIRM, onPress = onOpen),
+    ),
+)
