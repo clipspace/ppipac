@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildExpoClient,
   manifestId,
+  routeContextKey,
+  validateBundleStrings,
   validateExpoClient,
 } from "../scripts/ota-manifest.mjs";
 
@@ -32,6 +34,58 @@ describe("manifestId", () => {
     expect(manifestId({ launchAsset: bundle, assets })).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/,
     );
+  });
+});
+
+describe("routeContextKey", () => {
+  it("prefixes app-relative route paths with ./ and normalizes separators", () => {
+    expect(routeContextKey("(app)/experimental/instagram.tsx")).toBe(
+      "./(app)/experimental/instagram.tsx",
+    );
+    expect(routeContextKey("(app)\\settings.tsx")).toBe("./(app)/settings.tsx");
+  });
+});
+
+describe("validateBundleStrings", () => {
+  const requiredRoutes = ["./(app)/experimental/instagram.tsx", "./(app)/settings.tsx"];
+  const requiredMarkers = ["InstagramReelsView", "https://wa.me/"];
+  const bundleText = [
+    "./(app)/experimental/instagram.tsx",
+    "./(app)/settings.tsx",
+    "InstagramReelsView",
+    "https://wa.me/",
+  ].join("\n");
+
+  it("passes when every route and feature marker is present", () => {
+    expect(
+      validateBundleStrings({
+        requiredRoutes,
+        requiredMarkers,
+        contains: (needle) => bundleText.includes(needle),
+      }),
+    ).toEqual({ routes: 2, markers: 2 });
+  });
+
+  it("throws naming the missing route", () => {
+    const stale = bundleText.replace("./(app)/experimental/instagram.tsx", "");
+    expect(() =>
+      validateBundleStrings({
+        requiredRoutes,
+        requiredMarkers,
+        contains: (needle) => stale.includes(needle),
+      }),
+    ).toThrow(/missing routes: \.\/\(app\)\/experimental\/instagram\.tsx/);
+  });
+
+  it("throws naming the missing feature marker", () => {
+    const stale = bundleText.replace("https://wa.me/", "");
+    expect(() =>
+      validateBundleStrings({
+        requiredRoutes,
+        requiredMarkers,
+        contains: (needle) => stale.includes(needle),
+      }),
+    ).toThrow(/missing feature markers: https:\/\/wa\.me\//);
   });
 });
 

@@ -27,6 +27,46 @@ export function manifestId({ launchAsset, assets = [] }) {
   ].join("-");
 }
 
+/**
+ * Expo Router stores a file-based route in the bundle by its context key:
+ * the path relative to the `app` directory, prefixed with `./` and using
+ * forward slashes (e.g. `app/(app)/settings.tsx` -> `./(app)/settings.tsx`).
+ * Normalizing the separator keeps output identical across platforms.
+ */
+export function routeContextKey(relativePath) {
+  const normalized = String(relativePath).replace(/\\/g, "/").replace(/^\.?\//, "");
+  return `./${normalized}`;
+}
+
+/**
+ * Fail when the exported bundle is missing any required route or feature
+ * marker. `contains` is injected so the check is pure and testable without
+ * reading a multi-megabyte binary in unit tests.
+ */
+export function validateBundleStrings({
+  requiredRoutes = [],
+  requiredMarkers = [],
+  contains,
+  source = "bundle",
+}) {
+  if (typeof contains !== "function") {
+    throw new TypeError("validateBundleStrings requires a contains(string) function");
+  }
+  const missingRoutes = requiredRoutes.filter((route) => !contains(route));
+  const missingMarkers = requiredMarkers.filter((marker) => !contains(marker));
+  if (missingRoutes.length > 0 || missingMarkers.length > 0) {
+    const parts = [];
+    if (missingRoutes.length > 0) {
+      parts.push(`missing routes: ${missingRoutes.join(", ")}`);
+    }
+    if (missingMarkers.length > 0) {
+      parts.push(`missing feature markers: ${missingMarkers.join(", ")}`);
+    }
+    throw new Error(`OTA ${source} failed validation: ${parts.join("; ")}`);
+  }
+  return { routes: requiredRoutes.length, markers: requiredMarkers.length };
+}
+
 const EXPO_CLIENT_FIELDS = [
   "name",
   "slug",

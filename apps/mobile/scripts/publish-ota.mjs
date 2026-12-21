@@ -17,16 +17,142 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
 import {
   buildExpoClient,
   manifestId as contentManifestId,
+  routeContextKey,
+  validateBundleStrings,
   validateExpoClient,
 } from "./ota-manifest.mjs";
 
-const root = path.resolve(import.meta.dirname, "..");
+// Resolve the real worktree root that owns this script, so a publish never
+// accidentally exports from another checkout or a stale symlinked directory.
+const root = fs.realpathSync(path.resolve(import.meta.dirname, ".."));
+const appDir = path.join(root, "app");
+for (const required of ["app.json", "package.json", "app"]) {
+  if (!fs.existsSync(path.join(root, required))) {
+    console.error(`refusing to publish: ${path.join(root, required)} is missing`);
+    process.exit(1);
+  }
+}
+
+/**
+ * Literals tied to features whose absence in a previous OTA exposed a stale
+ * Metro cache. Keep this list small and ASCII-only so the raw Hermes bytecode
+ * string table can be checked directly without dumping 50+ MB of text.
+ */
+const FEATURE_MARKERS = [
+  "InstagramReelsView", // components/experimental/instagram-reels.tsx
+  "instagram-reel:", // components/experimental/instagram-reels.tsx playbackId prefix
+  "https://wa.me/", // lib/whatsapp-call.ts call link prefix
+  "call.missed", // lib/call-message.ts missed-call i18n key
+];
+
+const ROUTE_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js"]);
+
+/** Collect Expo Router context keys for every file-based route under app/. */
+function collectRouteKeys(directory) {
+  const keys = [];
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (!ROUTE_EXTENSIONS.has(path.extname(entry.name))) continue;
+      if (/\.(test|spec)\.[^.]+$/.test(entry.name) || /\.d\.ts$/.test(entry.name)) continue;
+      keys.push(routeContextKey(path.relative(directory, full)));
+    }
+  };
+  walk(directory);
+  return keys.sort();
+}
+
+/** Locate hermesc for the bytecode-dump fallback; null when unavailable. */
+function findHermesc() {
+  const platformDir =
+    process.platform === "darwin"
+      ? "osx-bin"
+      : process.platform === "win32"
+        ? "win64-bin"
+        : "linux64-bin";
+  const exe = process.platform === "win32" ? "hermesc.exe" : "hermesc";
+  const relative = path.join("hermes-compiler", "hermesc", platformDir, exe);
+  const direct = [
+    path.join(root, "node_modules", relative),
+    path.resolve(root, "..", "..", "node_modules", relative),
+  ].find((candidate) => fs.existsSync(candidate));
+  if (direct) return direct;
+  try {
+    const require = createRequire(path.join(root, "package.json"));
+    const packageRoot = path.dirname(require.resolve("hermes-compiler/package.json"));
+    const candidate = path.join(packageRoot, "hermesc", platformDir, exe);
+    if (fs.existsSync(candidate)) return candidate;
+  } catch {
+    // hermes-compiler is optional.
+  }
+  return null;
+}
+
+function dumpHermesBytecode(bundlePath) {
+  const hermesc = findHermesc();
+  if (!hermesc) return null;
+  try {
+    return execFileSync(hermesc, ["-dump-bytecode", bundlePath], {
+      cwd: root,
+      encoding: "latin1",
+      maxBuffer: 512 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fail before the manifest is written when the exported bytes do not contain
+ * every route context key and feature marker. Raw bytecode grep is the fast
+ * primary path; on a miss, retry against a hermesc textual dump in case a
+ * future Hermes encoding stops storing strings contiguously.
+ */
+function validateExportedBundle(bundlePath) {
+  const routes = collectRouteKeys(appDir);
+  if (routes.length === 0) {
+    throw new Error(`no route files found under ${appDir}`);
+  }
+  const binary = fs.readFileSync(bundlePath);
+  const containsRaw = (needle) => binary.includes(Buffer.from(needle, "utf8"));
+  try {
+    const result = validateBundleStrings({
+      requiredRoutes: routes,
+      requiredMarkers: FEATURE_MARKERS,
+      contains: containsRaw,
+      source: "exported bundle",
+    });
+    console.log(
+      `bundle validation passed: ${result.routes} routes and ${result.markers} feature markers present`,
+    );
+    return;
+  } catch (error) {
+    const dumped = dumpHermesBytecode(bundlePath);
+    if (!dumped) throw error;
+    const result = validateBundleStrings({
+      requiredRoutes: routes,
+      requiredMarkers: FEATURE_MARKERS,
+      contains: (needle) => dumped.includes(needle),
+      source: "exported bundle (hermesc dump)",
+    });
+    console.log(
+      `bundle validation passed via hermesc dump: ${result.routes} routes and ${result.markers} feature markers present`,
+    );
+  }
+}
 
 function loadAppConfig() {
   // Resolve the same public config the embedded build used (scheme, android
@@ -51,7 +177,14 @@ const downloadDir = path.resolve(
   process.env.DOWNLOAD_DIR ?? path.join(root, "../../downloads"),
 );
 const outDir = path.join(downloadDir, "ota", runtime, platform);
-const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "ppipac-ota-"));
+// Keep both the exported output and the per-run temp directory (Metro cache
+// and haste map live under TMPDIR) inside one disposable directory so a stale
+// /tmp/metro-cache or shared worktree cache can never leak into a publish.
+const exportTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ppipac-ota-export-"));
+const exportDir = path.join(exportTmp, "export");
+const exportCacheTmp = path.join(exportTmp, "tmp");
+fs.mkdirSync(exportCacheTmp, { recursive: true });
+const cleanupExport = () => fs.rmSync(exportTmp, { recursive: true, force: true });
 
 const types = {
   png: "image/png",
@@ -107,16 +240,49 @@ function assetEntry(relative, extension) {
   };
 }
 
-console.log(`exporting ${platform} bundle for runtime ${runtime}…`);
-execFileSync("npx", ["expo", "export", "--platform", platform, "--output-dir", exportDir], {
-  cwd: root,
-  stdio: "inherit",
-});
+console.log(`exporting ${platform} bundle for runtime ${runtime} from ${root} (fresh Metro cache)…`);
+const exportStartedAt = Date.now();
+try {
+  execFileSync(
+    "npx",
+    ["expo", "export", "--platform", platform, "--output-dir", exportDir, "--clear"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        TMPDIR: exportCacheTmp,
+        TMP: exportCacheTmp,
+        TEMP: exportCacheTmp,
+      },
+      stdio: "inherit",
+    },
+  );
+} catch (error) {
+  cleanupExport();
+  throw error;
+}
+console.log(`export finished in ${((Date.now() - exportStartedAt) / 1000).toFixed(1)}s`);
 
 const metadata = JSON.parse(fs.readFileSync(path.join(exportDir, "metadata.json"), "utf8"));
 const exported = metadata.fileMetadata[platform];
 if (!exported || typeof exported.bundle !== "string") {
+  cleanupExport();
   console.error(`metadata.json has no ${platform} bundle`);
+  process.exit(1);
+}
+
+const exportedBundlePath = path.join(exportDir, exported.bundle);
+if (!fs.existsSync(exportedBundlePath)) {
+  cleanupExport();
+  console.error(`metadata.json points at a missing bundle: ${exported.bundle}`);
+  process.exit(1);
+}
+try {
+  validateExportedBundle(exportedBundlePath);
+} catch (error) {
+  cleanupExport();
+  console.error(error?.message ?? String(error));
+  console.error("refusing to publish an incomplete or stale OTA bundle.");
   process.exit(1);
 }
 
@@ -180,3 +346,4 @@ console.log(`total     ${((bundleSize + assetSize) / 1e6).toFixed(2)} MB`);
 console.log(`\ncheck it with:`);
 console.log(`  curl -s -D- -H 'expo-platform: ${platform}' -H 'expo-runtime-version: ${runtime}' \\`);
 console.log(`    -H 'expo-protocol-version: 1' ${publicUrl}/api/v1/updates/manifest | head -30`);
+cleanupExport();

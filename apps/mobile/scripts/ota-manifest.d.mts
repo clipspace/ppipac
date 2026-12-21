@@ -3,6 +3,15 @@ export function manifestId(input: {
   assets?: Array<{ hash?: string } | null>;
 }): string;
 
+export function routeContextKey(relativePath: string): string;
+
+export function validateBundleStrings(input: {
+  requiredRoutes?: string[];
+  requiredMarkers?: string[];
+  contains: (needle: string) => boolean;
+  source?: string;
+}): { routes: number; markers: number };
+
 export interface ExpoPublicConfig {
   name?: string;
   slug?: string;
