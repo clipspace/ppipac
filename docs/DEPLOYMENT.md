@@ -243,3 +243,58 @@ same-origin `/api/*` by default.
 - Bridge `/health` endpoints are loopback-only.
 - Logs go to stdout/journal; the server does not phone home and ships no
   telemetry.
+
+### Health watchdog
+
+`scripts/ppipac-watchdog.mjs` runs one check per invocation from the user timer
+`ppipac-watchdog.timer` (first run 45 s after start, then every 30 s). Both units
+live in `deploy/systemd/ppipac-watchdog.{service,timer}` and are symlinked into
+`~/.config/systemd/user/`.
+
+- **Stack liveness:** server `/api/v1/health`, WhatsApp bridge `/health`, chat
+  bridge `/health`, Meta bridge `/health`, and web `GET /` (status < 500). Two
+  consecutive failed cycles activate `stack-down`; while stack liveness is down,
+  WhatsApp checks are skipped so alerts are not duplicated.
+- **Watched accounts:** `jachymsolta` by default (`PPIPAC_WATCHDOG_USERS=u1,u2`
+  overrides; UUIDs resolve by username from `data/server.db`, never hardcoded).
+  The watchdog reads the live bridge session status and the DB
+  `whatsapp_status` row (read-only via `python3`'s `sqlite3`):
+  - `whatsapp-logged-out` (grace 0) — bridge or DB state `error`; re-pair in the app.
+  - `whatsapp-pairing` (grace 5 min) — pairing not finished.
+  - `whatsapp-disconnected` (grace 3 min) — live `disconnected`; usually a locked
+    vault after a stack restart, so open the ppipac app to unlock.
+  - `whatsapp-status-unknown` (grace 1 min) — bridge `/health` is up but the
+    session status cannot be fetched (e.g. missing token, unresolved username,
+    failed status call or unexpected bridge state).
+- **Notifications:** every alert goes to ntfy (`NTFY_URL` + `NTFY_TOPIC`, optional
+  `NTFY_TOKEN`) and mail via `msmtp -a bot` to `jachym@solta.tech`; when the
+  server health is OK it also sends a ppipac inbox DM through
+  `scripts/agent-notify.mjs --user jachymsolta` (skipped for a stack-down alert;
+  `PPIPAC_WATCHDOG_INBOX_USER` overrides the DM target). First observation after
+  the grace alerts immediately, reminders repeat every 6 h
+  (`PPIPAC_WATCHDOG_REMIND_SECONDS`), and clearing a condition sends one recovery
+  notice (`✅ ppipac zase funguje`). Recovery is only asserted when the live
+  status was actually fetched; a DB/status outage leaves conditions untouched
+  instead of claiming a fix. Channel failures are reported per channel and never
+  stop the other channels.
+- **Files:** state `.run/ppipac-watchdog.json` (atomic writes; a failed write is
+  fatal — non-zero exit + journald error — so dedup cannot silently break), log
+  `.run/ppipac-watchdog.log` (one line per run, mode `0600`, rotated at ~512 KB /
+  last 1000 lines), lock `.run/ppipac-watchdog.lock` (stale after 120 s). All are
+  under the gitignored `.run/` directory.
+- **Try it:**
+  ```sh
+  node scripts/ppipac-watchdog.mjs --dry-run                       # JSON, writes nothing
+  PPIPAC_WATCHDOG_GRACE_SCALE=0 node scripts/ppipac-watchdog.mjs \
+    --simulate whatsapp-disconnected --dry-run                     # forced condition
+  node scripts/ppipac-watchdog.mjs --test-notify "ppipac watchdog test"
+  journalctl --user -u ppipac-watchdog.service -n 20 --no-pager
+  ```
+  `--state PATH` / `--log PATH` (or `PPIPAC_WATCHDOG_STATE` /
+  `PPIPAC_WATCHDOG_LOG`) isolate tests from the live files;
+  `PPIPAC_WATCHDOG_GRACE_SECONDS=0` shortens all graces. `--simulate` without
+  `--dry-run` refuses the default live state; pass a test `--state` path only if
+  you really want a simulated alert sent.
+- **Disable:** `systemctl --user disable --now ppipac-watchdog.timer`; re-enable
+  with `systemctl --user enable --now ppipac-watchdog.timer` after
+  `systemctl --user daemon-reload`.

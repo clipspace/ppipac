@@ -1,0 +1,13 @@
+[Unit]
+Description=ppipac health watchdog (stack, WhatsApp session)
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jachym/ai_slop/ppipac (clipspace remaster)
+ExecStart=/usr/bin/node scripts/ppipac-watchdog.mjs
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=120
+Environment=HOME=/home/jachym
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
