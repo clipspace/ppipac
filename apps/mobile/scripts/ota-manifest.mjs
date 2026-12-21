@@ -26,3 +26,96 @@ export function manifestId({ launchAsset, assets = [] }) {
     hex.slice(20, 32),
   ].join("-");
 }
+
+const EXPO_CLIENT_FIELDS = [
+  "name",
+  "slug",
+  "version",
+  "sdkVersion",
+  "runtimeVersion",
+  "scheme",
+  "orientation",
+  "platforms",
+];
+
+function pickDefined(source, keys) {
+  const output = {};
+  if (!source || typeof source !== "object") return output;
+  for (const key of keys) {
+    if (source[key] !== undefined) output[key] = source[key];
+  }
+  return output;
+}
+
+/**
+ * The subset of the resolved Expo config that expo-constants exposes as
+ * Constants.expoConfig inside an OTA-updated bundle. Only public, whitelisted
+ * fields are copied so tokens or local file paths never land in the manifest.
+ */
+export function buildExpoClient(config) {
+  const client = pickDefined(config, EXPO_CLIENT_FIELDS);
+  const android = pickDefined(config?.android, [
+    "package",
+    "versionCode",
+    "permissions",
+    "blockedPermissions",
+    "predictiveBackGestureEnabled",
+  ]);
+  if (Object.keys(android).length > 0) client.android = android;
+  const ios = pickDefined(config?.ios, [
+    "bundleIdentifier",
+    "supportsTablet",
+    "infoPlist",
+  ]);
+  if (Object.keys(ios).length > 0) client.ios = ios;
+  return client;
+}
+
+function hasSameSchemes(declared, emitted) {
+  const declaredList = (Array.isArray(declared) ? declared : [declared]).filter(
+    (value) => typeof value === "string",
+  );
+  if (declaredList.length === 0) return true;
+  const emittedList = (Array.isArray(emitted) ? emitted : [emitted]).filter(
+    (value) => typeof value === "string",
+  );
+  return (
+    emittedList.length === declaredList.length &&
+    declaredList.every((value) => emittedList.includes(value))
+  );
+}
+
+/**
+ * Refuse to publish a manifest whose expoClient disagrees with the resolved
+ * app config; otherwise an OTA update can silently break deep linking.
+ */
+export function validateExpoClient(config, expoClient) {
+  if (!hasSameSchemes(config?.scheme, expoClient?.scheme)) {
+    throw new Error(
+      `OTA manifest expoClient.scheme ${JSON.stringify(expoClient?.scheme)} ` +
+        `does not match app config scheme ${JSON.stringify(config?.scheme)}`,
+    );
+  }
+  const androidPackage = config?.android?.package;
+  if (
+    typeof androidPackage === "string" &&
+    androidPackage.length > 0 &&
+    expoClient?.android?.package !== androidPackage
+  ) {
+    throw new Error(
+      `OTA manifest expoClient.android.package ${JSON.stringify(expoClient?.android?.package)} ` +
+        `does not match app config android.package ${JSON.stringify(androidPackage)}`,
+    );
+  }
+  const bundleIdentifier = config?.ios?.bundleIdentifier;
+  if (
+    typeof bundleIdentifier === "string" &&
+    bundleIdentifier.length > 0 &&
+    expoClient?.ios?.bundleIdentifier !== bundleIdentifier
+  ) {
+    throw new Error(
+      `OTA manifest expoClient.ios.bundleIdentifier ${JSON.stringify(expoClient?.ios?.bundleIdentifier)} ` +
+        `does not match app config ios.bundleIdentifier ${JSON.stringify(bundleIdentifier)}`,
+    );
+  }
+}

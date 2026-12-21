@@ -20,10 +20,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { manifestId as contentManifestId } from "./ota-manifest.mjs";
+import {
+  buildExpoClient,
+  manifestId as contentManifestId,
+  validateExpoClient,
+} from "./ota-manifest.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const app = JSON.parse(fs.readFileSync(path.join(root, "app.json"), "utf8")).expo;
+
+function loadAppConfig() {
+  // Resolve the same public config the embedded build used (scheme, android
+  // package, ios bundle identifier, sdkVersion, runtimeVersion, ...).
+  const raw = execFileSync("npx", ["expo", "config", "--type", "public", "--json"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  return JSON.parse(raw);
+}
+
+const app = loadAppConfig();
 const platform = process.env.OTA_PLATFORM ?? "android";
 const runtime = process.env.OTA_RUNTIME ?? app.runtimeVersion;
 if (!runtime) {
@@ -134,6 +150,9 @@ const createdAt =
     ? previousManifest.createdAt
     : new Date().toISOString();
 
+const expoClient = buildExpoClient(app);
+validateExpoClient(app, expoClient);
+
 const manifest = {
   id,
   createdAt,
@@ -143,12 +162,7 @@ const manifest = {
   metadata: {},
   extra: {
     scopeKey: new URL(publicUrl).origin,
-    expoClient: {
-      name: app.name,
-      slug: app.slug,
-      version: app.version,
-      sdkVersion: "58.0.0",
-    },
+    expoClient,
   },
 };
 
