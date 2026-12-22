@@ -45,6 +45,7 @@ import { MockMetaAdapter } from "../meta/mock.js";
 import { InstagramUserAdapter } from "../instagram-user/session.js";
 import { InstagramLoginManager } from "../instagram-user/login.js";
 import type { InstagramClientFactory } from "../instagram-user/client.js";
+import { FileInstagramStateStore } from "../instagram-user/state.js";
 import {
   LoginNotSupportedError,
   type LoginInput,
@@ -139,16 +140,23 @@ export class MetaSessionManager {
           ? new MockMetaAdapter("instagram")
           : new InstagramMessagingAdapter()),
     };
+    const instagramStateStore =
+      this.config.stateDir === ""
+        ? undefined
+        : new FileInstagramStateStore(this.config.stateDir);
     this.userAdapters = {
       instagram:
         options.userAdapters?.instagram ??
         (mock
           ? new MockMetaAdapter("instagram")
-          : new InstagramUserAdapter(
-              options.instagramClientFactory === undefined
+          : new InstagramUserAdapter({
+              ...(options.instagramClientFactory === undefined
                 ? {}
-                : { clientFactory: options.instagramClientFactory },
-            )),
+                : { clientFactory: options.instagramClientFactory }),
+              ...(instagramStateStore === undefined
+                ? {}
+                : { stateStore: instagramStateStore }),
+            })),
     };
     this.instagramLogin = new InstagramLoginManager({
       logger: this.logger,

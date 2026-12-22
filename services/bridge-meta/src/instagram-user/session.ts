@@ -57,12 +57,13 @@ import type {
   TypingRequest,
   VoteRequest,
 } from "../types.js";
-import type { InstagramClient, InstagramClientFactory } from "./client.js";
 import {
   applyInstagramAndroidProfile,
   applyInstagramRequestTimeout,
   defaultInstagramClientFactory,
   instagramSelfUser,
+  type InstagramClient,
+  type InstagramClientFactory,
 } from "./client.js";
 import { webSessionAuthorization } from "./web-session.js";
 import {
@@ -71,6 +72,11 @@ import {
   InstagramReelsUnavailableError,
   resolveInstagramMedia,
 } from "./browse.js";
+import {
+  MemoryInstagramStateStore,
+  type InstagramStateStore,
+  type InstagramSyncState,
+} from "./state.js";
 
 type Json = Record<string, unknown>;
 
@@ -160,6 +166,14 @@ interface SeenItem {
 
 const POLL_FLOOR_MS = 2_000;
 const POLL_CEILING_MS = 60_000;
+/** Inbox pages fetched on the one-time baseline import (~last 10/thread). */
+const MAX_INBOX_PAGES = 3;
+const MAX_SEEN_ITEMS = 5_000;
+const MAX_THREAD_CURSORS = 1_000;
+const MAX_CLIENT_CONTEXTS = 5_000;
+const MAX_PROFILE_REFRESH_TRACKED = 500;
+/** Minimum time between on-demand inbox refreshes for one remote id. */
+const PROFILE_REFRESH_MIN_INTERVAL_MS = 30_000;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -223,6 +237,15 @@ function igTimestamp(value: unknown): number {
   if (raw > 1e14) return Math.trunc(raw / 1_000);
   if (raw > 1e11) return Math.trunc(raw);
   return Math.trunc(raw * 1_000);
+}
+
+/** Like igTimestamp but keeps microsecond precision for cursor comparisons. */
+function igTimestampMicros(value: unknown): number {
+  const raw = asNumber(value);
+  if (raw === null || raw <= 0) return Date.now() * 1_000;
+  if (raw > 1e14) return Math.trunc(raw);
+  if (raw > 1e11) return Math.trunc(raw * 1_000);
+  return Math.trunc(raw * 1_000_000);
 }
 
 function isoFromIgTimestamp(value: unknown): string {
@@ -459,14 +482,36 @@ export class InstagramUserSession implements MetaSession {
   >();
   private readonly outgoingItems = new Map<string, SeenItem>();
   private readonly lastSeenByUser = new Map<string, string>();
+  /** Remote item id -> client_context, needed for Instagram quote replies. */
+  private readonly clientContexts = new Map<string, string>();
+  /** Newest ingested item per thread, used to skip historical inbox pages. */
+  private readonly threadCursors = new Map<
+    string,
+    { timestampUs: number; itemId: string }
+  >();
+  private readonly knownUserAvatars = new Map<string, string>();
+  private readonly profileRefreshAt = new Map<string, number>();
+  private profileRefreshPromise: Promise<void> | null = null;
+  private readonly stateStore: InstagramStateStore;
+  private stateLoaded = false;
+  private stateInitialized = false;
+  /** Newest baseline item timestamp (microseconds), 0 for an empty baseline. */
+  private stateInitializedAt = 0;
+  private baselineMaxTimestampUs = 0;
+  private stateDirty = false;
   private failures = 0;
 
-  constructor(context: AdapterSessionContext, clientFactory?: InstagramClientFactory) {
+  constructor(
+    context: AdapterSessionContext,
+    clientFactory?: InstagramClientFactory,
+    stateStore?: InstagramStateStore,
+  ) {
     this.context = context;
     this.credentialsValue = context.credentials;
     this.capabilities = INSTAGRAM_USER_CAPABILITIES;
     this.accountId = context.accountId;
     this.clientFactory = clientFactory ?? defaultInstagramClientFactory;
+    this.stateStore = stateStore ?? new MemoryInstagramStateStore();
     this.logger = context.logger;
     this.server = context.server;
     this.config = context.config;
@@ -498,6 +543,7 @@ export class InstagramUserSession implements MetaSession {
     this.connected = false;
     this.syncing = false;
     this.polling = false;
+    this.loadSyncState();
     this.setStatus("connecting", null, this.credentialsValue.display_name, null);
     try {
       const connected = await this.connect(generation);
@@ -570,6 +616,7 @@ export class InstagramUserSession implements MetaSession {
     const ig = this.requireReady();
     const media = request.media;
     let response: unknown;
+    const replyFields = this.instagramReplyFields(request.reply_to);
 
     if (media !== null && media !== undefined) {
       const downloaded = await this.server.fetchMedia(
@@ -577,35 +624,40 @@ export class InstagramUserSession implements MetaSession {
         this.accountId,
         media.id,
       );
-      const thread = ig.entity.directThread(request.remote_id);
-      switch (media.kind) {
-        case "image":
-        case "sticker":
-          response = await thread.broadcastPhoto({ file: downloaded.buffer });
-          break;
-        case "video":
-          response = await thread.broadcastVideo({ video: downloaded.buffer });
-          break;
-        case "voice":
-          response = await thread.broadcastVoice({ file: downloaded.buffer });
-          break;
-        case "audio":
-          // The private API exposes no plain audio-file broadcast (only
-          // broadcastVoice), so a non-voice audio upload still arrives as a
-          // voice note on Instagram. Voice notes take the `voice` path above.
-          response = await thread.broadcastVoice({ file: downloaded.buffer });
-          break;
-        default:
-          throw new UnsupportedCapabilityError(
-            `Instagram DMs cannot send ${media.kind} attachments`,
-          );
-      }
+      response = await this.broadcastWithReply(
+        ig,
+        request.remote_id,
+        replyFields,
+        async (thread) => {
+          switch (media.kind) {
+            case "image":
+            case "sticker":
+              return await thread.broadcastPhoto({ file: downloaded.buffer });
+            case "video":
+              return await thread.broadcastVideo({ video: downloaded.buffer });
+            case "voice":
+              return await thread.broadcastVoice({ file: downloaded.buffer });
+            case "audio":
+              // The private API exposes no plain audio-file broadcast (only
+              // broadcastVoice), so a non-voice audio upload still arrives as a
+              // voice note on Instagram. Voice notes take the `voice` path above.
+              return await thread.broadcastVoice({ file: downloaded.buffer });
+            default:
+              throw new UnsupportedCapabilityError(
+                `Instagram DMs cannot send ${media.kind} attachments`,
+              );
+          }
+        },
+      );
     } else if (request.text !== null && request.text !== undefined) {
       const text = request.text.trim();
       if (text === "") throw new BadRequestError("text is empty");
-      response = await ig.entity
-        .directThread(request.remote_id)
-        .broadcastText(text);
+      response = await this.broadcastWithReply(
+        ig,
+        request.remote_id,
+        replyFields,
+        async (thread) => await thread.broadcastText(text),
+      );
     } else if (request.poll !== null && request.poll !== undefined) {
       throw new UnsupportedCapabilityError(
         "Instagram user sessions cannot send polls",
@@ -614,10 +666,14 @@ export class InstagramUserSession implements MetaSession {
       throw new BadRequestError("message has no content");
     }
 
-    const itemId = extractItemId(response);
+    const sent = extractBroadcastResult(response);
+    const itemId = sent.itemId;
     const timestamp = nowIso();
     if (itemId !== null) {
-      this.seen.add(itemId);
+      this.markSeen(itemId);
+      if (sent.clientContext !== null) {
+        this.recordClientContext(itemId, sent.clientContext);
+      }
       this.itemTypes.set(
         itemId,
         media !== null && media !== undefined ? "media" : "text",
@@ -626,6 +682,7 @@ export class InstagramUserSession implements MetaSession {
         threadId: request.remote_id,
         timestamp: Date.parse(timestamp),
       });
+      this.persistState();
       // The private API response is the acceptance ack. Without this receipt
       // the server keeps the row pending and the 60 s unacked timer turns a
       // sent Instagram message into "failed". Deliver it after the send HTTP
@@ -654,6 +711,75 @@ export class InstagramUserSession implements MetaSession {
       timer.unref?.();
     }
     return { remote_message_id: itemId ?? timestamp, timestamp };
+  }
+
+  /**
+   * Instagram accepts quote replies as two extra broadcast form fields:
+   * `replied_to_item_id` and the target item's `replied_to_client_context`.
+   * The library's typed helpers do not expose them, but each helper calls
+   * `this.broadcast(options)` with an arbitrary `form`; proxying the entity
+   * injects both fields while preserving URL rewriting and uploads.
+   */
+  private instagramReplyFields(
+    replyTo: string | null,
+  ): Record<string, string> | null {
+    const target = replyTo?.trim() ?? "";
+    if (target === "") return null;
+    const context = this.clientContexts.get(target);
+    return {
+      replied_to_item_id: target,
+      ...(context === undefined || context === ""
+        ? {}
+        : { replied_to_client_context: context }),
+    };
+  }
+
+  private async broadcastWithReply<T>(
+    ig: InstagramClient,
+    remoteId: string,
+    replyFields: Record<string, string> | null,
+    action: (
+      thread: ReturnType<InstagramClient["entity"]["directThread"]>,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const thread = ig.entity.directThread(remoteId);
+    if (replyFields === null) return action(thread);
+
+    // `broadcast` is private in the library's TypeScript surface but public at
+    // runtime; every entity helper funnels through it.
+    type BroadcastOptions = { form?: Record<string, unknown>; [key: string]: unknown };
+    const proxy = new Proxy(thread as unknown as Record<PropertyKey, unknown>, {
+      get(target, property) {
+        if (property === "broadcast") {
+          return (options: BroadcastOptions) => {
+            const original = (target as {
+              broadcast?: (value: BroadcastOptions) => Promise<unknown>;
+            }).broadcast;
+            if (typeof original !== "function") {
+              throw new UnsupportedCapabilityError(
+                "Instagram reply broadcast is unavailable in this client build",
+              );
+            }
+            return original.call(target, {
+              ...options,
+              form: {
+                ...(asRecord(options.form) ?? {}),
+                ...replyFields,
+              },
+            });
+          };
+        }
+        const value = Reflect.get(thread, property);
+        if (typeof value === "function") {
+          return (...args: unknown[]) => {
+            const fn = value as (...inner: unknown[]) => unknown;
+            return fn.apply(proxy, args);
+          };
+        }
+        return value;
+      },
+    }) as unknown as ReturnType<InstagramClient["entity"]["directThread"]>;
+    return action(proxy);
   }
 
   async edit(_request: EditRequest): Promise<void> {
@@ -1005,38 +1131,56 @@ export class InstagramUserSession implements MetaSession {
 
   private async syncInbox(
     generation: number = this.generation,
+    options: { maxPages?: number } = {},
   ): Promise<void> {
     const ig = this.ig;
     if (ig === null) return;
+    const baseline = !this.stateInitialized;
+    // Older inbox pages are only for the one-time first import (no persisted
+    // state) or an explicit backfill (`maxPages`). Regular polls and reconnects
+    // with a stored cursor fetch just the recent page.
+    const maxPages = options.maxPages ?? (baseline ? MAX_INBOX_PAGES : 1);
     const feed = ig.feed.directInbox();
     let pages = 0;
-    do {
-      if (generation !== this.generation || !this.running) return;
-      const items = await feed.items();
-      if (generation !== this.generation || !this.running) return;
-      for (const raw of items) {
+    let completed = false;
+    try {
+      do {
         if (generation !== this.generation || !this.running) return;
-        await this.ingestThread(asRecord(raw), generation);
+        const items = await feed.items();
+        if (generation !== this.generation || !this.running) return;
+        for (const raw of items) {
+          if (generation !== this.generation || !this.running) return;
+          await this.ingestThread(asRecord(raw), generation);
+        }
+        pages += 1;
+        if (pages >= maxPages) break;
+      } while ((feed as unknown as { moreAvailable: boolean }).moreAvailable);
+      completed = true;
+    } finally {
+      if (
+        completed &&
+        generation === this.generation &&
+        this.running
+      ) {
+        if (!this.stateInitialized) {
+          this.stateInitialized = true;
+          this.stateInitializedAt = this.baselineMaxTimestampUs;
+          this.stateDirty = true;
+        }
       }
-      pages += 1;
-      // The first page is the recent inbox; older pages only matter on the
-      // initial sync so the server gets a usable history.
-      if (pages >= 3) break;
-    } while ((feed as unknown as { moreAvailable: boolean }).moreAvailable);
+      if (generation === this.generation && this.running) {
+        this.persistState();
+      }
+    }
   }
 
   private isGenerationActive(generation: number): boolean {
     return generation === this.generation && this.running;
   }
 
-  private async ingestThread(
-    raw: Json | null,
-    generation: number = this.generation,
-  ): Promise<void> {
-    if (raw === null) return;
+  private buildThread(raw: Json): ThreadInfo | null {
     const id = asId(raw["thread_id"]);
-    if (id === null) return;
-    if (this.leftThreads.has(id)) return;
+    if (id === null) return null;
 
     const users = new Map<string, ThreadUser>();
     for (const entry of asArray(raw["users"])) {
@@ -1068,25 +1212,57 @@ export class InstagramUserSession implements MetaSession {
       raw["is_group"] === true || others.length > 1 ? "group" : "direct";
     const lastActivityAt = igTimestamp(raw["last_activity_at"]);
 
-    this.threads.set(id, {
-      id,
-      title,
-      kind,
-      users,
-      lastActivityAt,
-    });
+    return { id, title, kind, users, lastActivityAt };
+  }
 
-    const thread = this.threads.get(id);
-    if (thread === undefined) return;
+  private async ingestThread(
+    raw: Json | null,
+    generation: number = this.generation,
+  ): Promise<void> {
+    if (raw === null) return;
+    const id = asId(raw["thread_id"]);
+    if (id === null) return;
+    if (this.leftThreads.has(id)) return;
+
+    const thread = this.buildThread(raw);
+    if (thread === null) return;
+    this.threads.set(id, thread);
 
     const items = asArray(raw["items"])
       .map(asRecord)
       .filter((entry): entry is Json => entry !== null)
       .sort((left, right) => igTimestamp(left["timestamp"]) - igTimestamp(right["timestamp"]));
 
+    const baseline = !this.stateInitialized;
+    const snapshotCursor = this.threadCursors.get(id);
+    const initializedAtUs = this.stateInitializedAt;
+
     for (const item of items) {
       if (!this.isGenerationActive(generation)) return;
-      await this.ingestItem(thread, item, generation);
+      const itemId = asId(item["item_id"]);
+      const timestampUs = igTimestampMicros(item["timestamp"]);
+      let historical = baseline;
+      let skip = false;
+      if (!baseline && itemId !== null) {
+        if (snapshotCursor !== undefined) {
+          if (
+            timestampUs < snapshotCursor.timestampUs ||
+            (timestampUs === snapshotCursor.timestampUs &&
+              itemId === snapshotCursor.itemId)
+          ) {
+            skip = true;
+          }
+        } else {
+          historical = timestampUs <= initializedAtUs;
+        }
+      }
+      await this.ingestItem(thread, item, generation, { historical, skip });
+      if (itemId !== null) {
+        if (baseline && timestampUs > this.baselineMaxTimestampUs) {
+          this.baselineMaxTimestampUs = timestampUs;
+        }
+        this.updateThreadCursor(id, timestampUs, itemId);
+      }
     }
 
     if (!this.isGenerationActive(generation)) return;
@@ -1097,9 +1273,23 @@ export class InstagramUserSession implements MetaSession {
     thread: ThreadInfo,
     item: Json,
     generation: number = this.generation,
+    delivery: { historical: boolean; skip: boolean } = {
+      historical: !this.stateInitialized,
+      skip: false,
+    },
   ): Promise<void> {
     const itemId = asId(item["item_id"]);
     if (itemId === null) return;
+
+    const itemContext = itemClientContext(item);
+    if (itemContext !== null) {
+      this.recordClientContext(itemId, itemContext);
+    }
+    const reply = parseInstagramReply(item);
+    if (reply.itemId !== null && reply.clientContext !== null) {
+      this.recordClientContext(reply.itemId, reply.clientContext);
+    }
+
     if (this.seen.has(itemId)) {
       // Instagram attaches reactions to the target item and updates it in
       // place, so an already-ingested message can still gain or lose chips.
@@ -1117,11 +1307,11 @@ export class InstagramUserSession implements MetaSession {
       }
       return;
     }
-    this.seen.add(itemId);
-    if (this.seen.size > 5_000) {
-      const drop = [...this.seen].slice(0, 1_000);
-      for (const id of drop) this.seen.delete(id);
+    if (delivery.skip) {
+      this.markSeen(itemId);
+      return;
     }
+    this.markSeen(itemId);
     this.trimOutgoing();
 
     const type = asString(item["item_type"]) ?? "unknown";
@@ -1158,6 +1348,8 @@ export class InstagramUserSession implements MetaSession {
       direction: fromMe ? ("outgoing" as const) : ("incoming" as const),
       view_once: type === "raven_media",
       status: fromMe ? ("sent" as const) : ("delivered" as const),
+      historical: delivery.historical,
+      ...(reply.itemId === null ? {} : { reply_to_remote_id: reply.itemId }),
     };
     const metadata: Json = {
       platform: "instagram",
@@ -1206,7 +1398,7 @@ export class InstagramUserSession implements MetaSession {
       );
       const url = asString(audio?.["audio_src"]);
       const durationSeconds = asNumber(audio?.["duration"]);
-      if (url !== null) {
+      if (url !== null && base.historical !== true) {
         await this.emitDownloadedMedia(
           thread,
           { url, type: "audio", kind: "voice", width: null, height: null },
@@ -1225,7 +1417,9 @@ export class InstagramUserSession implements MetaSession {
         this.emitMessage(
           thread,
           { ...base, remote_id: itemId, kind: "text", text: "🎙 Voice message" },
-          metadata,
+          url !== null
+            ? { ...metadata, media_skipped: "historical" }
+            : metadata,
           timestamp,
         );
       }
@@ -1235,6 +1429,16 @@ export class InstagramUserSession implements MetaSession {
     if (type === "animated_media") {
       const fixed = asRecord(asRecord(asRecord(item["animated_media"])?.["images"])?.["fixed_height"]);
       const url = asString(fixed?.["url"]);
+      if (url !== null && base.historical === true) {
+        this.emitMessage(
+          thread,
+          { ...base, remote_id: itemId, kind: "text", text: "Sticker" },
+          { ...metadata, media_skipped: "historical" },
+          timestamp,
+        );
+        this.emitItemReactions(thread, item, itemId, timestamp);
+        return;
+      }
       if (url !== null) {
         await this.emitDownloadedMedia(
           thread,
@@ -1370,7 +1574,7 @@ export class InstagramUserSession implements MetaSession {
     generation: number,
   ): Promise<void> {
     const share = xmaShare(item, type);
-    if (share.previewUrl !== null) {
+    if (share.previewUrl !== null && base.historical !== true) {
       await this.emitDownloadedMedia(
         thread,
         {
@@ -1395,7 +1599,9 @@ export class InstagramUserSession implements MetaSession {
     this.emitMessage(
       thread,
       { ...base, remote_id: itemId, kind: "text", text: share.text },
-      metadata,
+      share.previewUrl !== null && base.historical === true
+        ? { ...metadata, media_skipped: "historical" }
+        : metadata,
       timestamp,
     );
   }
@@ -1423,6 +1629,27 @@ export class InstagramUserSession implements MetaSession {
             : "Media is not available",
         },
         metadata,
+        timestamp,
+      );
+      return;
+    }
+    if (base.historical === true) {
+      // Historical media would block the event queue on downloads/uploads;
+      // keep an honest placeholder row instead and avoid burning bandwidth.
+      this.emitMessage(
+        thread,
+        {
+          ...base,
+          remote_id: itemId,
+          kind: "text",
+          text:
+            type === "raven_media"
+              ? "View-once photo or video (already opened)"
+              : candidate.kind === "video"
+                ? "🎥 Video"
+                : "📷 Photo",
+        },
+        { ...metadata, media_skipped: "historical" },
         timestamp,
       );
       return;
@@ -1667,17 +1894,249 @@ export class InstagramUserSession implements MetaSession {
   }
 
   async profilePicture(remoteId: string): Promise<string | null> {
+    const cached = this.profileLookup(remoteId);
+    if (cached.emptyByDesign) return null;
+    if (cached.url !== null && !profileUrlExpired(cached.url)) {
+      return cached.url;
+    }
+    return await this.refreshProfile(remoteId);
+  }
+
+  private profileLookup(remoteId: string): {
+    found: boolean;
+    emptyByDesign: boolean;
+    url: string | null;
+  } {
     const thread = this.threads.get(remoteId);
     if (thread !== undefined) {
-      return threadAvatarUrl(thread, this.selfId);
+      if (thread.kind !== "direct") {
+        return { found: true, emptyByDesign: true, url: null };
+      }
+      return {
+        found: true,
+        emptyByDesign: false,
+        url: threadAvatarUrl(thread, this.selfId),
+      };
     }
     for (const candidate of this.threads.values()) {
       const user = candidate.users.get(remoteId);
-      if (user?.avatarUrl !== null && user?.avatarUrl !== undefined) {
-        return user.avatarUrl;
+      if (user !== undefined) {
+        return {
+          found: true,
+          emptyByDesign: false,
+          url: user.avatarUrl,
+        };
       }
     }
-    return null;
+    const known = this.knownUserAvatars.get(remoteId);
+    if (known !== undefined) {
+      return { found: true, emptyByDesign: false, url: known };
+    }
+    return { found: false, emptyByDesign: false, url: null };
+  }
+
+  /**
+   * Fetch one recent inbox page to refresh cached thread/user avatar URLs.
+   * Bounded to one request per remote id per cooldown and coalesced while a
+   * request is in flight so an avatar proxy burst cannot become an inbox storm.
+   */
+  private async refreshProfile(remoteId: string): Promise<string | null> {
+    const ig = this.ig;
+    if (ig === null || !this.running || !this.connected) return null;
+    const now = Date.now();
+    const previous = this.profileRefreshAt.get(remoteId);
+    if (previous !== undefined && now - previous < PROFILE_REFRESH_MIN_INTERVAL_MS) {
+      return null;
+    }
+    this.profileRefreshAt.delete(remoteId);
+    this.profileRefreshAt.set(remoteId, now);
+    if (this.profileRefreshAt.size > MAX_PROFILE_REFRESH_TRACKED) {
+      for (const id of [...this.profileRefreshAt.keys()].slice(
+        0,
+        this.profileRefreshAt.size - MAX_PROFILE_REFRESH_TRACKED + 100,
+      )) {
+        this.profileRefreshAt.delete(id);
+      }
+    }
+    try {
+      await this.refreshThreadsFromInbox(ig);
+      const lookup = this.profileLookup(remoteId);
+      if (lookup.url !== null) return lookup.url;
+      if (!lookup.found && /^\d+$/.test(remoteId)) {
+        try {
+          const raw = await ig.user.info(remoteId);
+          const user = asRecord(raw);
+          const avatar = user === null ? null : instagramAvatarUrl(user);
+          if (avatar !== null) {
+            this.rememberUserAvatar(remoteId, avatar);
+            return avatar;
+          }
+        } catch (error) {
+          this.logger.debug(
+            { accountId: this.accountId, error: safeErrorMessage(error) },
+            "Instagram profile info lookup failed",
+          );
+        }
+      }
+      return lookup.url;
+    } catch (error) {
+      this.logger.debug(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "Instagram profile refresh failed",
+      );
+      return null;
+    }
+  }
+
+  private async refreshThreadsFromInbox(ig: InstagramClient): Promise<void> {
+    if (this.profileRefreshPromise !== null) {
+      return this.profileRefreshPromise;
+    }
+    let request: Promise<void>;
+    request = (async () => {
+      const page = await ig.feed.directInbox().items();
+      if (!this.running || !this.connected) return;
+      for (const raw of page) {
+        const record = asRecord(raw);
+        if (record === null) continue;
+        const id = asId(record["thread_id"]);
+        if (id === null || this.leftThreads.has(id)) continue;
+        const thread = this.buildThread(record);
+        if (thread !== null) this.threads.set(id, thread);
+      }
+    })().finally(() => {
+      if (this.profileRefreshPromise === request) {
+        this.profileRefreshPromise = null;
+      }
+    });
+    this.profileRefreshPromise = request;
+    return request;
+  }
+
+  private rememberUserAvatar(remoteId: string, avatarUrl: string): void {
+    this.knownUserAvatars.delete(remoteId);
+    this.knownUserAvatars.set(remoteId, avatarUrl);
+    if (this.knownUserAvatars.size > MAX_PROFILE_REFRESH_TRACKED) {
+      for (const id of [...this.knownUserAvatars.keys()].slice(
+        0,
+        this.knownUserAvatars.size - MAX_PROFILE_REFRESH_TRACKED + 100,
+      )) {
+        this.knownUserAvatars.delete(id);
+      }
+    }
+    for (const thread of this.threads.values()) {
+      const user = thread.users.get(remoteId);
+      if (user !== undefined) user.avatarUrl = avatarUrl;
+    }
+  }
+
+  private loadSyncState(): void {
+    if (this.stateLoaded) return;
+    this.stateLoaded = true;
+    let state: InstagramSyncState | null;
+    try {
+      state = this.stateStore.load(this.accountId);
+    } catch (error) {
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "could not load Instagram sync state",
+      );
+      return;
+    }
+    if (state === null) return;
+    this.stateInitialized = state.initialized;
+    this.stateInitializedAt = state.initializedAt;
+    this.seen.clear();
+    for (const id of state.seen.slice(-MAX_SEEN_ITEMS)) this.seen.add(id);
+    this.threadCursors.clear();
+    for (const [threadId, cursor] of Object.entries(state.threads).slice(
+      -MAX_THREAD_CURSORS,
+    )) {
+      this.threadCursors.set(threadId, {
+        timestampUs: cursor.timestampUs,
+        itemId: cursor.itemId,
+      });
+    }
+    this.clientContexts.clear();
+    for (const [itemId, context] of Object.entries(state.clientContexts).slice(
+      -MAX_CLIENT_CONTEXTS,
+    )) {
+      this.clientContexts.set(itemId, context);
+    }
+  }
+
+  private persistState(): void {
+    if (!this.stateDirty) return;
+    const state: InstagramSyncState = {
+      version: 1,
+      initialized: this.stateInitialized,
+      initializedAt: this.stateInitializedAt,
+      seen: [...this.seen],
+      threads: Object.fromEntries(this.threadCursors),
+      clientContexts: Object.fromEntries(this.clientContexts),
+      updatedAt: nowIso(),
+    };
+    try {
+      this.stateStore.save(this.accountId, state);
+      this.stateDirty = false;
+    } catch (error) {
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "could not persist Instagram sync state",
+      );
+    }
+  }
+
+  private markSeen(itemId: string): void {
+    if (this.seen.has(itemId)) return;
+    this.seen.add(itemId);
+    this.stateDirty = true;
+    if (this.seen.size > MAX_SEEN_ITEMS) {
+      for (const id of [...this.seen].slice(0, this.seen.size - MAX_SEEN_ITEMS + 1_000)) {
+        this.seen.delete(id);
+      }
+    }
+  }
+
+  private recordClientContext(itemId: string, context: string): void {
+    if (context === "" || this.clientContexts.get(itemId) === context) return;
+    this.clientContexts.delete(itemId);
+    this.clientContexts.set(itemId, context);
+    this.stateDirty = true;
+    if (this.clientContexts.size > MAX_CLIENT_CONTEXTS) {
+      for (const id of [...this.clientContexts.keys()].slice(
+        0,
+        this.clientContexts.size - MAX_CLIENT_CONTEXTS + 1_000,
+      )) {
+        this.clientContexts.delete(id);
+      }
+    }
+  }
+
+  private updateThreadCursor(
+    threadId: string,
+    timestampUs: number,
+    itemId: string,
+  ): void {
+    const previous = this.threadCursors.get(threadId);
+    if (
+      previous !== undefined &&
+      (previous.timestampUs > timestampUs ||
+        (previous.timestampUs === timestampUs && previous.itemId === itemId))
+    ) {
+      return;
+    }
+    this.threadCursors.delete(threadId);
+    this.threadCursors.set(threadId, { timestampUs, itemId });
+    this.stateDirty = true;
+    if (this.threadCursors.size > MAX_THREAD_CURSORS) {
+      for (const id of [...this.threadCursors.keys()].slice(
+        0,
+        this.threadCursors.size - MAX_THREAD_CURSORS + 200,
+      )) {
+        this.threadCursors.delete(id);
+      }
+    }
   }
 
   /**
@@ -1909,26 +2368,87 @@ export class InstagramUserAdapter implements MetaAdapter {
   readonly source: MetaSource = "instagram";
   readonly capabilities = INSTAGRAM_USER_CAPABILITIES;
   private readonly clientFactory: InstagramClientFactory | undefined;
+  private readonly stateStore: InstagramStateStore | undefined;
 
-  constructor(options: { clientFactory?: InstagramClientFactory } = {}) {
+  constructor(
+    options: {
+      clientFactory?: InstagramClientFactory;
+      stateStore?: InstagramStateStore;
+    } = {},
+  ) {
     this.clientFactory = options.clientFactory;
+    this.stateStore = options.stateStore;
   }
 
   createSession(context: AdapterSessionContext): MetaSession {
-    return new InstagramUserSession(context, this.clientFactory);
+    return new InstagramUserSession(
+      context,
+      this.clientFactory,
+      this.stateStore,
+    );
   }
 }
 
-function extractItemId(response: unknown): string | null {
+function extractBroadcastResult(response: unknown): {
+  itemId: string | null;
+  clientContext: string | null;
+} {
   const root = asRecord(response);
-  if (root === null) return null;
+  if (root === null) return { itemId: null, clientContext: null };
   const payload = asRecord(root["payload"]);
-  const direct = asId(payload?.["item_id"]) ?? asId(root["item_id"]);
-  if (direct !== null) return direct;
   const metadata = asArray(root["message_metadata"])
     .map(asRecord)
-    .find((entry): entry is Json => entry !== null && asId(entry["item_id"]) !== null);
-  return asId(metadata?.["item_id"]);
+    .filter((entry): entry is Json => entry !== null);
+  const first = metadata[0];
+  const itemId =
+    asId(payload?.["item_id"]) ??
+    asId(root["item_id"]) ??
+    asId(first?.["item_id"]);
+  const clientContext =
+    asString(payload?.["client_context"]) ??
+    asString(root["client_context"]) ??
+    asString(first?.["client_context"]);
+  return { itemId, clientContext };
+}
+
+interface ParsedInstagramReply {
+  itemId: string | null;
+  clientContext: string | null;
+}
+
+function parseInstagramReply(item: Json): ParsedInstagramReply {
+  const nested = asRecord(item["replied_to_message"]);
+  const itemId =
+    asId(item["replied_to_item_id"]) ??
+    asId(item["reply_to_item_id"]) ??
+    asId(nested?.["item_id"]) ??
+    asId(nested?.["reply_to_item_id"]);
+  const clientContext =
+    asString(item["replied_to_client_context"]) ??
+    asString(item["reply_to_client_context"]) ??
+    asString(nested?.["client_context"]);
+  return { itemId, clientContext };
+}
+
+function itemClientContext(item: Json): string | null {
+  return (
+    asString(item["client_context"]) ??
+    asString(asRecord(item["link"])?.["client_context"])
+  );
+}
+
+function profileUrlExpired(url: string, now = Date.now()): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return true;
+  }
+  const oe = parsed.searchParams.get("oe");
+  if (oe === null || !/^[0-9a-f]{8,}$/i.test(oe)) return false;
+  const expiresAtSeconds = Number.parseInt(oe, 16);
+  if (!Number.isFinite(expiresAtSeconds)) return false;
+  return expiresAtSeconds * 1_000 <= now;
 }
 
 function isAuthFailure(error: unknown): boolean {

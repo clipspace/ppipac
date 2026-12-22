@@ -22,7 +22,7 @@ export function testConfig(overrides: Partial<MetaConfig> = {}): MetaConfig {
     LOG_LEVEL: "silent",
     RESOLVE_PROFILES: "false",
   } as NodeJS.ProcessEnv);
-  return { ...base, ...overrides };
+  return { ...base, stateDir: "", ...overrides };
 }
 
 export function facebookCredentials(

@@ -1,6 +1,8 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   IgActionSpamError,
   IgCheckpointError,
@@ -16,6 +18,10 @@ import { loadConfig, type MetaConfig } from "../src/config.js";
 import { MetaSessionManager } from "../src/sessions/manager.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
 import { InstagramUserSession, instagramAvatarUrl } from "../src/instagram-user/session.js";
+import {
+  FileInstagramStateStore,
+  MemoryInstagramStateStore,
+} from "../src/instagram-user/state.js";
 import { INSTAGRAM_ANDROID_PROFILE } from "../src/instagram-user/client.js";
 import { webSessionAuthorization } from "../src/instagram-user/web-session.js";
 import type { InstagramClient } from "../src/instagram-user/client.js";
@@ -106,6 +112,7 @@ class FakeFeed {
     const failure =
       this.owner?.inboxErrors.shift() ?? this.owner?.failInbox ?? null;
     if (failure !== null && failure !== undefined) throw failure;
+    if (this.owner !== undefined) this.owner.pageCalls += 1;
     const page = this.pages.shift() ?? [];
     this.moreAvailable = this.pages.length > 0;
     return page;
@@ -115,6 +122,11 @@ class FakeFeed {
 class FakeInstagram {
   readonly broadcasts: Array<{ threadId: string; text: string }> = [];
   readonly voiceBroadcasts: Array<{ threadId: string; bytes: number }> = [];
+  readonly broadcastCalls: Array<{
+    threadId: string;
+    item: string;
+    form?: Record<string, unknown>;
+  }> = [];
   readonly seen: string[] = [];
   readonly deleted: string[] = [];
   readonly leaves: string[] = [];
@@ -133,8 +145,32 @@ class FakeInstagram {
   /** Await this promise before serving any inbox page (tests block sync). */
   feedGate: Promise<void> | null = null;
   inboxCalls = 0;
+  pageCalls = 0;
   leaveError: Error | null = null;
   failReaction: Error | null = null;
+
+  private recordBroadcast(
+    threadId: string,
+    options: { item: string; form?: Record<string, unknown> },
+  ): unknown {
+    this.broadcastCalls.push({
+      threadId,
+      item: options.item,
+      ...(options.form === undefined ? {} : { form: options.form }),
+    });
+    switch (options.item) {
+      case "text":
+        return { payload: { item_id: `out-${this.broadcasts.length}` } };
+      case "configure_photo":
+        return { payload: { item_id: "out-photo" } };
+      case "configure_video":
+        return { payload: { item_id: "out-video" } };
+      case "share_voice":
+        return { payload: { item_id: "out-voice" } };
+      default:
+        return { payload: { item_id: `out-${this.broadcastCalls.length}` } };
+    }
+  }
 
   readonly request = {
     defaults: {} as { timeout?: number },
@@ -206,31 +242,59 @@ class FakeInstagram {
   };
 
   readonly entity = {
-    directThread: (threadId: string) => ({
-      broadcastText: async (text: string) => {
-        this.broadcasts.push({ threadId, text });
-        return { payload: { item_id: `out-${this.broadcasts.length}` } };
-      },
-      broadcastPhoto: async () => ({ payload: { item_id: "out-photo" } }),
-      broadcastVideo: async () => ({ payload: { item_id: "out-video" } }),
-      broadcastVoice: async (options: { file: Buffer }) => {
-        this.voiceBroadcasts.push({ threadId, bytes: options.file.byteLength });
-        return { payload: { item_id: "out-voice" } };
-      },
-      markItemSeen: async (id: string) => {
-        this.seen.push(id);
-        return { status: "ok" };
-      },
-      deleteItem: async (id: string) => {
-        this.deleted.push(id);
-        return { status: "ok" };
-      },
-      leave: async () => {
-        if (this.leaveError !== null) throw this.leaveError;
-        this.leaves.push(threadId);
-        return { status: "ok" };
-      },
-    }),
+    directThread: (threadId: string) => {
+      const owner = this;
+      const entity = {
+        // Method syntax so `this` resolves through the reply proxy in the
+        // session and lands on this.broadcast with merged extra form fields.
+        async broadcast(options: { item: string; form?: Record<string, unknown> }) {
+          return owner.recordBroadcast(threadId, options);
+        },
+        async broadcastText(text: string) {
+          owner.broadcasts.push({ threadId, text });
+          return this.broadcast({
+            item: "text",
+            form: { text },
+          });
+        },
+        async broadcastPhoto() {
+          return this.broadcast({
+            item: "configure_photo",
+            form: {},
+          });
+        },
+        async broadcastVideo() {
+          return this.broadcast({
+            item: "configure_video",
+            form: {},
+          });
+        },
+        async broadcastVoice(options: { file: Buffer }) {
+          owner.voiceBroadcasts.push({
+            threadId,
+            bytes: options.file.byteLength,
+          });
+          return this.broadcast({
+            item: "share_voice",
+            form: {},
+          });
+        },
+        async markItemSeen(id: string) {
+          owner.seen.push(id);
+          return { status: "ok" };
+        },
+        async deleteItem(id: string) {
+          owner.deleted.push(id);
+          return { status: "ok" };
+        },
+        async leave() {
+          if (owner.leaveError !== null) throw owner.leaveError;
+          owner.leaves.push(threadId);
+          return { status: "ok" };
+        },
+      };
+      return entity;
+    },
   };
 
   asClient(): InstagramClient {
@@ -1100,6 +1164,248 @@ describe("InstagramUserSession", () => {
     await session.stop();
   });
 
+  it("marks baseline history historical and later poll items live", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("h1", "old", "1700000000000000")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+
+    client.pages = [[
+      thread([
+        item("h1", "old", "1700000000000000"),
+        item("l1", "new", "1700000001000000"),
+      ]),
+    ]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { remote_id: string; historical?: boolean } }).message);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({ remote_id: "h1", historical: true });
+    expect(messages[1]).toMatchObject({ remote_id: "l1", historical: false });
+    await session.stop();
+  });
+
+  it("persists the sync cursor across restarts and polls only the recent page", async () => {
+    events = [];
+    const dir = mkdtempSync(join(tmpdir(), "bridge-meta-state-"));
+    try {
+      const store = new FileInstagramStateStore(dir);
+      const first = new FakeInstagram();
+      first.pages = [
+        [thread([item("p1", "one", "1700000001000000")])],
+        [thread([item("p2", "two", "1700000002000000")])],
+        [thread([item("p3", "three", "1700000003000000")])],
+        [thread([item("p4", "four", "1700000004000000")])],
+      ];
+      const sessionA = new InstagramUserSession(
+        context({}),
+        () => first.asClient(),
+        store,
+      );
+      await startSynced(sessionA);
+      expect(first.pageCalls).toBe(3);
+      expect(
+        events
+          .filter((event) => event.type === "message")
+          .map((event) => (event.data as { message: { historical?: boolean } }).message.historical),
+      ).toEqual([true, true, true]);
+      await sessionA.stop();
+
+      events = [];
+      const second = new FakeInstagram();
+      second.pages = [[
+        thread([
+          item("p1", "one", "1700000001000000"),
+          item("p2", "two", "1700000002000000"),
+          item("p3", "three", "1700000003000000"),
+        ]),
+      ]];
+      const sessionB = new InstagramUserSession(
+        context({}),
+        () => second.asClient(),
+        new FileInstagramStateStore(dir),
+      );
+      await startSynced(sessionB);
+      expect(second.pageCalls).toBe(1);
+      expect(events.filter((event) => event.type === "message")).toEqual([]);
+
+      second.pages = [[
+        thread([
+          item("p1", "one", "1700000001000000"),
+          item("p2", "two", "1700000002000000"),
+          item("p3", "three", "1700000003000000"),
+          item("p4", "four", "1700000004000000"),
+        ]),
+      ]];
+      await (sessionB as unknown as { syncInbox(): Promise<void> }).syncInbox();
+      expect(second.pageCalls).toBe(2);
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => (event.data as { message: { remote_id: string; historical?: boolean } }).message);
+      expect(messages).toEqual([
+        expect.objectContaining({ remote_id: "p4", historical: false }),
+      ]);
+      await sessionB.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parses incoming Instagram quote replies and advertises replies", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const nestedReply = {
+      ...item("r1", "reply nested", "1700000001000000"),
+      replied_to_message: {
+        item_id: "m1",
+        client_context: "ctx-1",
+        user_id: 7,
+        item_type: "text",
+      },
+    };
+    const directReply = {
+      ...item("r2", "reply direct", "1700000002000000"),
+      replied_to_item_id: "m1",
+      replied_to_client_context: "ctx-2",
+    };
+    client.pages = [[thread([item("m1", "hello"), nestedReply, directReply])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    expect(session.status().capabilities?.replies).toBe(true);
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { remote_id: string; reply_to_remote_id?: string } }).message);
+    expect(messages.find((message) => message.remote_id === "r1")?.reply_to_remote_id).toBe("m1");
+    expect(messages.find((message) => message.remote_id === "r2")?.reply_to_remote_id).toBe("m1");
+    await session.stop();
+  });
+
+  it("sends Instagram replies with replied_to_item_id and client context", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const original = { ...item("m1", "hello"), client_context: "ctx-1" };
+    const plain = item("m2", "no context");
+    client.pages = [[thread([original, plain])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+
+    const base = {
+      remote_id: "t1",
+      kind: "text",
+      text: " quoted ",
+      media: null,
+      poll: null,
+      reply_to: "m1",
+      thread_id: null,
+      quick_replies: null,
+      template: null,
+    };
+    await session.send(base);
+    expect(client.broadcastCalls.at(-1)).toMatchObject({
+      threadId: "t1",
+      item: "text",
+      form: expect.objectContaining({
+        text: "quoted",
+        replied_to_item_id: "m1",
+        replied_to_client_context: "ctx-1",
+      }),
+    });
+
+    await session.send({
+      ...base,
+      kind: "image",
+      text: null,
+      media: {
+        id: "media-image",
+        kind: "image",
+        mime_type: "image/jpeg",
+        file_name: "photo.jpg",
+        view_once: false,
+      },
+    });
+    expect(client.broadcastCalls.at(-1)).toMatchObject({
+      item: "configure_photo",
+      form: expect.objectContaining({
+        replied_to_item_id: "m1",
+        replied_to_client_context: "ctx-1",
+      }),
+    });
+
+    await session.send({
+      ...base,
+      kind: "voice",
+      text: null,
+      media: {
+        id: "media-voice",
+        kind: "voice",
+        mime_type: "audio/ogg",
+        file_name: "voice.ogg",
+        view_once: false,
+        voice_note: true,
+      },
+    });
+    expect(client.broadcastCalls.at(-1)).toMatchObject({
+      item: "share_voice",
+      form: expect.objectContaining({
+        replied_to_item_id: "m1",
+        replied_to_client_context: "ctx-1",
+      }),
+    });
+
+    await session.send({ ...base, text: "plain reply", reply_to: "m2" });
+    const form = client.broadcastCalls.at(-1)?.form;
+    expect(form).toMatchObject({ replied_to_item_id: "m2" });
+    expect(form).not.toHaveProperty("replied_to_client_context");
+    await session.stop();
+  });
+
+  it("refreshes stale Instagram profile pictures on demand and handles errors", async () => {
+    events = [];
+    const expired =
+      "https://scontent.example/friend.jpg?stp=dst-jpg_s320x320&oe=00000001";
+    const fresh =
+      "https://scontent.example/friend.jpg?stp=dst-jpg_s320x320&oe=FFFFFFFF";
+    const withAvatar = (url: string): Json => ({
+      ...thread([item("m1", "hello")]),
+      thread_id: "t-avatar",
+      users: [
+        {
+          pk: 7,
+          username: "friend",
+          full_name: "Friend",
+          profile_pic_url: url,
+        },
+        { pk: 42, username: "me", full_name: "Me" },
+      ],
+    });
+    const client = new FakeInstagram();
+    client.pages = [[withAvatar(expired)]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const callsBefore = client.pageCalls;
+    client.pages = [[withAvatar(fresh)]];
+    await expect(session.profilePicture("t-avatar")).resolves.toBe(fresh);
+    expect(client.pageCalls).toBe(callsBefore + 1);
+    await expect(session.profilePicture("t-avatar")).resolves.toBe(fresh);
+    expect(client.pageCalls).toBe(callsBefore + 1);
+    await session.stop();
+
+    events = [];
+    const failing = new FakeInstagram();
+    failing.pages = [[withAvatar(expired)]];
+    const failingSession = new InstagramUserSession(
+      context({}),
+      () => failing.asClient(),
+    );
+    await startSynced(failingSession);
+    failing.inboxErrors.push(new Error("inbox down"));
+    await expect(failingSession.profilePicture("t-avatar")).resolves.toBeNull();
+    await failingSession.stop();
+  });
+
   it("reports an error when there is no saved session yet", async () => {
     events = [];
     const client = new FakeInstagram();
@@ -1394,20 +1700,17 @@ describe("InstagramUserSession", () => {
   it("renders xma_clip as a reel message with a preview image", async () => {
     events = [];
     const client = new FakeInstagram();
-    client.pages = [
-      [
-        thread([
-          xmaItem("clip1", "xma_clip", {
-            target_url:
-              "https://www.instagram.com/reel/DhDxPLFNzUY/?id=4054300636533437720&is_sponsored=false",
-            preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/clip.jpg",
-            preview_width: 480,
-            preview_height: 853,
-            header_title_text: "thecropdust",
-          }),
-        ]),
-      ],
-    ];
+    client.pages = [[thread([])]];
+    const clip = thread([
+      xmaItem("clip1", "xma_clip", {
+        target_url:
+          "https://www.instagram.com/reel/DhDxPLFNzUY/?id=4054300636533437720&is_sponsored=false",
+        preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/clip.jpg",
+        preview_width: 480,
+        preview_height: 853,
+        header_title_text: "thecropdust",
+      }),
+    ]);
     const fetchMock = vi.fn(
       async () =>
         new Response(new Uint8Array([1, 2, 3]), {
@@ -1419,6 +1722,9 @@ describe("InstagramUserSession", () => {
     try {
       const session = new InstagramUserSession(context({}), () => client.asClient());
       await startSynced(session);
+      // A live item after the baseline still archives its preview.
+      client.pages = [[clip]];
+      await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
       const messages = events
         .filter((event) => event.type === "message")
         .map((event) => event.data as {
@@ -1451,16 +1757,13 @@ describe("InstagramUserSession", () => {
   it("falls back to the reel link when the preview cannot be archived", async () => {
     events = [];
     const client = new FakeInstagram();
-    client.pages = [
-      [
-        thread([
-          xmaItem("clip2", "xma_clip", {
-            target_url: "https://www.instagram.com/reel/ABC123/?is_sponsored=false",
-            preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/broken.jpg",
-          }),
-        ]),
-      ],
-    ];
+    client.pages = [[thread([])]];
+    const clip = thread([
+      xmaItem("clip2", "xma_clip", {
+        target_url: "https://www.instagram.com/reel/ABC123/?is_sponsored=false",
+        preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/broken.jpg",
+      }),
+    ]);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -1470,6 +1773,8 @@ describe("InstagramUserSession", () => {
     try {
       const session = new InstagramUserSession(context({}), () => client.asClient());
       await startSynced(session);
+      client.pages = [[clip]];
+      await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
       const messages = events
         .filter((event) => event.type === "message")
         .map((event) => (event.data as { message: { kind: string; text?: string } }).message);
@@ -1805,6 +2110,18 @@ describe("InstagramUserSession", () => {
         INSTAGRAM_REQUEST_TIMEOUT_MS: "120001",
       } as NodeJS.ProcessEnv),
     ).toThrow(/INSTAGRAM_REQUEST_TIMEOUT_MS/);
+  });
+
+  it("parses BRIDGE_META_STATE_DIR with a .run default and empty override", () => {
+    expect(loadConfig({} as NodeJS.ProcessEnv).stateDir).toBe(".run");
+    expect(
+      loadConfig({
+        BRIDGE_META_STATE_DIR: "  /var/lib/ppipac  ",
+      } as NodeJS.ProcessEnv).stateDir,
+    ).toBe("/var/lib/ppipac");
+    expect(
+      loadConfig({ BRIDGE_META_STATE_DIR: "" } as NodeJS.ProcessEnv).stateDir,
+    ).toBe("");
   });
 
   it("stays disconnected when stopped while connect is still deserializing", async () => {

@@ -33,6 +33,12 @@ export interface MetaConfig {
   instagramRequestTimeoutMs: number;
   profileCacheTtlMs: number;
   resolveProfiles: boolean;
+  /**
+   * Directory for durable per-account bridge state (Instagram sync cursors and
+   * reply contexts). Defaults to `.run`; an empty value disables file state
+   * and keeps it in memory only.
+   */
+  stateDir: string;
 }
 
 export const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -259,5 +265,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
       86_400_000,
     ),
     resolveProfiles: parseBoolean(env["RESOLVE_PROFILES"], true),
+    stateDir: (env["BRIDGE_META_STATE_DIR"] ?? ".run").trim(),
   };
 }

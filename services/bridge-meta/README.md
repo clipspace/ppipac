@@ -449,6 +449,7 @@ an official feature.
 | `MEDIA_ALLOWED_HOSTS` | `fbsbx.com`, `fbcdn.net`, `cdninstagram.com` | Hostname suffixes allowed for incoming attachment downloads |
 | `META_APP_SECRET` | empty | Optional instance-level app secret; avoids per-account secrets |
 | `MOCK_BRIDGES` | `0` | Use in-process mock adapters |
+| `BRIDGE_META_STATE_DIR` | `.run` | Directory for durable per-account Instagram sync state; empty keeps it in memory only |
 
 Additional hardening:
 
@@ -491,7 +492,9 @@ Optional tuning: `EVENT_RETRY_ATTEMPTS`, `EVENT_CONCURRENCY`,
 `EVENT_QUEUE_LIMIT`, `SERVER_REQUEST_TIMEOUT_MS`, `EVENT_REQUEST_TIMEOUT_MS`,
 `GRAPH_REQUEST_TIMEOUT_MS`, `MEDIA_DOWNLOAD_TIMEOUT_MS`, `MAX_MEDIA_BYTES`,
 `PROFILE_CACHE_TTL_MS`, `RESOLVE_PROFILES`, `INSTAGRAM_POLL_INTERVAL_MS`
-(user-mode inbox poll, default 5 000 ms).
+(user-mode inbox poll, default 5 000 ms), `BRIDGE_META_STATE_DIR`
+(per-account Instagram sync cursors/reply contexts on disk, default `.run`;
+set to empty to keep state in memory only).
 
 ---
 
