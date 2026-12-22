@@ -1929,11 +1929,13 @@ function MediaViewBody({
           </GestureHandlerRootView>
         </Modal>
       ) : null}
-      <InstagramPostViewer
-        visible={instagramViewerOpen}
-        url={instagramPostUrl ?? ""}
-        onClose={() => setInstagramViewerOpen(false)}
-      />
+      {instagramViewerOpen && instagramPostUrl ? (
+        <InstagramPostViewer
+          visible
+          url={instagramPostUrl}
+          onClose={() => setInstagramViewerOpen(false)}
+        />
+      ) : null}
     </>
   );
 }

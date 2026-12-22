@@ -126,10 +126,7 @@ import { PollCard } from "./poll-card";
 import { LinkPreviewCard } from "./link-preview-card";
 import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
-import {
-  instagramPostUrlFromMetadata,
-  isInstagramReelUrl,
-} from "@/lib/instagram-reel-link";
+import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
 
 interface MessageRowProps {
   message: BetaMessage;
@@ -854,17 +851,12 @@ export const MessageRow = memo(function MessageRow({
 
   const showPoll = Boolean(message.poll) && !message.deleted;
   // First URL of an eligible text message, unless this chat stays quiet. A
-  // shared Instagram item whose text has no URL falls back to the target
-  // stamped into raw_metadata by ingest.
-  const previewUrl = previewUrlForMessage(message, {
+  // shared Instagram item's metadata target takes priority over links in its
+  // caption; privacy-gated messages (deleted/view-once/ephemeral/poll) never
+  // get a preview from either source.
+  const linkPreviewUrl = previewUrlForMessage(message, {
     disabled: linkPreviewsDisabled,
   });
-  const linkPreviewUrl = linkPreviewsDisabled
-    ? null
-    : (previewUrl ??
-      (message.kind === "text"
-        ? instagramPostUrlFromMetadata(message.raw_metadata)
-        : null));
   /**
    * A poll is a card, not a line of text: WhatsApp gives it the whole bubble
    * column. Same width as a media/text bubble gets from the mode's max-width

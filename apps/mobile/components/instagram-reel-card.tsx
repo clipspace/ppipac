@@ -615,17 +615,20 @@ export function InstagramReelCard({
         ) : null}
       </Pressable>
     </View>
-    <InstagramPostViewer
-      visible={viewerOpen}
-      url={url}
-      initialMedia={media}
-      onClose={() => {
-        setViewerOpen(false);
-        setMedia(null);
-        setPhase("idle");
-        setErrorKind(null);
-      }}
-    />
+    {viewerOpen ? (
+      <InstagramPostViewer
+        visible
+        url={url}
+        initialMedia={media}
+        refreshInitialMedia={isSingleVideo}
+        onClose={() => {
+          setViewerOpen(false);
+          setMedia(null);
+          setPhase("idle");
+          setErrorKind(null);
+        }}
+      />
+    ) : null}
     </>
   );
 }

@@ -137,6 +137,7 @@ function httpsUrl(value: unknown): string | null {
   try {
     const url = new URL(trimmed);
     if (url.protocol !== "https:" || !url.hostname) return null;
+    if (url.username || url.password) return null;
     return url.toString();
   } catch {
     return null;
@@ -263,7 +264,11 @@ export function normalizeInstagramMediaItem(
   const rawMedia = Array.isArray(record.media) ? record.media : [];
   const media: InstagramMediaItem[] = [];
   rawMedia.forEach((entry) => {
-    const normalized = normalizeMediaItem(entry);
+    const normalized = normalizeMediaItem(entry, {
+      width,
+      height,
+      durationMs,
+    });
     if (normalized) media.push(normalized);
   });
 

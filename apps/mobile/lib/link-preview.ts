@@ -169,9 +169,12 @@ function isEligibleForPreview(
 function previewTargetForMessage(
   message: LinkPreviewMessageLike,
 ): string | null {
+  // A shared Instagram post stamped by ingest keeps the post viewer as the
+  // primary action even when the caption carries another link.
   return (
+    instagramPostUrlFromMetadata(message.raw_metadata) ??
     extractUrls(message.text ?? "", 1)[0] ??
-    instagramPostUrlFromMetadata(message.raw_metadata)
+    null
   );
 }
 

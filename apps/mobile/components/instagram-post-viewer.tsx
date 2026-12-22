@@ -84,9 +84,11 @@ function PostImagePage({ item }: { item: InstagramMediaItem }) {
   const { t } = useI18n();
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     setFailed(false);
     setLoaded(false);
+    setAttempt(0);
   }, [item.url]);
   return (
     <View style={styles.pageSurface}>
@@ -96,10 +98,21 @@ function PostImagePage({ item }: { item: InstagramMediaItem }) {
           <AppText variant="body" color={WHITE} style={styles.centerText}>
             {t("reels.unavailable")}
           </AppText>
+          <TextButton
+            color={WHITE}
+            onPress={() => {
+              setFailed(false);
+              setLoaded(false);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            {t("reels.retry")}
+          </TextButton>
         </View>
       ) : (
         <>
           <Image
+            key={attempt}
             source={{ uri: item.url }}
             style={StyleSheet.absoluteFill}
             contentFit="contain"
@@ -301,6 +314,12 @@ export interface InstagramPostViewerProps {
   onClose: () => void;
   /** Already-resolved media (avoids a duplicate fetch right after the card). */
   initialMedia?: InlineInstagramMedia | null;
+  /**
+   * True when `initialMedia` came from an earlier inline fetch and its CDN
+   * URLs may have expired (single-video body tap). The viewer shows it right
+   * away, refreshes in the background, and keeps it if the refresh fails.
+   */
+  refreshInitialMedia?: boolean;
 }
 
 export function InstagramPostViewer({
@@ -308,6 +327,7 @@ export function InstagramPostViewer({
   url,
   onClose,
   initialMedia = null,
+  refreshInitialMedia = false,
 }: InstagramPostViewerProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
@@ -345,15 +365,26 @@ export function InstagramPostViewer({
   );
 
   const fetchMedia = useCallback(
-    (signal: AbortSignal) => {
+    (
+      signal: AbortSignal,
+      fallback: InlineInstagramMedia | null = null,
+    ) => {
       if (!account) {
+        if (fallback) {
+          setMedia(fallback);
+          setErrorKind(null);
+          setPhase("ready");
+          return;
+        }
         setMedia(null);
         setErrorKind("personal-session");
         setPhase("error");
         return;
       }
-      setPhase("loading");
-      setErrorKind(null);
+      if (!fallback) {
+        setPhase("loading");
+        setErrorKind(null);
+      }
       setVideoFailed(false);
       api
         .instagramMedia(url, account.id, signal)
@@ -361,10 +392,17 @@ export function InstagramPostViewer({
           if (signal.aborted) return;
           setMedia(next);
           setActiveIndex(0);
+          setErrorKind(null);
           setPhase("ready");
         })
         .catch((error: unknown) => {
           if (signal.aborted) return;
+          if (fallback) {
+            setMedia(fallback);
+            setErrorKind(null);
+            setPhase("ready");
+            return;
+          }
           setErrorKind(instagramReelErrorKind(error));
           setPhase("error");
         });
@@ -374,7 +412,8 @@ export function InstagramPostViewer({
 
   // Fetch on every open: Instagram CDN URLs expire, so a stale response from
   // an earlier open must not be reused. A card may hand over freshly fetched
-  // media to avoid a duplicate request.
+  // media to avoid a duplicate request; stale handoffs (inline single-video
+  // card) still refetch in the background and fall back to that media.
   useEffect(() => {
     if (!visible) {
       requestRef.current?.abort();
@@ -397,18 +436,18 @@ export function InstagramPostViewer({
       setMedia(initialMedia);
       setErrorKind(null);
       setPhase("ready");
-      return;
+      if (!refreshInitialMedia) return;
     }
     const controller = new AbortController();
     requestRef.current = controller;
-    fetchMedia(controller.signal);
+    fetchMedia(controller.signal, initialMedia ?? null);
     return () => {
       controller.abort();
     };
     // `fetchMedia` changes with the account; only refetch when the viewer
     // opens or the URL changes while it is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, url, initialMedia, accountId]);
+  }, [visible, url, initialMedia, refreshInitialMedia, accountId]);
 
   const retry = useCallback(() => {
     requestRef.current?.abort();

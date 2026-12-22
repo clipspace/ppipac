@@ -318,9 +318,9 @@ describe("normalizeInstagramMediaResponse", () => {
         type: "video",
         url: "https://cdn.example/ok.mp4",
         thumbnailUrl: null,
-        width: null,
-        height: null,
-        durationMs: null,
+        width: 1080,
+        height: 1920,
+        durationMs: 15_200,
       },
     ]);
     expect(
@@ -366,6 +366,48 @@ describe("normalizeInstagramMediaResponse", () => {
     expect(media?.videoUrl).toBe(MEDIA_ITEM.video_url);
     expect(media?.thumbnailUrl).toBeNull();
     expect(media?.media[0]?.thumbnailUrl).toBeNull();
+  });
+
+  it("rejects media URLs carrying credentials and falls back to top-level dims", () => {
+    const media = normalizeInstagramMediaResponse({
+      items: [
+        {
+          id: "9002_1",
+          width: 720,
+          height: 1280,
+          duration_ms: 3000,
+          media: [
+            { type: "video", url: "https://user:pass@cdn.example/v.mp4" },
+            { type: "image", url: "https://cdn.example/no-dims.jpg" },
+            {
+              type: "video",
+              url: "https://cdn.example/v.mp4",
+              thumbnail_url: "https://user@cdn.example/thumb.jpg",
+            },
+          ],
+          author: { username: "eve", avatar_url: "https://u:p@cdn.example/a.jpg" },
+        },
+      ],
+    });
+    expect(media?.media).toEqual([
+      {
+        type: "image",
+        url: "https://cdn.example/no-dims.jpg",
+        thumbnailUrl: null,
+        width: 720,
+        height: 1280,
+        durationMs: null,
+      },
+      {
+        type: "video",
+        url: "https://cdn.example/v.mp4",
+        thumbnailUrl: null,
+        width: 720,
+        height: 1280,
+        durationMs: 3000,
+      },
+    ]);
+    expect(media?.authorAvatarUrl).toBeNull();
   });
 
   it("defaults missing or zero dimensions to null instead of NaN/zero", () => {
