@@ -18,6 +18,7 @@ import { loadConfig, type MetaConfig } from "../src/config.js";
 import { MetaSessionManager } from "../src/sessions/manager.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
 import { InstagramUserSession, instagramAvatarUrl } from "../src/instagram-user/session.js";
+import { normalizeInstagramPoll } from "../src/instagram-user/polls.js";
 import {
   FileInstagramStateStore,
   MemoryInstagramStateStore,
@@ -32,6 +33,17 @@ import type { BridgeEventPayload, MediaRef } from "../src/types.js";
 import { INSTAGRAM_ACCOUNT_ID, USER_ID, testConfig } from "./helpers.js";
 
 type Json = Record<string, unknown>;
+
+const JPEG_BYTES = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00,
+]);
+function mp4Bytes(): Buffer {
+  const buffer = Buffer.alloc(16);
+  buffer.writeUInt32BE(16, 0);
+  buffer.write("ftyp", 4, "ascii");
+  buffer.write("isom", 8, "ascii");
+  return buffer;
+}
 
 const logger = {
   debug: () => undefined,
@@ -210,6 +222,25 @@ class FakeInstagram {
           this.nextRequestBody = null;
           return { statusCode: 200, body };
         }
+        const url = options.url ?? "";
+        if (url.includes("/broadcast/photo_attachment/")) {
+          return {
+            statusCode: 200,
+            body: { status: "ok", payload: { item_id: "out-photo" } },
+          };
+        }
+        if (url.includes("/broadcast/raven_attachment/")) {
+          return {
+            statusCode: 200,
+            body: { status: "ok", payload: { item_id: "out-video" } },
+          };
+        }
+        if (url.includes("/broadcast/voice_attachment/")) {
+          return {
+            statusCode: 200,
+            body: { status: "ok", payload: { item_id: "out-voice" } },
+          };
+        }
         return { statusCode: 200, body: { status: "ok" } };
       },
     ),
@@ -338,7 +369,7 @@ function context(
 ): AdapterSessionContext {
   const server: ServerClient = {
     fetchMedia: async (_base, _account, mediaId) => ({
-      buffer: Buffer.from("bytes"),
+      buffer: mediaId.includes("video") ? mp4Bytes() : mediaId.includes("voice") || mediaId.includes("audio") ? mp4Bytes() : JPEG_BYTES,
       contentType: mediaId.includes("video")
         ? "video/mp4"
         : mediaId.includes("voice") || mediaId.includes("audio")
@@ -1204,7 +1235,7 @@ describe("InstagramUserSession", () => {
       });
       expect(video.remote_message_id).toBe("out-video");
       const videoUrls = fetchMock.mock.calls.map((call) => String(call[0]));
-      expect(videoUrls.some((url) => /messenger_video\/[0-9a-f]{32}-0-5-/.test(url))).toBe(true);
+      expect(videoUrls.some((url) => /messenger_video\/[0-9a-f]{32}-0-\d+-/.test(url))).toBe(true);
       const lastVideoRequest = client.reactionRequests.at(-1);
       expect(lastVideoRequest).toMatchObject({
         url: "/api/v1/direct_v2/threads/broadcast/raven_attachment/",
@@ -3127,6 +3158,665 @@ describe("InstagramUserSession", () => {
       "8",
       "9",
     ]);
+    await session.stop();
+  });
+});
+
+describe("Instagram bridge hardening", () => {
+  const sendBase = {
+    remote_id: "t1",
+    kind: "text",
+    text: "hello",
+    media: null,
+    poll: null,
+    reply_to: null,
+    thread_id: null,
+    quick_replies: null,
+    template: null,
+  };
+
+  function uploadFetchMock() {
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "GET") {
+        return new Response(JSON.stringify({ offset: 0 }), { status: 200 });
+      }
+      const mediaId = url.includes("messenger_image")
+        ? "img-media-id"
+        : url.includes("messenger_video")
+          ? "vid-media-id"
+          : "aud-media-id";
+      return new Response(JSON.stringify({ media_id: mediaId }), { status: 200 });
+    });
+  }
+
+  it("rejects broadcast fail status and missing item ids without leaking bodies", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    vi.stubGlobal("fetch", uploadFetchMock());
+    try {
+      const mediaCases = [
+        {
+          kind: "image" as const,
+          media: {
+            id: "media-image",
+            kind: "image" as const,
+            mime_type: "image/jpeg",
+            file_name: "photo.jpg",
+            view_once: false,
+          },
+          path: "/api/v1/direct_v2/threads/broadcast/photo_attachment/",
+        },
+        {
+          kind: "video" as const,
+          media: {
+            id: "media-video",
+            kind: "video" as const,
+            mime_type: "video/mp4",
+            file_name: "clip.mp4",
+            view_once: false,
+          },
+          path: "/api/v1/direct_v2/threads/broadcast/raven_attachment/",
+        },
+        {
+          kind: "voice" as const,
+          media: {
+            id: "media-voice",
+            kind: "voice" as const,
+            mime_type: "audio/mp4",
+            file_name: "voice.m4a",
+            view_once: false,
+            voice_note: true,
+          },
+          path: "/api/v1/direct_v2/threads/broadcast/voice_attachment/",
+        },
+      ];
+      for (const entry of mediaCases) {
+        client.nextRequestBody = {
+          status: "fail",
+          message: "secret-response-body",
+        };
+        const error = await session
+          .send({ ...sendBase, kind: entry.kind, text: null, media: entry.media })
+          .then(
+            () => null,
+            (reason: unknown) => reason as Error & { message: string },
+          );
+        expect(error).toMatchObject({
+          name: "BridgeUnavailableError",
+          statusCode: 502,
+        });
+        expect(error?.message).toContain("HTTP 200");
+        expect(error?.message).toContain(entry.path);
+        expect(error?.message).not.toContain("secret-response-body");
+      }
+
+      // Media 200 OK without an item id must also fail instead of returning a
+      // timestamp as the remote id.
+      client.nextRequestBody = { status: "ok", payload: { client_context: "ctx-only" } };
+      await expect(
+        session.send({
+          ...sendBase,
+          kind: "image",
+          text: null,
+          media: mediaCases[0]!.media,
+        }),
+      ).rejects.toMatchObject({
+        name: "BridgeUnavailableError",
+        code: "bridge_unavailable",
+        statusCode: 502,
+        message: expect.stringContaining("missing item id"),
+      });
+
+      client.nextBroadcastResult = { status: "ok", payload: { client_context: "ctx-only" } };
+      await expect(session.send({ ...sendBase, text: "missing id" })).rejects.toMatchObject({
+        name: "BridgeUnavailableError",
+        code: "bridge_unavailable",
+        statusCode: 502,
+        message: expect.stringContaining("/api/v1/direct_v2/threads/broadcast/text/"),
+      });
+      await session.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("records the real sent item id and suppresses its inbox echo", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    client.nextBroadcastResult = {
+      status: "ok",
+      payload: { client_context: "ctx-sent" },
+      message_metadata: [
+        { item_id: "out-echo", client_context: "ctx-sent", thread_id: "t1" },
+      ],
+    };
+    const sent = await session.send({ ...sendBase, text: "echo me" });
+    expect(sent.remote_message_id).toBe("out-echo");
+    events = [];
+    client.pages = [
+      [
+        thread([
+          item("m1", "hello"),
+          {
+            ...item("out-echo", "echo me", "1700000005000000"),
+            user_id: 42,
+            client_context: "ctx-sent",
+          },
+        ]),
+      ],
+    ];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    const ids = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { remote_id: string } }).message.remote_id);
+    expect(ids).not.toContain("out-echo");
+    await session.stop();
+  });
+
+  it("accepts parameterized MIME types and rejects bad magic bytes", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const sessionContext = context({});
+    const originalFetchMedia = sessionContext.server.fetchMedia;
+    sessionContext.server.fetchMedia = async (base, account, mediaId) => {
+      const fetched = await originalFetchMedia(base, account, mediaId);
+      const contentType = mediaId.includes("video")
+        ? "video/mp4; codecs=avc1.42E01E"
+        : mediaId.includes("voice") || mediaId.includes("audio")
+          ? "audio/mp4; codecs=mp4a.40.2"
+          : "image/jpeg; charset=binary";
+      return { ...fetched, contentType };
+    };
+    const session = new InstagramUserSession(sessionContext, () => client.asClient());
+    await startSynced(session);
+    vi.stubGlobal("fetch", uploadFetchMock());
+    try {
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-param-image" } };
+      await expect(
+        session.send({
+          ...sendBase,
+          kind: "image",
+          text: null,
+          media: {
+            id: "media-image",
+            kind: "image",
+            mime_type: "image/jpeg",
+            file_name: "photo.jpg",
+            view_once: false,
+          },
+        }),
+      ).resolves.toMatchObject({ remote_message_id: "out-param-image" });
+
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-param-video" } };
+      await expect(
+        session.send({
+          ...sendBase,
+          kind: "video",
+          text: null,
+          media: {
+            id: "media-video",
+            kind: "video",
+            mime_type: "video/mp4",
+            file_name: "clip.mp4",
+            view_once: false,
+          },
+        }),
+      ).resolves.toMatchObject({ remote_message_id: "out-param-video" });
+
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-param-voice" } };
+      await expect(
+        session.send({
+          ...sendBase,
+          kind: "voice",
+          text: null,
+          media: {
+            id: "media-voice",
+            kind: "voice",
+            mime_type: "audio/mp4",
+            file_name: "voice.m4a",
+            view_once: false,
+            voice_note: true,
+          },
+        }),
+      ).resolves.toMatchObject({ remote_message_id: "out-param-voice" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    await session.stop();
+
+    // Magic bytes must match the declared container, even when MIME is valid.
+    const badClient = new FakeInstagram();
+    badClient.pages = [[thread([item("m1", "hello")])]];
+    const badContext = context({});
+    badContext.server.fetchMedia = async (_base, _account, mediaId) => ({
+      buffer: Buffer.from("not a media container"),
+      contentType: mediaId.includes("video")
+        ? "video/mp4"
+        : mediaId.includes("voice")
+          ? "audio/mp4"
+          : "image/jpeg",
+    });
+    const badSession = new InstagramUserSession(badContext, () => badClient.asClient());
+    await startSynced(badSession);
+    await expect(
+      badSession.send({
+        ...sendBase,
+        kind: "image",
+        text: null,
+        media: {
+          id: "media-image",
+          kind: "image",
+          mime_type: "image/jpeg",
+          file_name: null,
+          view_once: false,
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "UnsupportedCapabilityError",
+      code: "unsupported_capability",
+      statusCode: 409,
+      message: expect.stringContaining("JPEG bytes"),
+    });
+    await expect(
+      badSession.send({
+        ...sendBase,
+        kind: "video",
+        text: null,
+        media: {
+          id: "media-video",
+          kind: "video",
+          mime_type: "video/mp4",
+          file_name: null,
+          view_once: false,
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "UnsupportedCapabilityError",
+      statusCode: 409,
+      message: expect.stringContaining("ftyp"),
+    });
+    await expect(
+      badSession.send({
+        ...sendBase,
+        kind: "voice",
+        text: null,
+        media: {
+          id: "media-voice",
+          kind: "voice",
+          mime_type: "audio/mp4",
+          file_name: null,
+          view_once: false,
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "UnsupportedCapabilityError",
+      statusCode: 409,
+      message: expect.stringContaining("m4a"),
+    });
+    await badSession.stop();
+  });
+
+  it("rejects sticker attachments before downloading the file", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const sessionContext = context({});
+    const fetchMedia = vi.fn(async () => ({
+      buffer: JPEG_BYTES,
+      contentType: "image/jpeg",
+    }));
+    sessionContext.server.fetchMedia = fetchMedia;
+    const session = new InstagramUserSession(sessionContext, () => client.asClient());
+    await startSynced(session);
+    await expect(
+      session.send({
+        ...sendBase,
+        kind: "sticker",
+        text: null,
+        media: {
+          id: "media-sticker",
+          kind: "sticker",
+          mime_type: "image/jpeg",
+          file_name: "sticker.webp",
+          view_once: false,
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "UnsupportedCapabilityError",
+      statusCode: 409,
+      message: expect.stringContaining("sticker"),
+    });
+    expect(fetchMedia).not.toHaveBeenCalled();
+    await session.stop();
+  });
+
+  it("updates poll tallies on vote changes and preserves multi-option ballots", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    events = [];
+    const pollItem: Json = {
+      item_id: "poll-multi-msg",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "poll",
+      poll: {
+        poll_id: "ig-poll-multi",
+        question: "Pick",
+        multiple: true,
+        options: [
+          { id: "1", text: "Pizza", vote_count: 1 },
+          { id: "2", text: "Sushi", vote_count: 0 },
+        ],
+        voters: [{ pk: 42, option_id: "1" }],
+      },
+    };
+    client.pages = [[thread([pollItem])]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    events = [];
+
+    // Changing our vote from option 1 to option 2 decrements 1 and increments 2.
+    await session.vote({
+      remote_id: "t1",
+      message_remote_id: "poll-multi-msg",
+      option_ids: ["2"],
+      option_texts: ["Sushi"],
+    });
+    type CachedPoll = {
+      poll: {
+        totals: Array<{ option_id: string; count: number }>;
+        voters: Array<{ id: string; options: string[] }>;
+      };
+    };
+    const cached = (session as unknown as {
+      instagramPolls: Map<string, CachedPoll>;
+    }).instagramPolls.get("poll-multi-msg")!.poll;
+    expect(cached.totals).toEqual([
+      { option_id: "1", count: 0 },
+      { option_id: "2", count: 1 },
+    ]);
+    expect(cached.voters).toEqual(
+      expect.arrayContaining([{ id: "42", options: ["2"] }]),
+    );
+
+    // A multi-choice replacement sends every option and updates both tallies.
+    await session.vote({
+      remote_id: "t1",
+      message_remote_id: "poll-multi-msg",
+      option_ids: ["1", "2"],
+      option_texts: ["Pizza", "Sushi"],
+    });
+    const voteRequest = client.reactionRequests.at(-1);
+    expect(voteRequest).toMatchObject({
+      url: "/api/v1/direct_v2/threads/broadcast/poll_vote/",
+      form: expect.objectContaining({
+        option_id: "1",
+        option_text: "Pizza",
+        option_ids: JSON.stringify(["1", "2"]),
+        option_texts: JSON.stringify(["Pizza", "Sushi"]),
+        allow_multiple_choice: "1",
+      }),
+    });
+    expect(cached.totals).toEqual([
+      { option_id: "1", count: 1 },
+      { option_id: "2", count: 1 },
+    ]);
+    expect(cached.voters).toEqual(
+      expect.arrayContaining([{ id: "42", options: ["1", "2"] }]),
+    );
+    await session.stop();
+  });
+
+  it("applies standalone poll vote changes and multi-option payloads", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    events = [];
+    const pollItem: Json = {
+      item_id: "poll-vote-msg",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "poll",
+      poll: {
+        poll_id: "ig-poll-vote",
+        question: "Pick",
+        multiple: true,
+        options: [
+          { id: "1", text: "Pizza", vote_count: 1 },
+          { id: "2", text: "Sushi", vote_count: 0 },
+        ],
+        voters: [{ pk: 7, option_id: "1" }],
+      },
+    };
+    client.pages = [[thread([pollItem])]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    events = [];
+    const voteItem = (id: string, values: unknown[]): Json => ({
+      item_id: id,
+      user_id: 7,
+      timestamp: "1700000200000000",
+      item_type: "poll_vote",
+      poll_id: "ig-poll-vote",
+      option_ids: values,
+    });
+    client.pages = [[thread([pollItem, voteItem("vote-1", ["2"])])]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    let update = events
+      .filter((event) => event.type === "poll_update")
+      .at(-1)?.data as { poll: { totals: unknown[]; voters: unknown[] } } | undefined;
+    expect(update?.poll.totals).toEqual([
+      { option_id: "1", count: 0 },
+      { option_id: "2", count: 1 },
+    ]);
+    expect(update?.poll.voters).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "7", options: ["2"] })]),
+    );
+
+    events = [];
+    const nextPoll: Json = {
+      ...pollItem,
+      poll: {
+        ...(pollItem["poll"] as Json),
+        options: [
+          { id: "1", text: "Pizza", vote_count: 0 },
+          { id: "2", text: "Sushi", vote_count: 1 },
+        ],
+        voters: [{ pk: 7, option_id: "2" }],
+      },
+    };
+    client.pages = [
+      [
+        thread([
+          nextPoll,
+          voteItem("vote-1", ["2"]),
+          voteItem("vote-2", ["1", "2"]),
+        ]),
+      ],
+    ];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    update = events
+      .filter((event) => event.type === "poll_update")
+      .at(-1)?.data as { poll: { totals: unknown[]; voters: unknown[] } } | undefined;
+    expect(update?.poll.totals).toEqual([
+      { option_id: "1", count: 1 },
+      { option_id: "2", count: 1 },
+    ]);
+    expect(update?.poll.voters).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "7", options: ["1", "2"] })]),
+    );
+    await session.stop();
+  });
+
+  it("targets the matched poll item when voting by native poll id", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const pollItem: Json = {
+      item_id: "poll-target-msg",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "poll",
+      poll: {
+        poll_id: "ig-poll-target",
+        question: "Pick",
+        options: [
+          { id: "1", text: "Pizza", vote_count: 0 },
+          { id: "2", text: "Sushi", vote_count: 0 },
+        ],
+      },
+    };
+    client.pages = [[thread([pollItem])]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    // The caller passes the native poll id instead of the message item id.
+    await session.vote({
+      remote_id: "t1",
+      message_remote_id: "ig-poll-target",
+      option_ids: ["2"],
+      option_texts: ["Sushi"],
+    });
+    expect(client.reactionRequests.at(-1)).toMatchObject({
+      url: "/api/v1/direct_v2/threads/broadcast/poll_vote/",
+      form: expect.objectContaining({
+        poll_id: "ig-poll-target",
+        poll_item_id: "poll-target-msg",
+        option_id: "2",
+      }),
+    });
+    await session.stop();
+  });
+
+  it("reports poll broadcast failures with safe status/path-only errors", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const pollItem: Json = {
+      item_id: "poll-fail-msg",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "poll",
+      poll: {
+        poll_id: "ig-poll-fail",
+        question: "Pick",
+        options: [
+          { id: "1", text: "Pizza", vote_count: 0 },
+          { id: "2", text: "Sushi", vote_count: 0 },
+        ],
+      },
+    };
+    client.pages = [[thread([pollItem])]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    client.nextRequestBody = { status: "fail", message: "secret-vote-body" };
+    const error = await session
+      .vote({
+        remote_id: "t1",
+        message_remote_id: "poll-fail-msg",
+        option_ids: ["1"],
+        option_texts: ["Pizza"],
+      })
+      .then(
+        () => null,
+        (reason: unknown) => reason as Error & { message: string },
+      );
+    expect(error).toMatchObject({
+      name: "BridgeUnavailableError",
+      code: "bridge_unavailable",
+      statusCode: 502,
+    });
+    expect(error?.message).toContain(
+      "/api/v1/direct_v2/threads/broadcast/poll_vote/",
+    );
+    expect(error?.message).not.toContain("secret-vote-body");
+    await session.stop();
+  });
+
+  it("reports partial poll counts honestly and treats past expiry as closed", () => {
+    const partial = normalizeInstagramPoll({
+      item_id: "poll-partial",
+      poll: {
+        poll_id: "ig-poll-partial",
+        question: "Partial",
+        options: [
+          { id: "1", text: "Pizza", vote_count: 2 },
+          { id: "2", text: "Sushi" },
+        ],
+        voters: [{ pk: 7, option_id: "2" }],
+      },
+    });
+    expect(partial?.totals).toEqual([
+      { option_id: "1", count: 2 },
+      { option_id: "2", count: 1 },
+    ]);
+    expect(partial?.counts_partial).toBe(true);
+
+    const expired = normalizeInstagramPoll({
+      item_id: "poll-expired",
+      poll: {
+        poll_id: "ig-poll-expired",
+        question: "Expired",
+        closed: false,
+        expires_at: Math.floor(Date.now() / 1_000) - 60,
+        options: [
+          { id: "1", text: "Yes", vote_count: 0 },
+          { id: "2", text: "No", vote_count: 0 },
+        ],
+      },
+    });
+    expect(expired?.closed).toBe(true);
+    expect(expired?.counts_partial).toBe(false);
+  });
+
+  it("does not stamp shortcodes from untrusted XMA hosts", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    client.pages = [
+      [
+        thread([
+          xmaItem("evil", "xma_media_share", {
+            target_url: "https://instagram.com.evil.example/p/DhDxPLFNzUY/",
+            header_title_text: "someone",
+          }),
+          xmaItem("good", "xma_media_share", {
+            target_url: "https://instagr.am/p/DhBKNQwoHbH/",
+            header_title_text: "someone",
+          }),
+        ]),
+      ],
+    ];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    const metadataByItem = Object.fromEntries(
+      events
+        .filter((event) => event.type === "message")
+        .map((event) => {
+          const data = event.data as {
+            message: { remote_id: string };
+            raw_metadata?: Json;
+          };
+          return [data.message.remote_id, data.raw_metadata ?? {}];
+        }),
+    );
+    expect(metadataByItem["evil"]).not.toHaveProperty("instagram_shortcode");
+    expect(metadataByItem["good"]).toMatchObject({
+      instagram_shortcode: "DhBKNQwoHbH",
+    });
     await session.stop();
   });
 });

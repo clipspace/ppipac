@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1214
 import { readFileSync } from "node:fs";
 
-import { IgResponseError, IgUserHasLoggedOutError } from "instagram-private-api";
+import { IgPrivateUserError, IgResponseError, IgUserHasLoggedOutError } from "instagram-private-api";
 import { describe, expect, it, vi } from "vitest";
 
 import type { InstagramClient } from "../src/instagram-user/client.js";
@@ -956,5 +956,116 @@ describe("Instagram carousel/photo media resolution", () => {
       message: "Instagram media is unavailable right now.",
     });
     await session.stop();
+  });
+});
+
+describe("Instagram post/reel resolution hardening", () => {
+  it("maps private, deleted and unavailable media errors to permanent 404", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+    const cases: Array<() => unknown> = [
+      () => igError(400, "media_or_ad_not_found"),
+      () => igError(403, "Not authorized to view this media"),
+      () => igError(400, "Media not found or unavailable"),
+      () => igError(400, "NotAuthorizedError"),
+      () =>
+        new IgPrivateUserError(
+          fakeResponse({ message: "not authorized to view user", status: "fail" }, 400),
+        ),
+    ];
+    for (const makeError of cases) {
+      fake.media.info.mockRejectedValueOnce(makeError());
+      await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+        name: "NotFoundError",
+        code: "not_found",
+        statusCode: 404,
+        message: "Instagram media not found.",
+      });
+    }
+    // A private/deleted 403 must not be mistaken for an expired session.
+    expect(session.status()).toMatchObject({
+      state: "connected",
+      connected: true,
+    });
+    await session.stop();
+  });
+
+  it("maps direct resolveInstagramMedia private errors to 404 too", async () => {
+    const fake = new FakeInstagram();
+    fake.media.info.mockRejectedValueOnce(
+      new IgResponseError(
+        fakeResponse(
+          { message: "media_or_ad_not_found", status: "fail" },
+          400,
+        ),
+      ),
+    );
+    await expect(
+      resolveInstagramMedia(fake.asClient(), "Dd1gQBsCWE8"),
+    ).rejects.toMatchObject({
+      name: "NotFoundError",
+      code: "not_found",
+      statusCode: 404,
+    });
+  });
+
+  it("fills missing post media dimensions with numeric defaults", async () => {
+    const fake = new FakeInstagram();
+    fake.media.info.mockResolvedValueOnce({
+      items: [
+        {
+          id: "8201_42",
+          media_type: 8,
+          taken_at: 1_700_020_000,
+          user: { pk: 42, username: "alice", full_name: "Alice" },
+          carousel_media: [
+            {
+              id: "8201_1",
+              media_type: 1,
+              image_versions2: {
+                candidates: [{ url: "https://cdn.example/no-dims.jpg" }],
+              },
+            },
+            {
+              id: "8201_2",
+              media_type: 2,
+              video_versions: [{ url: "https://cdn.example/no-dims.mp4" }],
+            },
+          ],
+        },
+      ],
+    });
+    const item = await resolveInstagramMedia(fake.asClient(), "Ceyjk2WuKsZ");
+    expect(typeof item.width).toBe("number");
+    expect(typeof item.height).toBe("number");
+    expect(item.media).toHaveLength(2);
+    for (const entry of item.media ?? []) {
+      expect(entry.width).toBe(0);
+      expect(entry.height).toBe(0);
+    }
+
+    const page = normalizeInstagramFeedPage(
+      {
+        feed_items: [
+          {
+            media_or_ad: {
+              id: "8301_42",
+              media_type: 1,
+              user: { pk: 42, username: "alice", full_name: "Alice" },
+              image_versions2: {
+                candidates: [{ url: "https://cdn.example/feed-no-dims.jpg" }],
+              },
+            },
+          },
+        ],
+      },
+      null,
+    );
+    expect(page?.items[0]?.media[0]).toMatchObject({
+      width: 0,
+      height: 0,
+    });
+    expect(typeof page?.items[0]?.media[0]?.width).toBe("number");
+    expect(typeof page?.items[0]?.media[0]?.height).toBe("number");
   });
 });

@@ -266,6 +266,28 @@ function asId(value: unknown): string | null {
   return null;
 }
 
+/** Media type without parameters such as `; charset=...` or `; codecs=...`. */
+function baseMimeType(value: string): string {
+  return (value.split(";")[0] ?? "").trim().toLowerCase();
+}
+
+function hasJpegMagic(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff
+  );
+}
+
+/** ISO BMFF containers (mp4/m4a) start with a `ftyp` box at byte offset 4. */
+function hasMp4Magic(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 12 &&
+    buffer.subarray(4, 8).toString("ascii").toLowerCase() === "ftyp"
+  );
+}
+
 /** Instagram sends microseconds in most item timestamps, seconds in a few. */
 function igTimestamp(value: unknown): number {
   const raw = asNumber(value);
@@ -367,10 +389,19 @@ interface XmaShare {
   shortcode: string | null;
 }
 
+const INSTAGRAM_SHORTCODE_HOSTS = new Set([
+  "instagram.com",
+  "www.instagram.com",
+  "m.instagram.com",
+  "instagr.am",
+]);
+
 function instagramShortcodeFromUrl(url: string | null): string | null {
   if (url === null) return null;
   try {
     const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (!INSTAGRAM_SHORTCODE_HOSTS.has(parsed.hostname.toLowerCase())) return null;
     const parts = parsed.pathname.split("/").filter(Boolean);
     if (
       (parts[0] === "p" || parts[0] === "reel" || parts[0] === "reels" || parts[0] === "tv") &&
@@ -715,34 +746,47 @@ export class InstagramUserSession implements MetaSession {
     const ig = this.requireReady();
     const media = request.media;
     let response: unknown;
+    let broadcastPath = "/api/v1/direct_v2/threads/broadcast/text/";
+    let sent: { itemId: string; clientContext: string | null };
     const replyFields = this.instagramReplyFields(request.reply_to);
 
     try {
       if (media !== null && media !== undefined) {
-        const downloaded = await this.server.fetchMedia(
-          this.context.internalBaseUrl,
-          this.accountId,
-          media.id,
-        );
-        const mime = (downloaded.contentType || media.mime_type || "").toLowerCase();
         const kind: InstagramSendMediaKind =
           media.kind === "video"
             ? "video"
             : media.kind === "voice" || media.kind === "audio"
               ? media.kind
               : "image";
-        if (media.kind !== "image" && media.kind !== "sticker" && media.kind !== "video" && media.kind !== "voice" && media.kind !== "audio") {
+        if (media.kind === "sticker") {
+          throw new UnsupportedCapabilityError(
+            "Instagram DMs do not support sticker attachments",
+          );
+        }
+        if (media.kind !== "image" && media.kind !== "video" && media.kind !== "voice" && media.kind !== "audio") {
           throw new UnsupportedCapabilityError(
             `Instagram DMs cannot send ${media.kind} attachments`,
           );
         }
+        const downloaded = await this.server.fetchMedia(
+          this.context.internalBaseUrl,
+          this.accountId,
+          media.id,
+        );
+        const mime = baseMimeType(downloaded.contentType || media.mime_type || "");
         if (kind === "image") {
-          if (!/^image\/(?:jpeg|jpg)$/.test(mime)) {
+          if (mime !== "image/jpeg" && mime !== "image/jpg") {
             throw new UnsupportedCapabilityError(
-              "Instagram photo upload requires a JPEG image",
+              "Instagram photo upload requires a JPEG image (image/jpeg)",
+            );
+          }
+          if (!hasJpegMagic(downloaded.buffer)) {
+            throw new UnsupportedCapabilityError(
+              "Instagram photo upload requires JPEG bytes (FF D8 FF)",
             );
           }
           const uploaded = await uploadInstagramImage(ig, downloaded.buffer);
+          broadcastPath = "/api/v1/direct_v2/threads/broadcast/photo_attachment/";
           response = await broadcastInstagramImageAttachment(
             ig,
             request.remote_id,
@@ -750,12 +794,18 @@ export class InstagramUserSession implements MetaSession {
             replyFields,
           );
         } else if (kind === "video") {
-          if (!/^video\/mp4$/.test(mime)) {
+          if (mime !== "video/mp4") {
             throw new UnsupportedCapabilityError(
-              "Instagram video upload requires an MP4 video",
+              "Instagram video upload requires an MP4 video (video/mp4)",
+            );
+          }
+          if (!hasMp4Magic(downloaded.buffer)) {
+            throw new UnsupportedCapabilityError(
+              "Instagram video upload requires an MP4 file (ftyp box)",
             );
           }
           const uploaded = await uploadInstagramVideo(ig, downloaded.buffer);
+          broadcastPath = "/api/v1/direct_v2/threads/broadcast/raven_attachment/";
           response = await broadcastInstagramVideoAttachment(
             ig,
             request.remote_id,
@@ -769,12 +819,18 @@ export class InstagramUserSession implements MetaSession {
             replyFields,
           );
         } else {
-          if (!/^audio\/(?:mp4|x-m4a|m4a)$/.test(mime)) {
+          if (mime !== "audio/mp4" && mime !== "audio/x-m4a" && mime !== "audio/m4a") {
             throw new UnsupportedCapabilityError(
               "Instagram voice notes require MP4/AAC (m4a) audio",
             );
           }
+          if (!hasMp4Magic(downloaded.buffer)) {
+            throw new UnsupportedCapabilityError(
+              "Instagram voice notes require an MP4 (m4a) container",
+            );
+          }
           const uploaded = await uploadInstagramAudio(ig, downloaded.buffer);
+          broadcastPath = "/api/v1/direct_v2/threads/broadcast/voice_attachment/";
           response = await broadcastInstagramVoiceAttachment(
             ig,
             request.remote_id,
@@ -799,6 +855,7 @@ export class InstagramUserSession implements MetaSession {
       } else {
         throw new BadRequestError("message has no content");
       }
+      sent = requireBroadcastItemId(response, broadcastPath);
     } catch (error) {
       const action =
         media !== null && media !== undefined
@@ -813,58 +870,56 @@ export class InstagramUserSession implements MetaSession {
       throw this.instagramSendFailure(error, action);
     }
 
-    const sent = extractBroadcastResult(response);
     const itemId = sent.itemId;
+    const clientContext = sent.clientContext;
     const timestamp = nowIso();
-    if (itemId !== null) {
-      this.markSeen(itemId);
-      if (sent.clientContext !== null) {
-        this.recordClientContext(itemId, sent.clientContext);
-      }
-      this.itemTypes.set(
-        itemId,
-        media !== null && media !== undefined
-          ? "media"
-          : request.poll !== null && request.poll !== undefined
-            ? "poll"
-            : "text",
-      );
-      this.outgoingItems.set(itemId, {
-        threadId: request.remote_id,
-        timestamp: Date.parse(timestamp),
-      });
-      // A send is rare and the seen id guards against the echo being
-      // re-ingested, so write it immediately instead of waiting for the poll
-      // throttle.
-      this.persistState(true);
-      // The private API response is the acceptance ack. Without this receipt
-      // the server keeps the row pending and the 60 s unacked timer turns a
-      // sent Instagram message into "failed". Deliver it after the send HTTP
-      // response has been stored: a receipt that arrives first names a remote
-      // id the server does not know yet and is dropped.
-      const receipt = {
-        chat_remote_id: request.remote_id,
-        message_remote_ids: [itemId],
-        status: "sent" as const,
-        timestamp,
-      };
-      const generation = this.generation;
-      const timer = setTimeout(() => {
-        if (generation !== this.generation || !this.running) return;
-        this.emit(
-          "receipt",
-          receipt,
-          makeEventId(
-            this.accountId,
-            "receipt",
-            `${request.remote_id}:${itemId}:sent`,
-          ),
-          timestamp,
-        );
-      }, SENT_RECEIPT_DELAY_MS);
-      timer.unref?.();
+    this.markSeen(itemId);
+    if (clientContext !== null) {
+      this.recordClientContext(itemId, clientContext);
     }
-    return { remote_message_id: itemId ?? timestamp, timestamp };
+    this.itemTypes.set(
+      itemId,
+      media !== null && media !== undefined
+        ? "media"
+        : request.poll !== null && request.poll !== undefined
+          ? "poll"
+          : "text",
+    );
+    this.outgoingItems.set(itemId, {
+      threadId: request.remote_id,
+      timestamp: Date.parse(timestamp),
+    });
+    // A send is rare and the seen id guards against the echo being
+    // re-ingested, so write it immediately instead of waiting for the poll
+    // throttle.
+    this.persistState(true);
+    // The private API response is the acceptance ack. Without this receipt
+    // the server keeps the row pending and the 60 s unacked timer turns a
+    // sent Instagram message into "failed". Deliver it after the send HTTP
+    // response has been stored: a receipt that arrives first names a remote
+    // id the server does not know yet and is dropped.
+    const receipt = {
+      chat_remote_id: request.remote_id,
+      message_remote_ids: [itemId],
+      status: "sent" as const,
+      timestamp,
+    };
+    const generation = this.generation;
+    const timer = setTimeout(() => {
+      if (generation !== this.generation || !this.running) return;
+      this.emit(
+        "receipt",
+        receipt,
+        makeEventId(
+          this.accountId,
+          "receipt",
+          `${request.remote_id}:${itemId}:sent`,
+        ),
+        timestamp,
+      );
+    }, SENT_RECEIPT_DELAY_MS);
+    timer.unref?.();
+    return { remote_message_id: itemId, timestamp };
   }
 
   /**
@@ -1093,36 +1148,50 @@ export class InstagramUserSession implements MetaSession {
       );
     }
     const optionTexts = request.option_texts ?? [];
-    let choice =
-      request.option_ids
-        .map((id) => found.poll.options.find((option) => option.id === id))
-        .find((option): option is NonNullable<typeof option> => option !== undefined) ??
-      optionTexts
-        .map((text) => found.poll.options.find((option) => option.text === text))
-        .find((option): option is NonNullable<typeof option> => option !== undefined) ??
-      null;
-    if (choice === null && request.option_ids.length > 0) {
-      const fallback = request.option_ids[0];
-      choice =
-        found.poll.options.find(
-          (option) =>
-            option.id === `opt-${fallback}` ||
-            option.text === fallback ||
-            option.text === optionTexts[0],
-        ) ?? null;
+    const selected: PollState["options"][number][] = [];
+    const seenIds = new Set<string>();
+    const addChoice = (option: PollState["options"][number] | null): void => {
+      if (option === null || seenIds.has(option.id)) return;
+      seenIds.add(option.id);
+      selected.push(option);
+    };
+    for (const [index, rawId] of request.option_ids.entries()) {
+      const option =
+        this.resolvePollOption(rawId, found.poll) ??
+        this.resolvePollOption(optionTexts[index], found.poll);
+      if (option === null) {
+        throw new BadRequestError(
+          "the selected poll option is not on this poll",
+        );
+      }
+      addChoice(option);
     }
-    if (choice === null) {
+    for (const text of optionTexts) {
+      addChoice(this.resolvePollOption(text, found.poll));
+    }
+    if (selected.length === 0) {
       throw new BadRequestError("the selected poll option is not on this poll");
     }
-    const optionIndex = found.poll.options.findIndex((option) => option.id === choice.id);
+    if (!found.poll.multiple && selected.length > 1) {
+      throw new BadRequestError("this poll accepts a single option");
+    }
+    const primary = selected[0]!;
+    const optionIndex = found.poll.options.findIndex(
+      (option) => option.id === primary.id,
+    );
+    const optionIndexes = selected.map((option) =>
+      found.poll.options.findIndex((entry) => entry.id === option.id),
+    );
     const token = randomUUID();
     const form: Record<string, string> = {
       action: "send_item",
       thread_ids: JSON.stringify([request.remote_id]),
       poll_id: found.nativePollId,
-      poll_item_id: request.message_remote_id ?? found.messageId,
-      option_id: choice.id,
-      option_text: choice.text,
+      // Always target the poll item we matched; a fallback lookup may have
+      // matched by the native poll id instead of the message item id.
+      poll_item_id: found.messageId,
+      option_id: primary.id,
+      option_text: primary.text,
       client_context: token,
       mutation_token: token,
       offline_threading_id: token,
@@ -1133,6 +1202,13 @@ export class InstagramUserSession implements MetaSession {
       send_attribution: "inbox",
       allow_multiple_choice: found.poll.multiple ? "1" : "0",
       ...(optionIndex >= 0 ? { option_index: String(optionIndex) } : {}),
+      ...(selected.length > 1
+        ? {
+            option_ids: JSON.stringify(selected.map((option) => option.id)),
+            option_texts: JSON.stringify(selected.map((option) => option.text)),
+            option_indexes: JSON.stringify(optionIndexes),
+          }
+        : {}),
     };
     try {
       const response = await ig.request.send({
@@ -1141,28 +1217,25 @@ export class InstagramUserSession implements MetaSession {
         form,
       });
       const body = asRecord(response)?.["body"] ?? response;
-      if (asString(asRecord(body)?.["status"]) === "fail") {
-        throw new Error("Instagram rejected the poll vote");
-      }
+      parseBroadcastOutcome(
+        body,
+        "/api/v1/direct_v2/threads/broadcast/poll_vote/",
+      );
     } catch (error) {
-      const failure = this.instagramSendFailure(error, "poll vote");
-      throw new BridgeUnavailableError(failure.message, failure.statusCode);
+      throw this.instagramSendFailure(error, "poll vote");
     }
     // Optimistically reflect our own ballot in the cached snapshot so a vote
     // update emitted before the next inbox sync does not look stale.
     const already = found.poll.voters ?? [];
     const voterId = this.selfId ?? "self";
-    const otherVotes = found.poll.totals.map((total) => ({ ...total }));
     const existingOwn = already.find((voter) => voter.id === voterId);
-    if (existingOwn === undefined) {
-      const target = otherVotes.find((total) => total.option_id === choice.id);
-      if (target !== undefined) target.count += 1;
-    }
+    const previousOptions = existingOwn?.options ?? [];
+    const nextOptionIds = selected.map((option) => option.id);
+    this.updatePollTally(found.poll, previousOptions, nextOptionIds);
     found.poll.voters = [
       ...already.filter((voter) => voter.id !== voterId),
-      { id: voterId, options: [choice.id] },
+      { id: voterId, options: nextOptionIds },
     ];
-    found.poll.totals = otherVotes;
     this.instagramPolls.set(found.messageId, {
       threadId: found.threadId,
       poll: found.poll,
@@ -2720,15 +2793,19 @@ export class InstagramUserSession implements MetaSession {
     if (error instanceof UnsupportedCapabilityError) return error;
     const response = asRecord(asRecord(error)?.["response"]);
     const status =
-      error instanceof InstagramMediaUploadError
+      error instanceof InstagramBroadcastError
         ? error.statusCode
-        : asNumber(response?.["statusCode"]);
+        : error instanceof InstagramMediaUploadError
+          ? error.statusCode
+          : asNumber(response?.["statusCode"]);
     const path =
-      error instanceof InstagramMediaUploadError
+      error instanceof InstagramBroadcastError
         ? error.operation
-        : asString(
-            asRecord(asRecord(response?.["request"])?.["uri"])?.["path"],
-          );
+        : error instanceof InstagramMediaUploadError
+          ? error.operation
+          : asString(
+              asRecord(asRecord(response?.["request"])?.["uri"])?.["path"],
+            );
     this.logger.warn(
       {
         accountId: this.accountId,
@@ -2755,6 +2832,14 @@ export class InstagramUserSession implements MetaSession {
     ) {
       return new UnauthorizedError(
         "Instagram signed this session out. Sign in again to reconnect.",
+      );
+    }
+    if (error instanceof InstagramBroadcastError) {
+      // Keep the rejection message status/path-only: response bodies can echo
+      // user content or tokens.
+      return new BridgeUnavailableError(
+        `Instagram did not accept the ${action} (${error.operation}, HTTP ${error.statusCode}, ${error.reason}).`,
+        502,
       );
     }
     if (status === 404) {
@@ -2837,6 +2922,70 @@ export class InstagramUserSession implements MetaSession {
     };
   }
 
+  private resolvePollOption(
+    rawValue: unknown,
+    poll: PollState,
+  ): PollState["options"][number] | null {
+    if (rawValue === undefined || rawValue === null) return null;
+    const record = asRecord(rawValue);
+    if (record !== null) {
+      return (
+        this.resolvePollOption(record["option_id"], poll) ??
+        this.resolvePollOption(record["id"], poll) ??
+        this.resolvePollOption(record["option_index"], poll) ??
+        this.resolvePollOption(record["option"], poll) ??
+        this.resolvePollOption(record["option_text"], poll) ??
+        this.resolvePollOption(record["text"], poll)
+      );
+    }
+    if (Array.isArray(rawValue)) {
+      for (const entry of rawValue) {
+        const resolved = this.resolvePollOption(entry, poll);
+        if (resolved !== null) return resolved;
+      }
+      return null;
+    }
+    const id = asId(rawValue);
+    if (id !== null) {
+      const direct = poll.options.find(
+        (option) => option.id === id || option.text === id,
+      );
+      if (direct !== undefined) return direct;
+      const prefixed = poll.options.find(
+        (option) => `opt-${option.id}` === id || option.id === `opt-${id}`,
+      );
+      if (prefixed !== undefined) return prefixed;
+    }
+    const number = asNumber(rawValue);
+    if (number !== null && Number.isInteger(number)) {
+      // Payloads use both 0-based option indexes and 1-based numeric ids.
+      const byIndex = poll.options[number] ?? poll.options[number - 1] ?? null;
+      if (byIndex !== null) return byIndex;
+    }
+    const text = asString(rawValue);
+    if (text !== null) {
+      return poll.options.find((option) => option.text === text) ?? null;
+    }
+    return null;
+  }
+
+  /** Apply a voter's full ballot transition to the cached poll totals. */
+  private updatePollTally(
+    poll: PollState,
+    previousOptionIds: string[],
+    nextOptionIds: string[],
+  ): void {
+    const previous = new Set(previousOptionIds);
+    const next = new Set(nextOptionIds);
+    for (const total of poll.totals) {
+      if (previous.has(total.option_id) && !next.has(total.option_id)) {
+        total.count = Math.max(0, total.count - 1);
+      } else if (!previous.has(total.option_id) && next.has(total.option_id)) {
+        total.count += 1;
+      }
+    }
+  }
+
   private handlePollUpdateForSeenItem(
     thread: ThreadInfo,
     item: Json,
@@ -2873,35 +3022,76 @@ export class InstagramUserSession implements MetaSession {
     if (pollRef === null) return false;
     const found = this.findInstagramPoll(pollRef, pollRef);
     if (found === null) return false;
-    const optionRaw =
-      container["option_id"] ??
-      container["option_index"] ??
-      container["option"] ??
-      container["option_text"];
-    let option = null as PollState["options"][number] | null;
-    if (optionRaw !== undefined && optionRaw !== null) {
-      const text = asId(optionRaw);
-      option =
-        found.poll.options.find(
-          (entry) => entry.id === text || entry.text === text,
-        ) ?? null;
-      if (option === null) {
-        const number = asNumber(optionRaw);
-        if (number !== null && Number.isInteger(number)) {
-          option =
-            found.poll.options[number] ??
-            found.poll.options[number - 1] ??
-            null;
-        }
+    const rawOptions: unknown[] = [];
+    const addValue = (value: unknown): void => {
+      if (value === undefined || value === null) return;
+      if (Array.isArray(value)) {
+        for (const entry of value) addValue(entry);
+        return;
       }
-      if (option === null && text !== null) {
-        option =
-          found.poll.options.find(
-            (entry) => `opt-${entry.id}` === text || entry.id === `opt-${text}`,
-          ) ?? null;
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed === "") return;
+        if (trimmed.startsWith("[")) {
+          try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) {
+              for (const entry of parsed) addValue(entry);
+              return;
+            }
+          } catch {
+            // Plain text that happens to start with "[".
+          }
+        }
+        rawOptions.push(trimmed);
+        return;
+      }
+      rawOptions.push(value);
+    };
+    const arrayFields = [
+      "option_ids",
+      "option_indexes",
+      "options",
+      "selected_options",
+      "choices",
+      "answers",
+    ];
+    let hadArrayField = false;
+    for (const field of arrayFields) {
+      const value = container[field] ?? item[field];
+      if (value !== undefined && value !== null) {
+        hadArrayField = true;
+        addValue(value);
       }
     }
-    if (option === null) return false;
+    if (!hadArrayField) {
+      const scalarFields = [
+        "option_id",
+        "option_index",
+        "option",
+        "option_text",
+        "selected_option",
+        "choice",
+        "vote",
+      ];
+      for (const field of scalarFields) {
+        const value = container[field] ?? item[field];
+        if (value !== undefined && value !== null) {
+          addValue(value);
+          break;
+        }
+      }
+    }
+    const selected: PollState["options"][number][] = [];
+    const seenIds = new Set<string>();
+    for (const rawOption of rawOptions) {
+      const option = this.resolvePollOption(rawOption, found.poll);
+      if (option !== null && !seenIds.has(option.id)) {
+        seenIds.add(option.id);
+        selected.push(option);
+      }
+    }
+    if (selected.length === 0) return false;
     const voterId =
       asId(item["user_id"]) ??
       asId(container["user_id"]) ??
@@ -2911,23 +3101,18 @@ export class InstagramUserSession implements MetaSession {
     const voterName = thread.users.get(voterId)?.name;
     const voters = found.poll.voters ?? [];
     const previous = voters.find((voter) => voter.id === voterId);
-    for (const oldOptionId of previous?.options ?? []) {
-      if (oldOptionId === option.id) continue;
-      const total = found.poll.totals.find((entry) => entry.option_id === oldOptionId);
-      if (total !== undefined) total.count = Math.max(0, total.count - 1);
-    }
-    if (previous === undefined || !previous.options.includes(option.id)) {
-      if (previous === undefined || previous.options.length === 0) {
-        const total = found.poll.totals.find((entry) => entry.option_id === option.id);
-        if (total !== undefined) total.count += 1;
-      }
-    }
+    const nextOptionIds = selected.map((option) => option.id);
+    this.updatePollTally(
+      found.poll,
+      previous?.options ?? [],
+      nextOptionIds,
+    );
     found.poll.voters = [
       ...voters.filter((voter) => voter.id !== voterId),
       {
         id: voterId,
         ...(voterName === undefined ? {} : { name: voterName }),
-        options: [option.id],
+        options: nextOptionIds,
       },
     ];
     const signature = pollSnapshotSignature(found.poll);
@@ -3070,19 +3255,58 @@ export class InstagramUserAdapter implements MetaAdapter {
   }
 }
 
-function extractBroadcastResult(response: unknown): {
-  itemId: string | null;
-  clientContext: string | null;
-} {
+/** A private-API broadcast that returned a failure/ambiguous response. */
+class InstagramBroadcastError extends Error {
+  constructor(
+    readonly operation: string,
+    readonly statusCode: number,
+    readonly reason: "status fail" | "missing item id" | "invalid response",
+  ) {
+    super(
+      `Instagram broadcast failed (${operation}, HTTP ${statusCode}, ${reason})`,
+    );
+    this.name = "InstagramBroadcastError";
+  }
+}
+
+function isBroadcastFailureStatus(value: string | null): boolean {
+  if (value === null) return false;
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === "fail" ||
+    normalized === "failed" ||
+    normalized === "error"
+  );
+}
+
+function parseBroadcastOutcome(
+  response: unknown,
+  operation: string,
+): { itemId: string | null; clientContext: string | null } {
   const root = asRecord(response);
-  if (root === null) return { itemId: null, clientContext: null };
+  if (root === null) {
+    throw new InstagramBroadcastError(operation, 200, "invalid response");
+  }
   const payload = asRecord(root["payload"]);
+  if (
+    [
+      asString(root["status"]),
+      asString(root["status_code"]),
+      asString(payload?.["status"]),
+      asString(payload?.["status_code"]),
+    ].some(isBroadcastFailureStatus)
+  ) {
+    throw new InstagramBroadcastError(operation, 200, "status fail");
+  }
   // The metadata array can hold several entries and the interesting one is
   // not always first (e.g. a per-thread entry without an id precedes the
   // per-item entry). Scan for the first entry that actually carries each
   // field instead of trusting index 0: losing the sent id makes the echo of
   // our own message look like a new incoming one.
-  const metadata = asArray(root["message_metadata"])
+  const metadata = [
+    ...asArray(root["message_metadata"]),
+    ...asArray(payload?.["message_metadata"]),
+  ]
     .map(asRecord)
     .filter((entry): entry is Json => entry !== null);
   const idEntry = metadata.find((entry) => asId(entry["item_id"]) !== null);
@@ -3102,6 +3326,17 @@ function extractBroadcastResult(response: unknown): {
     asString(contextEntry?.["client_context"]) ??
     null;
   return { itemId, clientContext };
+}
+
+function requireBroadcastItemId(
+  response: unknown,
+  operation: string,
+): { itemId: string; clientContext: string | null } {
+  const outcome = parseBroadcastOutcome(response, operation);
+  if (outcome.itemId === null) {
+    throw new InstagramBroadcastError(operation, 200, "missing item id");
+  }
+  return { itemId: outcome.itemId, clientContext: outcome.clientContext };
 }
 
 interface ParsedInstagramReply {

@@ -1,4 +1,11 @@
 //Co-created by ai DeepSeek V4.1 Flash 1214
+import {
+  IgLoginRequiredError,
+  IgNotFoundError,
+  IgPrivateUserError,
+  IgUserHasLoggedOutError,
+} from "instagram-private-api";
+
 import type { InstagramClient } from "./client.js";
 import { BadRequestError, NotFoundError } from "../errors.js";
 import type {
@@ -487,6 +494,73 @@ export function normalizeInstagramPost(
   };
 }
 
+const MEDIA_UNAVAILABLE_PATTERN =
+  /media_or_ad_not_found|media_not_found|media not found|media not available|media unavailable|item_not_found|content_not_found|not_authorized|notauthorized|not authorized|notauthorizederror|not authorized to view|private_user|private user|this account is private|account is private|must be a follower|this post is unavailable|post has been removed|media has been removed|deleted|no longer available|isn't available|is not available/;
+
+function mediaErrorStrings(error: unknown): string[] {
+  const values: string[] = [];
+  if (error instanceof Error) {
+    values.push(error.name, error.message);
+  }
+  const response = asRecord(asRecord(error)?.["response"]);
+  const body = asRecord(response?.["body"]);
+  for (const field of [
+    "message",
+    "error_type",
+    "status_code",
+    "error_subcode",
+    "code",
+  ]) {
+    const value = body?.[field];
+    if (typeof value === "string" || typeof value === "number") {
+      values.push(String(value));
+    }
+  }
+  for (const entry of asArray(body?.["errors"])) {
+    const record = asRecord(entry);
+    if (record === null) continue;
+    for (const field of ["message", "code", "error_type", "summary"]) {
+      const value = record[field];
+      if (typeof value === "string" || typeof value === "number") {
+        values.push(String(value));
+      }
+    }
+  }
+  return values.map((value) => value.toLowerCase());
+}
+
+function isMediaUnavailableBody(body: Json): boolean {
+  return mediaErrorStrings({ response: { body } }).some((value) =>
+    MEDIA_UNAVAILABLE_PATTERN.test(value),
+  );
+}
+
+/**
+ * Instagram reports a deleted/private/unavailable post with 404, but also
+ * with 400/403 bodies carrying codes like `media_or_ad_not_found` or
+ * `NotAuthorizedError`. Those are permanent misses, not session failures or
+ * transient 502s.
+ */
+export function isInstagramMediaUnavailableError(error: unknown): boolean {
+  if (error instanceof NotFoundError) return true;
+  if (
+    error instanceof IgLoginRequiredError ||
+    error instanceof IgUserHasLoggedOutError
+  ) {
+    return false;
+  }
+  if (error instanceof IgNotFoundError || error instanceof IgPrivateUserError) {
+    return true;
+  }
+  const response = asRecord(asRecord(error)?.["response"]);
+  const status = asNumber(response?.["statusCode"]);
+  if (status === 401 || status === 429) return false;
+  if (status === 404) return true;
+  return mediaErrorStrings(error).some((value) =>
+    MEDIA_UNAVAILABLE_PATTERN.test(value),
+  );
+}
+
 /**
  * Resolve a single reel/post shortcode via `GET /api/v1/media/<pk>/info/`.
  * Video posts keep the legacy reel shape; photo/carousel posts return the
@@ -500,8 +574,26 @@ export async function resolveInstagramMedia(
   if (pk === null) {
     throw new BadRequestError("shortcode is not a valid Instagram media code");
   }
-  const body = await ig.media.info(pk);
+  let body: unknown;
+  try {
+    body = await ig.media.info(pk);
+  } catch (error) {
+    if (isInstagramMediaUnavailableError(error)) {
+      throw new NotFoundError("Instagram media not found.");
+    }
+    throw error;
+  }
   const root = asRecord(body);
+  if (
+    root !== null &&
+    (asString(root["status"]) === "fail" ||
+      asString(root["status"]) === "failed")
+  ) {
+    if (isMediaUnavailableBody(root)) {
+      throw new NotFoundError("Instagram media not found.");
+    }
+    throw new Error("Instagram rejected the media lookup");
+  }
   const items = asArray(root?.["items"]);
   if (items.length === 0) {
     throw new NotFoundError("Instagram media not found.");

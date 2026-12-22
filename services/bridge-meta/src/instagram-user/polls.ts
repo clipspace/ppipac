@@ -287,6 +287,10 @@ function collectVoters(
 }
 
 function expiresIso(value: unknown): string | null {
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value.trim());
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  }
   const raw = asNumber(value);
   if (raw === null || raw <= 0) return null;
   let ms: number;
@@ -321,7 +325,7 @@ export function normalizeInstagramPoll(
   }));
   const voters = collectVoters(container, options, raw);
 
-  const explicitCounts = raw.some((option) => option.count !== null);
+  const allExplicitCounts = raw.every((option) => option.count !== null);
   const totals: PollTotal[] = options.map((option, index) => {
     const explicit = raw[index]?.count;
     if (explicit !== null && explicit !== undefined) {
@@ -370,12 +374,15 @@ export function normalizeInstagramPoll(
     multiple,
     anonymous,
     expires_at: expiresAt,
-    closed: closedFlag ?? expired ?? false,
+    closed: (closedFlag ?? false) || expired,
     native: true,
     votes: [],
     voters,
     totals,
-    counts_partial: partialFlag ?? !explicitCounts,
+    // Any option whose count came from the visible voter list is only a lower
+    // bound, even when another option carried an explicit tally. An explicit
+    // `counts_partial: false` cannot make derived counts complete.
+    counts_partial: partialFlag === true || !allExplicitCounts,
   };
 }
 
