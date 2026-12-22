@@ -116,6 +116,7 @@ import {
   replaceOptimistic,
   sortChats,
   sortNewestFirst,
+  tombstoneFailedMessage,
   type MessagePages,
 } from "@/lib/message-cache";
 import {
@@ -1614,9 +1615,11 @@ export default function ConversationScreen() {
         );
       }
       // Mentions: an optimistic row still carries the original participant
-      // ids; a saved failed row only has the localized mention tokens, so map
-      // those back to the current chat participants when possible.
-      const mentionIds =
+      // ids. A saved failed row from the server has only the localized `@Name`
+      // text (the server stores no mentions metadata on outgoing rows), so map
+      // the persisted mention tokens first and fall back to the names still in
+      // the text against the current chat participants.
+      const mappedMentions =
         message.pending_mentions && message.pending_mentions.length > 0
           ? message.pending_mentions
           : (message.mentions ?? [])
@@ -1629,6 +1632,15 @@ export default function ConversationScreen() {
                   )?.id ?? null,
               )
               .filter((id): id is string => id !== null);
+      const mentionIds =
+        mappedMentions.length > 0
+          ? mappedMentions
+          : participants
+              .filter((participant) => {
+                const name = participant.name?.trim();
+                return Boolean(name && message.text?.includes(`@${name}`));
+              })
+              .map((participant) => participant.id);
       const body = {
         client_id: clientId,
         ...(message.text ? { text: message.text } : {}),
@@ -1701,8 +1713,11 @@ export default function ConversationScreen() {
   const deleteMessage = useCallback(
     async (message: BetaMessage, forEveryone: boolean) => {
       if (message.id.startsWith("local:") && message.status === "failed") {
-        // A failed optimistic bubble only exists on this phone; the server
-        // has no UUID to delete, so dropping the cached row is the deletion.
+        // A failed optimistic bubble has no server UUID to pass to the delete
+        // endpoint. A timeout-after-accept may still have left a server row
+        // keyed by this client_id, so tombstone it briefly to stop sync/HTTP
+        // from resurrecting a row the user already dismissed.
+        tombstoneFailedMessage(message);
         removeCachedMessage(chatId, message.id);
         const remaining = readMessagePages(
           queryClient.getQueryData(queryKeys.messages(chatId)),

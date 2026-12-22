@@ -7,14 +7,17 @@ import {
   applyReceiptReaders,
   applyReceiptToChats,
   canRetryMessage,
+  clearFailedMessageTombstones,
   insertMessage,
   isHeadStale,
+  isMessageTombstoned,
   mergeMessages,
   messageKey,
   patchMessage,
   preserveOptimisticOnPage,
   replaceOptimistic,
   shouldPulseStatusChange,
+  tombstoneFailedMessage,
   sortChats,
   type MessagePages,
   withoutDeletedChats,
@@ -224,6 +227,8 @@ describe("status change pulse", () => {
     expect(shouldPulseStatusChange("sent", "sent")).toBe(false);
     expect(shouldPulseStatusChange("failed", "pending")).toBe(false);
     expect(shouldPulseStatusChange("sent", "failed")).toBe(false);
+    expect(shouldPulseStatusChange("failed", "sent")).toBe(false);
+    expect(shouldPulseStatusChange("failed", "read")).toBe(false);
   });
 
   it("allows a non-routine transition to settle with its pulse", () => {
@@ -523,6 +528,123 @@ describe("outgoing send reconciliation", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe("read");
     expect(rows[0]!.reads).toHaveLength(1);
+  });
+
+  it("unions readers and reactions when an older saved snapshot arrives", () => {
+    const ahead = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "read",
+      reads: [
+        {
+          remote_id: "u2",
+          name: "Bob",
+          read_at: "2026-12-20T10:00:05.000Z",
+        },
+        {
+          remote_id: "u3",
+          name: "Cy",
+          read_at: "2026-12-20T10:00:04.000Z",
+        },
+      ],
+      reactions: [
+        { emoji: "🔥", sender_id: "u2", timestamp: "2026-12-20T10:00:06.000Z" },
+        { emoji: "❤️", sender_id: "u3", timestamp: "2026-12-20T10:00:05.000Z" },
+      ],
+    });
+    const staleHttp = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "delivered",
+      reads: [
+        {
+          remote_id: "u2",
+          name: "Bob",
+          read_at: "2026-12-20T10:00:01.000Z",
+        },
+        {
+          remote_id: "u4",
+          name: "Dee",
+          read_at: "2026-12-20T10:00:02.000Z",
+        },
+      ],
+      reactions: [
+        { emoji: "👍", sender_id: "u2", timestamp: "2026-12-20T10:00:00.000Z" },
+      ],
+    });
+    let data = insertMessage(pages(null), ahead);
+    data = insertMessage(data, staleHttp);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("read");
+    // Both readers survive; the newer stamp wins for a duplicate reader.
+    expect(rows[0]!.reads?.map((read) => read.remote_id)).toEqual(["u4", "u3", "u2"]);
+    expect(
+      rows[0]!.reads?.find((read) => read.remote_id === "u2")?.read_at,
+    ).toBe("2026-12-20T10:00:05.000Z");
+    // Concurrent reactions from both snapshots remain; a stale duplicate for
+    // the same sender doesn't replace the newer emoji.
+    expect(rows[0]!.reactions?.map((reaction) => reaction.emoji)).toEqual([
+      "❤️",
+      "🔥",
+    ]);
+  });
+
+  it("preserves optimistic pending mentions when the saved failed row arrives", () => {
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-1",
+      pending_mentions: ["p1"],
+      pending_mention_all: true,
+    });
+    const failed = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "failed",
+    });
+    const data = replaceOptimistic(insertMessage(pages(null), temp), temp.id, failed);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-1");
+    expect(rows[0]!.pending_mentions).toEqual(["p1"]);
+    expect(rows[0]!.pending_mention_all).toBe(true);
+    // A later sync snapshot without the local fields must not drop them.
+    const synced = insertMessage(
+      data,
+      outgoing("server-1", { client_id: "cid-1", status: "failed" }),
+    );
+    const syncedRows = synced.pages.flatMap((page) => page.messages);
+    expect(syncedRows[0]!.pending_mentions).toEqual(["p1"]);
+    expect(syncedRows[0]!.pending_mention_all).toBe(true);
+  });
+
+  it("suppresses a deleted failed send echoed by sync, realtime or a fetched page", () => {
+    clearFailedMessageTombstones();
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-tombstone",
+      status: "failed",
+    });
+    tombstoneFailedMessage(temp);
+    expect(isMessageTombstoned(temp)).toBe(true);
+    const late = outgoing("server-9", {
+      client_id: "cid-tombstone",
+      status: "failed",
+    });
+    // Sync/realtime insertion keeps the cache empty.
+    const inserted = insertMessage(pages(null), late);
+    expect(inserted.pages.flatMap((page) => page.messages)).toHaveLength(0);
+    // A fetched page drops the row instead of re-inserting it.
+    const fetched = {
+      messages: [late, outgoing("server-other", { status: "sent" })],
+      has_more: false,
+      next_cursor: null,
+    };
+    const preserved = preserveOptimisticOnPage(fetched, undefined);
+    expect(preserved.messages.map((row) => row.id)).toEqual(["server-other"]);
+    // Chat list realtime update also ignores the tombstoned row.
+    const rows = applyMessageToChats(
+      [row(outgoing("local:1:2", { status: "failed" }))],
+      late,
+      null,
+    );
+    expect(rows[0]!.last_message?.id).toBe("local:1:2");
+    clearFailedMessageTombstones();
   });
 
   it("reconciles an outgoing optimistic row by client_id without duplicates", () => {

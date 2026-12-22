@@ -88,6 +88,10 @@ export interface SentEchoGuard {
  * Whether an incoming `onChangeText` value is a stale echo of text that was
  * just sent and cleared, rather than new input. Pure so the timing rule is
  * testable without a native TextInput.
+ *
+ * Only the exact sent text is ignored, and only inside the short window.
+ * A genuine identical retype within that window is indistinguishable from a
+ * native echo without input-method events; this tradeoff is intentional.
  */
 export function isStaleDraftEcho(
   incoming: string,
