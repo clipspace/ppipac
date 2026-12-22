@@ -13,11 +13,16 @@ import { saveDraft } from "@/lib/local-prefs";
 import { upsertChatRow } from "@/lib/message-cache";
 import {
   NOTIFICATION_ACTIONS,
+  notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
-  rememberHandledResponse,
   type NotificationStep,
 } from "@/lib/notification-actions";
+import {
+  claimNotificationResponse,
+  setAppUnlockedForNotifications,
+} from "@/lib/notification-handled";
+import { takePendingSteps } from "@/lib/notification-pending";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import type { ChatRow } from "@/lib/types";
 import {
@@ -70,12 +75,6 @@ export function PushBridge() {
   const { status } = useAuth();
   const router = useRouter();
   const statusRef = useRef(status);
-  /**
-   * Response keys already handled. A response can be replayed by the listener
-   * and `getLastNotificationResponseAsync`, and a burst of banners should not
-   * grow this without bound: a Map keeps the 50 most recently seen keys.
-   */
-  const handled = useRef<Map<string, true>>(new Map());
   /** Steps that need the vault, replayed by the unlock effect. */
   const queued = useRef<NotificationStep[]>([]);
   const chats = useCachedData<ChatRow[]>(queryKeys.chats);
@@ -86,6 +85,7 @@ export function PushBridge() {
 
   useEffect(() => {
     statusRef.current = status;
+    setAppUnlockedForNotifications(status === "unlocked");
   }, [status]);
 
   useEffect(() => {
@@ -111,18 +111,15 @@ export function PushBridge() {
     const handle = async (response: Notifications.NotificationResponse) => {
       const identifier = response.notification.request.identifier;
       // The listener and `getLastNotificationResponseAsync` can hand the same
-      // response over twice; its date, action and text identify it.
-      const key = [
+      // response over twice; its date, action and text identify it. The
+      // headless task shares the same claim map in a live backgrounded app.
+      const key = notificationResponseKey({
         identifier,
-        response.notification.date,
-        response.actionIdentifier,
-        response.userText ?? "",
-      ].join(":");
-      // Re-seen responses refresh their place, so eviction drops the truly
-      // oldest key; only a first sight runs the steps.
-      const seen = handled.current.has(key);
-      rememberHandledResponse(handled.current, key);
-      if (seen) return;
+        date: response.notification.date,
+        action: response.actionIdentifier,
+        userText: response.userText,
+      });
+      if (!claimNotificationResponse(key)) return;
 
       const data = response.notification.request.content.data as
         | Record<string, unknown>
@@ -181,11 +178,17 @@ export function PushBridge() {
             if (outcome.draft) {
               await saveDraft(outcome.draft.chatId, outcome.draft.text);
             }
+            if (sent) {
+              // A summary or older banner can still be visible after the
+              // native cancel; dismiss the chat's notification slot for sure.
+              await dismissChatNotification(step.chatId);
+            }
             notice(outcome.notice);
             break;
           }
           case "draft":
             await saveDraft(step.chatId, step.text);
+            notice(translateCurrent("notifications.replyNotSent"));
             break;
           case "mark-read":
             await applyChatAction(step.chatId, NOTIFICATION_ACTIONS.markRead);
@@ -237,27 +240,31 @@ export function PushBridge() {
     if (status !== "unlocked") return;
     const steps = queued.current;
     queued.current = [];
-    void (async () => {
-      for (const step of steps) {
-        if (step.type === "queue-open-chat") {
-          if (getActiveChatForNotifications() !== step.chatId) {
-            openChatFromNotification(router, step.chatId);
-          }
-        } else if (step.type === "queue-chat-action") {
-          await applyChatAction(step.chatId, step.action);
-        } else if (step.type === "queue-route") {
-          router.push({
-            pathname: "/(app)/settings/[section]",
-            params: { section: step.route },
-          });
-        } else if (step.type === "queue-mark-all-read") {
-          try {
-            await api.markAllRead();
-          } catch {
-            notice(translateCurrent("push.markAllReadFailed"));
-          }
+    const runQueuedStep = async (step: NotificationStep) => {
+      if (step.type === "queue-open-chat") {
+        if (getActiveChatForNotifications() !== step.chatId) {
+          openChatFromNotification(router, step.chatId);
+        }
+      } else if (step.type === "queue-chat-action") {
+        await applyChatAction(step.chatId, step.action);
+      } else if (step.type === "queue-route") {
+        router.push({
+          pathname: "/(app)/settings/[section]",
+          params: { section: step.route },
+        });
+      } else if (step.type === "queue-mark-all-read") {
+        try {
+          await api.markAllRead();
+        } catch {
+          notice(translateCurrent("push.markAllReadFailed"));
         }
       }
+    };
+    void (async () => {
+      for (const step of steps) await runQueuedStep(step);
+      // Steps saved by the headless task while the vault was killed/locked.
+      const persisted = await takePendingSteps();
+      for (const step of persisted) await runQueuedStep(step);
     })();
   }, [router, status]);
 

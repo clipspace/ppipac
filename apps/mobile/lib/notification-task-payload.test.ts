@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+
+import { NOTIFICATION_ACTIONS } from "./notification-actions";
+import {
+  backgroundPlannerInput,
+  parseBackgroundNotificationResponse,
+} from "./notification-task-payload";
+
+const responsePayload = {
+  actionIdentifier: NOTIFICATION_ACTIONS.reply,
+  userText: "hello",
+  notification: {
+    date: 1765000000000,
+    request: {
+      identifier: "chat-1",
+      content: {
+        title: "Ada",
+        body: "hi",
+        data: {
+          chat_id: "chat-1",
+          message_id: "message-1",
+        },
+      },
+    },
+  },
+};
+
+describe("background notification response payload", () => {
+  it("parses a notification response from expo's TaskManager bundle", () => {
+    expect(parseBackgroundNotificationResponse(responsePayload)).toEqual({
+      action: NOTIFICATION_ACTIONS.reply,
+      isDefaultAction: false,
+      chatId: "chat-1",
+      text: "hello",
+      route: null,
+      notificationId: "chat-1",
+      notificationDate: 1765000000000,
+      messageId: "message-1",
+    });
+  });
+
+  it("ignores payloads that are not notification responses", () => {
+    expect(parseBackgroundNotificationResponse(null)).toBeNull();
+    expect(parseBackgroundNotificationResponse({ data: {} })).toBeNull();
+    expect(
+      parseBackgroundNotificationResponse({
+        notification: { request: { identifier: "chat-1" } },
+      }),
+    ).toBeNull();
+  });
+
+  it("maps into the same planner input as the live listener", () => {
+    const response = parseBackgroundNotificationResponse({
+      ...responsePayload,
+      actionIdentifier: "expo.modules.notifications.actions.DEFAULT",
+    });
+    expect(response).not.toBeNull();
+    const input = backgroundPlannerInput(response!, true);
+    expect(input).toMatchObject({
+      action: "expo.modules.notifications.actions.DEFAULT",
+      isDefaultAction: true,
+      chatId: "chat-1",
+      unlocked: true,
+      activeChatId: null,
+      notificationId: "chat-1",
+      notificationDate: 1765000000000,
+      messageId: "message-1",
+    });
+  });
+
+  it("keeps an update notice route and its reward-free default tap", () => {
+    const response = parseBackgroundNotificationResponse({
+      actionIdentifier: "expo.modules.notifications.actions.DEFAULT",
+      notification: {
+        date: 1,
+        request: {
+          identifier: "notice",
+          content: { data: { route: "updates" } },
+        },
+      },
+    });
+    expect(response?.route).toBe("updates");
+    expect(response?.chatId).toBeNull();
+  });
+});

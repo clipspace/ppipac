@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   inlineReplyClientId,
   NOTIFICATION_ACTIONS,
+  notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
   rememberHandledResponse,
@@ -206,6 +207,42 @@ describe("notification response plan", () => {
       chatId: "chat-1",
       action: NOTIFICATION_ACTIONS.mute,
     });
+  });
+});
+
+describe("notification response keys", () => {
+  it("builds the same key for the live listener and the headless task", () => {
+    expect(
+      notificationResponseKey({
+        identifier: "chat-1",
+        date: 1765000000000,
+        action: NOTIFICATION_ACTIONS.reply,
+        userText: "hello",
+      }),
+    ).toBe("chat-1:1765000000000:ppipac-reply:hello");
+    expect(
+      notificationResponseKey({
+        identifier: "chat-1",
+        date: "1765000000000",
+        action: NOTIFICATION_ACTIONS.reply,
+        userText: "hello",
+      }),
+    ).toBe("chat-1:1765000000000:ppipac-reply:hello");
+  });
+
+  it("separates replies that differ only in text or action", () => {
+    const base = {
+      identifier: "chat-1",
+      date: 1,
+      action: NOTIFICATION_ACTIONS.reply,
+      userText: "a",
+    };
+    expect(notificationResponseKey(base)).not.toBe(
+      notificationResponseKey({ ...base, userText: "b" }),
+    );
+    expect(notificationResponseKey(base)).not.toBe(
+      notificationResponseKey({ ...base, action: NOTIFICATION_ACTIONS.markRead }),
+    );
   });
 });
 

@@ -43,34 +43,6 @@ const TOOLS_NS = "http://schemas.android.com/tools";
 // compile against; keep the version in step with expo-notifications'
 // android/build.gradle.
 const FIREBASE_MESSAGING = "com.google.firebase:firebase-messaging:25.0.1";
-// Beeper's icon-only "Open" smart action glyph: a rounded window with an
-// arrow entering it and a dot outside the bottom-right corner (24dp, tinted
-// by SystemUI / MIUI's smart-action row).
-const OPEN_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.8"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M14.5,19H7a2,2 0 0 1 -2,-2V7a2,2 0 0 1 2,-2H17a2,2 0 0 1 2,2v4" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.8"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M10.2,10.2L14,14M14,10.8V14H10.8" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M18.5,16.4a2.2,2.2 0 1 1 0,4.4a2.2,2.2 0 1 1 0,-4.4z" />
-</vector>
-`;
 
 // The Instagram corner badge for chat avatars and shortcuts: the camera mark
 // is white on the Instagram gradient circle, like the real app icon.
@@ -126,6 +98,20 @@ function withMessageNotifications(config) {
       // The message channel uses the system notification sound now; remove the
       // custom one a previous prebuild copied.
       fs.rmSync(path.join(rawDir, SOUND), { force: true });
+      // The removed titleless smart action icon must not linger in old prebuilds.
+      fs.rmSync(
+        path.join(
+          root,
+          "android",
+          "app",
+          "src",
+          "main",
+          "res",
+          "drawable",
+          "ic_notification_open.xml",
+        ),
+        { force: true },
+      );
 
       const kotlin = fs.readFileSync(
         path.join(__dirname, "android", "MessageNotificationService.kt"),
@@ -142,19 +128,6 @@ function withMessageNotifications(config) {
           ...SERVICE.split("."),
         ) + ".kt",
         kotlin,
-      );
-      writeFile(
-        path.join(
-          root,
-          "android",
-          "app",
-          "src",
-          "main",
-          "res",
-          "drawable",
-          "ic_notification_open.xml",
-        ),
-        OPEN_ICON_XML,
       );
       writeFile(
         path.join(

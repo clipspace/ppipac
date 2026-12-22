@@ -114,6 +114,24 @@ export function planReplySendOutcome(
       };
 }
 
+/**
+ * Stable identity for one notification response. Shared by the live listener
+ * and the headless background task so the same response is never handled twice.
+ */
+export function notificationResponseKey(input: {
+  identifier?: string | null;
+  date?: number | string | null;
+  action?: string | null;
+  userText?: string | null;
+}): string {
+  return [
+    input.identifier ?? "",
+    input.date ?? "",
+    input.action ?? "",
+    input.userText ?? "",
+  ].join(":");
+}
+
 /** Deterministic 32-bit FNV-1a mix, used to derive an idempotency key. */
 function replyHash(value: string, offset: number): string {
   let hash = (0x811c9dc5 ^ offset) >>> 0;

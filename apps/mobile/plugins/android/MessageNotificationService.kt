@@ -24,6 +24,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcel
 import android.os.Parcelable
 import android.os.Process
@@ -83,7 +85,6 @@ private const val ACTION_REPLY = "ppipac-reply"
 private const val ACTION_MARK_READ = "ppipac-mark-read"
 private const val ACTION_MUTE = "ppipac-mute"
 /** Vector drawables bundled by `plugins/with-message-notifications.js`. */
-private const val OPEN_ICON = "ic_notification_open"
 private const val INSTAGRAM_ICON = "ic_notification_instagram"
 
 private const val ACTION_MARK_ALL_READ = "ppipac-mark-all-read"
@@ -94,6 +95,9 @@ private const val ACTION_MARK_ALL_READ = "ppipac-mark-all-read"
  * JS as an empty `userText`.
  */
 private const val USER_TEXT_KEY = "userTextResponse"
+
+/** How long the "sent" confirmation replaces a replied banner to end SystemUI's spinner. */
+private const val REPLY_CONFIRM_TIMEOUT_MS = 1000L
 
 /** One bundle for every conversation, with a summary row like a messaging app. */
 private const val GROUP_KEY = "ppipac.messages"
@@ -409,7 +413,6 @@ class MessageNotificationService : FirebaseMessagingService() {
         replyAction(this, expo, chatId)?.let(builder::addAction)
         actionButton(this, expo, chatId, ACTION_MARK_READ, "Mark as Read")?.let(builder::addAction)
         actionButton(this, expo, chatId, ACTION_MUTE, "Mute")?.let(builder::addAction)
-        openAction(this, expo)?.let(builder::addAction)
       }
     }
 
@@ -487,33 +490,6 @@ class MessageNotificationService : FirebaseMessagingService() {
   ): NotificationCompat.Action? {
     val pending = actionPendingIntent(context, notification, chatId, identifier) ?: return null
     return NotificationCompat.Action.Builder(context.applicationInfo.icon, label, pending).build()
-  }
-
-  /**
-   * The icon-only "open" action at the end of the row; opens the chat.
-   *
-   * It has to be a *contextual* action with an icon, not a plain action with
-   * a null title: MIUI/HyperOS filters titleless actions out of the regular
-   * button row, while contextual actions are rendered in the system's
-   * smart-action row (the same row where Beeper's icon-only fourth button
-   * appears) from `Action.getIcon()`.
-   */
-  private fun openAction(
-    context: Context,
-    notification: ExpoNotification,
-  ): NotificationCompat.Action? {
-    val pending = responseIntent(
-      notification,
-      NotificationAction(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, null, true),
-    ) ?: return null
-    val resource = context.resources.getIdentifier(OPEN_ICON, "drawable", context.packageName)
-    val icon = IconCompat.createWithResource(
-      context,
-      if (resource != 0) resource else context.applicationInfo.icon,
-    )
-    return NotificationCompat.Action.Builder(icon, null, pending)
-      .setContextual(true)
-      .build()
   }
 
   private fun deleteIntent(chatId: String): PendingIntent = PendingIntent.getBroadcast(
@@ -984,6 +960,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     val muted = actionId == ACTION_MUTE
+    val isReply = actionId == ACTION_REPLY
 
     if (intent.getBooleanExtra(EXTRA_CANCEL_GROUP, false)) {
       // "Mark all as read" is about the whole stack, not just the summary.
@@ -1007,13 +984,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
     // spinner always ends.
     if (chatId != null) manager.cancel(chatId, CHILD_ID)
 
+    if (isReply) {
+      // Android keeps a directly-replied notification alive (extended lifetime
+      // by direct reply) until the app posts an update with the same tag/id;
+      // cancel() alone is ignored and SystemUI's spinner spins forever. Post a
+      // short silent confirmation to the same slot so the spinner stops, then
+      // let it disappear on its own (plus a delayed cancel as a backup).
+      val slotTag = chatId ?: tag
+      if (slotTag != null) {
+        val remaining = chatId == null || readThreads(context).isNotEmpty()
+        confirmReply(context, slotTag, id, notification, remaining)
+      }
+    }
+
     val text = RemoteInput.getResultsFromIntent(intent)
       ?.getCharSequence(USER_TEXT_KEY)
       ?.toString()
     if (notification != null) {
       forward(context, notification, actionId, text)
-    } else {
-      openApp(context)
     }
 
     // Mute must leave nothing of that chat in the shade or in shared prefs,
@@ -1023,6 +1011,53 @@ class NotificationActionReceiver : BroadcastReceiver() {
       removeThread(context, chatId)
       updateSummary(context)
     }
+  }
+}
+
+/**
+ * Replace the replied banner with a silent, self-expiring confirmation.
+ *
+ * SystemUI's inline-reply spinner is part of an extended-lifetime notification
+ * and only clears when the app posts an update to the same tag/id. The update
+ * is not grouped when the replied chat was the last conversation, so it cannot
+ * leave an orphaned child under a cancelled group summary.
+ */
+private fun confirmReply(
+  context: Context,
+  tag: String,
+  id: Int,
+  notification: ExpoNotification?,
+  grouped: Boolean,
+) {
+  val title = notification?.notificationRequest?.content?.title?.trim().orEmpty()
+    .ifEmpty { "ppipac" }
+  val builder = NotificationCompat.Builder(context, ensureChannel(context))
+    .setSmallIcon(context.applicationInfo.icon)
+    .setContentTitle(title)
+    .setContentText("Message sent")
+    .setAutoCancel(true)
+    .setOnlyAlertOnce(true)
+    .setSilent(true)
+    .setTimeoutAfter(REPLY_CONFIRM_TIMEOUT_MS)
+  if (grouped) {
+    builder
+      .setGroup(GROUP_KEY)
+      .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+  }
+  try {
+    NotificationManagerCompat.from(context).notify(tag, id, builder.build())
+    // Some ROMs do not honour setTimeoutAfter on a replaced notification; a
+    // delayed cancel is the backup while this process is still alive.
+    val appContext = context.applicationContext
+    Handler(Looper.getMainLooper()).postDelayed({
+      try {
+        NotificationManagerCompat.from(appContext).cancel(tag, id)
+      } catch (error: SecurityException) {
+        Log.w(TAG, "could not clear the reply confirmation", error)
+      }
+    }, REPLY_CONFIRM_TIMEOUT_MS + 400L)
+  } catch (error: SecurityException) {
+    Log.w(TAG, "could not post the reply confirmation", error)
   }
 }
 
@@ -1396,12 +1431,13 @@ private fun forward(
   }
   try {
     val broadcast = NotificationsService.createNotificationResponseBroadcastIntent(context, seed)
-    val response = NotificationsService.getNotificationResponseFromBroadcastIntent(broadcast)
-    openApp(context, response)
+    // Hand the response to expo-notifications only. Inline replies stay in the
+    // shade; when the app is not running expo's background notification task
+    // wakes JS headlessly. Launching an Activity from this receiver would be a
+    // notification trampoline, which Android 12+ blocks anyway.
     context.sendBroadcast(broadcast)
   } catch (error: Exception) {
     Log.w(TAG, "could not forward a notification action", error)
-    openApp(context)
   }
 }
 
@@ -1411,20 +1447,6 @@ private fun actionLabel(actionId: String): String = when (actionId) {
   ACTION_MUTE -> "Mute"
   ACTION_MARK_ALL_READ -> "Mark all as Read"
   else -> actionId
-}
-
-/** Bring the app forward so the unlocked session can act on the response. */
-private fun openApp(context: Context, response: NotificationResponse? = null) {
-  if (isAppForeground(context)) return
-  val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
-  launch.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-  if (response != null) NotificationsService.setNotificationResponseToIntent(launch, response)
-  try {
-    context.startActivity(launch)
-  } catch (error: Exception) {
-    // The response is still queued inside expo; the next app start sees it.
-    Log.w(TAG, "could not bring the app forward", error)
-  }
 }
 
 private fun marshalNotification(notification: ExpoNotification): ByteArray? = try {
