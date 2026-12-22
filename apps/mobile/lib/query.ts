@@ -16,6 +16,7 @@ import {
 } from "@tanstack/react-query";
 import { isApiError } from "@ppipac/client-core";
 
+import { CachePersistScheduler } from "./cache-persist";
 import { kvStore } from "./settings";
 
 const CACHE_KEY = "ppipac.queryCache.v1";
@@ -127,14 +128,21 @@ export async function persistQueryCache(): Promise<void> {
   }
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Trailing write with a 5s max wait so bursts never starve persistence. */
+const cacheSave = new CachePersistScheduler(() => {
+  void persistQueryCache();
+}, { delayMs: 1_000, maxWaitMs: 5_000 });
 
 export function scheduleQueryCacheSave(delayMs = 1_000): void {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    void persistQueryCache();
-  }, delayMs);
+  cacheSave.schedule(delayMs);
+}
+
+/**
+ * Persist pending cache changes immediately (app background/inactive).
+ * A no-op when nothing changed since the last write.
+ */
+export function flushQueryCacheSave(): void {
+  cacheSave.flush();
 }
 
 /** Remove plaintext message bodies and media refs (used when the vault locks). */
@@ -145,15 +153,28 @@ export function purgeMessageCache(): void {
 
 export function clearQueryCache(): void {
   queryClient.clear();
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-  }
+  cacheSave.cancel();
   void kvStore.removeItem(CACHE_KEY);
 }
 
 export function subscribeToQueryChanges(): () => void {
-  return queryClient.getQueryCache().subscribe(() => scheduleQueryCacheSave());
+  return queryClient.getQueryCache().subscribe((event) => {
+    // Observer churn (mounts, focus, invalidation) is not persisted data.
+    if (event.type !== "updated" && event.type !== "removed") return;
+    if (!shouldKeepQuery(event.query.queryKey)) return;
+    if (event.type === "updated") {
+      const action = event.action.type;
+      if (
+        action !== "setState" &&
+        action !== "success" &&
+        action !== "error" &&
+        action !== "failed"
+      ) {
+        return;
+      }
+    }
+    scheduleQueryCacheSave();
+  });
 }
 
 const subscribeToCache = (onChange: () => void) =>

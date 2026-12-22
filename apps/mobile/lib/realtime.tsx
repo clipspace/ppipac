@@ -25,6 +25,7 @@ import type { ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { useAuth } from "./auth";
+import { clearAvatarFailures } from "./avatars";
 import {
   mergePollUpdate,
   normalizeAccount,
@@ -45,6 +46,14 @@ import {
   removeMessage,
 } from "./message-cache";
 import { queryClient, queryKeys, scheduleQueryCacheSave } from "./query";
+import {
+  applyNoticeOps,
+  coalesceRealtimeEvents,
+  REALTIME_BATCH_MS,
+  shouldFlushRealtimeEvent,
+  type NoticeOp,
+  type RealtimeEvent,
+} from "./realtime-batch";
 import { drainSmsCommands, drainSmsInbound, syncSmsOnOpen } from "./sms";
 import { subscribeSmsReceived } from "./sms-native";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
@@ -116,6 +125,8 @@ const SEEN_LIMIT = 1_000;
 export function RealtimeProvider({ children }: { children: ReactNode }) {
   const { status, sessionToken, serverUrl, lockFromServer, user } = useAuth();
   const enabled = status === "unlocked" && Boolean(sessionToken) && Boolean(serverUrl);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   const [connection, setConnection] = useState<RealtimeStatus | "idle">("idle");
   const [phase, setPhase] = useState<SyncPhase>("idle");
@@ -193,9 +204,12 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleEvent = useCallback(
-    (type: string, data: unknown) => {
+    (type: string, data: unknown, notices: NoticeOp<MessageNotice>[]) => {
       switch (type) {
         case "ready": {
+          // A fresh connection may mean the bridge just came online and
+          // profile photos are available again.
+          clearAvatarFailures();
           readyRef.current += 1;
           setReadyCount(readyRef.current);
           setConnection("open");
@@ -271,11 +285,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             AppState.currentState === "active" &&
             Boolean(chat && !chat.muted)
           ) {
-            setNotice({
-              chatId: message.chat_id,
-              title: chat?.title ?? translateCurrent("chat.newMessage"),
-              body: messageSnippet(message),
-              at: Date.now(),
+            notices.push({
+              kind: "set",
+              notice: {
+                chatId: message.chat_id,
+                title: chat?.title ?? translateCurrent("chat.newMessage"),
+                body: messageSnippet(message),
+                at: Date.now(),
+              },
             });
           }
           if (cache || rows) scheduleQueryCacheSave();
@@ -362,9 +379,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (chat?.id) {
             updateChat(chat);
             if (chat.muted) {
-              setNotice((current) =>
-                current?.chatId === chat.id ? null : current,
-              );
+              notices.push({ kind: "clear", chatId: chat.id });
             }
             scheduleQueryCacheSave();
           }
@@ -516,6 +531,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const account = normalizeAccount(raw);
           if (account) {
             upsertAccountCache(account);
+            // Account/source updates can turn a source connection live, so
+            // let previously failed avatars retry.
+            clearAvatarFailures();
             scheduleQueryCacheSave();
           }
           return;
@@ -564,11 +582,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (!event?.chat_id) return;
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
           const chat = rows.find((row) => row.chat.id === event.chat_id)?.chat;
-          setNotice({
-            chatId: event.chat_id,
-            title: chat?.title ?? translateCurrent("notices.reminderTitle"),
-            body: translateCurrent("notices.reminderBody"),
-            at: Date.now(),
+          notices.push({
+            kind: "set",
+            notice: {
+              chatId: event.chat_id,
+              title: chat?.title ?? translateCurrent("notices.reminderTitle"),
+              body: translateCurrent("notices.reminderBody"),
+              at: Date.now(),
+            },
           });
           return;
         }
@@ -721,6 +742,55 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp],
   );
 
+  /* -------------------------------------------------------- event batching */
+
+  const handleEventRef = useRef(handleEvent);
+  handleEventRef.current = handleEvent;
+  const eventQueue = useRef<RealtimeEvent[]>([]);
+  const eventTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushEvents = useCallback(() => {
+    if (eventTimer.current !== null) {
+      clearTimeout(eventTimer.current);
+      eventTimer.current = null;
+    }
+    if (eventQueue.current.length === 0) return;
+    const batch = coalesceRealtimeEvents(eventQueue.current);
+    eventQueue.current = [];
+    const notices: NoticeOp<MessageNotice>[] = [];
+    for (const event of batch) {
+      handleEventRef.current(event.type, event.data, notices);
+    }
+    if (notices.length > 0) {
+      setNotice((current) => applyNoticeOps(current, notices));
+    }
+  }, []);
+
+  const discardEvents = useCallback(() => {
+    eventQueue.current = [];
+    if (eventTimer.current !== null) {
+      clearTimeout(eventTimer.current);
+      eventTimer.current = null;
+    }
+  }, []);
+
+  const enqueueEvent = useCallback(
+    (type: string, data: unknown) => {
+      eventQueue.current.push({ type, data });
+      if (shouldFlushRealtimeEvent(type, eventQueue.current.length)) {
+        flushEvents();
+        return;
+      }
+      if (eventTimer.current === null) {
+        eventTimer.current = setTimeout(() => {
+          eventTimer.current = null;
+          flushEvents();
+        }, REALTIME_BATCH_MS);
+      }
+    },
+    [flushEvents],
+  );
+
   /* ------------------------------------------------------------ bootstrap */
 
   useEffect(() => {
@@ -762,7 +832,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     const client = new RealtimeClient({
       baseUrl: serverUrl,
       getToken: () => sessionToken,
-      onEvent: (event) => handleEvent(event.type, event.data),
+      onEvent: (event) => enqueueEvent(event.type, event.data),
       onStatus: (next) => {
         setConnection(next);
         if (next === "open") {
@@ -778,11 +848,23 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     client.connect();
 
     return () => {
+      // Keep events already received across a reconnect; only drop them when
+      // the vault/session is leaving the unlocked state.
+      if (enabledRef.current) flushEvents();
+      else discardEvents();
       client.close();
       if (clientRef.current === client) clientRef.current = null;
       setConnection("idle");
     };
-  }, [enabled, serverUrl, sessionToken, handleEvent, reconnectNonce]);
+  }, [
+    enabled,
+    serverUrl,
+    sessionToken,
+    enqueueEvent,
+    flushEvents,
+    discardEvents,
+    reconnectNonce,
+  ]);
 
   useEffect(() => {
     return () => {

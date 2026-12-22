@@ -77,6 +77,32 @@ export function sendText(text: string): string {
 }
 
 /**
+ * Stable idempotency keys for one submitted draft, one per message body in
+ * pick order.
+ *
+ * A repeated submit of the same draft (a queued tap before the UI settles, a
+ * double event, a retried handoff) must produce the same keys so the server
+ * returns the original messages instead of sending duplicates. Passing `null`
+ * for a brand-new draft allocates a fresh id for every body; multi-media
+ * albums therefore get distinct ids while each row stays stable on retries.
+ */
+export function draftClientIds(
+  bodyCount: number,
+  existing: readonly string[] | null,
+  makeId: () => string,
+): string[] {
+  const count = Math.max(0, Math.floor(bodyCount));
+  if (
+    existing &&
+    existing.length === count &&
+    existing.every((id) => id.length > 0)
+  ) {
+    return [...existing];
+  }
+  return Array.from({ length: count }, () => makeId());
+}
+
+/**
  * Complete the mention the field is currently typing: the trailing `@token`
  * becomes `@Name ` and everything else — including whatever the user typed
  * after the token — is kept byte for byte. `null` when there is no `@` left.

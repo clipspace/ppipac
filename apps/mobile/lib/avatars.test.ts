@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { canFetchSenderAvatar, sourceHasProfilePhotos } from "./avatars";
+import {
+  AvatarFailureCache,
+  avatarRetryUri,
+  canFetchSenderAvatar,
+  sourceHasProfilePhotos,
+} from "./avatars";
 
 describe("avatar source rules", () => {
   it("allows profile photos for WhatsApp and Instagram", () => {
@@ -22,5 +27,59 @@ describe("avatar source rules", () => {
     );
     expect(canFetchSenderAvatar("alice")).toBe(false);
     expect(canFetchSenderAvatar("42", false)).toBe(false);
+  });
+});
+
+describe("avatar failure cache", () => {
+  it("remembers a failure only until the TTL expires", () => {
+    const cache = new AvatarFailureCache(60_000, 10);
+    cache.mark("chat:1", 1_000);
+    expect(cache.isMissing("chat:1", 1_000)).toBe(true);
+    expect(cache.isMissing("chat:1", 60_999)).toBe(true);
+    expect(cache.retryAfter("chat:1", 60_999)).toBe(1);
+    expect(cache.isMissing("chat:1", 61_000)).toBe(false);
+    expect(cache.retryAfter("chat:1", 61_000)).toBe(0);
+    expect(cache.size).toBe(0);
+  });
+
+  it("is bounded and evicts the least recently failed key", () => {
+    const cache = new AvatarFailureCache(60_000, 2);
+    cache.mark("a", 1);
+    cache.mark("b", 2);
+    cache.mark("a", 3);
+    cache.mark("c", 4);
+    expect(cache.size).toBe(2);
+    expect(cache.isMissing("b", 5)).toBe(false);
+    expect(cache.isMissing("a", 5)).toBe(true);
+    expect(cache.isMissing("c", 5)).toBe(true);
+  });
+
+  it("clears all failures so avatars can retry after invalidation", () => {
+    const cache = new AvatarFailureCache();
+    cache.mark("chat:1", 100);
+    cache.mark("sender:1:42", 100);
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.isMissing("chat:1", 101)).toBe(false);
+    expect(cache.isMissing("sender:1:42", 101)).toBe(false);
+    // A failure can be recorded again after a clear.
+    cache.mark("chat:1", 102);
+    expect(cache.isMissing("chat:1", 103)).toBe(true);
+  });
+});
+
+describe("avatar retry URL", () => {
+  it("keeps the first request URL untouched", () => {
+    expect(avatarRetryUri("https://x/avatar", 0)).toBe("https://x/avatar");
+    expect(avatarRetryUri("https://x/avatar", -1)).toBe("https://x/avatar");
+  });
+
+  it("cache-busts only retried requests, respecting existing query strings", () => {
+    expect(avatarRetryUri("https://x/avatar", 1)).toBe(
+      "https://x/avatar?v=1",
+    );
+    expect(avatarRetryUri("https://x/avatar?size=44", 2)).toBe(
+      "https://x/avatar?size=44&v=2",
+    );
   });
 });

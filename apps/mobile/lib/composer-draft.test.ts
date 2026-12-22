@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildMentionIndex,
   composerOwner,
+  draftClientIds,
   draftSeed,
   insertMentionText,
   mentionAllMatches,
@@ -116,6 +117,50 @@ describe("draft persistence", () => {
 
   it("keeps a draft that is only whitespace, because the user typed it", () => {
     expect(storedDraft(" ")).toBe(" ");
+  });
+});
+
+describe("draft client ids", () => {
+  const counter = () => {
+    let next = 0;
+    return () => `id-${++next}`;
+  };
+
+  it("reuses the same ids on a repeated submit of the same draft", () => {
+    const makeId = counter();
+    const first = draftClientIds(1, null, makeId);
+    const repeated = draftClientIds(1, first, makeId);
+    expect(first).toEqual(["id-1"]);
+    expect(repeated).toEqual(["id-1"]);
+    // A rejected duplicate must not have consumed a new id.
+    expect(draftClientIds(1, repeated, makeId)).toEqual(["id-1"]);
+  });
+
+  it("gives a new draft a fresh id after the previous send settled", () => {
+    const makeId = counter();
+    const first = draftClientIds(1, null, makeId);
+    const next = draftClientIds(1, null, makeId);
+    expect(first).toEqual(["id-1"]);
+    expect(next).toEqual(["id-2"]);
+  });
+
+  it("gives every body of a multi-media album a distinct stable id", () => {
+    const makeId = counter();
+    const album = draftClientIds(3, null, makeId);
+    expect(album).toEqual(["id-1", "id-2", "id-3"]);
+    expect(new Set(album).size).toBe(3);
+    expect(draftClientIds(3, album, makeId)).toEqual(album);
+  });
+
+  it("handles empty and mismatched batches safely", () => {
+    const makeId = counter();
+    expect(draftClientIds(0, null, makeId)).toEqual([]);
+    expect(draftClientIds(0, ["old"], makeId)).toEqual([]);
+    const regenerated = draftClientIds(2, ["old"], makeId);
+    expect(regenerated).toEqual(["id-1", "id-2"]);
+    expect(draftClientIds(0, ["", ""], makeId)).toEqual([]);
+    const blank = draftClientIds(1, [""], counter());
+    expect(blank).toEqual(["id-1"]);
   });
 });
 

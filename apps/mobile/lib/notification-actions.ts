@@ -27,7 +27,7 @@ export type NotificationStep =
   | { type: "dismiss" }
   | { type: "open-chat"; chatId: string }
   | { type: "open-updates" }
-  | { type: "send"; chatId: string; text: string }
+  | { type: "send"; chatId: string; text: string; clientId: string }
   | { type: "draft"; chatId: string; text: string }
   | { type: "mark-read"; chatId: string }
   | { type: "mute"; chatId: string }
@@ -47,6 +47,12 @@ export interface NotificationResponseInput {
   text?: string;
   /** `data.route` from the notification payload (the update notice). */
   route?: string | null;
+  /** Identity of the notification request, for stable inline-reply dedupe. */
+  notificationId?: string | null;
+  /** Notification request date (ms) — part of the replayed response identity. */
+  notificationDate?: number | string | null;
+  /** `data.message_id` from the FCM payload, when present. */
+  messageId?: string | null;
   /** The vault is open, so the API can be called now. */
   unlocked: boolean;
   /**
@@ -108,6 +114,52 @@ export function planReplySendOutcome(
       };
 }
 
+/** Deterministic 32-bit FNV-1a mix, used to derive an idempotency key. */
+function replyHash(value: string, offset: number): string {
+  let hash = (0x811c9dc5 ^ offset) >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * Stable idempotency key for an inline reply.
+ *
+ * Android can replay the same notification response (listener + last-response
+ * getter, or a process restart), so the reply must carry a deterministic
+ * `client_id` derived from the response's identity instead of a random one.
+ * The text and message id are part of the seed so two different replies to
+ * the same banner never collapse into one.
+ */
+export function inlineReplyClientId(input: {
+  notificationId?: string | null;
+  notificationDate?: number | string | null;
+  messageId?: string | null;
+  action?: string | null;
+  chatId: string;
+  text: string;
+}): string {
+  const seed = [
+    input.notificationId ?? "",
+    input.notificationDate === null || input.notificationDate === undefined
+      ? ""
+      : String(input.notificationDate),
+    input.messageId ?? "",
+    input.action ?? "",
+    input.chatId,
+    input.text,
+  ].join("\u0000");
+  return [
+    "reply",
+    replyHash(seed, 0x00000000),
+    replyHash(seed, 0x9e3779b9),
+    replyHash(seed, 0x85ebca6b),
+    replyHash(seed, 0xc2b2ae35),
+  ].join("-");
+}
+
 /** The steps to run, in order. The first is always `dismiss`. */
 export function planNotificationResponse(
   input: NotificationResponseInput,
@@ -159,7 +211,19 @@ export function planNotificationResponse(
     if (input.unlocked) {
       // The DEK is in memory, so the message can go to the target chat even
       // when its screen is not open - no need to navigate first.
-      steps.push({ type: "send", chatId, text });
+      steps.push({
+        type: "send",
+        chatId,
+        text,
+        clientId: inlineReplyClientId({
+          notificationId: input.notificationId,
+          notificationDate: input.notificationDate,
+          messageId: input.messageId,
+          action: input.action,
+          chatId,
+          text,
+        }),
+      });
     } else {
       // Locked: the text becomes a draft and the chat opens after unlock,
       // with the composer seeded from it.

@@ -7,7 +7,14 @@ import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
-import { canFetchSenderAvatar } from "@/lib/avatars";
+import {
+  avatarFailureRetryAfter,
+  avatarRetryUri,
+  canFetchSenderAvatar,
+  isAvatarMissing,
+  markAvatarFailure,
+  subscribeAvatarFailures,
+} from "@/lib/avatars";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { colorForKey, initials } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
@@ -16,9 +23,6 @@ import type { BetaChat, ChatRow } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 import { ClipPalAvatar } from "./clip-pal-avatar";
-
-// A source without profile-photo support would otherwise retry on every mount.
-const knownMissing = new Set<string>();
 
 /**
  * A photo with coloured initials as the fallback. The server fetches the
@@ -47,16 +51,51 @@ function Avatar({
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
+  const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(
-    () => !enabled || knownMissing.has(cacheKey),
+    () => !enabled || isAvatarMissing(cacheKey),
   );
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
 
   // The header renders before the chat query resolves, so `enabled` can flip
   // from false to true; a failed request for the old key must not stick.
   useEffect(() => {
-    setFailed(!enabled || knownMissing.has(cacheKey));
+    setAttempt(0);
+    setFailed(!enabled || isAvatarMissing(cacheKey));
   }, [cacheKey, enabled]);
 
+  // Foreground / realtime ready / account updates forget stale failures; only
+  // avatars that were actually showing initials retry then, so healthy photos
+  // do not all refetch.
+  useEffect(
+    () =>
+      subscribeAvatarFailures(() => {
+        if (!failedRef.current) return;
+        setAttempt((value) => value + 1);
+        setFailed(!enabled || isAvatarMissing(cacheKey));
+      }),
+    [cacheKey, enabled],
+  );
+
+  // Retry once the bounded failure TTL expires. The avatar stays on initials
+  // meanwhile, so a missing photo never loops on `onError`.
+  useEffect(() => {
+    if (!failed || !enabled) return;
+    const remaining = avatarFailureRetryAfter(cacheKey);
+    if (remaining <= 0) {
+      setAttempt((value) => value + 1);
+      setFailed(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAttempt((value) => value + 1);
+      setFailed(false);
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [cacheKey, enabled, failed]);
+
+  const sourceUri = avatarRetryUri(uri, attempt);
   const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
   const canEnlarge = enlarge && !failed && viewer !== null;
 
@@ -70,7 +109,7 @@ function Avatar({
     const node = circleRef.current;
     const show = (rect?: AvatarRect) =>
       viewer.show({
-        uri,
+        uri: sourceUri,
         title,
         rect,
         radius: avatarRadius(shape, size),
@@ -85,7 +124,7 @@ function Avatar({
       if (width > 0 && height > 0) show({ x, y, width, height });
       else show();
     });
-  }, [shape, size, title, uri, viewer]);
+  }, [shape, size, sourceUri, title, viewer]);
 
   const photo = (
     <View
@@ -113,12 +152,13 @@ function Avatar({
         </AppText>
       ) : (
         <Image
-          source={{ uri, headers: api.mediaHeaders() }}
+          source={{ uri: sourceUri, headers: api.mediaHeaders() }}
           style={{ width: size, height: size }}
           contentFit="cover"
           transition={120}
           onError={() => {
-            knownMissing.add(cacheKey);
+            markAvatarFailure(cacheKey);
+            failedRef.current = true;
             setFailed(true);
           }}
           accessibilityIgnoresInvertColors

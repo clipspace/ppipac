@@ -127,6 +127,10 @@ export function PushBridge() {
       const data = response.notification.request.content.data as
         | Record<string, unknown>
         | undefined;
+      const messageId =
+        typeof data?.message_id === "string" && data.message_id.length > 0
+          ? data.message_id
+          : null;
       const steps = planNotificationResponse({
         action: response.actionIdentifier,
         isDefaultAction:
@@ -134,6 +138,9 @@ export function PushBridge() {
         chatId: chatIdFromNotification(response),
         text: response.userText ?? "",
         route: typeof data?.route === "string" ? data.route : null,
+        notificationId: identifier,
+        notificationDate: response.notification.date,
+        messageId,
         unlocked: statusRef.current === "unlocked",
         activeChatId: getActiveChatForNotifications(),
       });
@@ -159,7 +166,10 @@ export function PushBridge() {
           case "send": {
             let sent = true;
             try {
-              await api.sendMessage(step.chatId, { text: step.text });
+              await api.sendMessage(step.chatId, {
+                text: step.text,
+                client_id: step.clientId,
+              });
             } catch {
               sent = false;
             }

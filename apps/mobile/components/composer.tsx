@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -45,6 +46,7 @@ import { replyReducer } from "@/lib/composer-reply";
 import {
   buildMentionIndex,
   composerOwner,
+  draftClientIds,
   draftSeed,
   insertMentionText,
   mentionAllMatches,
@@ -53,6 +55,7 @@ import {
   sendText,
   type MentionIndexEntry,
 } from "@/lib/composer-draft";
+import { createClientId } from "@/lib/message-cache";
 import {
   cachedDeviceContacts,
   loadDeviceContacts,
@@ -340,6 +343,7 @@ export const Composer = memo(function Composer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const recordingRef = useRef(false);
   /** Frozen clock value while a take is paused; null means it is running. */
   const [recordingPausedAt, setRecordingPausedAt] = useState<number | null>(null);
   const recordingPaused = recordingPausedAt !== null;
@@ -361,9 +365,11 @@ export const Composer = memo(function Composer({
   const lastImagePaste = useRef<ImagePasteStamp | null>(null);
   /** Latest native event handler; the listener subscribes once per focus. */
   const imagePasteHandler = useRef<(event: ClipboardPasteEvent) => void>(() => {});
-  /** True while a send batch is on the wire, so the round button cannot double-fire. */
+  /** True from submit latch until every body in the send cycle settles. */
   const [sending, setSending] = useState(false);
-  const sendingRef = useRef(false);
+  const inFlightRef = useRef(false);
+  /** Stable client ids for the draft currently being submitted. */
+  const draftClientIdsRef = useRef<string[] | null>(null);
 
   // expo-audio records to the platform default container (m4a on Android and
   // iOS). The server accepts audio/mp4 for exactly this path.
@@ -394,8 +400,12 @@ export const Composer = memo(function Composer({
   const owner = composerOwner(draftKey, editing);
   const seededOwner = useRef<string | null>(null);
   const typedSinceSeed = useRef(false);
+  /** Latest field text, updated synchronously with every setText. */
   const latestText = useRef(text);
-  latestText.current = text;
+  function updateText(next: string) {
+    latestText.current = next;
+    setText(next);
+  }
 
   useEffect(() => {
     const seed = draftSeed({
@@ -408,7 +418,8 @@ export const Composer = memo(function Composer({
     if (seed === null) return;
     seededOwner.current = owner;
     typedSinceSeed.current = false;
-    setText(seed);
+    updateText(seed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, editing, initialText]);
 
   /**
@@ -583,7 +594,7 @@ export const Composer = memo(function Composer({
     const next = insertMentionText(text, participant.name);
     if (next === null) return;
     typedSinceSeed.current = true;
-    setText(next);
+    updateText(next);
     if (!editing) onTextChange?.(next);
     setMentions((current) =>
       current.includes(participant.id) ? current : [...current, participant.id],
@@ -689,7 +700,7 @@ export const Composer = memo(function Composer({
     const next = insertMentionText(text, "all");
     if (next === null) return;
     typedSinceSeed.current = true;
-    setText(next);
+    updateText(next);
     if (!editing) onTextChange?.(next);
     setMentionQuery(null);
   }
@@ -1031,10 +1042,12 @@ export const Composer = memo(function Composer({
       await recorder.prepareToRecordAsync();
       recorder.record();
       setRecordingPausedAt(null);
+      recordingRef.current = true;
       setRecording(true);
     } catch {
       setError(t("composer.recordingFailed"));
       setRecordingPausedAt(null);
+      recordingRef.current = false;
       setRecording(false);
     }
   }
@@ -1061,6 +1074,7 @@ export const Composer = memo(function Composer({
 
   async function stopRecording(discard: boolean) {
     if (!recording) return;
+    recordingRef.current = false;
     setRecording(false);
     setRecordingPausedAt(null);
     try {
@@ -1112,12 +1126,32 @@ export const Composer = memo(function Composer({
    * the reply belong to the first one, the rest follow in the order they were
    * picked.
    */
+  function stagedReadyNow(): (Staged & { media: MediaRef })[] {
+    return stagedRef.current.filter(
+      (item): item is Staged & { media: MediaRef } => item.media !== null,
+    );
+  }
+
+  /**
+   * Synchronous submit eligibility: reads the live text/staged/upload/recording
+   * mirrors instead of the render snapshot, so queued taps after a draft was
+   * cleared or a send started can never re-submit the same content.
+   */
+  function canSubmitNow(): boolean {
+    if (inFlightRef.current) return false;
+    if (pendingUploadsRef.current > 0 || recordingRef.current) return false;
+    if (editing?.deleted) return false;
+    return sendText(latestText.current).length > 0 || stagedReadyNow().length > 0;
+  }
+
   function buildBodies(): BetaMessageCreate[] {
-    const trimmed = sendText(text);
-    const mentioned = activeMentions(text);
+    const rawText = latestText.current;
+    const trimmed = sendText(rawText);
+    const mentioned = activeMentions(rawText);
+    const ready = stagedReadyNow();
     // The checkbox applies only to the first staged item, and only to kinds
     // WhatsApp can actually send as view-once (photo, video or audio).
-    const firstKind = stagedReady[0]?.kind;
+    const firstKind = ready[0]?.kind;
     const markViewOnce =
       viewOnce &&
       viewOnceAllowed &&
@@ -1127,7 +1161,7 @@ export const Composer = memo(function Composer({
       ...(markViewOnce ? { view_once: true } : {}),
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
     };
-    if (stagedReady.length === 0) {
+    if (ready.length === 0) {
       return [
         {
           ...(trimmed ? { text: trimmed } : {}),
@@ -1135,7 +1169,7 @@ export const Composer = memo(function Composer({
         } as BetaMessageCreate,
       ];
     }
-    return stagedReady.map((item, index) => ({
+    return ready.map((item, index) => ({
       ...(index === 0 && trimmed ? { text: trimmed } : {}),
       media_ids: [item.media.id],
       ...(index === 0 ? base : {}),
@@ -1144,9 +1178,10 @@ export const Composer = memo(function Composer({
 
   function clearDraft() {
     // Sending is still "the user has typed here": an emptied field must stay
-    // empty even if the store echoes something back a tick later.
+    // empty even if the store echoes something back a tick later. updateText
+    // advances the synchronous mirror so a queued submit sees an empty draft.
     typedSinceSeed.current = true;
-    setText("");
+    updateText("");
     onTextChange?.("");
     updateStaged(() => []);
     setViewOnce(false);
@@ -1157,7 +1192,7 @@ export const Composer = memo(function Composer({
   }
 
   async function submit() {
-    if (!canSend || sendingRef.current) return;
+    if (!canSubmitNow()) return;
     /*
      * Keeping the draft is the point: nothing is cleared and nothing is queued
      * for later. A queued send would need conflict handling (the message may
@@ -1168,48 +1203,68 @@ export const Composer = memo(function Composer({
       setError(offlineCopy(editing ? "edit-message" : "send-message"));
       return;
     }
-    const trimmed = sendText(text);
+    const trimmed = sendText(latestText.current);
     if (editing) {
       if (!trimmed) return;
       onEditSubmit(trimmed);
       typedSinceSeed.current = true;
-      setText("");
+      updateText("");
       onTyping(false);
       return;
     }
 
-    const bodies = buildBodies();
-    clearDraft();
-    /*
-     * The reply is spent the moment its message exists (the optimistic insert
-     * happens synchronously inside `onSend`), not when the network settles: a
-     * later failure leaves the bubble to retry, and that retry carries its own
-     * `reply_to`. Releasing it here also drops the banner's height from the
-     * measured dock in the same frame as the draft. A rejected send never gets
-     * this far, so it keeps the banner.
-     */
-    if (
-      replyReducer({ target: replyTo }, { type: "send", created: bodies.length > 0 })
-        .target === null
-    ) {
-      onCancelReply();
-    }
-    kickSendAnimation();
-    sendingRef.current = true;
+    // Latch synchronously before any state update or await: later queued taps
+    // see `inFlightRef` (and the cleared draft) immediately.
+    inFlightRef.current = true;
     setSending(true);
-    const requests: Promise<unknown>[] = [];
     try {
+      const draftBodies = buildBodies();
+      if (draftBodies.length === 0) return;
+      // The same draft reuses its ids; a media album gets one distinct id per
+      // body so the server dedupes a repeated submit without collapsing rows.
+      const ids = draftClientIds(
+        draftBodies.length,
+        draftClientIdsRef.current,
+        createClientId,
+      );
+      draftClientIdsRef.current = ids;
+      const bodies = draftBodies.map((body, index) => ({
+        ...body,
+        client_id: ids[index] ?? createClientId(),
+      }));
+      clearDraft();
+      /*
+       * The reply is spent the moment its message exists (the optimistic insert
+       * happens synchronously inside `onSend`), not when the network settles: a
+       * later failure leaves the bubble to retry, and that retry carries its own
+       * `reply_to`. Releasing it here also drops the banner's height from the
+       * measured dock in the same frame as the draft. A rejected send never gets
+       * this far, so it keeps the banner.
+       */
+      if (
+        replyReducer({ target: replyTo }, { type: "send", created: bodies.length > 0 })
+          .target === null
+      ) {
+        onCancelReply();
+      }
+      kickSendAnimation();
+      const requests: Promise<unknown>[] = [];
       for (const body of bodies) {
         // Hand each body off synchronously, in pick order; the chat screen
-        // serialises the network requests, while the composer unlocks right
-        // away so the next message can be typed during the bubble animation.
-        requests.push(Promise.resolve(onSend(body)));
+        // serialises the network requests. The composer stays busy (button
+        // disabled, spinner visible) until every body has settled.
+        try {
+          requests.push(Promise.resolve(onSend(body)));
+        } catch (cause) {
+          requests.push(Promise.reject(cause));
+        }
       }
+      await Promise.allSettled(requests);
     } finally {
-      sendingRef.current = false;
+      inFlightRef.current = false;
+      draftClientIdsRef.current = null;
       setSending(false);
     }
-    await Promise.allSettled(requests);
   }
 
   async function schedule(at: Date) {
@@ -1218,7 +1273,10 @@ export const Composer = memo(function Composer({
       setError(offlineCopy("send-message"));
       return;
     }
-    if (text.trim().length === 0 && stagedReady.length === 0) {
+    if (
+      sendText(latestText.current).length === 0 &&
+      stagedReadyNow().length === 0
+    ) {
       setError(t("composer.nothingToSchedule"));
       return;
     }
@@ -1292,7 +1350,7 @@ export const Composer = memo(function Composer({
             color={colors.moss}
             onPress={() => {
               onCancelEdit();
-              setText("");
+              updateText("");
             }}
           />
         </View>
@@ -1587,7 +1645,7 @@ export const Composer = memo(function Composer({
             value={text}
             onChangeText={(next) => {
               typedSinceSeed.current = true;
-              setText(next);
+              updateText(next);
               if (!editing) onTextChange?.(next);
               if (next.length > 0) onTyping();
               trackMentionQuery(next);
@@ -1722,11 +1780,15 @@ export const Composer = memo(function Composer({
                 !sendDisabled ? styles.actionLive : styles.actionIdle,
               ]}
             >
-              <Icon
-                name={editing ? "check" : "arrowUp"}
-                size={19}
-                color={!sendDisabled ? sendInk : colors.muted}
-              />
+              {sending && !editing ? (
+                <ActivityIndicator size="small" color={colors.muted} />
+              ) : (
+                <Icon
+                  name={editing ? "check" : "arrowUp"}
+                  size={19}
+                  color={!sendDisabled ? sendInk : colors.muted}
+                />
+              )}
             </PressableScale>
           </Animated.View>
         </View>

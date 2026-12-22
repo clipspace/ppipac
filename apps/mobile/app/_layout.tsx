@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { AppState, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -34,10 +34,12 @@ import { markActivity } from "@/lib/auto-lock";
 import { configureNotificationHandling } from "@/lib/push";
 import { UpdateGate } from "@/components/update-gate";
 import {
+  flushQueryCacheSave,
   hydrateQueryCache,
   queryClient,
   subscribeToQueryChanges,
 } from "@/lib/query";
+import { clearAvatarFailures } from "@/lib/avatars";
 import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
 import {
@@ -130,6 +132,21 @@ export default function RootLayout() {
       active = false;
       unsubscribe?.();
     };
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) => {
+      // Leaving the foreground is the last reliable JS moment to flush the
+      // debounced query cache; a native kill right after backgrounding must
+      // not lose the last burst of messages/chats.
+      if (next === "background" || next === "inactive") {
+        flushQueryCacheSave();
+      } else if (next === "active") {
+        // Profile photos may have appeared while the app was away.
+        clearAvatarFailures();
+      }
+    });
+    return () => subscription.remove();
   }, []);
 
   useEffect(() => {
