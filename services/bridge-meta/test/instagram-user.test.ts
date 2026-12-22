@@ -312,20 +312,24 @@ class FakeInstagram {
 function context(
   credentials: Record<string, unknown>,
   configOverrides: Partial<MetaConfig> = {},
+  uploads?: Array<{ viewOnce: boolean; kind: string }>,
 ): AdapterSessionContext {
   const server: ServerClient = {
     fetchMedia: async () => ({ buffer: Buffer.from("bytes"), contentType: "image/jpeg" }),
-    uploadMedia: async (): Promise<MediaRef> => ({
-      id: "media-1",
-      kind: "image",
-      mime_type: "image/jpeg",
-      file_name: null,
-      size_bytes: 5,
-      width: 10,
-      height: 10,
-      duration_ms: null,
-      thumbnail_available: false,
-    }),
+    uploadMedia: async (_base, _account, input): Promise<MediaRef> => {
+      uploads?.push({ viewOnce: input.viewOnce, kind: input.kind });
+      return {
+        id: "media-1",
+        kind: input.kind,
+        mime_type: "image/jpeg",
+        file_name: null,
+        size_bytes: 5,
+        width: 10,
+        height: 10,
+        duration_ms: null,
+        thumbnail_available: false,
+      };
+    },
   };
   return {
     accountId: INSTAGRAM_ACCOUNT_ID,
@@ -1280,6 +1284,136 @@ describe("InstagramUserSession", () => {
       historical: true,
     });
     expect(message?.raw_metadata).toMatchObject({ media_skipped: "historical" });
+    await session.stop();
+  });
+
+  it("maps raven_media with view_mode to view-once and normal media to normal", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("old", "hello", "1700000000000000")])]];
+    const uploads: Array<{ viewOnce: boolean; kind: string }> = [];
+    const session = new InstagramUserSession(
+      context({}, {}, uploads),
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    events = [];
+
+    const mediaItem = (
+      id: string,
+      itemType: "media" | "raven_media",
+      timestamp: string,
+      viewMode?: string,
+    ): Json => ({
+      item_id: id,
+      user_id: 7,
+      timestamp,
+      item_type: itemType,
+      visual_media: {
+        media: {
+          image_versions2: {
+            candidates: [
+              {
+                url: "https://scontent.cdninstagram.com/photo.jpg",
+                width: 10,
+                height: 10,
+              },
+            ],
+          },
+        },
+        ...(viewMode === undefined ? {} : { view_mode: viewMode }),
+      },
+    });
+    client.pages = [
+      [
+        thread([
+          item("old", "hello", "1700000000000000"),
+          mediaItem("raven-once", "raven_media", "1700000001000001", "once"),
+          mediaItem("raven-replay", "raven_media", "1700000001000002", "replayable"),
+          mediaItem("normal-photo", "media", "1700000001000003"),
+        ]),
+      ],
+    ];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+    );
+    try {
+      await (
+        session as unknown as { syncInbox(): Promise<void> }
+      ).syncInbox();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const byId = new Map(
+      events
+        .filter((event) => event.type === "message")
+        .map((event) => {
+          const message = (event.data as { message: Record<string, unknown> }).message;
+          return [message["remote_id"], message] as const;
+        }),
+    );
+    expect(byId.get("raven-once")).toMatchObject({ view_once: true });
+    expect(byId.get("raven-replay")).toMatchObject({ view_once: false });
+    expect(byId.get("normal-photo")).toMatchObject({ view_once: false });
+    expect(uploads.filter((upload) => upload.viewOnce)).toHaveLength(1);
+    await session.stop();
+  });
+
+  it("keeps historical raven_media placeholders view-once and normal media normal", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const raven: Json = {
+      item_id: "raven-old",
+      user_id: 7,
+      timestamp: "1700000000000000",
+      item_type: "raven_media",
+      visual_media: {
+        media: {
+          image_versions2: {
+            candidates: [
+              { url: "https://cdn.example/raven.jpg", width: 10, height: 10 },
+            ],
+          },
+        },
+      },
+    };
+    const photo: Json = {
+      item_id: "photo-old",
+      user_id: 7,
+      timestamp: "1700000000000001",
+      item_type: "media",
+      media: {
+        image_versions2: {
+          candidates: [
+            { url: "https://cdn.example/photo.jpg", width: 10, height: 10 },
+          ],
+        },
+      },
+    };
+    client.pages = [[thread([raven, photo])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const byId = new Map(
+      events
+        .filter((event) => event.type === "message")
+        .map((event) => {
+          const message = (event.data as { message: Record<string, unknown> }).message;
+          return [message["remote_id"], message] as const;
+        }),
+    );
+    expect(byId.get("raven-old")).toMatchObject({
+      view_once: true,
+      text: "View-once photo or video (already opened)",
+    });
+    expect(byId.get("photo-old")).toMatchObject({
+      view_once: false,
+      text: "📷 Photo",
+    });
     await session.stop();
   });
 

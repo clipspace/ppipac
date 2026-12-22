@@ -319,7 +319,7 @@ describe("group sends go through Baileys' own sendMessage", () => {
     }
   });
 
-  it("marks a view-once photo either from the message flag or the media flag", async () => {
+  it("marks a view-once photo only from the message flag, never the media flag", async () => {
     const events: BridgeEventPayload[] = [];
     const photo = { buffer: Buffer.from([1, 2, 3, 4]), contentType: "image/jpeg" };
     const session = await startedSession(events, photo);
@@ -354,7 +354,8 @@ describe("group sends go through Baileys' own sendMessage", () => {
         }),
         {},
       );
-      // Incoming-style metadata on the media ref works on its own too.
+      // A normal forward of kept view-once media carries the media row's old
+      // view_once flag with the message flag false; the message flag wins.
       await session.send({
         remote_id: DIRECT_JID,
         text: null,
@@ -363,11 +364,14 @@ describe("group sends go through Baileys' own sendMessage", () => {
         media: { ...media, view_once: true },
         poll: null,
       });
-      expect(socket.sendMessage).toHaveBeenLastCalledWith(
-        DIRECT_JID,
-        expect.objectContaining({ viewOnce: true }),
-        {},
-      );
+      const sent = socket.sendMessage.mock.calls.at(-1)?.[1] as
+        | Record<string, unknown>
+        | undefined;
+      expect(sent).toMatchObject({
+        image: photo.buffer,
+        mimetype: "image/jpeg",
+      });
+      expect(sent).not.toHaveProperty("viewOnce");
     } finally {
       await session.stop();
     }

@@ -123,6 +123,27 @@ export function detectViewOnce(content: unknown): boolean {
   return isRecord(inner) && inner["viewOnce"] === true;
 }
 
+/**
+ * Baileys marks an unavailable view-once companion stanza with
+ * `key.isViewOnce` (and sometimes leaves `view_once` in the stub parameters)
+ * while leaving `message` empty. The server must still learn that a message
+ * existed; treating the stub as an ordinary empty message drops it silently.
+ */
+export function isUnavailableViewOnceStub(message: {
+  key?: { isViewOnce?: unknown } | null;
+  messageStubParameters?: unknown;
+}): boolean {
+  if (message.key?.isViewOnce === true) return true;
+  const parameters = Array.isArray(message.messageStubParameters)
+    ? message.messageStubParameters
+    : [];
+  return parameters.some(
+    (parameter) =>
+      typeof parameter === "string" &&
+      parameter.toLowerCase().includes("view_once"),
+  );
+}
+
 export function messageKindFromContent(content: unknown): MessageKind {
   const normalized = normalizeContent(content);
   const type = getContentType(normalized);

@@ -269,6 +269,28 @@ function isoFromIgTimestamp(value: unknown): string {
   return new Date(igTimestamp(value)).toISOString();
 }
 
+/**
+ * Instagram Direct marks disappearing/view-once media as `raven_media`.
+ * Some payloads distinguish a one-time view from a replayable/ephemeral one
+ * with `view_mode`; when present, trust it. Without the field a raven item is
+ * the view-once shape (the private API does not expose another marker).
+ */
+function isInstagramViewOnceItem(item: Json, type: string): boolean {
+  if (type !== "raven_media") return false;
+  const visual = asRecord(item["visual_media"]);
+  const viewMode =
+    asString(visual?.["view_mode"]) ?? asString(item["view_mode"]);
+  if (viewMode !== null) {
+    const normalized = viewMode.trim().toLowerCase();
+    return (
+      normalized === "once" ||
+      normalized === "view_once" ||
+      normalized === "view-once"
+    );
+  }
+  return true;
+}
+
 function mediaCandidate(
   item: Json,
 ): { url: string; type: string; kind: MediaKind; width: number | null; height: number | null } | null {
@@ -1376,7 +1398,7 @@ export class InstagramUserSession implements MetaSession {
       ...(senderAvatar === null ? {} : { sender_avatar: senderAvatar }),
       timestamp,
       direction: fromMe ? ("outgoing" as const) : ("incoming" as const),
-      view_once: type === "raven_media",
+      view_once: isInstagramViewOnceItem(item, type),
       status: fromMe ? ("sent" as const) : ("delivered" as const),
       historical: delivery.historical,
       ...(reply.itemId === null ? {} : { reply_to_remote_id: reply.itemId }),
@@ -1647,6 +1669,7 @@ export class InstagramUserSession implements MetaSession {
     generation: number,
   ): Promise<void> {
     const candidate = mediaCandidate(item);
+    const viewOnce = isInstagramViewOnceItem(item, type);
     if (candidate === null) {
       this.emitMessage(
         thread,
@@ -1654,7 +1677,7 @@ export class InstagramUserSession implements MetaSession {
           ...base,
           remote_id: itemId,
           kind: "text",
-          text: type === "raven_media"
+          text: viewOnce
             ? "View-once photo or video (already opened)"
             : "Media is not available",
         },
@@ -1673,7 +1696,7 @@ export class InstagramUserSession implements MetaSession {
           remote_id: itemId,
           kind: "text",
           text:
-            type === "raven_media"
+            viewOnce
               ? "View-once photo or video (already opened)"
               : candidate.kind === "video"
                 ? "🎥 Video"
@@ -1691,7 +1714,7 @@ export class InstagramUserSession implements MetaSession {
       base,
       metadata,
       timestamp,
-      type === "raven_media",
+      viewOnce,
       null,
       null,
       null,

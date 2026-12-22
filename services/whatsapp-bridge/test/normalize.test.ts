@@ -13,6 +13,7 @@ import {
   chatKindFromJid,
   chatTitleFallback,
   detectViewOnce,
+  extractEphemeralInfo,
   extractMediaInfo,
   extractProtocolInfo,
   extractReplyTo,
@@ -108,6 +109,98 @@ describe("content normalization", () => {
       kind: "document",
       fileName: "report.pdf",
     });
+  });
+
+  it("handles viewOnceMessageV2Extension wrappers", () => {
+    const content = {
+      viewOnceMessageV2Extension: {
+        message: {
+          videoMessage: {
+            mimetype: "video/mp4",
+            viewOnce: true,
+            width: 720,
+            height: 1280,
+            seconds: 4,
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(true);
+    expect(normalizeContent(content)).toEqual({
+      videoMessage: {
+        mimetype: "video/mp4",
+        viewOnce: true,
+        width: 720,
+        height: 1280,
+        seconds: 4,
+      },
+    });
+    expect(extractMediaInfo(content)).toMatchObject({
+      kind: "video",
+      mimeType: "video/mp4",
+      width: 720,
+      height: 1280,
+    });
+    expect(messageKindFromContent(content)).toBe("video");
+  });
+
+  it("detects view-once nested inside an ephemeral wrapper", () => {
+    const content = {
+      ephemeralMessage: {
+        message: {
+          viewOnceMessageV2: {
+            message: {
+              imageMessage: {
+                mimetype: "image/jpeg",
+                viewOnce: true,
+              },
+            },
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(true);
+    expect(extractEphemeralInfo(content, 86_400)).toMatchObject({
+      ephemeral: true,
+      durationSeconds: 86_400,
+    });
+    expect(messageKindFromContent(content)).toBe("image");
+  });
+
+  it("unwraps documentWithCaptionMessage without marking it view-once", () => {
+    const content = {
+      documentWithCaptionMessage: {
+        message: {
+          documentMessage: {
+            mimetype: "application/pdf",
+            fileName: "invoice.pdf",
+            caption: "March invoice",
+            fileLength: 4321,
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(false);
+    expect(extractText(content)).toBe("March invoice");
+    expect(extractMediaInfo(content)).toMatchObject({
+      kind: "document",
+      fileName: "invoice.pdf",
+      fileLength: 4321,
+    });
+    expect(messageKindFromContent(content)).toBe("document");
+  });
+
+  it("keeps an ordinary image message not view-once", () => {
+    const content = {
+      imageMessage: {
+        mimetype: "image/jpeg",
+        width: 800,
+        height: 600,
+      },
+    };
+    expect(detectViewOnce(content)).toBe(false);
+    expect(extractMediaInfo(content)).toMatchObject({ kind: "image" });
+    expect(messageKindFromContent(content)).toBe("image");
   });
 
   it("keeps the stanza file length for the missing-media placeholder", () => {

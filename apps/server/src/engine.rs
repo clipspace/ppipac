@@ -497,7 +497,14 @@ impl RuleEngine {
             return Err("unsupported");
         }
 
-        let copy = storage
+        let forwarded_media = match message.media.as_ref() {
+            Some(media) => match storage.copy_media_reset_transient(media, false).await {
+                Ok(copied) => Some(copied),
+                Err(_) => return Err("forward_failed"),
+            },
+            None => None,
+        };
+        let inserted = storage
             .insert_message(NewMessage {
                 client_id: None,
                 id: None,
@@ -509,7 +516,7 @@ impl RuleEngine {
                 direction: Direction::Outgoing,
                 kind: message.kind,
                 text: message.text.clone(),
-                media_id: message.media.as_ref().map(|media| media.id),
+                media_id: forwarded_media.as_ref().map(|media| media.id),
                 timestamp: now(),
                 view_once: false,
                 reply_to: None,
@@ -524,8 +531,16 @@ impl RuleEngine {
                 source,
                 account_id: target.account_id,
             })
-            .await
-            .map_err(|_| "forward_failed")?;
+            .await;
+        let copy = match inserted {
+            Ok(copy) => copy,
+            Err(_) => {
+                if let Some(media) = forwarded_media.as_ref() {
+                    let _ = storage.delete_unreferenced_media(media.id).await;
+                }
+                return Err("forward_failed");
+            }
+        };
 
         // Rule forwards bypass the HTTP send handler; index the copy so it is
         // searchable without waiting for a lock/unlock rebuild.
@@ -535,7 +550,7 @@ impl RuleEngine {
             services.search.remove_message(user.id, copy.id).await;
         }
 
-        let media_payload = message.media.as_ref().map(|media| {
+        let media_payload = forwarded_media.as_ref().map(|media| {
             let voice_note = media.kind == crate::models::MediaKind::Audio
                 && (media.voice_note || message.kind == crate::models::MessageKind::Voice);
             BridgeMedia {
@@ -547,7 +562,7 @@ impl RuleEngine {
                 },
                 mime_type: media.mime_type.clone(),
                 file_name: media.file_name.clone(),
-                view_once: media.view_once,
+                view_once: copy.view_once,
                 voice_note,
                 duration_ms: media.duration_ms,
             }
@@ -565,7 +580,7 @@ impl RuleEngine {
                         text: message.text.clone(),
                         media: media_payload,
                         poll: None,
-                        view_once: message.view_once,
+                        view_once: copy.view_once,
                         reply_to: None,
                         thread_id: None,
                         mentions: Vec::new(),
@@ -582,7 +597,7 @@ impl RuleEngine {
                         remote_id: remote_id.to_owned(),
                         text: message.text.clone(),
                         reply_to_remote_id: None,
-                        view_once: false,
+                        view_once: copy.view_once,
                         media: media_payload,
                         poll: None,
                         mentions: Vec::new(),

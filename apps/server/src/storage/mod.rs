@@ -38,10 +38,10 @@ use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter, ChatMediaItem,
     ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
-    DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
-    MessageRead, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand, Poll, PollVote,
-    Reaction, SearchChatHit, SmsCommand, SmsCommandStatus, SmsDevice, Source, StorageMode, User,
-    Vault,
+    DeliveryStatus, Direction, Media, MediaKind, MediaRef, Message, MessageContext, MessageKind,
+    MessagePage, MessageRead, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand, Poll,
+    PollVote, Reaction, SearchChatHit, SmsCommand, SmsCommandStatus, SmsDevice, Source,
+    StorageMode, User, Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -4172,6 +4172,37 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("media disappeared after insert"))
     }
 
+    /// Copy one attachment for a new message row, resetting transient flags.
+    /// Forwarding kept view-once media as an ordinary message must not carry
+    /// the original media row's view-once/expiry state onto the new message.
+    pub async fn copy_media_reset_transient(
+        &self,
+        media: &MediaRef,
+        view_once: bool,
+    ) -> Result<Media, AppError> {
+        let (_, bytes) = self.read_media_bytes(media.id).await?;
+        self.insert_media(
+            NewMedia {
+                id: None,
+                kind: media.kind,
+                mime_type: media.mime_type.clone(),
+                file_name: media.file_name.clone(),
+                width: media.width,
+                height: media.height,
+                duration_ms: media.duration_ms,
+                view_once,
+                ephemeral: false,
+                expires_at: None,
+                voice_note: media.voice_note,
+                waveform: media.waveform.clone(),
+                transcription: media.transcription.clone(),
+                transcription_status: media.transcription_status.clone(),
+            },
+            &bytes,
+        )
+        .await
+    }
+
     pub async fn get_media(&self, id: Uuid) -> Result<Option<Media>, AppError> {
         let row = sqlx::query(
             "SELECT id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, \
@@ -5685,6 +5716,10 @@ impl UserStorage {
         let text: Option<String> = row.try_get("text")?;
         let text_enc: i64 = row.try_get("text_enc")?;
         let text = self.decrypt_text("message.text", id, text, text_enc)?;
+        // The message flag is authoritative for its embedded media reference:
+        // a normal forward may reuse kept view-once media bytes while this row
+        // is not view-once, and clients must see the message's effective flag.
+        let view_once: i64 = row.try_get("view_once")?;
 
         let media_kind: Option<String> = row.try_get("media_kind")?;
         let media = if let Some(media_kind) = media_kind {
@@ -5698,7 +5733,6 @@ impl UserStorage {
             let height: Option<i64> = row.try_get("media_height")?;
             let duration_ms: Option<i64> = row.try_get("media_duration_ms")?;
             let thumbnail_available: Option<i64> = row.try_get("media_thumbnail_available")?;
-            let media_view_once: Option<i64> = row.try_get("media_view_once")?;
             let media_viewed_at: Option<i64> = row.try_get("media_viewed_at")?;
             let media_expires_at: Option<i64> = row.try_get("media_expires_at")?;
             let media_revealed_at: Option<i64> = row.try_get("media_revealed_at")?;
@@ -5723,7 +5757,7 @@ impl UserStorage {
                 duration_ms: duration_ms.and_then(|value| u64::try_from(value).ok()),
                 thumbnail_available: thumbnail_available.unwrap_or(0) != 0,
                 expires_at: media_expires_at.map(from_ms),
-                view_once: media_view_once.unwrap_or(0) != 0,
+                view_once: view_once != 0,
                 viewed_at: media_viewed_at.map(from_ms),
                 revealed_at: media_revealed_at.map(from_ms),
                 ephemeral: media_ephemeral.unwrap_or(0) != 0,
@@ -5741,7 +5775,6 @@ impl UserStorage {
         let edited_at: Option<i64> = row.try_get("edited_at")?;
         let deleted_at: Option<i64> = row.try_get("deleted_at")?;
         let deleted_reason: Option<String> = row.try_get("deleted_reason")?;
-        let view_once: i64 = row.try_get("view_once")?;
         let viewed_at: Option<i64> = row.try_get("viewed_at")?;
         let reply_to: Option<String> = row.try_get("reply_to")?;
         let reply_to = reply_to

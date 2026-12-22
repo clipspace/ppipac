@@ -161,6 +161,7 @@ import {
   isNewsletterJid,
   isReactionContent,
   isStatusBroadcast,
+  isUnavailableViewOnceStub,
   isWhatsAppPlaceholder,
   lidLookupJid,
   mapMessageStatus,
@@ -644,7 +645,10 @@ class BaileysSession implements WhatsAppSession {
       );
       const caption =
         request.text !== null && request.text !== "" ? request.text : undefined;
-      const viewOnce = request.view_once || request.media.view_once;
+      // The message flag is authoritative: a gallery photo can be sent as
+      // view-once without having been uploaded with `view_once`, and a normal
+      // forward of kept view-once media must not stay view-once on the wire.
+      const viewOnce = request.view_once;
       content = buildMediaContent(
         request.media.kind,
         fetched.buffer,
@@ -1197,6 +1201,7 @@ class BaileysSession implements WhatsAppSession {
         this.logHandlerError("messages.upsert", error),
       );
     });
+    this.attachViewOnceUnavailableListener(sock);
     sock.ev.on("messages.update", (updates) => {
       void this.handleMessagesUpdate(updates).catch((error) =>
         this.logHandlerError("messages.update", error),
@@ -1327,6 +1332,47 @@ class BaileysSession implements WhatsAppSession {
       void this.handleHistory(history).catch((error) =>
         this.logHandlerError("messaging-history.set", error),
       );
+    });
+  }
+
+  /**
+   * Baileys drops a `view_once_unavailable_fanout` companion stanza before it
+   * reaches `messages.upsert` (it is excluded from the placeholder-resend
+   * path and has no ciphertext). Listen on the raw socket only for that exact
+   * stanza with no decryptable payload so a view-once message still surfaces
+   * as an honest placeholder instead of vanishing. Ordinary `view_once` stubs
+   * carry `key.isViewOnce` and do reach `messages.upsert`, so they are left to
+   * the normal path and cannot be emitted twice here.
+   */
+  private attachViewOnceUnavailableListener(sock: WASocket): void {
+    const ws = (sock as unknown as {
+      ws?: { on?: (event: string, handler: (node: unknown) => void) => void };
+    }).ws;
+    if (typeof ws?.on !== "function") return;
+    ws.on("CB:message", (node) => {
+      try {
+        const synthetic = unavailableViewOnceMessageFromNode(
+          node,
+          this.selfIdentity(),
+        );
+        if (synthetic === null) return;
+        this.logger.warn(
+          {
+            messageId: synthetic.key.id,
+            chatId: synthetic.key.remoteJid,
+            unavailableType: "view_once_unavailable_fanout",
+          },
+          "surfacing WhatsApp view-once unavailable stanza as a placeholder",
+        );
+        void this.handleMessagesUpsert({
+          messages: [synthetic],
+          type: "notify",
+        }).catch((error) =>
+          this.logHandlerError("view-once unavailable stanza", error),
+        );
+      } catch (error) {
+        this.logHandlerError("view-once unavailable stanza", error);
+      }
     });
   }
 
@@ -2957,6 +3003,64 @@ class BaileysSession implements WhatsAppSession {
   /* Normalization                                                           */
   /* ----------------------------------------------------------------------- */
 
+  /**
+   * A view-once message whose media was withheld arrives as an unavailable
+   * stub, not as content. Emit an honest placeholder row tied to the stanza
+   * key instead of dropping it: no bytes were archived, the sender/group
+   * attribution is the normal one, and the reason is kept for the app.
+   */
+  private async buildViewOnceUnavailableEvent(
+    message: WAMessage,
+    chatId: string,
+    lidRemoteId: string | undefined,
+    messageId: string,
+  ): Promise<MessageEventData> {
+    const sender = resolveMessageSender({
+      chatId,
+      participant: message.key.participant,
+      participantAlt: message.key.participantAlt,
+      pushName: message.pushName,
+      nameFor: (id) => this.contactNames.get(id),
+    });
+    const chat = this.chatRef(
+      chatId,
+      message.key.fromMe === true ? null : (message.pushName ?? null),
+      lidRemoteId,
+    );
+    const stubParameters = Array.isArray(message.messageStubParameters)
+      ? message.messageStubParameters.filter(
+          (value): value is string => typeof value === "string",
+        )
+      : [];
+    const stubType =
+      typeof message.messageStubType === "number"
+        ? message.messageStubType
+        : null;
+    return {
+      chat,
+      message: {
+        remote_id: messageId,
+        sender_remote_id: sender.id,
+        sender_name: sender.name,
+        timestamp: timestampToRfc3339(message.messageTimestamp),
+        direction: message.key.fromMe === true ? "outgoing" : "incoming",
+        kind: "image",
+        view_once: true,
+        text: "View-once photo",
+      },
+      raw_metadata: {
+        source: "baileys",
+        content_type: "view_once_unavailable",
+        media_unavailable: true,
+        media_unavailable_reason: "view_once_unavailable",
+        ...(stubType !== null ? { stub_type: stubType } : {}),
+        ...(stubParameters.length > 0
+          ? { stub_parameters: stubParameters }
+          : {}),
+      },
+    };
+  }
+
   private async buildMessageEvent(
     message: WAMessage,
     options: { historical: boolean; forceMedia?: boolean },
@@ -2970,9 +3074,52 @@ class BaileysSession implements WhatsAppSession {
     }
 
     const rawContent = message.message;
-    if (rawContent === undefined || rawContent === null) return null;
+    const viewOnceStub = isUnavailableViewOnceStub(message);
+    const stubType =
+      typeof message.messageStubType === "number"
+        ? message.messageStubType
+        : null;
+    const stubParameters = Array.isArray(message.messageStubParameters)
+      ? message.messageStubParameters.filter(
+          (value): value is string => typeof value === "string",
+        )
+      : [];
+    if (rawContent === undefined || rawContent === null) {
+      if (viewOnceStub) {
+        this.logger.warn(
+          {
+            chatId,
+            messageId,
+            isViewOnce: message.key.isViewOnce === true,
+            stubType,
+            stubParameters,
+          },
+          "emitting a placeholder for an unavailable view-once stub",
+        );
+        return this.buildViewOnceUnavailableEvent(
+          message,
+          chatId,
+          lidRemoteId,
+          messageId,
+        );
+      }
+      if (stubType !== null || stubParameters.length > 0) {
+        this.logger.warn(
+          {
+            chatId,
+            messageId,
+            isViewOnce: message.key.isViewOnce === true,
+            stubType,
+            stubParameters,
+          },
+          "dropping a WhatsApp stub with no content",
+        );
+      }
+      return null;
+    }
 
-    const viewOnce = detectViewOnce(rawContent);
+    const viewOnce =
+      detectViewOnce(rawContent) || message.key.isViewOnce === true;
     const ephemeral = extractEphemeralInfo(
       rawContent,
       typeof message.ephemeralDuration === "number"
@@ -2980,13 +3127,41 @@ class BaileysSession implements WhatsAppSession {
         : null,
     );
     const content = normalizeMessageContent(rawContent);
-    if (content === undefined) return null;
+    if (content === undefined || content === null) {
+      if (viewOnceStub) {
+        this.logger.warn(
+          {
+            chatId,
+            messageId,
+            isViewOnce: message.key.isViewOnce === true,
+            stubType,
+            stubParameters,
+          },
+          "emitting a placeholder for an unavailable view-once stub",
+        );
+        return this.buildViewOnceUnavailableEvent(
+          message,
+          chatId,
+          lidRemoteId,
+          messageId,
+        );
+      }
+      return null;
+    }
     const contentType = getContentType(content);
     if (
       contentType === undefined ||
       contentType === "protocolMessage" ||
       isReactionContent(rawContent)
     ) {
+      if (contentType === undefined && viewOnceStub) {
+        return this.buildViewOnceUnavailableEvent(
+          message,
+          chatId,
+          lidRemoteId,
+          messageId,
+        );
+      }
       return null;
     }
 
@@ -4106,6 +4281,115 @@ function sanitizeVoterName(
       ? chars.slice(0, VOTER_NAME_MAX_CHARS).join("").trim()
       : cleaned;
   return limited === "" ? undefined : limited;
+}
+
+function rawRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function rawString(
+  record: Record<string, unknown> | null,
+  key: string,
+): string | null {
+  const value = record?.[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/**
+ * Reconstruct the minimal WAMessage Baileys would have upserted for a
+ * `view_once_unavailable_fanout` stanza it drops before message handling.
+ * Only the unavailable marker with no decryptable payload qualifies, so a
+ * message Baileys can decrypt is never replaced by a placeholder.
+ */
+function unavailableViewOnceMessageFromNode(
+  node: unknown,
+  self: SelfIdentity | null,
+): WAMessage | null {
+  const record = rawRecord(node);
+  if (record === null) return null;
+  if (record["tag"] !== undefined && record["tag"] !== "message") return null;
+  const attrs = rawRecord(record["attrs"]);
+  const id = rawString(attrs, "id");
+  const from = rawString(attrs, "from");
+  if (id === null || from === null) return null;
+  const children = Array.isArray(record["content"])
+    ? record["content"]
+        .map(rawRecord)
+        .filter((child): child is Record<string, unknown> => child !== null)
+    : [];
+  const unavailable = children.find((child) => child["tag"] === "unavailable");
+  if (unavailable === undefined) return null;
+  const unavailableAttrs = rawRecord(unavailable["attrs"]);
+  const unavailableType = rawString(unavailableAttrs, "type")?.toLowerCase();
+  if (unavailableType !== "view_once_unavailable_fanout") return null;
+  if (children.some((child) => child["tag"] === "enc" || child["tag"] === "plaintext")) {
+    return null;
+  }
+
+  const selfIds = [self?.pn, self?.lid].filter(
+    (value): value is string => typeof value === "string" && value !== "",
+  );
+  const userPart = (jid: string): string =>
+    normalizeUserJid(jid).split("@")[0] ?? "";
+  const isMe = (jid: string): boolean => {
+    const user = userPart(jid);
+    return user !== "" && selfIds.some((candidate) => userPart(candidate) === user);
+  };
+
+  const participant = rawString(attrs, "participant") ?? undefined;
+  const recipient = rawString(attrs, "recipient") ?? undefined;
+  let remoteJid = from;
+  let fromMe = false;
+  const isGroupish =
+    from.endsWith("@g.us") ||
+    from.endsWith("@broadcast") ||
+    from.endsWith("@newsletter");
+  if (isGroupish) {
+    if (!from.endsWith("@newsletter") && participant === undefined) return null;
+    fromMe = participant === undefined ? false : isMe(participant);
+  } else if (isMe(from)) {
+    fromMe = true;
+    remoteJid = recipient !== undefined && !recipient.endsWith("@bot")
+      ? recipient
+      : from;
+  }
+
+  const addressingTarget = participant ?? from;
+  const addressingMode =
+    rawString(attrs, "addressing_mode") ??
+    (addressingTarget.endsWith("@lid") ? "lid" : "pn");
+  const alt =
+    addressingMode === "lid"
+      ? rawString(attrs, "participant_pn") ??
+        rawString(attrs, "sender_pn") ??
+        rawString(attrs, "peer_recipient_pn")
+      : rawString(attrs, "participant_lid") ??
+        rawString(attrs, "sender_lid") ??
+        rawString(attrs, "peer_recipient_lid");
+  const timestampValue = Number(rawString(attrs, "t") ?? "");
+  const key: WAMessageKey & { isViewOnce?: boolean } = {
+    remoteJid,
+    fromMe,
+    id,
+    ...(participant === undefined ? {} : { participant }),
+    ...(participant !== undefined && alt !== null ? { participantAlt: alt } : {}),
+    ...(participant === undefined && alt !== null ? { remoteJidAlt: alt } : {}),
+    isViewOnce: true,
+  };
+  const pushName = rawString(attrs, "notify");
+  const synthetic = {
+    key,
+    messageTimestamp:
+      Number.isFinite(timestampValue) && timestampValue > 0
+        ? timestampValue
+        : undefined,
+    ...(pushName === null ? {} : { pushName }),
+    messageStubType: proto.WebMessageInfo.StubType.CIPHERTEXT,
+    messageStubParameters: ["Message absent from node", unavailableType],
+  };
+  return synthetic as unknown as WAMessage;
 }
 
 function buildMediaContent(

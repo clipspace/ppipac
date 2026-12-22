@@ -296,7 +296,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             },
             mime_type: media.mime_type.clone(),
             file_name: media.file_name.clone(),
-            view_once: media.view_once,
+            view_once: message.view_once,
             voice_note,
             duration_ms: media.duration_ms,
         }

@@ -488,7 +488,7 @@ function buildEcho(
     timestamp,
     direction: "incoming",
     kind: request.media?.kind ?? "text",
-    view_once: request.view_once || (request.media?.view_once ?? false),
+    view_once: request.view_once,
     ...(request.text !== null ? { text: request.text } : {}),
     ...(media !== undefined ? { media } : {}),
     ...(request.reply_to_remote_id !== null
@@ -555,7 +555,7 @@ function mockMediaRef(request: SendRequest): MediaRef {
     thumbnail_available: false,
     // Required by the server's MediaRef deserializer (serde has no implicit
     // default for bools); the mock must match the upload response shape.
-    view_once: media.view_once,
+    view_once: request.view_once,
     ephemeral: false,
     ...(media.kind === "audio"
       ? {

@@ -7581,7 +7581,11 @@ async fn forward_message(
     } else {
         source_message.kind
     };
-    let message = storage
+    let forwarded_media = match source_message.media.as_ref() {
+        Some(media) => Some(storage.copy_media_reset_transient(media, false).await?),
+        None => None,
+    };
+    let inserted = storage
         .insert_message(NewMessage {
             client_id: None,
             id: None,
@@ -7593,7 +7597,7 @@ async fn forward_message(
             direction: Direction::Outgoing,
             kind,
             text: source_message.text.clone(),
-            media_id: source_message.media.as_ref().map(|media| media.id),
+            media_id: forwarded_media.as_ref().map(|media| media.id),
             timestamp: now(),
             view_once: false,
             reply_to: None,
@@ -7604,11 +7608,20 @@ async fn forward_message(
             source,
             account_id: target.account_id,
         })
-        .await?;
+        .await;
+    let message = match inserted {
+        Ok(message) => message,
+        Err(error) => {
+            if let Some(media) = forwarded_media.as_ref() {
+                let _ = storage.delete_unreferenced_media(media.id).await;
+            }
+            return Err(error);
+        }
+    };
 
     index_message(&state, session.user.id, &storage, &message).await;
 
-    let media_payload = source_message.media.as_ref().map(|media| {
+    let media_payload = forwarded_media.as_ref().map(|media| {
         let voice_note = media.kind == MediaKind::Audio
             && (media.voice_note || source_message.kind == MessageKind::Voice);
         BridgeMedia {
@@ -7616,7 +7629,9 @@ async fn forward_message(
             kind: bridge_media_kind(media.kind, voice_note),
             mime_type: media.mime_type.clone(),
             file_name: media.file_name.clone(),
-            view_once: media.view_once,
+            // The forwarded row is never view-once; its copied media row is
+            // reset too, and the message flag stays authoritative.
+            view_once: message.view_once,
             voice_note,
             duration_ms: media.duration_ms,
         }
@@ -8179,11 +8194,13 @@ async fn notify_message_picture(
     // Defence in depth: even a leaked token must not reveal a deleted, hidden,
     // ephemeral, view-once or tombstoned-chat attachment.
     let message_state = storage.media_message_state(media_id).await?;
-    if media.view_once
+    let view_once = message_state
+        .as_ref()
+        .map_or(media.view_once, |state| state.view_once);
+    if view_once
         || media.ephemeral
         || media.expires_at.is_some()
-        || message_state
-            .is_some_and(|state| state.view_once || state.deleted_or_hidden || state.chat_left)
+        || message_state.is_some_and(|state| state.deleted_or_hidden || state.chat_left)
     {
         return Err(unavailable());
     }
@@ -8711,7 +8728,9 @@ async fn download_media(
     let keep_view_once =
         preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
 
-    let view_once = media.view_once || message.as_ref().is_some_and(|message| message.view_once);
+    let view_once = message
+        .as_ref()
+        .map_or(media.view_once, |message| message.view_once);
     let mut consume_view_once = false;
     if let (true, Some(message)) = (view_once, message.as_ref()) {
         if message.direction == Direction::Incoming {
@@ -8778,7 +8797,9 @@ async fn media_thumbnail(
         .await?
         .ok_or_else(|| AppError::not_found("media not found"))?;
     let message = storage.find_message_by_media_id(id).await?;
-    let view_once = media.view_once || message.as_ref().is_some_and(|message| message.view_once);
+    let view_once = message
+        .as_ref()
+        .map_or(media.view_once, |message| message.view_once);
     if let (true, Some(message)) = (
         view_once,
         message
@@ -27103,6 +27124,226 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn forwarding_kept_view_once_media_as_normal_resets_flags_and_bridge_request() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "forward-view-once").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let source = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("source@s.whatsapp.net".to_owned()),
+                title: "Source".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("source");
+        let target = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("target@s.whatsapp.net".to_owned()),
+                title: "Target".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("target");
+        let png = tiny_png();
+        let media_id = upload_expiring_test_media(&server, &token, &png).await;
+        let media_uuid = Uuid::parse_str(&media_id).expect("media uuid");
+        let source_message = storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: source.id,
+                remote_id: Some("wa-kept-view-once".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(media_uuid),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("source message");
+
+        let (status, forwarded) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/forward", source_message.id),
+                &json!({"chat_id": target.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{forwarded}");
+        assert_eq!(forwarded["view_once"], false, "{forwarded}");
+        assert_eq!(
+            forwarded["raw_metadata"]["forwarded_from"],
+            source_message.id.to_string()
+        );
+        let forwarded_media_id = forwarded["media"]["id"]
+            .as_str()
+            .expect("forwarded media id");
+        assert_ne!(forwarded_media_id, media_id);
+        assert_eq!(forwarded["media"]["view_once"], false, "{forwarded}");
+
+        let copied = storage
+            .get_media(Uuid::parse_str(forwarded_media_id).expect("forwarded media uuid"))
+            .await
+            .expect("copy lookup")
+            .expect("copy row");
+        assert!(!copied.view_once);
+        assert!(!copied.ephemeral);
+        assert!(copied.expires_at.is_none());
+        let original = storage
+            .get_media(media_uuid)
+            .await
+            .expect("original lookup")
+            .expect("original row");
+        assert!(original.view_once, "source media keeps its own flag");
+
+        let sends = captured.lock().expect("capture").clone();
+        let sent = sends.last().expect("bridge send captured");
+        assert_eq!(sent["view_once"], false, "{sent}");
+        assert_eq!(sent["media"]["view_once"], false, "{sent}");
+        assert_eq!(sent["media"]["id"], forwarded_media_id);
+
+        // The copied normal attachment opens like any ordinary photo, with no
+        // view-once `open=1` gate.
+        let (status, _headers, downloaded) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{forwarded_media_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, png);
+    }
+
+    #[tokio::test]
+    async fn rule_forward_of_kept_view_once_media_uses_a_normal_copy() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "rule-forward-view-once").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let source = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("rule-source@s.whatsapp.net".to_owned()),
+                title: "Rule source".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("source");
+        let target = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("rule-target@s.whatsapp.net".to_owned()),
+                title: "Rule target".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("target");
+        let png = tiny_png();
+        let media_id = upload_expiring_test_media(&server, &token, &png).await;
+        let media_uuid = Uuid::parse_str(&media_id).expect("media uuid");
+        let source_message = storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: source.id,
+                remote_id: Some("wa-rule-kept-view-once".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(media_uuid),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("source message");
+
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Forward once",
+                json!({"all": [{"field": "chat_id", "op": "eq", "value": source.id.to_string()}]}),
+                json!({"actions": [{"type": "forward", "chat_id": target.id}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+
+        let services = ActionServices::from_state(&server.state);
+        server
+            .state
+            .rules
+            .evaluate_message(&storage, &user, &source_message, &services)
+            .await
+            .expect("evaluate rule");
+
+        let page = storage
+            .list_messages(target.id, None, 20, true, None)
+            .await
+            .expect("target messages");
+        assert_eq!(page.messages.len(), 1, "{:?}", page.messages);
+        let copy = &page.messages[0];
+        assert!(!copy.view_once);
+        let copy_media = copy.media.as_ref().expect("forwarded media");
+        assert_ne!(copy_media.id, media_uuid);
+        assert!(!copy_media.view_once);
+        let stored_copy = storage
+            .get_media(copy_media.id)
+            .await
+            .expect("copy lookup")
+            .expect("copy row");
+        assert!(!stored_copy.view_once);
+        assert!(!stored_copy.ephemeral);
+        let sends = captured.lock().expect("capture").clone();
+        let sent = sends.last().expect("bridge send captured");
+        assert_eq!(sent["view_once"], false, "{sent}");
+        assert_eq!(sent["media"]["view_once"], false, "{sent}");
     }
 
     #[tokio::test]

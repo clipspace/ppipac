@@ -91,7 +91,7 @@ describe("Meta webhook normalization", () => {
       sender_id: "page-1",
       direction: "outgoing",
       is_echo: true,
-      view_once: true,
+      view_once: false,
       ephemeral: true,
       text: null,
       attachments: [
