@@ -18,7 +18,9 @@
  * Persistence mirrors `palettes.ts` exactly, but in its own files: a mode write
  * must never clobber `ppipac-palette.txt`, and the device scheme preference
  * sits in a third file for the same reason. Neither is a server preference —
- * both are display choices stored on this device only.
+ * both are display choices stored on this device only. The mode lives in
+ * `ppipac-appearance-v2.txt` (default YORD); an older
+ * `ppipac-appearance.txt` is migrated once on read.
  */
 
 import { File, Paths } from "expo-file-system";
@@ -151,6 +153,51 @@ function withQuoteWashes(tokens: BubbleTokensBase): BubbleTokens {
 }
 
 const APPEARANCE_SPECS: AppearanceModeSpec[] = [
+  {
+    id: "yord",
+    name: "YORD",
+    note: "Black studio canvas, dark cards, hot pink accent — the YORD look",
+    scheme: "dark",
+    paletteId: "yord",
+    lightPaletteId: "yord-light",
+    inkFromPalette: false,
+    bubble: {
+      bubbleRadius: 16,
+      tailRadius: 0,
+      padX: 11,
+      padY: 8,
+      padBottom: 10,
+      incomingColor: "#100f11",
+      outgoingColor: "#ec2555",
+      incomingText: "#ffffff",
+      /* White on #ec2555 is 4.2:1; the palette's on-accent ink is black. */
+      outgoingText: "#000000",
+      incomingLink: "#ec2555",
+      outgoingLink: "#000000",
+      incomingMeta: "#a4a3a6",
+      outgoingMeta: "#000000",
+      senderNameColor: "#ec2555",
+      chipColor: "#100f11",
+      chipText: "#c0b9bb",
+      wallColor: "#000000",
+      timestamp: "inline",
+    },
+    chrome: {
+      scheme: "dark",
+      listColor: "#000000",
+      listPressed: "#100f11",
+      unreadBadge: "#ec2555",
+      unreadBadgeText: "#000000",
+      composerColor: "#100f11",
+      composerRadius: 22,
+      sendColor: "#ec2555",
+      sendInk: "#000000",
+      chipColor: "#0b0b0b",
+      chipInk: "#a4a3a6",
+      chipActive: "#ec2555",
+      chipActiveInk: "#000000",
+    },
+  },
   {
     id: "ppipac",
     name: "ppipac",
@@ -337,50 +384,6 @@ const APPEARANCE_SPECS: AppearanceModeSpec[] = [
       chipActive: "#D81B60",
       chipActiveInk: "#000000",
     },
-  },  {
-    id: "yord",
-    name: "YORD",
-    note: "Black studio canvas, dark cards, hot pink accent — the YORD look",
-    scheme: "dark",
-    paletteId: "yord",
-    lightPaletteId: "yord-light",
-    inkFromPalette: false,
-    bubble: {
-      bubbleRadius: 16,
-      tailRadius: 0,
-      padX: 11,
-      padY: 8,
-      padBottom: 10,
-      incomingColor: "#100f11",
-      outgoingColor: "#ec2555",
-      incomingText: "#ffffff",
-      /* White on #ec2555 is 4.2:1; the palette's on-accent ink is black. */
-      outgoingText: "#000000",
-      incomingLink: "#ec2555",
-      outgoingLink: "#000000",
-      incomingMeta: "#a4a3a6",
-      outgoingMeta: "#000000",
-      senderNameColor: "#ec2555",
-      chipColor: "#100f11",
-      chipText: "#c0b9bb",
-      wallColor: "#000000",
-      timestamp: "inline",
-    },
-    chrome: {
-      scheme: "dark",
-      listColor: "#000000",
-      listPressed: "#100f11",
-      unreadBadge: "#ec2555",
-      unreadBadgeText: "#000000",
-      composerColor: "#100f11",
-      composerRadius: 22,
-      sendColor: "#ec2555",
-      sendInk: "#000000",
-      chipColor: "#0b0b0b",
-      chipInk: "#a4a3a6",
-      chipActive: "#ec2555",
-      chipActiveInk: "#000000",
-    },
   },
 ];
 
@@ -390,9 +393,15 @@ export const APPEARANCES: AppearanceModeDefinition[] = APPEARANCE_SPECS.map(
 
 export const APPEARANCE_MODES: AppearanceMode[] = APPEARANCES.map((mode) => mode.id);
 
-const DEFAULT_APPEARANCE: AppearanceMode = "ppipac";
+export const DEFAULT_APPEARANCE: AppearanceMode = "yord";
 /** Never `ppipac-palette.txt`: a mode write must not clobber the palette. */
-const APPEARANCE_FILE = "ppipac-appearance.txt";
+const APPEARANCE_FILE = "ppipac-appearance-v2.txt";
+/**
+ * Pre-v2 storage file. Its `"ppipac"` value was the old default (written or
+ * read implicitly), so it is migrated once to YORD; explicit choices in other
+ * modes are kept. New writes only ever touch v2.
+ */
+const LEGACY_APPEARANCE_FILE = "ppipac-appearance.txt";
 
 export function isAppearanceMode(value: string): value is AppearanceMode {
   return APPEARANCES.some((mode) => mode.id === value);
@@ -406,36 +415,78 @@ export function parseAppearanceMode(value: unknown): AppearanceMode {
 }
 
 /** `null` on platforms without a document directory (web smoke build). */
-function appearanceFile(): File | null {
+function fileByName(name: string): File | null {
   try {
-    return new File(Paths.document, APPEARANCE_FILE);
+    return new File(Paths.document, name);
   } catch {
     return null;
   }
 }
 
-/** Read at module load; a missing or unreadable file falls back to ppipac. */
+/**
+ * Read a pre-v2 file once: `"ppipac"` was the legacy default, so it becomes
+ * YORD like an unknown/unreadable value; any other valid mode is kept. The
+ * result is written to v2 so the migration happens exactly once and an
+ * explicit `"ppipac"` chosen later in v2 is never re-migrated.
+ */
+function migrateLegacyAppearance(): AppearanceMode {
+  let legacy: File | null = null;
+  try {
+    legacy = fileByName(LEGACY_APPEARANCE_FILE);
+  } catch {
+    return DEFAULT_APPEARANCE;
+  }
+  if (!legacy || !legacy.exists) return DEFAULT_APPEARANCE;
+
+  let migrated: AppearanceMode = DEFAULT_APPEARANCE;
+  try {
+    const stored = legacy.textSync().trim();
+    if (isAppearanceMode(stored) && stored !== "ppipac") migrated = stored;
+  } catch {
+    migrated = DEFAULT_APPEARANCE;
+  }
+  try {
+    const file = fileByName(APPEARANCE_FILE);
+    if (file) file.writeSync(migrated);
+  } catch {
+    // The migration still applies for this run; the next write retries v2.
+  }
+  return migrated;
+}
+
+/**
+ * Read at module load; a missing or unreadable file falls back to YORD.
+ *
+ * A pre-v2 file is migrated once (see `migrateLegacyAppearance`). An existing
+ * v2 file is authoritative: an explicit `"ppipac"` in v2 stays ppipac.
+ */
 export function readAppearanceMode(): AppearanceMode {
   try {
-    const file = appearanceFile();
-    if (!file || !file.exists) return DEFAULT_APPEARANCE;
-    return parseAppearanceMode(file.textSync());
+    const file = fileByName(APPEARANCE_FILE);
+    if (!file) return DEFAULT_APPEARANCE;
+    if (file.exists) return parseAppearanceMode(file.textSync());
+  } catch {
+    return DEFAULT_APPEARANCE;
+  }
+  try {
+    return migrateLegacyAppearance();
   } catch {
     return DEFAULT_APPEARANCE;
   }
 }
 
 /**
- * Whether a mode was ever written on this device — the file, not the default.
+ * Whether a mode was ever written on this device — a file, not the default.
  *
- * The onboarding gate needs the distinction: "ppipac" is also what a missing
- * file reads as, so asking `readAppearanceMode()` would call every fresh
- * install "already chosen".
+ * The onboarding gate needs the distinction: YORD is also what a missing file
+ * reads as, so asking `readAppearanceMode()` would call every fresh install
+ * "already chosen". A legacy pre-v2 file counts as stored: those users already
+ * have the app and must not be sent back through first-run onboarding.
  */
 export function hasStoredAppearanceMode(): boolean {
   try {
-    const file = appearanceFile();
-    return Boolean(file?.exists);
+    if (fileByName(APPEARANCE_FILE)?.exists) return true;
+    return Boolean(fileByName(LEGACY_APPEARANCE_FILE)?.exists);
   } catch {
     return false;
   }
@@ -443,7 +494,7 @@ export function hasStoredAppearanceMode(): boolean {
 
 export function writeAppearanceMode(id: AppearanceMode): void {
   try {
-    const file = appearanceFile();
+    const file = fileByName(APPEARANCE_FILE);
     if (!file) return;
     file.writeSync(id);
   } catch {
@@ -451,7 +502,7 @@ export function writeAppearanceMode(id: AppearanceMode): void {
   }
 }
 
-/** Never `ppipac-appearance.txt`: a scheme write must not clobber the mode. */
+/** Never `ppipac-appearance-v2.txt`: a scheme write must not clobber the mode. */
 const SCHEME_FILE = "ppipac-scheme.txt";
 
 function schemeFile(): File | null {
@@ -485,7 +536,9 @@ export function writeSchemePreference(preference: SchemePreference): void {
 
 export function appearanceById(id: string): AppearanceModeDefinition {
   return (
-    APPEARANCES.find((mode) => mode.id === id) ?? (APPEARANCES[0] as AppearanceModeDefinition)
+    APPEARANCES.find((mode) => mode.id === id) ??
+    APPEARANCES.find((mode) => mode.id === DEFAULT_APPEARANCE) ??
+    (APPEARANCES[0] as AppearanceModeDefinition)
   );
 }
 

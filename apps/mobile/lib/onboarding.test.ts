@@ -44,7 +44,8 @@ import {
 import { paletteById } from "./palettes";
 
 const ONBOARDING_FILE = "ppipac-onboarded.txt";
-const APPEARANCE_FILE = "ppipac-appearance.txt";
+const APPEARANCE_FILE = "ppipac-appearance-v2.txt";
+const LEGACY_APPEARANCE_FILE = "ppipac-appearance.txt";
 const PALETTE_FILE = "ppipac-palette.txt";
 
 /** A fresh module instance, i.e. what the app sees after a relaunch. */
@@ -90,6 +91,15 @@ describe("the onboarding-needed predicate", () => {
     expect(second.shouldShowOnboarding()).toBe(false);
   });
 
+  it("treats a legacy appearance file as an already-stored mode", async () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
+    const { shouldShowOnboarding } = await onboarding();
+    expect(shouldShowOnboarding()).toBe(false);
+    // Reading migrates the legacy default to yord and writes v2 once.
+    expect(readAppearanceMode()).toBe("yord");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+  });
+
   it("keeps the step open after a card tap, so the picker comes back", async () => {
     const first = await onboarding();
     expect(first.shouldShowOnboarding()).toBe(true);
@@ -116,11 +126,11 @@ describe("the onboarding-needed predicate", () => {
   it("never writes the mode or the palette just because it was offered", async () => {
     const { shouldShowOnboarding, markOnboarded } = await onboarding();
     expect(shouldShowOnboarding()).toBe(true);
-    // Skipping changes nothing about the look; ppipac is read as the default.
+    // Skipping changes nothing about the look; yord is read as the default.
     markOnboarded();
     expect(store.files.has(APPEARANCE_FILE)).toBe(false);
     expect(store.files.has(PALETTE_FILE)).toBe(false);
-    expect(readAppearanceMode()).toBe("ppipac");
+    expect(readAppearanceMode()).toBe("yord");
     expect(store.files.get(ONBOARDING_FILE)).toBe("done");
   });
 
@@ -177,18 +187,29 @@ describe("re-entering the picker", () => {
   });
 });
 
-describe("the four cards", () => {
-  it("shows ppipac first, named as the original", async () => {
+describe("the five cards", () => {
+  it("shows YORD first as the default", async () => {
     const { onboardingChoices } = await onboarding();
     const choices = onboardingChoices(paletteById("graphite"));
     expect(choices.map((choice) => choice.id)).toEqual(APPEARANCE_MODES);
     const [first] = choices;
-    expect(first?.id).toBe("ppipac");
-    expect(first?.original).toBe(true);
-    expect(first?.tag).toBe("Original");
-    expect(first?.name).toContain("the original");
+    expect(first?.id).toBe("yord");
+    expect(first?.name).toBe("YORD");
+    expect(first?.original).toBe(false);
+    expect(first?.tag).toBe("Default");
+    expect(first?.note).toContain("YORD");
+  });
+
+  it("keeps ppipac as the original, named from the active palette", async () => {
+    const { onboardingChoices } = await onboarding();
+    const choices = onboardingChoices(paletteById("graphite"));
+    const original = choices.find((choice) => choice.id === "ppipac");
+    expect(original?.original).toBe(true);
+    expect(original?.tag).toBe("Original");
+    expect(original?.name).toContain("the original");
     // Graphite is the device default: warm black and brass yellow.
-    expect(first?.note).toContain("warm black and brass");
+    expect(original?.note).toContain("warm black and brass");
+    expect(typeof original?.note).toBe("string");
   });
 
   it("names the palette the user actually has, not a stock colour", async () => {
@@ -205,7 +226,9 @@ describe("the four cards", () => {
   it("leaves the imitation cards exactly as they are", async () => {
     const { onboardingChoices } = await onboarding();
     const choices = onboardingChoices(paletteById("graphite"));
-    for (const choice of choices.filter((entry) => entry.id !== "ppipac")) {
+    for (const choice of choices.filter(
+      (entry) => entry.id !== "ppipac" && entry.id !== "yord",
+    )) {
       expect(choice.original).toBe(false);
       expect(choice.tag).toBe("");
       expect(choice.name.startsWith("ppipac")).toBe(false);

@@ -90,18 +90,18 @@ export function AppearanceSection() {
   const overridesPalette = appearanceOverridesPalette(mode);
 
   /**
-   * Back to what a fresh install has: ppipac, graphite, the device scheme, no
-   * wallpaper, circle avatars, emoji bubbles bare. The three file-backed
+   * Back to what a fresh install has: YORD, palette graphite, the device scheme,
+   * no wallpaper, circle avatars, emoji bubbles bare. The three file-backed
    * choices are written first, then the kv ones (a reload must not race an
    * unfinished write), then the bundle restarts once so baked styles follow.
    */
   async function performReset() {
-    writeAppearanceMode("ppipac");
+    writeAppearanceMode("yord");
     // Drops the saved custom colours too, so picking "custom" later cannot
     // revive a palette the reset was supposed to forget.
     resetPalette();
     writeSchemePreference("system");
-    setMode("ppipac");
+    setMode("yord");
     setPaletteId("graphite");
     setSchemePreference("system");
     const chatWallpapers = await clearAllChatWallpapers();
@@ -218,7 +218,7 @@ export function AppearanceSection() {
 
       {/*
         The first-run picker stays reachable: it is the one place that shows
-        all four looks with System / Light / Dark at once. Opening it from here
+        all five looks with System / Light / Dark at once. Opening it from here
         is a look back — it never clears the "onboarded" flag, so backing out
         cannot make the app ask again on the next launch.
       */}

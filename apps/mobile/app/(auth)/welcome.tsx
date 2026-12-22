@@ -2,14 +2,15 @@
 /**
  * First run: choose the look, before the inbox.
  *
- * One screen, no tabs. The four cards are the same live miniatures Settings
- * uses (`AppearanceCard` / `appearancePreviewTokens`), with ppipac first and
- * labelled as the original, so the yellow-brown ppipac palette is a visible
- * choice and not a hidden default. Tapping a card writes the mode through
- * `applyAppearanceMode` immediately — the app really reloads and repaints, the
- * same path Settings has always used. The step itself is only marked done on
- * the primary button or on Skip (`lib/onboarding.ts`), so a killed app comes
- * straight back here with the already-applied look still selected.
+ * One screen, no tabs. The five cards are the same live miniatures Settings
+ * uses (`AppearanceCard` / `appearancePreviewTokens`), with YORD first as the
+ * default and ppipac labelled as the original, so the yellow-brown ppipac
+ * palette is a visible choice and not a hidden default. Tapping a card writes
+ * the mode through `applyAppearanceMode` immediately — the app really reloads
+ * and repaints, the same path Settings has always used. The step itself is
+ * only marked done on the primary button or on Skip (`lib/onboarding.ts`), so
+ * a killed app comes straight back here with the already-applied look still
+ * selected.
  *
  * Reachable twice: as the gate after registration and, unchanged, from
  * Appearance settings with `?from=settings`. The replay never clears the

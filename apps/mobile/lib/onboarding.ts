@@ -1,16 +1,18 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 /**
- * The first-run design picker: who sees it, when it is done, and the four cards.
+ * The first-run design picker: who sees it, when it is done, and the five cards.
  *
  * The step is one screen between signing up (or signing in) and the inbox. It
  * exists because the appearance modes were only discoverable inside Settings:
  * a new account met whatever the device default was and never learned that
- * four looks, and the original ppipac palette, are there.
+ * five looks, YORD first as the default, and the original ppipac palette, are
+ * there.
  *
  * State is device-local, like every other display choice, and lives in its own
  * file (`ppipac-onboarded.txt`) so no existing preference changes meaning:
  *
- * - `ppipac-appearance.txt` stays "which mode", written by the card tap;
+ * - `ppipac-appearance-v2.txt` stays "which mode", written by the card tap;
+ *   an older `ppipac-appearance.txt` is migrated once on read;
  * - `ppipac-palette.txt` stays the user's palette, never written here;
  * - `ppipac-scheme.txt` stays System / Light / Dark;
  * - `ppipac-onboarded.txt` is `open` while the picker is on screen and `done`
@@ -22,7 +24,7 @@
  * to the inbox before they could compare anything. `open` is written on the
  * first tap, and the gate honours it until the user presses the button.
  *
- * Who sees it (`needsOnboarding`, all four cases testable):
+ * Who sees it (`needsOnboarding`, all cases testable):
  *
  * | file   | mode stored | shown |
  * |--------|-------------|-------|
@@ -149,18 +151,28 @@ export interface OnboardingChoice {
   /** Card title; the original says so out loud. */
   name: string;
   note: string;
-  /** Short chip next to the title; empty for imitations. */
+  /** Short chip next to the title; "Default" on YORD, "Original" on ppipac. */
   tag: string;
   original: boolean;
 }
 
 /**
- * The four cards, in a fixed order with ppipac first. The original's note is
- * built from the palette the user actually has, so a custom palette is named
- * rather than replaced by a stock description.
+ * The five cards, in a fixed order with YORD first as the default and ppipac
+ * as the original. ppipac's note is built from the palette the user actually
+ * has, so a custom palette is named rather than replaced by a stock
+ * description.
  */
 export function onboardingChoices(palette: Palette): OnboardingChoice[] {
   return APPEARANCES.map((mode) => {
+    if (mode.id === "yord") {
+      return {
+        id: mode.id,
+        name: mode.name,
+        note: mode.note,
+        tag: "Default",
+        original: false,
+      };
+    }
     if (mode.id !== "ppipac") {
       return {
         id: mode.id,
