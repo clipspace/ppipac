@@ -3779,6 +3779,38 @@ describe("Instagram bridge hardening", () => {
     });
     expect(expired?.closed).toBe(true);
     expect(expired?.counts_partial).toBe(false);
+
+    const numericStringExpired = normalizeInstagramPoll({
+      item_id: "poll-numeric-string-expired",
+      poll: {
+        poll_id: "ig-poll-numeric-string-expired",
+        question: "Numeric expiry",
+        closed: false,
+        expires_at: String(Math.floor(Date.now() / 1_000) - 60),
+        options: [
+          { id: "1", text: "Yes", vote_count: 0 },
+          { id: "2", text: "No", vote_count: 0 },
+        ],
+      },
+    });
+    expect(numericStringExpired?.expires_at).not.toBeNull();
+    expect(numericStringExpired?.closed).toBe(true);
+
+    const zeroExpiry = normalizeInstagramPoll({
+      item_id: "poll-zero-expiry",
+      poll: {
+        poll_id: "ig-poll-zero-expiry",
+        question: "No expiry",
+        closed: false,
+        expires_at: "0",
+        options: [
+          { id: "1", text: "Yes", vote_count: 0 },
+          { id: "2", text: "No", vote_count: 0 },
+        ],
+      },
+    });
+    expect(zeroExpiry?.expires_at).toBeNull();
+    expect(zeroExpiry?.closed).toBe(false);
   });
 
   it("does not stamp shortcodes from untrusted XMA hosts", async () => {
@@ -3796,6 +3828,14 @@ describe("Instagram bridge hardening", () => {
           }),
           xmaItem("good", "xma_media_share", {
             target_url: "https://instagr.am/p/DhBKNQwoHbH/",
+            header_title_text: "someone",
+          }),
+          xmaItem("www", "xma_media_share", {
+            target_url: "https://www.instagram.com/p/DhDxPLFNzUY/",
+            header_title_text: "someone",
+          }),
+          xmaItem("m", "xma_media_share", {
+            target_url: "https://m.instagram.com/reel/Dd1gQBsCWE8/",
             header_title_text: "someone",
           }),
         ]),
@@ -3816,6 +3856,12 @@ describe("Instagram bridge hardening", () => {
     expect(metadataByItem["evil"]).not.toHaveProperty("instagram_shortcode");
     expect(metadataByItem["good"]).toMatchObject({
       instagram_shortcode: "DhBKNQwoHbH",
+    });
+    expect(metadataByItem["www"]).toMatchObject({
+      instagram_shortcode: "DhDxPLFNzUY",
+    });
+    expect(metadataByItem["m"]).toMatchObject({
+      instagram_shortcode: "Dd1gQBsCWE8",
     });
     await session.stop();
   });

@@ -287,11 +287,23 @@ function collectVoters(
 }
 
 function expiresIso(value: unknown): string | null {
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Date.parse(value.trim());
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  let raw: number | null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+      // Numeric strings are epoch timestamps; Date.parse("0") would instead
+      // mean year 2000 and a numeric epoch would not parse as a date at all.
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) return null;
+      raw = parsed;
+    } else {
+      const parsed = Date.parse(trimmed);
+      return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+    }
+  } else {
+    raw = asNumber(value);
   }
-  const raw = asNumber(value);
   if (raw === null || raw <= 0) return null;
   let ms: number;
   if (raw > 1e14) ms = Math.trunc(raw / 1_000);

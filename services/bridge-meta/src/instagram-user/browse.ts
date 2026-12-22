@@ -495,7 +495,7 @@ export function normalizeInstagramPost(
 }
 
 const MEDIA_UNAVAILABLE_PATTERN =
-  /media_or_ad_not_found|media_not_found|media not found|media not available|media unavailable|item_not_found|content_not_found|not_authorized|notauthorized|not authorized|notauthorizederror|not authorized to view|private_user|private user|this account is private|account is private|must be a follower|this post is unavailable|post has been removed|media has been removed|deleted|no longer available|isn't available|is not available/;
+  /media_or_ad_not_found|media_not_found|media not found|media not available|media unavailable|media is unavailable|item_not_found|content_not_found|not_authorized|notauthorized|not authorized|notauthorizederror|not authorized to view|private_user|private user|this account is private|account is private|must be a follower|this post is unavailable|post is unavailable|post has been removed|media has been removed|deleted|no longer available|isn't available|is not available/;
 
 function mediaErrorStrings(error: unknown): string[] {
   const values: string[] = [];
