@@ -7,6 +7,8 @@ import type {
   ChatRef,
   Mention,
   MediaKind,
+  MuteRequest,
+  MuteResult,
   Poll,
   SendRequest,
   SendResult,
@@ -941,6 +943,12 @@ export class DiscordSession extends BaseChatSession {
   override async closePoll(): Promise<void> {
     // Discord polls cannot be ended early by bots; duration controls closure.
     this.unsupported("closing polls early");
+  }
+
+  override async mute(_request: MuteRequest): Promise<MuteResult> {
+    // Per-channel notification overrides are not in the public REST API and a
+    // guild-wide mute would affect unrelated channels.
+    return { applied: false, reason: "unsupported_api" };
   }
 }
 

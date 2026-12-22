@@ -102,6 +102,9 @@ class FakeTelegramUserClient implements TelegramUserClient {
   async deleteMessages(): Promise<void> {}
   async markRead(): Promise<void> {}
   async setTyping(): Promise<void> {}
+  async setMute(chatId: string, muted: boolean): Promise<void> {
+    this.calls.push(`setMute:${chatId}:${String(muted)}`);
+  }
   async setReaction(): Promise<void> {}
   async vote(): Promise<void> {}
   async downloadMedia(): Promise<null> {

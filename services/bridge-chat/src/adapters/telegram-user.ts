@@ -13,7 +13,7 @@ import { Raw } from "telegram/events/index.js";
 import { NewMessage } from "telegram/events/index.js";
 import { StringSession } from "telegram/sessions/index.js";
 
-import { BadRequestError, UnsupportedCapabilityError } from "../errors.js";
+import { BadRequestError, UpstreamError, UnsupportedCapabilityError } from "../errors.js";
 import { pollUuid } from "../polls.js";
 import type {
   BridgeMessage,
@@ -22,6 +22,8 @@ import type {
   Mention,
   MediaKind,
   MediaRef,
+  MuteRequest,
+  MuteResult,
   Poll,
   SendRequest,
   SendResult,
@@ -175,6 +177,7 @@ export interface TelegramUserClient {
   deleteMessages(chatId: string, messageIds: string[]): Promise<void>;
   markRead(chatId: string, messageIds: string[]): Promise<void>;
   setTyping(chatId: string, isTyping: boolean): Promise<void>;
+  setMute(chatId: string, muted: boolean): Promise<void>;
   setReaction(
     chatId: string,
     messageId: string,
@@ -429,6 +432,16 @@ export function normalizeTelegramUserMessage(
 /* ------------------------------------------------------------------------- */
 /* gramjs implementation                                                     */
 /* ------------------------------------------------------------------------- */
+
+/** Telegram's `muteUntil` sentinel for "indefinitely" (max signed int32). */
+export const TELEGRAM_MUTE_FOREVER = 2_147_483_647;
+
+export function telegramMuteSettings(muted: boolean): Api.InputPeerNotifySettings {
+  return new Api.InputPeerNotifySettings({
+    muteUntil: muted ? TELEGRAM_MUTE_FOREVER : 0,
+    showPreviews: false,
+  });
+}
 
 function isTypingAction(action: unknown): boolean {
   const className = asString(asRecord(action)?.["className"]);
@@ -762,6 +775,24 @@ class GramJsUserClient implements TelegramUserClient {
           : new Api.SendMessageCancelAction(),
       }),
     );
+  }
+
+  async setMute(chatId: string, muted: boolean): Promise<void> {
+    try {
+      const peer = await this.client.getInputEntity(chatId);
+      await this.client.invoke(
+        new Api.account.UpdateNotifySettings({
+          peer: new Api.InputNotifyPeer({ peer }),
+          settings: telegramMuteSettings(muted),
+        }),
+      );
+    } catch (error) {
+      const message =
+        asString(asRecord(error)?.["errorMessage"]) ??
+        (error instanceof Error ? error.message : "");
+      const code = /^[A-Z][A-Z0-9_]+$/.exec(message)?.[0] ?? null;
+      throw new UpstreamError("telegram", null, code);
+    }
   }
 
   async setReaction(
@@ -1118,6 +1149,16 @@ export class TelegramUserSession extends BaseChatSession {
 
   override async typing(request: { remote_id: string; is_typing: boolean }): Promise<void> {
     await this.requireClient().setTyping(request.remote_id, request.is_typing);
+  }
+
+  override async mute(request: MuteRequest): Promise<MuteResult> {
+    const client = this.requireClient();
+    if (request.mode === "mentions") {
+      // Telegram has no mentions-only notification level per chat.
+      return { applied: false, reason: "mentions_only_unsupported" };
+    }
+    await client.setMute(request.chat_id, request.mode === "none");
+    return { applied: true, platform_mode: request.mode };
   }
 
   override async react(request: {

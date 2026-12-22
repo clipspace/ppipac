@@ -11,6 +11,8 @@ import type {
   LeaveRequest,
   MediaKind,
   MediaRef,
+  MuteRequest,
+  MuteResult,
   PollCloseRequest,
   ReactRequest,
   ReadRequest,
@@ -58,6 +60,8 @@ export interface ChatSession {
   react(request: ReactRequest): Promise<void>;
   vote(request: VoteRequest): Promise<void>;
   closePoll(request: PollCloseRequest): Promise<void>;
+  /** Apply a per-chat notification level where the source allows, else report local fallback. */
+  mute(request: MuteRequest): Promise<MuteResult>;
 }
 
 export interface ChatAdapter {
@@ -136,6 +140,10 @@ export abstract class BaseChatSession implements ChatSession {
 
   async closePoll(_request: PollCloseRequest): Promise<void> {
     throw new UnsupportedCapabilityError(`${this.context.source} cannot close native polls`);
+  }
+
+  async mute(_request: MuteRequest): Promise<MuteResult> {
+    return { applied: false, reason: "unsupported_source" };
   }
 
   /* ----------------------------------------------------------------------- */

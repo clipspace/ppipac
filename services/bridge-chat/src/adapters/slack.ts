@@ -7,6 +7,8 @@ import type {
   ChatRef,
   Mention,
   MediaKind,
+  MuteRequest,
+  MuteResult,
   Poll,
   SendRequest,
   SendResult,
@@ -1141,6 +1143,11 @@ export class SlackSession extends BaseChatSession {
   override async vote(): Promise<void> {
     // Slack has no native poll API here; votes arrive as Block Kit actions.
     this.unsupported("native poll voting");
+  }
+
+  override async mute(_request: MuteRequest): Promise<MuteResult> {
+    // Slack exposes no reliable per-channel notification-level API.
+    return { applied: false, reason: "unsupported_api" };
   }
 
   override async closePoll(request: {

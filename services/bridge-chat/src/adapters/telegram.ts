@@ -6,6 +6,8 @@ import type {
   ChatRef,
   Mention,
   MediaKind,
+  MuteRequest,
+  MuteResult,
   Poll,
   SendRequest,
   SendResult,
@@ -773,6 +775,11 @@ export class TelegramSession extends BaseChatSession {
         });
       }
     }
+  }
+
+  override async mute(_request: MuteRequest): Promise<MuteResult> {
+    // The Bot API has no notify-settings method; the server keeps local state.
+    return { applied: false, reason: "unsupported_bot_api" };
   }
 
   private replyParams(replyTo: string | null | undefined): Record<string, unknown> {

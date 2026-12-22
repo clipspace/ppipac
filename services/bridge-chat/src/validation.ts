@@ -5,6 +5,8 @@ import type {
   LeaveRequest,
   MediaKind,
   MessageKind,
+  MuteMode,
+  MuteRequest,
   PollCloseRequest,
   PollInput,
   PollInputOption,
@@ -455,6 +457,36 @@ export function parseVoteRequest(body: unknown): VoteRequest {
     option_ids: optionIds,
     poll_id: optionalString(record, "poll_id", 512),
   };
+}
+
+export function parseMuteRequest(body: unknown): MuteRequest {
+  const record = requireRecord(body);
+  const chatId = requireString(record, "chat_id", 512);
+  const rawMode = record["mode"];
+  let mode: MuteMode;
+  if (rawMode !== undefined && rawMode !== null) {
+    if (rawMode !== "all" && rawMode !== "mentions" && rawMode !== "none") {
+      throw new BadRequestError("mode must be one of: all, mentions, none");
+    }
+    mode = rawMode;
+  } else {
+    // Legacy bridge shape from the Rust server: {chat_id, muted, seconds?}.
+    const muted = requireBoolean(record, "muted");
+    mode = muted ? "none" : "all";
+  }
+  const request: MuteRequest = { chat_id: chatId, mode };
+  const rawSeconds = record["seconds"];
+  if (rawSeconds !== undefined && rawSeconds !== null) {
+    if (
+      typeof rawSeconds !== "number" ||
+      !Number.isSafeInteger(rawSeconds) ||
+      rawSeconds < 0
+    ) {
+      throw new BadRequestError("seconds must be a non-negative integer");
+    }
+    request.seconds = rawSeconds;
+  }
+  return request;
 }
 
 export function parsePollCloseRequest(body: unknown): PollCloseRequest {

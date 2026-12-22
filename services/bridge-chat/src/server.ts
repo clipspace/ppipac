@@ -25,6 +25,7 @@ import {
   parseLoginQrStartRequest,
   parseLoginStartRequest,
   parseLoginVerifyRequest,
+  parseMuteRequest,
   parsePollCloseRequest,
   parseReactRequest,
   parseReadRequest,
@@ -266,6 +267,14 @@ export function buildServer(
       const accountId = requireUuid(request.params.accountId, "accountId");
       await manager.closePoll(accountId, parsePollCloseRequest(request.body));
       await reply.send({ status: "ok" });
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/chats/mute",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      return manager.mute(accountId, parseMuteRequest(request.body));
     },
   );
 

@@ -17,6 +17,8 @@ import type {
   DeleteRequest,
   EditRequest,
   LeaveRequest,
+  MuteRequest,
+  MuteResult,
   PollCloseRequest,
   ReactRequest,
   ReadRequest,
@@ -391,6 +393,10 @@ export class AccountManager {
 
   async closePoll(accountId: string, request: PollCloseRequest): Promise<void> {
     await this.requireActive(accountId).session.closePoll(request);
+  }
+
+  async mute(accountId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireActive(accountId).session.mute(request);
   }
 
   /**

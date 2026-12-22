@@ -5,6 +5,8 @@ import type {
   ChatRef,
   MediaKind,
   MediaRef,
+  MuteRequest,
+  MuteResult,
   Poll,
   SendRequest,
   SendResult,
@@ -232,6 +234,10 @@ export class MockSession extends BaseChatSession {
       message_remote_id: request.message_remote_id,
       poll: closed,
     });
+  }
+
+  override async mute(request: MuteRequest): Promise<MuteResult> {
+    return { applied: true, platform_mode: request.mode };
   }
 
   private outgoing(

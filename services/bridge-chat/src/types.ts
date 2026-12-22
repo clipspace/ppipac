@@ -264,6 +264,26 @@ export interface PollCloseRequest {
   message_remote_id: string;
 }
 
+/** Per-chat notification level: all messages, mentions only, or no messages. */
+export type MuteMode = "all" | "mentions" | "none";
+
+/**
+ * Per-chat mute request. `mode` is the new shape; legacy callers send
+ * `muted` (true => none, false => all), optionally with `seconds`.
+ */
+export interface MuteRequest {
+  chat_id: string;
+  mode: MuteMode;
+  seconds?: number;
+}
+
+/** Whether the source applied the mute, and in which platform mode. */
+export interface MuteResult {
+  applied: boolean;
+  platform_mode?: MuteMode;
+  reason?: string;
+}
+
 export interface SendResult {
   remote_message_id: string;
   timestamp: string;

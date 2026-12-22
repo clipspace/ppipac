@@ -7,6 +7,8 @@ import type {
   ChatRef,
   Mention,
   MediaKind,
+  MuteRequest,
+  MuteResult,
   Poll,
   SendRequest,
   SendResult,
@@ -1086,6 +1088,29 @@ export class MatrixSession extends BaseChatSession {
         poll: closed,
       });
     }
+  }
+
+  override async mute(request: MuteRequest): Promise<MuteResult> {
+    if (request.mode === "mentions") {
+      // Mentions-only per room needs server-dependent MSC3952 content rules.
+      return { applied: false, reason: "mentions_only_unsupported" };
+    }
+    const path =
+      `${MATRIX_CLIENT_PREFIX}/pushrules/global/room/` +
+      encodeURIComponent(request.chat_id);
+    if (request.mode === "none") {
+      await this.api.call("PUT", path, { actions: ["dont_notify"] });
+      return { applied: true, platform_mode: "none" };
+    }
+    // Unmute by removing our room-scoped override, restoring account defaults.
+    try {
+      await this.api.call("DELETE", path);
+    } catch (error) {
+      if (!(error instanceof UpstreamError) || !error.message.includes("HTTP 404")) {
+        throw error;
+      }
+    }
+    return { applied: true, platform_mode: "all" };
   }
 
   private delay(ms: number, signal: AbortSignal): Promise<void> {
