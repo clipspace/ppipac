@@ -192,6 +192,15 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(register_push_token).delete(unregister_push_token),
         )
         .route("/push/tokens/unregister", post(unregister_push_token))
+        .route("/sms/devices", post(register_sms_device))
+        .route("/sms/status", get(get_sms_status))
+        .route("/sms/devices/revoke", post(revoke_sms_device))
+        .route("/sms/chats", post(create_sms_chat))
+        .route("/sms/heartbeat", post(sms_heartbeat))
+        .route("/sms/commands", get(list_sms_commands))
+        .route("/sms/commands/{id}/claim", post(claim_sms_command))
+        .route("/sms/commands/{id}/ack", post(ack_sms_command))
+        .route("/sms/inbound", post(sms_inbound))
         .route("/rules", get(list_rules).post(create_rule))
         .route("/rules/preview", post(preview_rules))
         .route("/rules/reorder", post(reorder_rules))
@@ -329,6 +338,52 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
     }
 }
 
+/// Bearer-token extractor for the account's SMS gateway phone. Device tokens
+/// live hashed in the global DB, so this resolves the user even while the
+/// vault is locked (heartbeat works; message/command routes then answer 423).
+pub struct SmsDeviceUser {
+    pub user: User,
+    pub device_id: String,
+    pub token_hash: [u8; 32],
+}
+
+impl FromRequestParts<Arc<AppState>> for SmsDeviceUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| AppError::unauthorized("missing bearer token"))?;
+        let token = header
+            .strip_prefix("Bearer ")
+            .or_else(|| header.strip_prefix("bearer "))
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| AppError::unauthorized("invalid authorization header"))?;
+        let token_hash = crypto::sha256(token.as_bytes());
+        let Some((user_id, device_id)) = state.db.find_sms_device_auth(&token_hash).await? else {
+            return Err(AppError::unauthorized(
+                "invalid or expired SMS device token",
+            ));
+        };
+        let user = state
+            .db
+            .find_user_by_id(user_id)
+            .await?
+            .ok_or_else(|| AppError::unauthorized("invalid or expired SMS device token"))?;
+        Ok(Self {
+            user,
+            device_id,
+            token_hash,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ChatDto {
     #[serde(flatten)]
@@ -339,6 +394,10 @@ struct ChatDto {
     /// Computed from the same capability resolution as the poll endpoints, so
     /// a client never has to guess from `account_id`.
     native_polls: bool,
+    /// SMS chats expose the peer E.164 phone so clients can show contact names
+    /// and format the number. Other sources keep their bridge id internal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_id: Option<String>,
 }
 
 impl ChatDto {
@@ -363,11 +422,17 @@ impl ChatDto {
         } else {
             chat.source.as_str()
         };
+        let remote_id = if source == "sms" {
+            chat.remote_id.clone()
+        } else {
+            None
+        };
         Self {
             chat,
             source,
             last_message_preview: last_message.and_then(message_preview),
             native_polls,
+            remote_id,
         }
     }
 }
@@ -462,6 +527,32 @@ async fn chat_participants_for(
 ) -> Result<Vec<ChatParticipant>, AppError> {
     if chat.kind != ChatKind::Direct {
         return storage.list_chat_participants(chat.id).await;
+    }
+    if chat.source == Source::Sms {
+        let phone = chat.remote_id.clone().unwrap_or_else(|| chat.title.clone());
+        let contact_name = storage.sms_contact_name(&phone).await?;
+        let peer_name = contact_name
+            .or_else(|| {
+                let title = chat.title.trim();
+                (!title.is_empty() && title != phone).then(|| title.to_owned())
+            })
+            .or_else(|| Some(phone.clone()));
+        let mut participants = vec![
+            ChatParticipant {
+                id: viewer.id.to_string(),
+                name: Some(viewer.username.clone()),
+                phone_number: None,
+                admin: None,
+            },
+            ChatParticipant {
+                id: phone.clone(),
+                name: peer_name,
+                phone_number: Some(phone),
+                admin: None,
+            },
+        ];
+        participants.sort_by(|left, right| left.id.cmp(&right.id));
+        return Ok(participants);
     }
     if let Some((first, second)) = chat
         .remote_id
@@ -632,6 +723,11 @@ pub(crate) async fn chat_capabilities(
             None => Capabilities::TEXT_ONLY,
         };
         return Ok((Source::Local, None, capabilities));
+    }
+    if chat.source == Source::Sms {
+        // SMS has no bridge account: the user's paired phone is the gateway
+        // and the server enforces the same plain-text matrix clients render.
+        return Ok((Source::Sms, None, Capabilities::TEXT_ONLY));
     }
     if let Some(account_id) = chat.account_id {
         let account = state
@@ -893,7 +989,7 @@ const fn bridge_group_for_source(source: Source) -> Option<BridgeGroup> {
             Some(BridgeGroup::Chat)
         }
         Source::Instagram | Source::Facebook => Some(BridgeGroup::Meta),
-        Source::Local => None,
+        Source::Sms | Source::Local => None,
     }
 }
 
@@ -1446,6 +1542,305 @@ async fn unregister_push_token(
         .remove_push_token(session.user.id, &request.token)
         .await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/* ------------------------------------------------------------------------- */
+/* SMS gateway                                                               */
+/* ------------------------------------------------------------------------- */
+
+fn ensure_sms_device_matches(device: &SmsDeviceUser, device_id: &str) -> Result<(), AppError> {
+    if device_id.trim().is_empty() || device_id.trim() != device.device_id {
+        return Err(AppError::unauthorized(
+            "device_id does not match the SMS device token",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SmsRegisterInput {
+    #[serde(default)]
+    device_id: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SmsRegisterResponse {
+    device_token: String,
+    device_id: String,
+}
+
+async fn register_sms_device(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<SmsRegisterInput>,
+) -> Result<Json<SmsRegisterResponse>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (device_token, device_id) = crate::sms::register_device(
+        &state,
+        &session.user,
+        &storage,
+        &input.device_id,
+        input.label.as_deref(),
+    )
+    .await?;
+    Ok(Json(SmsRegisterResponse {
+        device_token,
+        device_id,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+struct SmsStatusResponse {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    last_seen_at: Option<DateTime<Utc>>,
+}
+
+async fn get_sms_status(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<SmsStatusResponse>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    if let Err(error) = crate::sms::expire_stale_for_storage(
+        &state,
+        &storage,
+        session.user.id,
+        crate::models::now_ms(),
+    )
+    .await
+    {
+        tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+    }
+    let active = storage.active_sms_device().await?;
+    Ok(Json(match active {
+        Some(device) => {
+            let global_last_seen = state
+                .db
+                .sms_device_last_seen(session.user.id, &device.device_id)
+                .await?
+                .and_then(DateTime::from_timestamp_millis);
+            let last_seen_at = match (device.last_seen_at, global_last_seen) {
+                (Some(local), Some(global)) => Some(local.max(global)),
+                (local, global) => local.or(global),
+            };
+            SmsStatusResponse {
+                enabled: true,
+                device_id: Some(device.device_id),
+                label: device.label,
+                last_seen_at,
+            }
+        }
+        None => SmsStatusResponse {
+            enabled: false,
+            device_id: None,
+            label: None,
+            last_seen_at: None,
+        },
+    }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SmsDeviceIdInput {
+    #[serde(default)]
+    device_id: String,
+}
+
+async fn revoke_sms_device(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<SmsDeviceIdInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    crate::sms::revoke_device(&state, &session.user, &storage, &input.device_id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Debug, Deserialize)]
+struct SmsChatInput {
+    phone: String,
+}
+
+async fn create_sms_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<SmsChatInput>,
+) -> Result<Json<Value>, AppError> {
+    let phone = crate::sms::validate_sms_e164(&input.phone)?;
+    let storage = state.storage_for(&session.user).await?;
+    let contact_name = storage.sms_contact_name(&phone).await?;
+    let chat = match storage
+        .find_direct_chat_by_remote_id_scoped(&phone, Source::Sms, None)
+        .await?
+    {
+        Some(chat) => {
+            if let Some(name) = contact_name
+                .as_deref()
+                .filter(|name| chat.title.trim() == phone && name.trim() != phone)
+            {
+                storage
+                    .update_chat_meta(chat.id, Some(name), None, None, None, None, None, None)
+                    .await?
+            } else {
+                chat
+            }
+        }
+        None => {
+            let title = contact_name.unwrap_or_else(|| phone.clone());
+            storage
+                .upsert_chat(NewChat {
+                    id: None,
+                    remote_id: Some(phone),
+                    title,
+                    kind: ChatKind::Direct,
+                    avatar_url: None,
+                    source: Source::Sms,
+                    account_id: None,
+                })
+                .await?
+        }
+    };
+    let dto = broadcast_chat(&state, &storage, session.user.id, chat).await?;
+    Ok(Json(json!({"chat": dto})))
+}
+
+async fn sms_heartbeat(
+    State(state): State<Arc<AppState>>,
+    device: SmsDeviceUser,
+    Json(input): Json<SmsDeviceIdInput>,
+) -> Result<Json<Value>, AppError> {
+    ensure_sms_device_matches(&device, &input.device_id)?;
+    let at = crate::models::now_ms();
+    state
+        .db
+        .touch_sms_device_token(&device.token_hash, at)
+        .await?;
+    // Best-effort mirror into the per-user DB; a locked vault still gets 200
+    // because the global token row already records the heartbeat.
+    if let Ok(storage) = state.storage_for(&device.user).await {
+        if let Err(error) = storage.touch_sms_device(&device.device_id, at).await {
+            tracing::debug!(code = error.code(), "could not mirror SMS heartbeat");
+        }
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Debug, Deserialize)]
+struct SmsCommandsQuery {
+    limit: Option<u32>,
+}
+
+async fn list_sms_commands(
+    State(state): State<Arc<AppState>>,
+    device: SmsDeviceUser,
+    Query(query): Query<SmsCommandsQuery>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&device.user).await?;
+    let now = crate::models::now_ms();
+    if let Err(error) =
+        crate::sms::expire_stale_for_storage(&state, &storage, device.user.id, now).await
+    {
+        tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+    }
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let commands = storage
+        .list_sms_commands_for_device(&device.device_id, now, limit)
+        .await?;
+    Ok(Json(json!({"commands": commands})))
+}
+
+async fn claim_sms_command(
+    State(state): State<Arc<AppState>>,
+    device: SmsDeviceUser,
+    Path(id): Path<String>,
+    Json(input): Json<SmsDeviceIdInput>,
+) -> Result<Json<Value>, AppError> {
+    ensure_sms_device_matches(&device, &input.device_id)?;
+    let id =
+        Uuid::parse_str(id.trim()).map_err(|_| AppError::not_found("SMS command not found"))?;
+    let storage = state.storage_for(&device.user).await?;
+    let now = crate::models::now_ms();
+    let _ = crate::sms::expire_stale_for_storage(&state, &storage, device.user.id, now).await;
+    let Some(command) = storage
+        .claim_sms_command(
+            id,
+            &device.device_id,
+            now,
+            now + crate::sms::SMS_CLAIM_LEASE_MS,
+        )
+        .await?
+    else {
+        return match storage.get_sms_command(id).await? {
+            Some(existing) if existing.device_id == device.device_id => {
+                Err(AppError::conflict_code(
+                    "sms_command_unavailable",
+                    "SMS command is already claimed or finished",
+                ))
+            }
+            _ => Err(AppError::not_found("SMS command not found")),
+        };
+    };
+    Ok(Json(json!({"command": command})))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SmsAckInput {
+    #[serde(default)]
+    device_id: String,
+    #[serde(default)]
+    outcome: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    provider_id: Option<String>,
+}
+
+async fn ack_sms_command(
+    State(state): State<Arc<AppState>>,
+    device: SmsDeviceUser,
+    Path(id): Path<String>,
+    Json(input): Json<SmsAckInput>,
+) -> Result<Json<Value>, AppError> {
+    ensure_sms_device_matches(&device, &input.device_id)?;
+    let id =
+        Uuid::parse_str(id.trim()).map_err(|_| AppError::not_found("SMS command not found"))?;
+    let storage = state.storage_for(&device.user).await?;
+    let Some(command) = crate::sms::handle_ack(
+        &state,
+        &storage,
+        device.user.id,
+        id,
+        &device.device_id,
+        &input.outcome,
+        input.error,
+        input.provider_id,
+    )
+    .await?
+    else {
+        return Err(AppError::not_found("SMS command not found"));
+    };
+    Ok(Json(json!({"ok": true, "command": command})))
+}
+
+async fn sms_inbound(
+    State(state): State<Arc<AppState>>,
+    device: SmsDeviceUser,
+    Json(input): Json<crate::sms::SmsInboundBatch>,
+) -> Result<Json<crate::sms::SmsInboundOutcome>, AppError> {
+    ensure_sms_device_matches(&device, &input.device_id)?;
+    let storage = state.storage_for(&device.user).await?;
+    let at = crate::models::now_ms();
+    state
+        .db
+        .touch_sms_device_token(&device.token_hash, at)
+        .await?;
+    let _ = storage.touch_sms_device(&device.device_id, at).await;
+    let outcome = crate::sms::process_inbound(&state, &storage, &device.user, input).await?;
+    Ok(Json(outcome))
 }
 
 /// What the shade says for a message that carries no text.
@@ -2326,6 +2721,12 @@ async fn bootstrap(
 ) -> Result<Json<BootstrapResponse>, AppError> {
     let user_id = session.user.id;
     let storage = state.storage_for(&session.user).await?;
+    if let Err(error) =
+        crate::sms::expire_stale_for_storage(&state, &storage, user_id, crate::models::now_ms())
+            .await
+    {
+        tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+    }
     if state.db.count_users().await.unwrap_or(0) > 1 {
         if let Err(error) = crate::local::ensure_lobby(&storage).await {
             tracing::debug!(code = error.code(), "could not create the lobby chat");
@@ -2390,6 +2791,16 @@ async fn sync(
     let since_ms = since.timestamp_millis();
 
     let storage = state.storage_for(&session.user).await?;
+    if let Err(error) = crate::sms::expire_stale_for_storage(
+        &state,
+        &storage,
+        session.user.id,
+        crate::models::now_ms(),
+    )
+    .await
+    {
+        tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+    }
 
     let mut messages = storage
         .messages_since(since_ms, SYNC_MESSAGE_LIMIT + 1)
@@ -2486,6 +2897,16 @@ async fn list_chats(
         })
         .transpose()?;
     let storage = state.storage_for(&session.user).await?;
+    if let Err(error) = crate::sms::expire_stale_for_storage(
+        &state,
+        &storage,
+        session.user.id,
+        crate::models::now_ms(),
+    )
+    .await
+    {
+        tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+    }
     if state.db.count_users().await.unwrap_or(0) > 1 {
         if let Err(error) = crate::local::ensure_lobby(&storage).await {
             tracing::debug!(code = error.code(), "could not create the lobby chat");
@@ -2996,6 +3417,16 @@ async fn list_messages(
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<crate::models::MessagePage>, AppError> {
     let storage = state.storage_for(&session.user).await?;
+    if let Err(error) = crate::sms::expire_stale_for_storage(
+        &state,
+        &storage,
+        session.user.id,
+        crate::models::now_ms(),
+    )
+    .await
+    {
+        tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+    }
     let chat = load_chat(&storage, id).await?;
     let thread_id = query.thread_id.as_deref().map(str::trim);
     if let Some(thread_id) = thread_id {
@@ -3315,6 +3746,24 @@ async fn send_message(
         .text
         .filter(|text| !text.trim().is_empty())
         .map(|text| text.trim().to_owned());
+    if source == Source::Sms {
+        if chat
+            .remote_id
+            .as_deref()
+            .is_none_or(|remote| remote.trim().is_empty())
+        {
+            return Err(AppError::bad_request("SMS chat has no phone number"));
+        }
+        if text
+            .as_deref()
+            .is_some_and(|value| value.chars().count() > crate::sms::SMS_MAX_CHARS)
+        {
+            return Err(AppError::bad_request(format!(
+                "SMS messages are limited to {} characters",
+                crate::sms::SMS_MAX_CHARS
+            )));
+        }
+    }
 
     let (outbound_text, mention_jids, mention_all) = if input.poll.is_some() {
         // A poll carries no caption text on the wire; mention settings belong
@@ -3508,6 +3957,37 @@ async fn send_message(
     });
 
     let poll_payload = poll.as_ref().filter(|poll| poll.native).cloned();
+    if source == Source::Sms {
+        let message = match crate::sms::queue_outgoing_command(
+            &state,
+            &storage,
+            &session.user,
+            &chat,
+            &message,
+        )
+        .await
+        {
+            Ok(_command) => message,
+            Err(error) if error.code() == "sms_not_configured" => {
+                crate::sms::fail_message(&storage, &message, error.message()).await?
+            }
+            Err(error) => return Err(error),
+        };
+        broadcast_message(&state, session.user.id, "message.new", &message);
+        let services = ActionServices::from_state(&state);
+        if preference_flag(&state, session.user.id, "messaging.rules", true).await {
+            if let Err(error) = state
+                .rules
+                .evaluate_message(&storage, &session.user, &message, &services)
+                .await
+            {
+                tracing::warn!(code = error.code(), "rule evaluation failed");
+            }
+        }
+        let chat = load_chat(&storage, chat.id).await?;
+        broadcast_chat(&state, &storage, session.user.id, chat).await?;
+        return Ok((StatusCode::CREATED, Json(message)));
+    }
     let delivery = if crate::local::is_local_chat(&chat) {
         Ok(crate::bridge::SendResult {
             remote_message_id: String::new(),
@@ -4487,6 +4967,14 @@ async fn create_account(
     AuthUser(session): AuthUser,
     Json(input): Json<CreateAccountInput>,
 ) -> Result<(StatusCode, Json<BridgeAccount>), AppError> {
+    // SMS is server-owned: the paired phone is the gateway, never a bridge
+    // account, so the connect form/API must not create one.
+    if input.source == Source::Sms {
+        return Err(AppError::bad_request_code(
+            "sms_has_no_account",
+            "SMS has no bridge account; pair a phone with POST /sms/devices",
+        ));
+    }
     // Opening storage also enforces the unlock requirement for encrypted users
     // before credentials are written to disk.
     let storage = state.storage_for(&session.user).await?;
@@ -5148,8 +5636,13 @@ async fn create_scheduled_message(
 ) -> Result<(StatusCode, Json<ScheduledMessage>), AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, input.chat_id).await?;
-    let (_source, _account, capabilities) =
+    let (source, _account, capabilities) =
         chat_capabilities(&state, session.user.id, &chat).await?;
+    if source == Source::Sms {
+        return Err(AppError::unsupported_capability(
+            "SMS messages cannot be scheduled",
+        ));
+    }
     let send_at = parse_future_time(&input.send_at, "send_at")?;
     if !preference_flag(&state, session.user.id, "messaging.scheduler", true).await {
         return Err(AppError::forbidden(
@@ -7081,8 +7574,18 @@ async fn forward_message(
         ));
     }
     let target = load_chat(&storage, input.chat_id).await?;
-    let (source, account, _capabilities) =
+    let (source, account, capabilities) =
         chat_capabilities(&state, session.user.id, &target).await?;
+    if source == Source::Sms {
+        return Err(AppError::unsupported_capability(
+            "forwarding to SMS chats is not supported",
+        ));
+    }
+    if source_message.media.is_some() && !capabilities.media {
+        return Err(AppError::unsupported_capability(
+            "this source does not support attachments",
+        ));
+    }
     let forwarded_voice = source_message.media.as_ref().is_some_and(|media| {
         media.kind == MediaKind::Audio
             && (media.voice_note || source_message.kind == MessageKind::Voice)
@@ -31969,5 +32472,871 @@ mod tests {
         assert_eq!(copy["media"]["voice_note"], true);
         assert_eq!(copy["media"]["duration_ms"], 3_000);
         assert_ne!(copy["media"]["id"], voice_id.as_str());
+    }
+
+    async fn sms_register(
+        server: &TestServer,
+        session_token: &str,
+        device_id: &str,
+        label: Option<&str>,
+    ) -> Value {
+        let mut body = json!({"device_id": device_id});
+        if let Some(label) = label {
+            body["label"] = json!(label);
+        }
+        let (status, response) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/devices",
+                &body,
+                Some(session_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        response
+    }
+
+    async fn sms_create_chat(server: &TestServer, session_token: &str, phone: &str) -> Value {
+        let (status, response) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/chats",
+                &json!({"phone": phone}),
+                Some(session_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        response["chat"].clone()
+    }
+
+    #[tokio::test]
+    async fn sms_device_lifecycle_status_rotation_and_capabilities() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sms-owner").await;
+
+        let (status, sources) = server.json(get_request("/api/v1/sources", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{sources}");
+        assert_eq!(sources.as_array().expect("sources").len(), 7);
+        assert!(!sources
+            .as_array()
+            .expect("sources")
+            .iter()
+            .any(|entry| entry["id"] == "sms"));
+
+        let (status, body) = server.json(get_request("/api/v1/sms/status", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["enabled"], false);
+
+        let registration = sms_register(&server, &token, "phone-a", Some("Pixel")).await;
+        assert_eq!(registration["device_id"], "phone-a");
+        let token_a = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        assert!(!token_a.is_empty());
+
+        let (status, body) = server.json(get_request("/api/v1/sms/status", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["enabled"], true);
+        assert_eq!(body["device_id"], "phone-a");
+        assert_eq!(body["label"], "Pixel");
+        assert!(body["last_seen_at"].is_null());
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-a"}),
+                Some(&token_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/sms/status", &token)).await;
+        assert!(body["last_seen_at"].is_string(), "{body}");
+
+        // Chat creation normalizes the number and reuses the direct row.
+        let chat = sms_create_chat(&server, &token, "+420 777 123 456").await;
+        assert_eq!(chat["source"], "sms");
+        assert_eq!(chat["kind"], "direct");
+        assert_eq!(chat["account_id"], Value::Null);
+        assert_eq!(chat["remote_id"], "+420777123456");
+        assert_eq!(chat["title"], "+420777123456");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let chat_again = sms_create_chat(&server, &token, "00420777123456").await;
+        assert_eq!(chat_again["id"], chat_id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/chats",
+                &json!({"phone": "123"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored_chat = storage
+            .get_chat(Uuid::parse_str(&chat_id).expect("uuid"))
+            .await
+            .expect("chat")
+            .expect("stored chat");
+        assert_eq!(stored_chat.remote_id.as_deref(), Some("+420777123456"));
+        assert_eq!(stored_chat.source, Source::Sms);
+        assert!(stored_chat.account_id.is_none());
+        let (source, account, capabilities) =
+            chat_capabilities(&server.state, user.id, &stored_chat)
+                .await
+                .expect("caps");
+        assert_eq!(source, Source::Sms);
+        assert!(account.is_none());
+        assert_eq!(capabilities, Capabilities::TEXT_ONLY);
+
+        // Unsupported content is refused before a message/command is queued.
+        for payload in [
+            json!({"text": "hi", "reply_to": Uuid::new_v4()}),
+            json!({"poll": {"question": "Q?", "options": ["a", "b"]}}),
+            json!({"media_ids": [Uuid::new_v4()], "text": "photo"}),
+        ] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/chats/{chat_id}/messages"),
+                    &payload,
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{payload}: {body}");
+            assert_eq!(body["error"]["code"], "unsupported_capability");
+        }
+
+        // A device_id mismatch is rejected with 401.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "someone-else"}),
+                Some(&token_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        // Rotating the lease revokes the old token and replaces the device.
+        let registration_b = sms_register(&server, &token, "phone-b", None).await;
+        let token_b = registration_b["device_token"]
+            .as_str()
+            .expect("token b")
+            .to_owned();
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-a"}),
+                Some(&token_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-b"}),
+                Some(&token_b),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/sms/status", &token)).await;
+        assert_eq!(body["enabled"], true);
+        assert_eq!(body["device_id"], "phone-b");
+
+        // Session tokens are not device tokens and vice versa.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-b"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/devices/revoke",
+                &json!({"device_id": "phone-b"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        let (_, body) = server.json(get_request("/api/v1/sms/status", &token)).await;
+        assert_eq!(body["enabled"], false);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-b"}),
+                Some(&token_b),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn sms_outgoing_command_claim_ack_lifecycle() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sms-send").await;
+        let registration = sms_register(&server, &token, "phone-a", None).await;
+        let device_token = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        let chat = sms_create_chat(&server, &token, "+420777123456").await;
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let mut ws = server.state.ws.subscribe();
+        let (status, message) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"client_id": "sms-c1", "text": "Hello SMS"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{message}");
+        assert_eq!(message["status"], "pending");
+        assert_eq!(message["source"], "sms");
+        assert_eq!(message["kind"], "text");
+        let message_id = message["id"].as_str().expect("message id").to_owned();
+        let message_uuid = Uuid::parse_str(&message_id).expect("uuid");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let commands = storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands");
+        assert_eq!(commands.len(), 1);
+        let command = commands[0].clone();
+        assert_eq!(command.to, "+420777123456");
+        assert_eq!(command.body, "Hello SMS");
+        assert_eq!(command.client_id.as_deref(), Some("sms-c1"));
+        assert_eq!(command.message_id, message_uuid);
+        assert_eq!(command.status, crate::models::SmsCommandStatus::Pending);
+
+        // The WebSocket hint names the new command.
+        let mut saw_hint = false;
+        while let Ok(event) = ws.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "sms.command" {
+                assert_eq!(payload["data"]["command_id"], command.id.to_string());
+                assert_eq!(payload["data"]["message_id"], message_id);
+                saw_hint = true;
+            }
+        }
+        assert!(saw_hint, "sms.command hint was not broadcast");
+
+        // Silent FCM payload shape (delivery itself needs a real service account).
+        let push = crate::push::sms_command_payload("fcm-token", &command.id.to_string());
+        assert_eq!(push["message"]["data"]["type"], "sms.command");
+        assert_eq!(
+            push["message"]["data"]["command_id"],
+            command.id.to_string()
+        );
+        assert!(push["message"].get("notification").is_none());
+
+        // List -> claim -> second claim conflicts.
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands?limit=20", &device_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listed = body["commands"].as_array().expect("commands");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], command.id.to_string());
+        assert_eq!(listed[0]["to"], "+420777123456");
+        assert!(listed[0]["subscription_id"].is_null());
+
+        let claim_uri = format!("/api/v1/sms/commands/{}/claim", command.id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &claim_uri,
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["command"]["status"], "claimed");
+        assert_eq!(body["command"]["body"], "Hello SMS");
+        let claimed_at = storage
+            .get_sms_command(command.id)
+            .await
+            .expect("command")
+            .expect("stored command")
+            .claimed_at
+            .expect("claimed_at");
+        let lease = storage
+            .get_sms_command(command.id)
+            .await
+            .expect("command")
+            .expect("stored command")
+            .lease_expires_at
+            .expect("lease");
+        assert!(lease > claimed_at);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &claim_uri,
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Wrong device id on ack is 401; wrong token is 401.
+        let ack_uri = format!("/api/v1/sms/commands/{}/ack", command.id);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &ack_uri,
+                &json!({"device_id": "other", "outcome": "sent"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &ack_uri,
+                &json!({"device_id": "phone-a", "outcome": "sent", "provider_id": "sms:1"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = storage
+            .get_message(message_uuid)
+            .await
+            .expect("message")
+            .expect("stored message");
+        assert_eq!(sent.status, DeliveryStatus::Sent);
+
+        // Idempotent replay and delivered upgrade.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &ack_uri,
+                &json!({"device_id": "phone-a", "outcome": "sent"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &ack_uri,
+                &json!({"device_id": "phone-a", "outcome": "delivered"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let delivered = storage
+            .get_message(message_uuid)
+            .await
+            .expect("message")
+            .expect("stored message");
+        assert_eq!(delivered.status, DeliveryStatus::Delivered);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &ack_uri,
+                &json!({"device_id": "phone-a", "outcome": "sent"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            storage
+                .get_message(message_uuid)
+                .await
+                .expect("message")
+                .expect("stored")
+                .status,
+            DeliveryStatus::Delivered
+        );
+
+        // Second message: failure stores sms_error, a later sent upgrades it.
+        let (status, second) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "Fails first"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+        let second_id = Uuid::parse_str(second["id"].as_str().expect("id")).expect("uuid");
+        let second_command = storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands")[0]
+            .clone();
+        server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/claim", second_command.id),
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/ack", second_command.id),
+                &json!({"device_id": "phone-a", "outcome": "failed", "error": "radio_off"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let failed = storage
+            .get_message(second_id)
+            .await
+            .expect("message")
+            .expect("stored");
+        assert_eq!(failed.status, DeliveryStatus::Failed);
+        assert_eq!(
+            failed
+                .raw_metadata
+                .as_ref()
+                .and_then(|meta| meta["sms_error"].as_str()),
+            Some("radio_off")
+        );
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/ack", second_command.id),
+                &json!({"device_id": "phone-a", "outcome": "sent"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            storage
+                .get_message(second_id)
+                .await
+                .expect("message")
+                .expect("stored")
+                .status,
+            DeliveryStatus::Sent
+        );
+
+        // Claim lease expiry puts the command back on the list and allows a
+        // fresh claim.
+        let (status, third) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "Lease expiry"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{third}");
+        let third_command = storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands")[0]
+            .clone();
+        let claim_third = format!("/api/v1/sms/commands/{}/claim", third_command.id);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &claim_third,
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        storage
+            .set_sms_command_lease_for_test(third_command.id, Some(crate::models::now_ms() - 1))
+            .await
+            .expect("expire lease");
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands?limit=20", &device_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["commands"].as_array().expect("commands").len(), 1);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &claim_third,
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["command"]["status"], "claimed");
+    }
+
+    #[tokio::test]
+    async fn sms_without_device_fails_retries_and_expires() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sms-retry").await;
+        let chat = sms_create_chat(&server, &token, "+420777555111").await;
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        // No phone paired: the optimistic row fails with a readable sms_error.
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"client_id": "retry-1", "text": "First try"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        assert_eq!(first["status"], "failed");
+        assert!(first["raw_metadata"]["sms_error"]
+            .as_str()
+            .is_some_and(|text| text.contains("SMS")));
+        let message_id = Uuid::parse_str(first["id"].as_str().expect("id")).expect("uuid");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        assert!(storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands")
+            .is_empty());
+
+        // Pair a phone and retry with the same client_id: same row, one new
+        // pending command.
+        let registration = sms_register(&server, &token, "phone-a", None).await;
+        let device_token = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"client_id": "retry-1", "text": "First try"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], first["id"]);
+        assert_eq!(retried["status"], "pending");
+        let commands = storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands");
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].message_id, message_id);
+
+        // Replaying client_id while pending returns the row and creates no
+        // second command.
+        let (status, replay) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"client_id": "retry-1", "text": "First try"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{replay}");
+        assert_eq!(replay["id"], first["id"]);
+        assert_eq!(replay["status"], "pending");
+        let commands = storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands");
+        assert_eq!(commands.len(), 1);
+
+        // A command nobody claims before the TTL fails lazily when the phone
+        // polls (and on the scheduler tick in production).
+        storage
+            .set_sms_command_created_at_for_test(
+                commands[0].id,
+                crate::models::now_ms() - crate::sms::SMS_COMMAND_TTL_MS - 1,
+            )
+            .await
+            .expect("backdate command");
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands?limit=20", &device_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["commands"].as_array().expect("commands").is_empty());
+        let expired = storage
+            .get_message(message_id)
+            .await
+            .expect("message")
+            .expect("stored");
+        assert_eq!(expired.status, DeliveryStatus::Failed);
+        assert_eq!(
+            expired
+                .raw_metadata
+                .as_ref()
+                .and_then(|meta| meta["sms_error"].as_str()),
+            Some("SMS phone did not respond")
+        );
+        let command = storage
+            .get_sms_command(commands[0].id)
+            .await
+            .expect("command")
+            .expect("stored command");
+        assert_eq!(command.status, crate::models::SmsCommandStatus::Expired);
+    }
+
+    #[tokio::test]
+    async fn sms_inbound_is_idempotent_reconciles_history_and_notifies() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sms-inbound").await;
+        let registration = sms_register(&server, &token, "phone-a", None).await;
+        let device_token = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        let now = crate::models::now_ms();
+        let mut ws = server.state.ws.subscribe();
+        let batch = json!({
+            "device_id": "phone-a",
+            "messages": [
+                {
+                    "provider_id": "rcv:1",
+                    "address": "+420 777 123 456",
+                    "body": "Ahoj z SMS",
+                    "date_ms": now,
+                    "direction": "in"
+                },
+                {
+                    "provider_id": "rcv:1",
+                    "address": "+420777123456",
+                    "body": "Ahoj z SMS",
+                    "date_ms": now,
+                    "direction": "in"
+                },
+                {
+                    "provider_id": "sms:2",
+                    "address": "420777123456",
+                    "body": "Older sent",
+                    "date_ms": now - 60_000,
+                    "direction": "out",
+                    "status": "sent"
+                },
+                {
+                    "provider_id": "bad:1",
+                    "address": "",
+                    "body": "ignored",
+                    "date_ms": now,
+                    "direction": "in"
+                }
+            ]
+        });
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &batch,
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["received"], 4);
+        assert_eq!(body["inserted"], 2);
+        assert_eq!(body["duplicates"], 1);
+        assert_eq!(body["skipped"], 1);
+
+        let (status, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{chats}");
+        let chats = chats["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0]["source"], "sms");
+        assert_eq!(chats[0]["remote_id"], "+420777123456");
+        assert_eq!(chats[0]["title"], "+420777123456");
+        assert_eq!(chats[0]["unread_count"], 1);
+        let chat_id = chats[0]["id"].as_str().expect("chat id").to_owned();
+
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let messages = page["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2);
+        let incoming = messages
+            .iter()
+            .find(|message| message["text"] == "Ahoj z SMS")
+            .expect("incoming");
+        assert_eq!(incoming["direction"], "incoming");
+        assert_eq!(incoming["sender_id"], "+420777123456");
+        assert_eq!(incoming["status"], "delivered");
+        assert_eq!(incoming["source"], "sms");
+        let imported = messages
+            .iter()
+            .find(|message| message["text"] == "Older sent")
+            .expect("outgoing");
+        assert_eq!(imported["direction"], "outgoing");
+        assert_eq!(imported["sender_id"], user.id.to_string());
+        assert_eq!(imported["status"], "sent");
+
+        let mut saw_message_new = false;
+        let mut saw_chat_updated = false;
+        while let Ok(event) = ws.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "message.new" {
+                saw_message_new = true;
+            }
+            if payload["type"] == "chat.updated" {
+                saw_chat_updated = true;
+            }
+        }
+        assert!(saw_message_new && saw_chat_updated);
+
+        // Replaying the same provider id is a no-op (no duplicate, no unread).
+        let (status, again) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({
+                    "device_id": "phone-a",
+                    "messages": [{
+                        "provider_id": "rcv:1",
+                        "address": "+420777123456",
+                        "body": "Ahoj z SMS",
+                        "date_ms": now,
+                        "direction": "in"
+                    }]
+                }),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["inserted"], 0);
+        assert_eq!(again["duplicates"], 1);
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 1);
+
+        // Imported outgoing history reconciles with a ppipac-sent message
+        // instead of duplicating it.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "Sent from ppipac"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let sent_id = Uuid::parse_str(sent["id"].as_str().expect("id")).expect("uuid");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({
+                    "device_id": "phone-a",
+                    "messages": [{
+                        "provider_id": "sms:77",
+                        "address": "+420777123456",
+                        "body": "Sent from ppipac",
+                        "date_ms": now,
+                        "direction": "out",
+                        "status": "delivered"
+                    }]
+                }),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reconciled"], 1);
+        assert_eq!(body["inserted"], 0);
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_uuid = Uuid::parse_str(&chat_id).expect("uuid");
+        let reconciled = storage
+            .find_message_by_remote_id(chat_uuid, "sms:77")
+            .await
+            .expect("lookup")
+            .expect("reconciled message");
+        assert_eq!(reconciled.id, sent_id);
+        assert_eq!(reconciled.status, DeliveryStatus::Delivered);
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn sms_device_heartbeat_works_locked_but_vault_routes_answer_423() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "sms-locked").await;
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let registration = sms_register(&server, &token, "phone-a", None).await;
+        let device_token = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        let chat = sms_create_chat(&server, &token, "+420777123456").await;
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let (status, _sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "While unlocked"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Device auth and heartbeat resolve from the global DB without the DEK.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands", &device_token))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert_eq!(body["error"]["code"], "locked");
+
+        // Unlock again: the queued command is still there.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands", &device_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["commands"].as_array().expect("commands").len(), 1);
+        let _ = user;
     }
 }

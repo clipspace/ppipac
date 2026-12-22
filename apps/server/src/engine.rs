@@ -78,8 +78,8 @@ impl<'a> ActionServices<'a> {
             Source::Whatsapp => self.bridge,
             Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => self.bridge_chat,
             Source::Instagram | Source::Facebook => self.bridge_meta,
-            // Local rooms never route through a bridge.
-            Source::Local => self.bridge_chat,
+            // SMS and local rooms never route through a bridge.
+            Source::Sms | Source::Local => self.bridge_chat,
         }
     }
 }
@@ -485,6 +485,11 @@ impl RuleEngine {
         let (source, account, capabilities) = target_capabilities(services.db, user.id, &target)
             .await
             .map_err(|_| "forward_failed")?;
+        if source == Source::Sms {
+            // Rule forwards must not fall through to the legacy bridge with an
+            // SMS phone number as if it were a WhatsApp remote id.
+            return Err("unsupported");
+        }
         if message.text.is_some() && !capabilities.text {
             return Err("unsupported");
         }

@@ -202,13 +202,24 @@ impl Fcm {
     /// Send one banner to one device token. The phone reads the data payload
     /// and builds the notification; see [`Banner`] for the fields.
     pub async fn send(&self, token: &str, banner: &Banner<'_>) -> Result<(), PushError> {
-        let access = self.access_token().await?;
         let message = payload(token, banner);
+        self.send_payload(&message).await
+    }
+
+    /// Send a silent, high-priority data-only message. Used to wake the SMS
+    /// gateway phone without posting a notification banner.
+    pub async fn send_sms_command(&self, token: &str, command_id: &str) -> Result<(), PushError> {
+        let message = sms_command_payload(token, command_id);
+        self.send_payload(&message).await
+    }
+
+    async fn send_payload(&self, message: &Value) -> Result<(), PushError> {
+        let access = self.access_token().await?;
         let response = self
             .http
             .post(format!("{FCM_BASE}/{}/messages:send", self.project_id))
             .bearer_auth(access)
-            .json(&message)
+            .json(message)
             .send()
             .await
             .map_err(|error| PushError::Transport(error.to_string()))?;
@@ -318,6 +329,23 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
             "data": data,
             // Data messages are low priority by default, which Doze can hold
             // back for minutes; a message banner has to wake the phone.
+            "android": { "priority": "high", "ttl": "3600s" },
+        },
+    })
+}
+
+/// Silent wake-up for the Android SMS gateway. Deliberately data-only and
+/// carries no banner keys: `MessageNotificationService` dispatches on
+/// `type == "sms.command"` and never posts a notification for it.
+#[must_use]
+pub fn sms_command_payload(token: &str, command_id: &str) -> Value {
+    json!({
+        "message": {
+            "token": token,
+            "data": {
+                "type": "sms.command",
+                "command_id": command_id,
+            },
             "android": { "priority": "high", "ttl": "3600s" },
         },
     })
@@ -546,6 +574,20 @@ mod tests {
         let data = &message["message"]["data"];
         assert_eq!(data["source"], "telegram");
         assert!(data.get("unread").is_none());
+    }
+
+    #[test]
+    fn an_sms_command_push_is_silent_high_priority_data() {
+        let message = sms_command_payload("device-token", "command-42");
+        let body = &message["message"];
+        assert!(body.get("notification").is_none(), "{message}");
+        assert_eq!(body["android"]["priority"], "high");
+        assert_eq!(body["data"]["type"], "sms.command");
+        assert_eq!(body["data"]["command_id"], "command-42");
+        assert_eq!(body["data"].as_object().unwrap().len(), 2);
+        for value in body["data"].as_object().unwrap().values() {
+            assert!(value.is_string(), "{value}");
+        }
     }
 
     /// Run by hand once a real phone has registered:

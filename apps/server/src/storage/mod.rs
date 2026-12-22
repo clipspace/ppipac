@@ -39,8 +39,9 @@ use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter, ChatMediaItem,
     ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
-    MessageRead, NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction,
-    SearchChatHit, Source, StorageMode, User, Vault,
+    MessageRead, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand, Poll, PollVote,
+    Reaction, SearchChatHit, SmsCommand, SmsCommandStatus, SmsDevice, Source, StorageMode, User,
+    Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -511,6 +512,36 @@ const MESSAGES_SCHEMA: &[&str] = &[
         account_id TEXT,
         deleted_at INTEGER NOT NULL
     )",
+    // SMS gateway phone lease metadata (the authoritative token lookup lives
+    // in server.db so the phone can authenticate while the vault is locked).
+    "CREATE TABLE IF NOT EXISTS sms_devices (
+        device_id TEXT PRIMARY KEY,
+        token_hash BLOB NOT NULL,
+        label TEXT,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER,
+        revoked_at INTEGER
+    )",
+    // One row per outgoing SMS queued for the account's phone gateway.
+    "CREATE TABLE IF NOT EXISTS sms_commands (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        client_id TEXT,
+        \"to\" TEXT NOT NULL,
+        body TEXT NOT NULL,
+        body_enc INTEGER NOT NULL DEFAULT 0,
+        subscription_id INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        error TEXT,
+        provider_id TEXT,
+        created_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        lease_expires_at INTEGER,
+        acked_at INTEGER,
+        updated_at INTEGER NOT NULL
+    )",
 ];
 
 /// Indexes are created after [`migrate_messages_schema`] because older
@@ -541,6 +572,10 @@ const MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_rule_runs_message ON rule_runs(message_id)",
     "CREATE INDEX IF NOT EXISTS idx_message_reads_message \
         ON message_reads(message_id, read_at)",
+    "CREATE INDEX IF NOT EXISTS idx_sms_commands_device_status \
+        ON sms_commands(device_id, status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_sms_commands_message \
+        ON sms_commands(message_id)",
 ];
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, m.sender_name, \
@@ -572,6 +607,10 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
     unread_count, archived, muted, muted_until, source, account_id, pinned, labels, draft, \
     snoozed_until, left_at, updated_at";
+
+const SMS_COMMAND_COLUMNS: &str = "id, device_id, chat_id, message_id, client_id, \"to\", \
+    body, body_enc, subscription_id, status, error, provider_id, created_at, claimed_at, \
+    lease_expires_at, acked_at, updated_at";
 
 /// Longest thumbnail edge in pixels.
 const THUMBNAIL_MAX_EDGE: u32 = 512;
@@ -2881,7 +2920,8 @@ impl UserStorage {
     pub async fn expire_pending_outgoing(&self, cutoff_ms: i64) -> Result<Vec<Uuid>, AppError> {
         let rows = sqlx::query(
             "UPDATE messages SET status = 'failed', updated_at = ? \
-             WHERE direction = 'outgoing' AND status = 'pending' AND timestamp < ? \
+             WHERE direction = 'outgoing' AND status = 'pending' AND source <> 'sms' \
+               AND timestamp < ? \
              RETURNING id",
         )
         .bind(now_ms())
@@ -6467,6 +6507,392 @@ impl UserStorage {
         }
         self.merge_lid_pairs_scoped(&pairs).await
     }
+
+    /* --------------------------------------------------------------------- */
+    /* SMS gateway                                                           */
+    /* --------------------------------------------------------------------- */
+
+    /// Register or rotate one SMS gateway device. The account has a single
+    /// active phone lease: any other device is revoked, and queued commands
+    /// still waiting on an older device are reassigned to this one so a
+    /// replacement phone can send them.
+    pub async fn upsert_sms_device(
+        &self,
+        device_id: &str,
+        token_hash: &[u8; 32],
+        label: Option<&str>,
+    ) -> Result<SmsDevice, AppError> {
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE sms_devices SET revoked_at = ? \
+             WHERE device_id <> ? AND revoked_at IS NULL",
+        )
+        .bind(now)
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO sms_devices \
+             (device_id, token_hash, label, created_at, last_seen_at, revoked_at) \
+             VALUES (?, ?, ?, ?, NULL, NULL) \
+             ON CONFLICT(device_id) DO UPDATE SET \
+               token_hash = excluded.token_hash, \
+               label = COALESCE(excluded.label, sms_devices.label), \
+               revoked_at = NULL",
+        )
+        .bind(device_id)
+        .bind(token_hash.as_slice())
+        .bind(label)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE sms_commands SET \
+               device_id = ?, \
+               status = CASE WHEN status = 'claimed' THEN 'pending' ELSE status END, \
+               claimed_at = CASE WHEN status = 'claimed' THEN NULL ELSE claimed_at END, \
+               lease_expires_at = CASE WHEN status = 'claimed' THEN NULL ELSE lease_expires_at END, \
+               updated_at = ? \
+             WHERE device_id <> ? AND status IN ('pending', 'claimed')",
+        )
+        .bind(device_id)
+        .bind(now)
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.get_sms_device(device_id)
+            .await?
+            .ok_or_else(|| AppError::internal("SMS device disappeared after upsert"))
+    }
+
+    pub async fn get_sms_device(&self, device_id: &str) -> Result<Option<SmsDevice>, AppError> {
+        let row = sqlx::query(
+            "SELECT device_id, label, created_at, last_seen_at, revoked_at \
+             FROM sms_devices WHERE device_id = ?",
+        )
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(sms_device_from_row).transpose()
+    }
+
+    pub async fn active_sms_device(&self) -> Result<Option<SmsDevice>, AppError> {
+        let row = sqlx::query(
+            "SELECT device_id, label, created_at, last_seen_at, revoked_at \
+             FROM sms_devices WHERE revoked_at IS NULL \
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(sms_device_from_row).transpose()
+    }
+
+    pub async fn revoke_sms_device(&self, device_id: &str) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            "UPDATE sms_devices SET revoked_at = ? \
+             WHERE device_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now_ms())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn touch_sms_device(&self, device_id: &str, at_ms: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE sms_devices SET last_seen_at = ? \
+             WHERE device_id = ? AND revoked_at IS NULL",
+        )
+        .bind(at_ms)
+        .bind(device_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn create_sms_command(&self, new: NewSmsCommand) -> Result<SmsCommand, AppError> {
+        let now = now_ms();
+        let (body, body_enc) = self.encrypt_text("sms_command.body", new.id, Some(&new.body))?;
+        let body = body.unwrap_or_default();
+        sqlx::query(
+            "INSERT INTO sms_commands \
+             (id, device_id, chat_id, message_id, client_id, \"to\", body, body_enc, \
+              subscription_id, status, error, provider_id, created_at, claimed_at, \
+              lease_expires_at, acked_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL, NULL, NULL, ?)",
+        )
+        .bind(new.id.to_string())
+        .bind(&new.device_id)
+        .bind(new.chat_id.to_string())
+        .bind(new.message_id.to_string())
+        .bind(new.client_id.as_deref())
+        .bind(&new.to)
+        .bind(&body)
+        .bind(body_enc)
+        .bind(new.subscription_id)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        self.get_sms_command(new.id)
+            .await?
+            .ok_or_else(|| AppError::internal("SMS command disappeared after insert"))
+    }
+
+    pub async fn get_sms_command(&self, id: Uuid) -> Result<Option<SmsCommand>, AppError> {
+        let query = format!("SELECT {SMS_COMMAND_COLUMNS} FROM sms_commands WHERE id = ?");
+        let row = sqlx::query(&query)
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(|row| sms_command_from_row(self, row))
+            .transpose()
+    }
+
+    /// Pending commands plus claimed ones whose lease expired. The phone polls
+    /// this list, then claims each id so two senders cannot race.
+    pub async fn list_sms_commands_for_device(
+        &self,
+        device_id: &str,
+        now_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<SmsCommand>, AppError> {
+        let limit = i64::from(limit.clamp(1, 500));
+        let query = format!(
+            "SELECT {SMS_COMMAND_COLUMNS} FROM sms_commands \
+             WHERE device_id = ? AND (status = 'pending' OR (status = 'claimed' \
+               AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) \
+             ORDER BY created_at ASC, id ASC LIMIT ?"
+        );
+        let rows = sqlx::query(&query)
+            .bind(device_id)
+            .bind(now_ms)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| sms_command_from_row(self, row))
+            .collect()
+    }
+
+    /// Atomically claim a pending command or one whose claim lease expired.
+    /// Returns `None` when another device already holds an active claim or
+    /// the command is finished.
+    pub async fn claim_sms_command(
+        &self,
+        id: Uuid,
+        device_id: &str,
+        now_ms: i64,
+        lease_expires_at_ms: i64,
+    ) -> Result<Option<SmsCommand>, AppError> {
+        let result = sqlx::query(
+            "UPDATE sms_commands SET \
+               status = 'claimed', claimed_at = ?, lease_expires_at = ?, \
+               error = NULL, updated_at = ? \
+             WHERE id = ? AND device_id = ? AND (status = 'pending' OR (status = 'claimed' \
+               AND (lease_expires_at IS NULL OR lease_expires_at <= ?)))",
+        )
+        .bind(now_ms)
+        .bind(lease_expires_at_ms)
+        .bind(now_ms)
+        .bind(id.to_string())
+        .bind(device_id)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_sms_command(id).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn promote_sms_command_status(
+        &self,
+        id: Uuid,
+        device_id: &str,
+        status: SmsCommandStatus,
+        error: Option<&str>,
+        provider_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            "UPDATE sms_commands SET \
+               status = ?, \
+               error = CASE WHEN ? IN ('sent', 'delivered') THEN NULL \
+                            WHEN ? = 'failed' THEN ? ELSE error END, \
+               provider_id = COALESCE(?, provider_id), \
+               acked_at = COALESCE(acked_at, ?), \
+               updated_at = ? \
+             WHERE id = ? AND device_id = ? AND ( \
+               (? = 'failed' AND status <> 'failed') \
+               OR (status = 'failed' AND ? IN ('sent', 'delivered')) \
+               OR (? <> 'failed' AND status <> 'failed' AND ( \
+                 CASE status \
+                   WHEN 'pending' THEN 1 WHEN 'claimed' THEN 1 \
+                   WHEN 'sent' THEN 2 WHEN 'delivered' THEN 3 ELSE 0 END) < ?))",
+        )
+        .bind(status.as_str())
+        .bind(status.as_str())
+        .bind(status.as_str())
+        .bind(error)
+        .bind(provider_id)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(id.to_string())
+        .bind(device_id)
+        .bind(status.as_str())
+        .bind(status.as_str())
+        .bind(status.as_str())
+        .bind(status.as_str())
+        .bind(status.rank())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn supersede_sms_commands_for_message(
+        &self,
+        message_id: Uuid,
+        error: &str,
+        now_ms: i64,
+    ) -> Result<u64, AppError> {
+        let result = sqlx::query(
+            "UPDATE sms_commands SET status = 'expired', error = ?, updated_at = ? \
+             WHERE message_id = ? AND status IN ('pending', 'claimed')",
+        )
+        .bind(error)
+        .bind(now_ms)
+        .bind(message_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Expire commands whose phone never claimed/sent them before the deadline.
+    pub async fn expire_stale_sms_commands(
+        &self,
+        cutoff_ms: i64,
+        now_ms: i64,
+    ) -> Result<Vec<SmsCommand>, AppError> {
+        let query = format!(
+            "UPDATE sms_commands SET status = 'expired', error = 'SMS phone did not respond', \
+             updated_at = ? WHERE status IN ('pending', 'claimed') AND created_at < ? \
+             RETURNING {SMS_COMMAND_COLUMNS}"
+        );
+        let rows = sqlx::query(&query)
+            .bind(now_ms)
+            .bind(cutoff_ms)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| sms_command_from_row(self, row))
+            .collect()
+    }
+
+    /// Find an already-stored outgoing SMS that an imported system-provider
+    /// row is echoing: same chat/body, outgoing, timestamp inside the window,
+    /// and either a ppipac-sent row without a provider id or one already
+    /// tagged with an `sms:` provider id.
+    pub async fn reconcile_sms_outgoing(
+        &self,
+        chat_id: Uuid,
+        body: &str,
+        timestamp_ms: i64,
+        window_ms: i64,
+    ) -> Result<Option<Message>, AppError> {
+        let start = timestamp_ms.saturating_sub(window_ms);
+        let end = timestamp_ms.saturating_add(window_ms);
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.source = 'sms' \
+             AND m.direction = 'outgoing' AND m.deleted_at IS NULL \
+             AND m.timestamp BETWEEN ? AND ? \
+             ORDER BY ABS(m.timestamp - ?) ASC, m.timestamp ASC LIMIT 64"
+        );
+        let rows = sqlx::query(&query)
+            .bind(chat_id.to_string())
+            .bind(start)
+            .bind(end)
+            .bind(timestamp_ms)
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &rows {
+            let message = self.message_from_row(row)?;
+            if message.text.as_deref() != Some(body) {
+                continue;
+            }
+            let remote_id = self.get_remote_id(message.id).await?;
+            let compatible = remote_id
+                .as_deref()
+                .is_none_or(|remote| remote.starts_with("sms:"));
+            if compatible {
+                return Ok(Some(message));
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    pub async fn set_sms_command_lease_for_test(
+        &self,
+        id: Uuid,
+        lease_expires_at_ms: Option<i64>,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE sms_commands SET lease_expires_at = ? WHERE id = ?")
+            .bind(lease_expires_at_ms)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub async fn set_sms_command_created_at_for_test(
+        &self,
+        id: Uuid,
+        created_at_ms: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE sms_commands SET created_at = ? WHERE id = ?")
+            .bind(created_at_ms)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Saved contact name whose phone/remote id matches an SMS E.164 number.
+    pub async fn sms_contact_name(&self, phone: &str) -> Result<Option<String>, AppError> {
+        let target = search_digits(phone);
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT name, phone_number, remote_id FROM contacts \
+             WHERE name IS NOT NULL AND TRIM(name) <> '' ORDER BY updated_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &rows {
+            let matches = ["phone_number", "remote_id"].into_iter().any(|column| {
+                row.try_get::<Option<String>, _>(column)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|value| search_digits(&value) == target)
+            });
+            if matches {
+                let name: String = row.try_get("name")?;
+                let name = name.trim();
+                if !name.is_empty() {
+                    return Ok(Some(name.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// The ten LID ↔ PN pairs proven from the deployment snapshot
@@ -6773,6 +7199,65 @@ fn contact_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Contact, AppError> 
         nickname: row.try_get("nickname")?,
         phone_number: row.try_get("phone_number")?,
         avatar_url: row.try_get("avatar_url")?,
+        updated_at: from_ms(updated_at),
+    })
+}
+
+fn sms_device_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<SmsDevice, AppError> {
+    let created_at: i64 = row.try_get("created_at")?;
+    let last_seen_at: Option<i64> = row.try_get("last_seen_at")?;
+    let revoked_at: Option<i64> = row.try_get("revoked_at")?;
+    Ok(SmsDevice {
+        device_id: row.try_get("device_id")?,
+        label: row.try_get("label")?,
+        created_at: from_ms(created_at),
+        last_seen_at: last_seen_at.map(from_ms),
+        revoked_at: revoked_at.map(from_ms),
+    })
+}
+
+fn sms_command_from_row(
+    storage: &UserStorage,
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<SmsCommand, AppError> {
+    let id: String = row.try_get("id")?;
+    let id = Uuid::parse_str(&id)
+        .map_err(|error| AppError::internal(format_args!("invalid SMS command id: {error}")))?;
+    let chat_id: String = row.try_get("chat_id")?;
+    let chat_id = Uuid::parse_str(&chat_id)
+        .map_err(|error| AppError::internal(format_args!("invalid SMS chat id: {error}")))?;
+    let message_id: String = row.try_get("message_id")?;
+    let message_id = Uuid::parse_str(&message_id)
+        .map_err(|error| AppError::internal(format_args!("invalid SMS message id: {error}")))?;
+    let status: String = row.try_get("status")?;
+    let status = SmsCommandStatus::parse(&status)
+        .ok_or_else(|| AppError::internal("invalid SMS command status"))?;
+    let body: Option<String> = row.try_get("body")?;
+    let body_enc: i64 = row.try_get("body_enc")?;
+    let body = storage
+        .decrypt_text("sms_command.body", id, body, body_enc)?
+        .unwrap_or_default();
+    let created_at: i64 = row.try_get("created_at")?;
+    let claimed_at: Option<i64> = row.try_get("claimed_at")?;
+    let lease_expires_at: Option<i64> = row.try_get("lease_expires_at")?;
+    let acked_at: Option<i64> = row.try_get("acked_at")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    Ok(SmsCommand {
+        id,
+        device_id: row.try_get("device_id")?,
+        chat_id,
+        message_id,
+        client_id: row.try_get("client_id")?,
+        to: row.try_get("to")?,
+        body,
+        subscription_id: row.try_get("subscription_id")?,
+        status,
+        error: row.try_get("error")?,
+        provider_id: row.try_get("provider_id")?,
+        created_at: from_ms(created_at),
+        claimed_at: claimed_at.map(from_ms),
+        lease_expires_at: lease_expires_at.map(from_ms),
+        acked_at: acked_at.map(from_ms),
         updated_at: from_ms(updated_at),
     })
 }
@@ -7240,6 +7725,15 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
+
+    // SMS commands store their body encrypted at rest in encrypted mode.
+    ensure_column(
+        pool,
+        "sms_commands",
+        "body_enc",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
 
     // Contacts: optional user-set nickname, preserved across sync upserts.
     ensure_column(pool, "contacts", "nickname", "TEXT").await?;

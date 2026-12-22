@@ -43,6 +43,8 @@ tags:
     description: Server-side automation rules
   - name: websocket
     description: Real-time events
+  - name: sms
+    description: SMS gateway devices, command queue, and inbound ingestion
 
 paths:
   /api/v1/health:
@@ -2763,6 +2765,274 @@ paths:
         - whatsapp.status
         - error
 
+  /api/v1/sms/devices:
+    post:
+      tags: [sms]
+      operationId: registerSmsDevice
+      summary: Register or rotate the account's SMS gateway phone
+      description: |
+        Session-authenticated. The account has one active SMS phone lease, so
+        registering a device rotates/replaces any previous device token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id]
+              properties:
+                device_id:
+                  type: string
+                  maxLength: 128
+                label:
+                  type: string
+                  maxLength: 100
+      responses:
+        "200":
+          description: Plaintext device token returned once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SmsDeviceRegistration"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/sms/status:
+    get:
+      tags: [sms]
+      operationId: getSmsStatus
+      summary: Whether an SMS gateway phone is registered
+      responses:
+        "200":
+          description: SMS gateway status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SmsStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/sms/devices/revoke:
+    post:
+      tags: [sms]
+      operationId: revokeSmsDevice
+      summary: Revoke an SMS gateway device token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id]
+              properties:
+                device_id:
+                  type: string
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/sms/chats:
+    post:
+      tags: [sms]
+      operationId: createSmsChat
+      summary: Open or reuse an SMS chat for an E.164 phone number
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone:
+                  type: string
+                  example: "+420777123456"
+      responses:
+        "200":
+          description: Existing or newly created SMS chat
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [chat]
+                properties:
+                  chat:
+                    $ref: "#/components/schemas/Chat"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/sms/heartbeat:
+    post:
+      tags: [sms]
+      operationId: smsHeartbeat
+      summary: Gateway device heartbeat (device token auth)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SmsDeviceIdRequest"
+      responses:
+        "200":
+          description: Last-seen updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/sms/commands:
+    get:
+      tags: [sms]
+      operationId: listSmsCommands
+      summary: Pending or lease-expired SMS commands for this device
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Command queue
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [commands]
+                properties:
+                  commands:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SmsCommand"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/sms/commands/{id}/claim:
+    post:
+      tags: [sms]
+      operationId: claimSmsCommand
+      summary: Claim one queued SMS command with a 120s lease
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SmsDeviceIdRequest"
+      responses:
+        "200":
+          description: Claimed command
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [command]
+                properties:
+                  command:
+                    $ref: "#/components/schemas/SmsCommand"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/sms/commands/{id}/ack:
+    post:
+      tags: [sms]
+      operationId: ackSmsCommand
+      summary: Ack an SMS command outcome (idempotent, upgrades forward)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id, outcome]
+              properties:
+                device_id:
+                  type: string
+                outcome:
+                  type: string
+                  enum: [sent, delivered, failed]
+                error:
+                  type: string
+                provider_id:
+                  type: string
+      responses:
+        "200":
+          description: Ack applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  command:
+                    $ref: "#/components/schemas/SmsCommand"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/sms/inbound:
+    post:
+      tags: [sms]
+      operationId: ingestSmsInbound
+      summary: Upload inbound/imported SMS rows (idempotent batch)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SmsInboundBatch"
+      responses:
+        "200":
+          description: Batch processed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: integer
+                  inserted:
+                    type: integer
+                  reconciled:
+                    type: integer
+                  duplicates:
+                    type: integer
+                  skipped:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2882,6 +3152,98 @@ components:
             $ref: "#/components/schemas/ErrorEnvelope"
 
   schemas:
+    SmsDeviceRegistration:
+      type: object
+      required: [device_token, device_id]
+      properties:
+        device_token:
+          type: string
+        device_id:
+          type: string
+
+    SmsStatus:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        device_id:
+          type: string
+        label:
+          type: string
+        last_seen_at:
+          type: [string, "null"]
+          format: date-time
+
+    SmsDeviceIdRequest:
+      type: object
+      required: [device_id]
+      properties:
+        device_id:
+          type: string
+
+    SmsCommand:
+      type: object
+      required: [id, chat_id, message_id, to, body, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        device_id:
+          type: string
+        chat_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        client_id:
+          type: [string, "null"]
+        to:
+          type: string
+        body:
+          type: string
+        subscription_id:
+          type: [integer, "null"]
+        status:
+          type: string
+          enum: [pending, claimed, sent, delivered, failed, expired]
+        error:
+          type: [string, "null"]
+        provider_id:
+          type: [string, "null"]
+
+    SmsInboundMessage:
+      type: object
+      required: [provider_id, address, body, date_ms, direction]
+      properties:
+        provider_id:
+          type: string
+        address:
+          type: string
+        body:
+          type: string
+        date_ms:
+          type: integer
+        direction:
+          type: string
+          enum: [in, out]
+        status:
+          type: string
+          enum: [sent, delivered, failed]
+
+    SmsInboundBatch:
+      type: object
+      required: [device_id, messages]
+      properties:
+        device_id:
+          type: string
+        messages:
+          type: array
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/SmsInboundMessage"
+
     Health:
       type: object
       required: [status, version]
@@ -2908,9 +3270,11 @@ components:
     Source:
       type: string
       description: |
-        Messaging source network a bridge account can connect to.
-        Server-local ppipac rooms are not bridge sources; see `ChatSource`.
-      enum: [whatsapp, telegram, discord, slack, matrix, instagram, facebook]
+        Messaging source network a chat or bridge account can belong to.
+        Server-local ppipac rooms and server-owned SMS are not connectable
+        bridge accounts; see `ChatSource`.
+      enum:
+        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, sms]
 
     ChatSource:
       type: string
@@ -2918,9 +3282,11 @@ components:
         Where a chat or message originated. `local` is an instance-local
         ppipac room: it never touches a bridge, has `account_id: null`, and
         only accounts on this server receive copies. See
-        `docs/LOCAL-MESSAGING.md`.
+        `docs/LOCAL-MESSAGING.md`. `sms` is relayed by the user's paired
+        Android gateway phone, has `account_id: null`, and uses the peer
+        E.164 phone as its remote id.
       enum:
-        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, local]
+        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, sms, local]
 
     AccountStatus:
       type: string
@@ -3656,6 +4022,12 @@ components:
             event for the same remote id cannot resurrect one.
         source:
           $ref: "#/components/schemas/ChatSource"
+        remote_id:
+          type: [string, "null"]
+          description: |
+            Peer network id when the server exposes it; an E.164 phone for
+            SMS chats. Omitted for other sources where the bridge id stays
+            internal.
         native_polls:
           type: boolean
           description: |

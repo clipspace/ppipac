@@ -84,6 +84,10 @@ wire_enum!(Source {
     Matrix => "matrix",
     Instagram => "instagram",
     Facebook => "facebook",
+    // The account's Android phone is the SMS gateway. Never advertised as a
+    // bridge source in `Source::ALL`: it has no bridge account, just a device
+    // token and a queue of SMS commands stored per user.
+    Sms => "sms",
     // Server-local rooms and their copies. Never advertised as a bridge
     // source in `Source::ALL`, but stored on local chats/messages so their
     // provenance matches the `local` wire label.
@@ -183,6 +187,28 @@ wire_enum!(DeliveryStatus {
     Read => "read",
     Failed => "failed",
 });
+
+wire_enum!(SmsCommandStatus {
+    Pending => "pending",
+    Claimed => "claimed",
+    Sent => "sent",
+    Delivered => "delivered",
+    Failed => "failed",
+    Expired => "expired",
+});
+
+impl SmsCommandStatus {
+    #[must_use]
+    pub const fn rank(self) -> i64 {
+        match self {
+            Self::Expired => 0,
+            Self::Pending | Self::Claimed => 1,
+            Self::Sent => 2,
+            Self::Delivered => 3,
+            Self::Failed => 0,
+        }
+    }
+}
 
 impl DeliveryStatus {
     /// Monotonic order of delivery progress. Receipts only move a message
@@ -390,6 +416,53 @@ pub struct ChatParticipant {
     pub phone_number: Option<String>,
     /// `None` for a normal member.
     pub admin: Option<String>,
+}
+
+/// One phone registered as the account's SMS gateway. Token hashes never leave
+/// the server; the plaintext device token is returned once on registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmsDevice {
+    pub device_id: String,
+    pub label: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+/// Input for storage's `create_sms_command`.
+#[derive(Debug, Clone)]
+pub struct NewSmsCommand {
+    pub id: Uuid,
+    pub device_id: String,
+    pub chat_id: Uuid,
+    pub message_id: Uuid,
+    pub client_id: Option<String>,
+    pub to: String,
+    pub body: String,
+    pub subscription_id: Option<i64>,
+}
+
+/// One queued outgoing SMS. The gateway phone polls pending commands, claims
+/// one with a short lease, sends it through Android's SmsManager, and acks the
+/// result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmsCommand {
+    pub id: Uuid,
+    pub device_id: String,
+    pub chat_id: Uuid,
+    pub message_id: Uuid,
+    pub client_id: Option<String>,
+    pub to: String,
+    pub body: String,
+    pub subscription_id: Option<i64>,
+    pub status: SmsCommandStatus,
+    pub error: Option<String>,
+    pub provider_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    pub acked_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// A message queued for later delivery. `text` is only populated on the API
@@ -858,6 +931,7 @@ impl Source {
             Self::Matrix => "Matrix",
             Self::Instagram => "Instagram",
             Self::Facebook => "Facebook Messenger",
+            Self::Sms => "SMS",
             Self::Local => "ppipac",
         }
     }
@@ -872,6 +946,7 @@ impl Source {
             Self::Matrix => "https://ppipac.dev/docs/bridges#matrix",
             Self::Instagram => "https://ppipac.dev/docs/bridges#instagram",
             Self::Facebook => "https://ppipac.dev/docs/bridges#facebook",
+            Self::Sms => "https://ppipac.dev/docs/sms",
             Self::Local => "",
         }
     }
@@ -920,6 +995,9 @@ impl Source {
                 private_reply: false,
                 ..Capabilities::FULL
             },
+            // SMS is plain text handled by the phone gateway: no MMS/RCS,
+            // reactions, replies, edits, receipts, typing or polls.
+            Self::Sms => Capabilities::TEXT_ONLY,
             // Local rooms have their own matrix resolved per chat kind in the
             // API; the static fallback is the text-only lobby shape.
             Self::Local => Capabilities::TEXT_ONLY,
@@ -949,6 +1027,7 @@ impl Source {
             Self::Matrix => &MATRIX_CREDENTIALS,
             Self::Instagram => &INSTAGRAM_CREDENTIALS,
             Self::Facebook => &FACEBOOK_CREDENTIALS,
+            Self::Sms => &[],
             Self::Local => &[],
         }
     }
@@ -1465,6 +1544,13 @@ mod tests {
         assert!(Source::Local.credential_fields().is_empty());
         assert!(Source::Local.capabilities().text);
         assert!(!Source::Local.capabilities().media);
+        assert_eq!(Source::Sms.as_str(), "sms");
+        assert_eq!(Source::parse("sms"), Some(Source::Sms));
+        assert_eq!(Source::Sms.label(), "SMS");
+        assert!(Source::Sms.credential_fields().is_empty());
+        assert_eq!(Source::Sms.capabilities(), Capabilities::TEXT_ONLY);
+        assert!(!Source::ALL.contains(&Source::Sms));
+        assert!(!Source::ALL.contains(&Source::Local));
         for status in [
             AccountStatus::Disconnected,
             AccountStatus::Connecting,

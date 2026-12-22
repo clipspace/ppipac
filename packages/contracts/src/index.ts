@@ -318,10 +318,12 @@ export interface SessionResponse {
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
 /**
- * Networks a bridge account can belong to.
+ * Networks a chat or bridge account can belong to.
  *
  * A bridge source is a remote network that ppipac connects to. It is *not* the
- * same thing as a chat source: a chat may also be server-local.
+ * same thing as a chat source: a chat may also be server-local or SMS, and
+ * `sms` is server-owned (the paired Android phone is the gateway, there is no
+ * bridge account).
  */
 export type Source =
   | "whatsapp"
@@ -330,7 +332,8 @@ export type Source =
   | "slack"
   | "matrix"
   | "instagram"
-  | "facebook";
+  | "facebook"
+  | "sms";
 
 /**
  * Where a chat or message originated.
@@ -339,10 +342,15 @@ export type Source =
  * public internet; the server fans copies out to accounts on this instance
  * only. The server identifies these chats by a null `account_id` and an
  * internal `remote_id` starting with `ppipac:`. See `docs/LOCAL-MESSAGING.md`.
+ * `sms` chats are relayed through the user's paired Android phone; they also
+ * have `account_id: null` and the peer E.164 phone as `remote_id`.
  */
 export type ChatSource = Source | "local";
 
-/** All bridge sources. `local` is deliberately absent: it cannot be connected. */
+/** Stable id of the server-owned SMS chat source. */
+export const SMS_SOURCE_ID = "sms" as const satisfies ChatSource;
+
+/** All bridge sources. `local` and server-owned `sms` are deliberately absent. */
 export const BRIDGE_SOURCES = [
   "whatsapp",
   "telegram",
@@ -521,8 +529,20 @@ export const LOCAL_SOURCE_METADATA: SourceMetadata = {
  * includes `local`. Credential fields are intentionally empty here; clients
  * that need them must use the live response.
  */
+export const SMS_SOURCE_METADATA: SourceMetadata = {
+  id: "sms",
+  label: "SMS",
+  capabilities: {
+    ...NO_CAPABILITIES,
+    text: true,
+  },
+  credential_fields: [],
+  docs_url: "https://ppipac.dev/docs/sms",
+};
+
 export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   local: LOCAL_SOURCE_METADATA,
+  sms: SMS_SOURCE_METADATA,
   whatsapp: {
     id: "whatsapp",
     label: "WhatsApp",
@@ -663,10 +683,12 @@ export interface Chat {
    * set here. `muted` is the effective mute of the two.
    */
   muted_until?: string | null;
-  /** Where the chat originated; `local` is a server-local room. */
+  /** Where the chat originated; `local` is a server-local room, `sms` is server-owned. */
   source: ChatSource;
-  /** Bridge account that owns the chat; null for legacy and local chats. */
+  /** Bridge account that owns the chat; null for legacy, local and SMS chats. */
   account_id?: string | null;
+  /** Peer network id when the server exposes it (E.164 phone for SMS chats). */
+  remote_id?: string | null;
   /**
    * True when a poll created here is sent to the network as a native poll.
    * The server already applies its account fallback, so clients should trust

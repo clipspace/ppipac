@@ -21,7 +21,7 @@ use crate::db::ScheduledClaim;
 use crate::error::AppError;
 use crate::models::{
     from_ms, now, now_ms, Chat, DeliveryStatus, Direction, MediaKind, Message, MessageKind,
-    NewMessage, ScheduledMessage, ScheduledStatus, StorageMode, User,
+    NewMessage, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
@@ -161,6 +161,11 @@ async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
                 crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
             }
         }
+        if let Err(error) =
+            crate::sms::expire_stale_for_storage(state, &storage, user.id, now).await
+        {
+            tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+        }
     }
     Ok(())
 }
@@ -191,6 +196,9 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     let (source, account, capabilities) =
         crate::api::chat_capabilities(state, user.id, &chat).await?;
 
+    if source == Source::Sms {
+        return fail(state, &claim, "unsupported_capability").await;
+    }
     if claim.thread_id.is_some() && !capabilities.threads {
         return fail(state, &claim, "unsupported_capability").await;
     }

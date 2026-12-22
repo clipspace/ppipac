@@ -169,8 +169,8 @@ impl AppState {
                 &self.bridge_chat
             }
             Source::Instagram | Source::Facebook => &self.bridge_meta,
-            // Local rooms never route through a bridge.
-            Source::Local => &self.bridge_chat,
+            // SMS and local rooms never route through a bridge.
+            Source::Sms | Source::Local => &self.bridge_chat,
         }
     }
 

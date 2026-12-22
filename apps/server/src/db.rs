@@ -439,6 +439,118 @@ impl Database {
         Ok(())
     }
 
+    /// Register (or rotate) an SMS gateway device token. The account has one
+    /// active phone lease: every older token of this user is revoked in the
+    /// same transaction.
+    pub async fn register_sms_device_token(
+        &self,
+        user_id: Uuid,
+        device_id: &str,
+        token_hash: &[u8; 32],
+        label: Option<&str>,
+    ) -> Result<(), AppError> {
+        let user = user_id.to_string();
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE sms_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO sms_devices \
+             (token_hash, user_id, device_id, label, created_at, last_seen_at, revoked_at) \
+             VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+        )
+        .bind(token_hash.as_slice())
+        .bind(&user)
+        .bind(device_id)
+        .bind(label)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Look up an SMS gateway token without opening the encrypted vault. A
+    /// missing row and a revoked row both authenticate as `None`; the caller
+    /// returns 401 either way.
+    pub async fn find_sms_device_auth(
+        &self,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<(Uuid, String)>, AppError> {
+        let row = sqlx::query(
+            "SELECT user_id, device_id, revoked_at FROM sms_devices WHERE token_hash = ?",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let revoked_at: Option<i64> = row.try_get("revoked_at")?;
+        if revoked_at.is_some() {
+            return Ok(None);
+        }
+        let user_id: String = row.try_get("user_id")?;
+        let user_id = Uuid::parse_str(&user_id)
+            .map_err(|error| AppError::internal(format_args!("invalid user id: {error}")))?;
+        let device_id: String = row.try_get("device_id")?;
+        Ok(Some((user_id, device_id)))
+    }
+
+    pub async fn touch_sms_device_token(
+        &self,
+        token_hash: &[u8; 32],
+        at_ms: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE sms_devices SET last_seen_at = ? WHERE token_hash = ?")
+            .bind(at_ms)
+            .bind(token_hash.as_slice())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Newest heartbeat for an active device, used by `/sms/status` to include
+    /// heartbeats that happened while the encrypted vault was locked.
+    pub async fn sms_device_last_seen(
+        &self,
+        user_id: Uuid,
+        device_id: &str,
+    ) -> Result<Option<i64>, AppError> {
+        let row: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT last_seen_at FROM sms_devices \
+             WHERE user_id = ? AND device_id = ? AND revoked_at IS NULL \
+             ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT 1",
+        )
+        .bind(user_id.to_string())
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.flatten())
+    }
+
+    pub async fn revoke_sms_device_tokens(
+        &self,
+        user_id: Uuid,
+        device_id: &str,
+    ) -> Result<u64, AppError> {
+        let result = sqlx::query(
+            "UPDATE sms_devices SET revoked_at = ? \
+             WHERE user_id = ? AND device_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now_ms())
+        .bind(user_id.to_string())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Upsert a validated batch in one transaction, so a partial write can
     /// never leave the settings screen half-applied.
     pub async fn set_user_preferences(
@@ -1971,6 +2083,20 @@ const SERVER_SCHEMA: &[&str] = &[
         PRIMARY KEY(user_id, token)
     )",
     "CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token)",
+    // SMS gateway device-token auth lives in the global DB for the same reason
+    // as push tokens: the phone must authenticate and heartbeat while the vault
+    // is locked. The per-user messages.db mirrors the device list for status.
+    "CREATE TABLE IF NOT EXISTS sms_devices (
+        token_hash BLOB PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        label TEXT,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER,
+        revoked_at INTEGER
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_sms_devices_user \
+        ON sms_devices(user_id, revoked_at)",
     "CREATE TABLE IF NOT EXISTS scheduled_messages (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -23,6 +23,7 @@ mod push;
 mod rules;
 mod scheduler;
 mod search;
+mod sms;
 mod state;
 mod storage;
 mod updates;
