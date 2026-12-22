@@ -6,6 +6,7 @@ import Link from "next/link";
 import type { Chat, Reminder } from "@ppipac/contracts";
 
 import { useAuth } from "@/components/providers";
+import { Avatar } from "@/components/avatar";
 import { useRealtime } from "@/components/realtime-provider";
 import { SourceBadge } from "@/components/source-badge";
 import { ConnectionState } from "@/components/connection-state";
@@ -34,10 +35,10 @@ import {
   CAPABILITY_LABELS,
   capabilityLimitations,
 } from "@/lib/capabilities";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   chatSource,
   formatFullTimestamp,
-  initials,
 } from "@/lib/format";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 
@@ -224,12 +225,13 @@ export function DetailsDrawer({
         <div className="space-y-6 px-4 py-5">
           <section>
             <div className="flex items-center gap-3">
-              <span
-                aria-hidden="true"
-                className="grid h-12 w-12 place-items-center rounded-full border border-rule bg-paper-sunk text-sm font-semibold uppercase text-moss"
-              >
-                {initials(chat.title)}
-              </span>
+              <Avatar
+                name={chat.title}
+                chatId={chat.id}
+                enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+                size={48}
+                eager
+              />
               <div className="min-w-0">
                 <p className="truncate text-md font-semibold text-ink" title={chat.title}>
                   {chat.title}

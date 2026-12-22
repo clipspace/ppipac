@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chat, Message } from "@ppipac/contracts";
 
+import { Avatar } from "@/components/avatar";
 import { Composer, type ComposerSendInput } from "@/components/composer";
 import { MessageItem } from "@/components/message-item";
 import { SourceBadge } from "@/components/source-badge";
@@ -18,8 +19,8 @@ import {
 import {
   formatTime,
   groupMessages,
-  initials,
 } from "@/lib/format";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { isApiError } from "@/lib/api";
 import type {
   BridgeAccount,
@@ -286,12 +287,13 @@ export function Conversation({
           <ChevronLeftIcon className="h-5 w-5" />
         </button>
 
-        <span
-          aria-hidden="true"
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-rule bg-paper-sunk text-2xs font-semibold text-moss"
-        >
-          {initials(chat.title)}
-        </span>
+        <Avatar
+          name={chat.title}
+          chatId={chat.id}
+          enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+          size={36}
+          eager
+        />
 
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-md font-semibold text-ink" title={chat.title}>
@@ -460,6 +462,13 @@ export function Conversation({
                   {day.groups.map((group) => {
                     const outgoing = group.direction === "outgoing";
                     const lastIndex = group.messages.length - 1;
+                    const firstMessage =
+                      group.messages[0] ?? group.messages[lastIndex]!;
+                    const sender = senderName(firstMessage, chat);
+                    const showSenderAvatar =
+                      !outgoing &&
+                      (chat.kind === "group" || chat.kind === "channel") &&
+                      Boolean(firstMessage.sender_id);
                     return (
                       <div
                         key={group.key}
@@ -470,8 +479,18 @@ export function Conversation({
                         }
                       >
                         <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
+                          {showSenderAvatar ? (
+                            <Avatar
+                              name={sender}
+                              chatId={chat.id}
+                              senderId={firstMessage.sender_id}
+                              enabled={sourceHasProfilePhotos(source)}
+                              size={20}
+                              className="self-center"
+                            />
+                          ) : null}
                           <span className="msg-sender font-medium text-ink">
-                            {senderName(group.messages[0] ?? group.messages[lastIndex]!, chat)}
+                            {sender}
                           </span>
                           <time dateTime={group.timestamp}>
                             {formatTime(group.timestamp)}

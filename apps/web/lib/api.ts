@@ -1085,6 +1085,66 @@ export const api = {
     });
   },
 
+  /**
+   * Authenticated profile photo bytes (chat or group sender). `signal` lets a
+   * row that scrolled away cancel the request; a hung server is cut off too.
+   */
+  async avatarBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const token = authToken();
+    if (!token) {
+      throw new ApiError(401, "unauthorized", "No session token");
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15_000);
+
+    try {
+      let response: Response;
+      try {
+        response = await fetch(`${API_BASE}${path}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "image/*",
+          },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (timedOut) {
+          throw new ApiError(
+            0,
+            "server_unreachable",
+            "The avatar request timed out.",
+          );
+        }
+        if (controller.signal.aborted) throw error;
+        throw new ApiError(
+          0,
+          "server_unreachable",
+          "Could not reach the ppipac server.",
+        );
+      }
+
+      if (!response.ok) {
+        const { code, message } = await parseError(response);
+        notifyStatus(response.status);
+        throw new ApiError(response.status, code, message);
+      }
+
+      return response.blob();
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  },
+
   async mediaBlob(
     mediaId: string,
     options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},

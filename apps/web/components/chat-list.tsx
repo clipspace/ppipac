@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { Chat } from "@ppipac/contracts";
 
+import { Avatar } from "@/components/avatar";
 import { useConnections } from "@/components/connections-provider";
 import { SourceBadge } from "@/components/source-badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,8 @@ import {
 } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { sourceOrder } from "@/lib/sources";
-import { formatRelativeTime, chatPreview, initials } from "@/lib/format";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { formatRelativeTime, chatPreview } from "@/lib/format";
 import { isSnoozed, formatDueTime } from "@/lib/scheduling";
 import { isApiError } from "@/lib/api";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
@@ -482,16 +484,14 @@ export function ChatList({
                         : "hover:bg-[color-mix(in_srgb,var(--color-paper)_55%,transparent)]"
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border text-2xs font-semibold uppercase ${
-                        chat.unread_count > 0
-                          ? "border-ink bg-ink text-paper"
-                          : "border-rule bg-paper text-moss"
-                      }`}
-                    >
-                      {initials(chat.title)}
-                    </span>
+                    <Avatar
+                      name={chat.title}
+                      chatId={chat.id}
+                      enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+                      size={36}
+                      tone={chat.unread_count > 0 ? "unread" : "default"}
+                      className="mt-0.5"
+                    />
 
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline justify-between gap-2">
