@@ -17,6 +17,7 @@ export interface BackgroundNotificationResponse {
   notificationId: string;
   notificationDate: number | string | null;
   messageId: string | null;
+  title: string | null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -54,6 +55,7 @@ export function parseBackgroundNotificationResponse(
     notificationDate:
       typeof date === "number" || typeof date === "string" ? date : null,
     messageId: nonEmptyString(data?.message_id),
+    title: nonEmptyString(content?.title),
   };
 }
 

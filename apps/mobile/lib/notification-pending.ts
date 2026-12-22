@@ -46,35 +46,51 @@ async function readPending(): Promise<PendingNotificationStep[]> {
   }
 }
 
-export async function rememberPendingStep(
-  step: PendingNotificationStep,
-): Promise<void> {
-  try {
-    const pending = await readPending();
-    const next =
-      step.type === "queue-open-chat"
-        ? pending.filter(
-            (item) =>
-              !(item.type === "queue-open-chat" && item.chatId === step.chatId),
-          )
-        : step.type === "queue-route"
-          ? pending.filter((item) => item.type !== "queue-route")
-          : pending;
-    next.push(step);
-    await kv.setItem(PENDING_KEY, JSON.stringify(next.slice(-MAX_PENDING)));
-  } catch {
-    // Storage gone: the live response replay still covers an app that is open.
-  }
+/** Serialize read-modify-write cycles so concurrent actions cannot drop steps. */
+let pendingQueue: Promise<void> = Promise.resolve();
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = pendingQueue.then(task, task);
+  pendingQueue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
 }
 
-export async function takePendingSteps(): Promise<PendingNotificationStep[]> {
-  const pending = await readPending();
-  if (pending.length > 0) {
+export function rememberPendingStep(
+  step: PendingNotificationStep,
+): Promise<void> {
+  return enqueue(async () => {
     try {
-      await kv.removeItem(PENDING_KEY);
+      const pending = await readPending();
+      const next =
+        step.type === "queue-open-chat"
+          ? pending.filter(
+              (item) =>
+                !(item.type === "queue-open-chat" && item.chatId === step.chatId),
+            )
+          : step.type === "queue-route"
+            ? pending.filter((item) => item.type !== "queue-route")
+            : pending;
+      next.push(step);
+      await kv.setItem(PENDING_KEY, JSON.stringify(next.slice(-MAX_PENDING)));
     } catch {
-      // A failed clear only risks replaying an idempotent action.
+      // Storage gone: the live response replay still covers an app that is open.
     }
-  }
-  return pending;
+  });
+}
+
+export function takePendingSteps(): Promise<PendingNotificationStep[]> {
+  return enqueue(async () => {
+    const pending = await readPending();
+    if (pending.length > 0) {
+      try {
+        await kv.removeItem(PENDING_KEY);
+      } catch {
+        // A failed clear only risks replaying an idempotent action.
+      }
+    }
+    return pending;
+  });
 }

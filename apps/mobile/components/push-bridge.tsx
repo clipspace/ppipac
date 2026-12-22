@@ -1,6 +1,6 @@
 //Co-created by ai SubQ Savant 1.4
 import { useEffect, useRef } from "react";
-import { Platform, ToastAndroid } from "react-native";
+import { AppState, Platform, ToastAndroid } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
@@ -9,7 +9,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
 import { translateCurrent } from "@/lib/i18n/locales";
-import { saveDraft } from "@/lib/local-prefs";
+import { flushDraftSave, saveDraft } from "@/lib/local-prefs";
 import { upsertChatRow } from "@/lib/message-cache";
 import {
   NOTIFICATION_ACTIONS,
@@ -24,6 +24,10 @@ import {
 } from "@/lib/notification-handled";
 import { takePendingSteps } from "@/lib/notification-pending";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import {
+  finishNotificationReply,
+  takeStaleReplyDrafts,
+} from "@/lib/reply-confirmation";
 import type { ChatRow } from "@/lib/types";
 import {
   chatIdFromNotification,
@@ -121,6 +125,14 @@ export function PushBridge() {
       });
       if (!claimNotificationResponse(key)) return;
 
+      // Clear right after claiming so a process kill during the network send
+      // cannot replay this response on the next launch.
+      try {
+        Notifications.clearLastNotificationResponse();
+      } catch {
+        // Older expo-notifications: the `handled` key still covers this run.
+      }
+
       const data = response.notification.request.content.data as
         | Record<string, unknown>
         | undefined;
@@ -128,11 +140,17 @@ export function PushBridge() {
         typeof data?.message_id === "string" && data.message_id.length > 0
           ? data.message_id
           : null;
+      const chatId = chatIdFromNotification(response);
+      const title =
+        typeof response.notification.request.content.title === "string"
+          ? response.notification.request.content.title
+          : null;
+      const isReply = response.actionIdentifier === NOTIFICATION_ACTIONS.reply;
       const steps = planNotificationResponse({
         action: response.actionIdentifier,
         isDefaultAction:
           response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER,
-        chatId: chatIdFromNotification(response),
+        chatId,
         text: response.userText ?? "",
         route: typeof data?.route === "string" ? data.route : null,
         notificationId: identifier,
@@ -141,15 +159,29 @@ export function PushBridge() {
         unlocked: statusRef.current === "unlocked",
         activeChatId: getActiveChatForNotifications(),
       });
+      if (
+        isReply &&
+        chatId &&
+        !steps.some((step) => step.type === "send" || step.type === "draft")
+      ) {
+        // Empty reply: clear the neutral placeholder, never claim success.
+        await finishNotificationReply({
+          chatId,
+          sent: false,
+          title,
+        });
+      }
 
       for (const step of steps) {
         switch (step.type) {
           case "dismiss":
-            // Ends the system's reply spinner. The native receiver usually
-            // did this already; a failure here must not stop the rest.
-            await Notifications.dismissNotificationAsync(identifier).catch(
-              () => {},
-            );
+            // The native receiver already owns the reply slot; dismissing by
+            // identifier here could cancel the placeholder or a newer banner.
+            if (!isReply) {
+              await Notifications.dismissNotificationAsync(identifier).catch(
+                () => {},
+              );
+            }
             break;
           case "open-chat":
             // The reader may have opened that conversation between planning
@@ -177,17 +209,25 @@ export function PushBridge() {
             );
             if (outcome.draft) {
               await saveDraft(outcome.draft.chatId, outcome.draft.text);
+              await flushDraftSave();
             }
-            if (sent) {
-              // A summary or older banner can still be visible after the
-              // native cancel; dismiss the chat's notification slot for sure.
-              await dismissChatNotification(step.chatId);
-            }
+            await finishNotificationReply({
+              chatId: step.chatId,
+              sent,
+              title,
+              text: sent ? outcome.notice : null,
+            });
             notice(outcome.notice);
             break;
           }
           case "draft":
             await saveDraft(step.chatId, step.text);
+            await flushDraftSave();
+            await finishNotificationReply({
+              chatId: step.chatId,
+              sent: false,
+              title,
+            });
             notice(translateCurrent("notifications.replyNotSent"));
             break;
           case "mark-read":
@@ -218,12 +258,6 @@ export function PushBridge() {
         }
       }
 
-      // Do not replay the same response on the next app start.
-      try {
-        Notifications.clearLastNotificationResponse();
-      } catch {
-        // Older expo-notifications: the `handled` key still covers this run.
-      }
     };
 
     const subscription =
@@ -235,6 +269,27 @@ export function PushBridge() {
     });
     return () => subscription.remove();
   }, [router]);
+
+  // Recover inline replies whose cached PendingIntent lost its notification
+  // payload: native saved the text; restore it as a draft and open the chat.
+  useEffect(() => {
+    if (status !== "unlocked") return;
+    const reconcile = async () => {
+      const stale = await takeStaleReplyDrafts();
+      for (const item of stale) {
+        await saveDraft(item.chatId, item.text);
+        await flushDraftSave();
+        if (getActiveChatForNotifications() !== item.chatId) {
+          openChatFromNotification(router, item.chatId);
+        }
+      }
+    };
+    void reconcile();
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") void reconcile();
+    });
+    return () => subscription.remove();
+  }, [router, status]);
 
   useEffect(() => {
     if (status !== "unlocked") return;

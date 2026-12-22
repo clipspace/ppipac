@@ -36,7 +36,22 @@ describe("background notification response payload", () => {
       notificationId: "chat-1",
       notificationDate: 1765000000000,
       messageId: "message-1",
+      title: "Ada",
     });
+  });
+
+  it("keeps a missing title as null for the confirmation fallback", () => {
+    const parsed = parseBackgroundNotificationResponse({
+      actionIdentifier: NOTIFICATION_ACTIONS.reply,
+      notification: {
+        date: 1,
+        request: {
+          identifier: "chat-1",
+          content: { data: { chat_id: "chat-1" } },
+        },
+      },
+    });
+    expect(parsed?.title).toBeNull();
   });
 
   it("ignores payloads that are not notification responses", () => {

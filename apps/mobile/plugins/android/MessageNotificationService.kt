@@ -24,8 +24,6 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.Parcel
 import android.os.Parcelable
 import android.os.Process
@@ -42,6 +40,7 @@ import androidx.core.graphics.PathParser
 import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dev.ppipac.mobile.notifications.ReplyConfirmation
 import dev.ppipac.mobile.sms.SmsSync
 import expo.modules.notifications.notifications.model.NotificationAction
 import expo.modules.notifications.notifications.model.NotificationRequest
@@ -223,6 +222,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       // The server normally suppresses these before FCM; this guards a race
       // or a payload that already carries the flag.
       if (chatId != null) {
+        ReplyConfirmation.noteBannerPosted(this, chatId)
         NotificationManagerCompat.from(this).cancel(chatId, CHILD_ID)
         removeThread(this, chatId)
         updateSummary(this)
@@ -423,6 +423,10 @@ class MessageNotificationService : FirebaseMessagingService() {
     // One tag per chat: a new message replaces the banner for that
     // conversation instead of stacking, and the history inside it grows.
     val tag = chatId ?: message.messageId
+    // Invalidates any pending inline-reply confirmation for this chat before
+    // the new banner lands: a delayed cleanup or late "sent" update must never
+    // replace this message.
+    if (chatId != null) ReplyConfirmation.noteBannerPosted(this, chatId)
     try {
       NotificationManagerCompat.from(this).notify(tag, CHILD_ID, builder.build())
     } catch (error: SecurityException) {
@@ -984,22 +988,33 @@ class NotificationActionReceiver : BroadcastReceiver() {
     // spinner always ends.
     if (chatId != null) manager.cancel(chatId, CHILD_ID)
 
+    val text = RemoteInput.getResultsFromIntent(intent)
+      ?.getCharSequence(USER_TEXT_KEY)
+      ?.toString()
     if (isReply) {
       // Android keeps a directly-replied notification alive (extended lifetime
       // by direct reply) until the app posts an update with the same tag/id;
       // cancel() alone is ignored and SystemUI's spinner spins forever. Post a
-      // short silent confirmation to the same slot so the spinner stops, then
-      // let it disappear on its own (plus a delayed cancel as a backup).
-      val slotTag = chatId ?: tag
-      if (slotTag != null) {
-        val remaining = chatId == null || readThreads(context).isNotEmpty()
-        confirmReply(context, slotTag, id, notification, remaining)
+      // neutral, self-expiring update so the spinner stops now; the real
+      // "sent" confirmation arrives from JS only after the send succeeds.
+      if (notification != null) {
+        val slotTag = chatId ?: tag
+        if (slotTag != null) {
+          val remaining = chatId == null || readThreads(context).isNotEmpty()
+          ReplyConfirmation.beginReply(
+            context,
+            slotTag,
+            notification.notificationRequest.content.title?.trim().orEmpty(),
+            remaining,
+          )
+        }
+      } else if (chatId != null && !text.isNullOrBlank()) {
+        // A PendingIntent cached by an older APK can outlive its notification
+        // payload. Keep the reply as a draft for the next foreground launch
+        // instead of dropping it - and never claim it was sent.
+        ReplyConfirmation.saveStaleReply(context, chatId, text)
       }
     }
-
-    val text = RemoteInput.getResultsFromIntent(intent)
-      ?.getCharSequence(USER_TEXT_KEY)
-      ?.toString()
     if (notification != null) {
       forward(context, notification, actionId, text)
     }
@@ -1011,53 +1026,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
       removeThread(context, chatId)
       updateSummary(context)
     }
-  }
-}
-
-/**
- * Replace the replied banner with a silent, self-expiring confirmation.
- *
- * SystemUI's inline-reply spinner is part of an extended-lifetime notification
- * and only clears when the app posts an update to the same tag/id. The update
- * is not grouped when the replied chat was the last conversation, so it cannot
- * leave an orphaned child under a cancelled group summary.
- */
-private fun confirmReply(
-  context: Context,
-  tag: String,
-  id: Int,
-  notification: ExpoNotification?,
-  grouped: Boolean,
-) {
-  val title = notification?.notificationRequest?.content?.title?.trim().orEmpty()
-    .ifEmpty { "ppipac" }
-  val builder = NotificationCompat.Builder(context, ensureChannel(context))
-    .setSmallIcon(context.applicationInfo.icon)
-    .setContentTitle(title)
-    .setContentText("Message sent")
-    .setAutoCancel(true)
-    .setOnlyAlertOnce(true)
-    .setSilent(true)
-    .setTimeoutAfter(REPLY_CONFIRM_TIMEOUT_MS)
-  if (grouped) {
-    builder
-      .setGroup(GROUP_KEY)
-      .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-  }
-  try {
-    NotificationManagerCompat.from(context).notify(tag, id, builder.build())
-    // Some ROMs do not honour setTimeoutAfter on a replaced notification; a
-    // delayed cancel is the backup while this process is still alive.
-    val appContext = context.applicationContext
-    Handler(Looper.getMainLooper()).postDelayed({
-      try {
-        NotificationManagerCompat.from(appContext).cancel(tag, id)
-      } catch (error: SecurityException) {
-        Log.w(TAG, "could not clear the reply confirmation", error)
-      }
-    }, REPLY_CONFIRM_TIMEOUT_MS + 400L)
-  } catch (error: SecurityException) {
-    Log.w(TAG, "could not post the reply confirmation", error)
   }
 }
 

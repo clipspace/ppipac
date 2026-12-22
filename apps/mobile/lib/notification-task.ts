@@ -11,7 +11,10 @@
  * NotificationForwarderActivity and open the app normally.
  *
  * `push-bridge` handles the same response in a live backgrounded app; both
- * paths share `claimNotificationResponse` so only one executes it.
+ * paths share `claimNotificationResponse` so only one executes it. When the
+ * headless task wins while the app process is alive, the live listener skips
+ * its cache refresh / Toast for Mute and Mark as Read; the server still gets
+ * the action, only the immediate in-app feedback is omitted.
  */
 
 import { Platform } from "react-native";
@@ -28,6 +31,7 @@ import {
   isAppUnlockedForNotifications,
 } from "./notification-handled";
 import {
+  NOTIFICATION_ACTIONS,
   notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
@@ -38,6 +42,7 @@ import {
   parseBackgroundNotificationResponse,
 } from "./notification-task-payload";
 import { CHANNEL_ID, dismissChatNotification } from "./push";
+import { finishNotificationReply } from "./reply-confirmation";
 import { openQuickDevice } from "./quick-unlock";
 import { loadServerUrl, readSession } from "./settings";
 
@@ -107,16 +112,40 @@ export async function runBackgroundNotificationResponse(
   });
   if (!claimNotificationResponse(key)) return;
 
+  // Clear the stored response right after claiming it: a network send can be
+  // slow and a cold process restart would otherwise replay it with an empty
+  // claim map. The deterministic reply client_id still protects a resend.
+  try {
+    Notifications.clearLastNotificationResponse();
+  } catch {
+    // Older expo-notifications or no emitter module: nothing to clear.
+  }
+
+  const isReply = response.action === NOTIFICATION_ACTIONS.reply;
   try {
     const unlocked =
       isAppUnlockedForNotifications() || (await prepareHeadlessVault());
     const steps = planNotificationResponse(
       backgroundPlannerInput(response, unlocked),
     );
+    if (
+      isReply &&
+      response.chatId &&
+      !steps.some((step) => step.type === "send" || step.type === "draft")
+    ) {
+      // Empty reply: clear the neutral placeholder, never claim success.
+      await finishNotificationReply({
+        chatId: response.chatId,
+        sent: false,
+        title: response.title,
+      });
+    }
     for (const step of steps) {
       switch (step.type) {
         case "dismiss":
-          if (response.notificationId) {
+          // The native receiver already owns the reply slot; dismissing here
+          // could cancel the neutral placeholder or a newer message banner.
+          if (!isReply && response.notificationId) {
             await Notifications.dismissNotificationAsync(
               response.notificationId,
             ).catch(() => {});
@@ -137,9 +166,13 @@ export async function runBackgroundNotificationResponse(
             await saveDraft(outcome.draft.chatId, outcome.draft.text);
             await flushDraftSave();
           }
-          if (sent) {
-            await dismissChatNotification(step.chatId);
-          } else {
+          await finishNotificationReply({
+            chatId: step.chatId,
+            sent,
+            title: response.title,
+            text: sent ? outcome.notice : null,
+          });
+          if (!sent) {
             // Keep the chat reachable with its draft once the user unlocks.
             await rememberPendingStep({
               type: "queue-open-chat",
@@ -152,6 +185,11 @@ export async function runBackgroundNotificationResponse(
         case "draft":
           await saveDraft(step.chatId, step.text);
           await flushDraftSave();
+          await finishNotificationReply({
+            chatId: step.chatId,
+            sent: false,
+            title: response.title,
+          });
           await notifyReplyFailure(step.chatId);
           break;
         case "mark-read":
@@ -183,12 +221,6 @@ export async function runBackgroundNotificationResponse(
     }
   } catch {
     // A headless run must never reject back into expo's task bridge.
-  } finally {
-    try {
-      Notifications.clearLastNotificationResponse();
-    } catch {
-      // Older expo-notifications or no emitter module: nothing to clear.
-    }
   }
 }
 
