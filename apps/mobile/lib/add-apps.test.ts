@@ -113,6 +113,7 @@ describe("add-apps source classification", () => {
       "matrix",
       "instagram",
       "facebook",
+      "sms",
     ]);
   });
 
@@ -149,18 +150,24 @@ describe("add-apps launcher entries", () => {
   it("partitions every source into exactly one section", () => {
     const accounts = [account("telegram"), account("facebook", "error")];
     for (const whatsappConnected of [false, true]) {
-      const connected = launcherSources(
-        accounts,
-        whatsappConnected,
-        "connected",
-      );
-      const rest = launcherSources(
-        accounts,
-        whatsappConnected,
-        "disconnected",
-      );
-      expect([...connected, ...rest].sort()).toEqual([...SOURCE_IDS].sort());
-      expect(connected.filter((source) => rest.includes(source))).toEqual([]);
+      for (const smsConnected of [false, true]) {
+        const connected = launcherSources(
+          accounts,
+          whatsappConnected,
+          "connected",
+          smsConnected,
+        );
+        const rest = launcherSources(
+          accounts,
+          whatsappConnected,
+          "disconnected",
+          smsConnected,
+        );
+        expect([...connected, ...rest].sort()).toEqual([...SOURCE_IDS].sort());
+        expect(connected.filter((source) => rest.includes(source))).toEqual([]);
+        expect(connected.includes("sms")).toBe(smsConnected);
+        expect(rest.includes("sms")).toBe(!smsConnected);
+      }
     }
   });
 
@@ -171,6 +178,12 @@ describe("add-apps launcher entries", () => {
       true,
     );
     expect(sourceConnected("telegram", [], false)).toBe(false);
+  });
+
+  it("counts SMS from the phone gateway, not from accounts", () => {
+    expect(sourceConnected("sms", [], false, false)).toBe(false);
+    expect(sourceConnected("sms", [], false, true)).toBe(true);
+    expect(sourceConnected("sms", [account("sms")], false, false)).toBe(false);
   });
 });
 

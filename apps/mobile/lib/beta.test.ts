@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountForChat,
+  accountsForSource,
   applyLoginResult,
   applyPollVote,
   applyQrResult,
@@ -130,9 +131,10 @@ function message(overrides: Partial<BetaMessage> = {}): BetaMessage {
 }
 
 describe("source metadata and gating", () => {
-  it("ships all seven beta sources with fallback metadata", () => {
-    expect(DEFAULT_SOURCES).toHaveLength(7);
+  it("ships all eight beta sources with fallback metadata", () => {
+    expect(DEFAULT_SOURCES).toHaveLength(8);
     expect(sourceLabel("instagram")).toBe("Instagram");
+    expect(sourceLabel("sms")).toBe("SMS");
     expect(sourceLabel("local")).toBe("ppipac");
   });
 
@@ -193,6 +195,28 @@ describe("source metadata and gating", () => {
     );
     expect(caps.native_polls).toBe(true);
     expect(caps.threads).toBe(false);
+  });
+
+  it("keeps SMS text-only and account-free", () => {
+    const caps = capabilitiesForChat(
+      chat({ source: "sms", account_id: null, kind: "direct" }),
+      [],
+    );
+    expect(caps.text).toBe(true);
+    // No read reports from SMS; the chat screen still marks it read locally.
+    expect(caps.read_receipts).toBe(false);
+    expect(caps.media).toBe(false);
+    expect(caps.attachments).toBe(false);
+    expect(caps.reactions).toBe(false);
+    expect(caps.replies).toBe(false);
+    expect(caps.edits).toBe(false);
+    expect(caps.deletes).toBe(false);
+    expect(caps.native_polls).toBe(false);
+    expect(caps.local_polls).toBe(false);
+    expect(caps.typing).toBe(false);
+    expect(caps.mentions).toBe(false);
+    // No bridge account: the phone gateway is not an account row.
+    expect(accountsForSource([], "sms")).toEqual([]);
   });
 
   it("does not offer poll creation where a source has no poll support", () => {
@@ -442,7 +466,7 @@ describe("normalisation", () => {
     expect(telegram?.label).toBe("Telegram (work)");
     expect(telegram?.capabilities.native_polls).toBe(false);
     expect(telegram?.capabilities.text).toBe(true);
-    expect(sources).toHaveLength(7);
+    expect(sources).toHaveLength(8);
   });
 
   it("masks secret fields from the server's kind/secret metadata", () => {

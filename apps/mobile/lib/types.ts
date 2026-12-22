@@ -24,7 +24,8 @@ export type Source =
   | "slack"
   | "matrix"
   | "instagram"
-  | "facebook";
+  | "facebook"
+  | "sms";
 
 /** Chat.source in the beta contract plus the pre-beta `local` value. */
 export type ChatSource = Source | "local";
@@ -192,6 +193,12 @@ export type BetaChat = Omit<Chat, "source"> & {
   account_id?: string | null;
   /** Server-resolved: a poll created here goes native (older servers omit it). */
   native_polls?: boolean;
+  /**
+   * The network's peer id when the server exposes it: a JID for WhatsApp, the
+   * E.164 phone for an SMS chat. Optional because the public chat DTO does not
+   * always include it; SMS display falls back to the title.
+   */
+  remote_id?: string | null;
 };
 
 /** One person who read an outgoing group message. */
@@ -427,6 +434,22 @@ export interface AccountQrStatus {
 export interface PairingQr {
   qr: string;
   expires_at: string;
+}
+
+/* ------------------------------------------------------------ SMS gateway */
+
+/** `POST /sms/devices`: this phone is now the account's SMS gateway. */
+export interface SmsDeviceRegistration {
+  device_token: string;
+  device_id: string;
+}
+
+/** `GET /sms/status`: whether an SMS gateway is registered for the account. */
+export interface SmsStatus {
+  enabled: boolean;
+  device_id?: string;
+  label?: string;
+  last_seen_at?: string | null;
 }
 
 /** An 8-character code the phone enters under "Link with phone number". */

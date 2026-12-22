@@ -1,12 +1,12 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import {
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 
 import { AccountQrSheet } from "@/components/account-qr-sheet";
 import { AddAppsWindow } from "@/components/add-apps-window";
@@ -74,6 +74,7 @@ import {
   type InstagramWebSession,
 } from "@/lib/instagram-session";
 import { useRealtime } from "@/lib/realtime";
+import { isSmsEnabled } from "@/lib/sms";
 import { colors, fonts, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import {
@@ -145,6 +146,8 @@ export default function AccountsScreen() {
   /** A `?source=` deep link fades in; a button press morphs. */
   const [addAppsDirect, setAddAppsDirect] = useState(false);
   const [addAppsNotice, setAddAppsNotice] = useState<string | null>(null);
+  /** This phone is the SMS gateway; refreshed when the screen regains focus. */
+  const [smsConnected, setSmsConnected] = useState(false);
   const addAppsTrigger = useRef<ComponentRef<typeof View>>(null);
   /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
@@ -155,11 +158,23 @@ export default function AccountsScreen() {
   );
 
   /** "Add apps" opens this screen with the tapped source in the route. */
-  const routeSource = sourceFromRouteParam(
-    params.source,
-    sources.map((source) => source.id),
-  );
+  const routeSource = sourceFromRouteParam(params.source, [
+    "sms",
+    ...sources.map((source) => source.id),
+  ]);
   const appliedRouteSource = useRef<Source | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void isSmsEnabled().then((value) => {
+        if (active) setSmsConnected(value);
+      });
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   /**
    * The bridge still understands both Instagram modes, but the app only offers
@@ -235,6 +250,11 @@ export default function AccountsScreen() {
       router.push("/(app)/connect");
       return;
     }
+    if (routeSource === "sms") {
+      setAddApps(ADD_APPS_CLOSED);
+      router.push("/(app)/sms-setup");
+      return;
+    }
     prepareSource(routeSource);
     setAddAppsAnchor(null);
     setAddAppsDirect(true);
@@ -268,6 +288,7 @@ export default function AccountsScreen() {
   function pickSource(source: Source) {
     const available =
       source === "whatsapp" ||
+      source === "sms" ||
       (supported && sources.some((entry) => entry.id === source));
     if (!available) {
       setAddAppsNotice(t("accounts.sourceUnavailable", { source: sourceLabel(source) }));
@@ -279,6 +300,13 @@ export default function AccountsScreen() {
       // and this window offer the same apps.
       closeAddApps();
       router.push("/(app)/connect");
+      return;
+    }
+    if (source === "sms") {
+      // SMS is this phone, not a bridge account: permissions, gateway
+      // registration and history import live on their own screen.
+      closeAddApps();
+      router.push("/(app)/sms-setup");
       return;
     }
     prepareSource(source);
@@ -1283,6 +1311,7 @@ export default function AccountsScreen() {
         accounts={accounts}
         sources={sources}
         whatsappConnected={whatsappOn}
+        smsConnected={smsConnected}
         supported={supported}
         notice={addAppsNotice}
         busy={formBusy || loginBusy}

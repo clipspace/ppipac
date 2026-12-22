@@ -48,6 +48,7 @@ function statusTone(status: AccountStatus): string {
 export function AddAppsLauncher({
   accounts,
   whatsappConnected,
+  smsConnected = false,
   sources,
   supported = true,
   notice,
@@ -57,6 +58,8 @@ export function AddAppsLauncher({
 }: {
   accounts: BridgeAccount[];
   whatsappConnected: boolean;
+  /** This phone is the SMS gateway; SMS has no bridge account. */
+  smsConnected?: boolean;
   /** Server metadata; when omitted every source is offered. */
   sources?: SourceInfo[];
   supported?: boolean;
@@ -84,6 +87,7 @@ export function AddAppsLauncher({
         which="connected"
         accounts={accounts}
         whatsappConnected={whatsappConnected}
+        smsConnected={smsConnected}
         sources={sources}
         supported={supported}
         detail={detail}
@@ -96,6 +100,7 @@ export function AddAppsLauncher({
         which="disconnected"
         accounts={accounts}
         whatsappConnected={whatsappConnected}
+        smsConnected={smsConnected}
         sources={sources}
         supported={supported}
         detail={detail}
@@ -112,6 +117,7 @@ function LauncherSection({
   which,
   accounts,
   whatsappConnected,
+  smsConnected,
   sources,
   supported,
   detail,
@@ -123,6 +129,7 @@ function LauncherSection({
   which: "connected" | "disconnected";
   accounts: BridgeAccount[];
   whatsappConnected: boolean;
+  smsConnected: boolean;
   sources?: SourceInfo[];
   supported: boolean;
   detail: SharedValue<number>;
@@ -131,7 +138,7 @@ function LauncherSection({
   onPick: (source: Source) => void;
 }) {
   const connected = which === "connected";
-  const list = launcherSources(accounts, whatsappConnected, which);
+  const list = launcherSources(accounts, whatsappConnected, which, smsConnected);
   if (list.length === 0) return null;
 
   // A connected section speaks with the worst voice in it: one error is not
@@ -139,6 +146,9 @@ function LauncherSection({
   const statuses = list.flatMap((source): AccountStatus[] => {
     if (source === "whatsapp") {
       return whatsappConnected ? ["connected"] : [];
+    }
+    if (source === "sms") {
+      return smsConnected ? ["connected"] : [];
     }
     return accountsForSource(accounts, source).map((account) => account.status);
   });
@@ -161,9 +171,14 @@ function LauncherSection({
               ? whatsappConnected
                 ? ("connected" as AccountStatus)
                 : null
-              : worstAccountStatus(accountsForSource(accounts, source));
+              : source === "sms"
+                ? smsConnected
+                  ? ("connected" as AccountStatus)
+                  : null
+                : worstAccountStatus(accountsForSource(accounts, source));
           const available =
             source === "whatsapp" ||
+            source === "sms" ||
             (supported &&
               (!sources || sources.some((entry) => entry.id === source)));
           return (
@@ -171,7 +186,12 @@ function LauncherSection({
               key={source}
               source={source}
               index={index}
-              connected={sourceConnected(source, accounts, whatsappConnected)}
+              connected={sourceConnected(
+                source,
+                accounts,
+                whatsappConnected,
+                smsConnected,
+              )}
               available={available}
               status={worst}
               detail={detail}

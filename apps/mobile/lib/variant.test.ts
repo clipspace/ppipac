@@ -340,6 +340,7 @@ describe("whatsapp chrome, wallpaper and badges", () => {
       "matrix",
       "instagram",
       "facebook",
+      "sms",
       "local",
     ]) {
       expect(showsSourceBadge("ppipac", source, true)).toBe(true);

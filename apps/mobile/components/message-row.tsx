@@ -1198,7 +1198,8 @@ export const MessageRow = memo(function MessageRow({
           <AppText variant="micro" color={colors.danger}>
             {t("message.notSent")}
           </AppText>
-          {message.id.startsWith("local:") ? (
+          {message.id.startsWith("local:") ||
+          (source === "sms" && Boolean(message.client_id)) ? (
             <TextButton onPress={() => onRetry(message)} color={colors.danger}>
               {t("common.tryAgain")}
             </TextButton>

@@ -110,6 +110,8 @@ import type {
   SearchChatRef,
   SearchOptions,
   SearchResponse,
+  SmsDeviceRegistration,
+  SmsStatus,
   SourcesResponse,
   SyncPayload,
   UploadAsset,
@@ -866,7 +868,7 @@ export const api = {
         { query: { before, after } },
       ),
     );
-    const normalize = (message: Message): BetaMessage | null =>
+    const normalize = (message: BetaMessage): BetaMessage | null =>
       normalizeMessage(message);
     return {
       ...response,
@@ -946,7 +948,11 @@ export const api = {
    * it answers with the chats it cleared so the inbox can update in place.
    */
   markAllRead: (source?: Source): Promise<ChatsResponse> => {
-    const body: MarkAllReadRequest = source ? { source } : {};
+    // The public contract lists bridge sources only; `sms` is a chat source
+    // the server knows, and an unknown one is rejected server-side anyway.
+    const body: MarkAllReadRequest = source
+      ? { source: source as MarkAllReadRequest["source"] }
+      : {};
     return guarded(() =>
       requireClient().post<ChatsResponse>(`${API}/chats/read`, body),
     );
@@ -1533,6 +1539,48 @@ export const api = {
     guarded(() =>
       requireClient().post<WhatsAppStatus>(`${API}/whatsapp/logout`),
     ),
+
+  /* ------------------------------------------------------------------- SMS */
+
+  /**
+   * Register this Android phone as the account's SMS gateway. The server
+   * rotates/revokes an older device token, so the answer is written to the
+   * native module immediately (it never lives in JS storage).
+   */
+  registerSmsDevice: (body: {
+    device_id: string;
+    label?: string;
+  }): Promise<SmsDeviceRegistration> =>
+    guarded(() =>
+      requireClient().post<SmsDeviceRegistration>(`${API}/sms/devices`, body),
+    ),
+
+  /** Whether the account has an SMS gateway, and when it was last seen. */
+  getSmsStatus: (): Promise<SmsStatus> =>
+    guarded(() => requireClient().get<SmsStatus>(`${API}/sms/status`)),
+
+  revokeSmsDevice: (deviceId: string): Promise<OkResponse> =>
+    guarded(() =>
+      requireClient().post<OkResponse>(`${API}/sms/devices/revoke`, {
+        device_id: deviceId,
+      }),
+    ),
+
+  /** Open (or reuse) the SMS conversation with an E.164 phone number. */
+  createSmsChat: async (phone: string): Promise<BetaChat> => {
+    const raw = await guarded(() =>
+      requireClient().post<Chat | { chat?: Chat }>(`${API}/sms/chats`, {
+        phone,
+      }),
+    );
+    const chat = normalizeChat(
+      (raw as { chat?: Chat }).chat ?? (raw as Chat),
+    );
+    if (!chat) {
+      throw new ApiError(500, "invalid_response", "SMS chat response was invalid");
+    }
+    return chat;
+  },
 
   /* ------------------------------------------------- experimental Instagram */
 

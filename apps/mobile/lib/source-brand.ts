@@ -32,6 +32,7 @@ const MONOGRAMS: Record<ChatSource, string> = {
   matrix: "MX",
   instagram: "IG",
   facebook: "FB",
+  sms: "SMS",
   local: "PP",
 };
 

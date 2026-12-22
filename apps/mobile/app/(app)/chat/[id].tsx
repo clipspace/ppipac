@@ -65,6 +65,8 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError, isUnsupported } from "@/lib/api";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { cachedDeviceContacts } from "@/lib/device-contacts";
+import { displayChatTitle } from "@/lib/sms-display";
 import { ownReactionEmoji, sameReactionEmoji } from "@/lib/reaction-emoji";
 import { isClipPalChat } from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
@@ -144,7 +146,7 @@ import type {
   Poll,
   PollCreate,
 } from "@/lib/types";
-import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { formatFullTimestamp, formatPhone, messageSnippet } from "@/lib/format";
 import { mergeSearchMessages, messageMatchesQuery } from "@/lib/message-search";
 import { buildViewerQueue } from "@/lib/media-viewer-queue";
 import { MediaViewerQueueProvider } from "@/lib/media-viewer-queue-context";
@@ -562,7 +564,11 @@ export default function ConversationScreen() {
   });
 
   const chat: BetaChat | null = row?.chat ?? chatQuery.data ?? null;
-  const chatTitle = chat?.title ?? t("chat.conversationFallback");
+  // The phone's address book names an SMS number better than the server's
+  // formatted phone; other sources keep the server title untouched.
+  const chatTitle =
+    displayChatTitle(chat, cachedDeviceContacts()) ??
+    t("chat.conversationFallback");
   // Only the clip pal room is a primary destination: other chats must keep
   // their own reply-swipe gestures and never page between tabs.
   const clipPalRoom = isClipPalChat(chat);
@@ -610,13 +616,16 @@ export default function ConversationScreen() {
         ? t("chat.memberOne")
         : t("chat.memberOther", { count: participants.length })
       : sourceLabel(chat?.source ?? "local")
-    : capabilities.typing && typing
-      ? t("chat.typing")
-      : capabilities.presence
-        ? online
-          ? t("chat.online")
-          : t("chat.offline")
-        : sourceLabel(chat?.source ?? "local");
+    : chat?.source === "sms"
+      ? // The title may be a saved contact name; keep the number visible.
+        `${sourceLabel("sms")} · ${formatPhone(chat.remote_id ?? chat.title)}`
+      : capabilities.typing && typing
+        ? t("chat.typing")
+        : capabilities.presence
+          ? online
+            ? t("chat.online")
+            : t("chat.offline")
+          : sourceLabel(chat?.source ?? "local");
   const participantNames = useMemo(
     () => participantLabels(participants),
     [participants],
@@ -1264,7 +1273,9 @@ export default function ConversationScreen() {
   }, [flatMessages]);
 
   const sendRead = useCallback(() => {
-    if (!capabilities.read_receipts) return;
+    // SMS has no read reports, but the unread badge is ours: opening an SMS
+    // chat must clear it (the server's read call never touches the network).
+    if (!capabilities.read_receipts && chat?.source !== "sms") return;
     /*
      * Mark-read fails quietly on purpose: it is a background nicety, not an
      * action anyone pressed. The offline banner already explains why the
@@ -1294,7 +1305,7 @@ export default function ConversationScreen() {
         }
       })
       .catch(() => {});
-  }, [capabilities.read_receipts, chatId]);
+  }, [capabilities.read_receipts, chat?.source, chatId]);
 
   /*
    * The mark-read guard is once per focus, but the focus callback below
@@ -1558,7 +1569,13 @@ export default function ConversationScreen() {
 
   const retry = useCallback(
     (message: BetaMessage) => {
-      if (!message.id.startsWith("local:")) return;
+      // An optimistic row is retried by its local id. A saved SMS row can also
+      // fail (the phone never sent it), and the server keeps the original
+      // client id, so resending the same body is idempotent there too.
+      const retryable =
+        message.id.startsWith("local:") ||
+        (chat?.source === "sms" && message.status === "failed");
+      if (!retryable) return;
       if (offline) {
         // Keep the failed bubble as it is; the text is still there to retry
         // once the connection is back.
@@ -1620,7 +1637,7 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [chatId, offline, rememberChatMessage],
+    [chat?.source, chatId, offline, rememberChatMessage],
   );
 
   const submitEdit = useCallback(

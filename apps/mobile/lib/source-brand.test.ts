@@ -26,4 +26,9 @@ describe("source brand icons", () => {
     expect(sourceBrandName("local")).toBeNull();
     expect(sourceMonogram("local")).toBe("PP");
   });
+
+  it("gives SMS a monogram without inventing a brand mark", () => {
+    expect(sourceBrandName("sms")).toBeNull();
+    expect(sourceMonogram("sms")).toBe("SMS");
+  });
 });

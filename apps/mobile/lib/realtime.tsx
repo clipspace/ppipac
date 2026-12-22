@@ -45,6 +45,8 @@ import {
   removeMessage,
 } from "./message-cache";
 import { queryClient, queryKeys, scheduleQueryCacheSave } from "./query";
+import { drainSmsCommands, drainSmsInbound, syncSmsOnOpen } from "./sms";
+import { subscribeSmsReceived } from "./sms-native";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
 import type {
   AccountStatus,
@@ -203,6 +205,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           // The first connection follows the launch bootstrap. Only a
           // reconnect needs a delta.
           if (readyRef.current > 1) void runDelta();
+          // The socket may have been away while texts arrived: catch the
+          // gateway up (throttled, so ready + foreground collapse into one).
+          void syncSmsOnOpen();
           return;
         }
         case "sync": {
@@ -695,6 +700,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           });
           return;
         }
+        case "sms.command": {
+          // The server queued a text for this phone: send it through the SIM.
+          void drainSmsCommands();
+          return;
+        }
         case "vault.locked": {
           lockFromServer();
           return;
@@ -789,6 +799,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!enabled) return;
+    // A text that arrived while the app was open: upload it, then pull it into
+    // the caches with one delta instead of waiting for the next foreground.
+    return subscribeSmsReceived(() => {
+      void drainSmsInbound().then((uploaded) => {
+        if (uploaded > 0) void runDelta();
+      });
+    });
+  }, [enabled, runDelta]);
+
+  useEffect(() => {
+    if (!enabled) return;
 
     const onChange = (next: AppStateStatus) => {
       if (next === "background" || next === "inactive") {
@@ -808,6 +829,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           setReconnectNonce((value) => value + 1);
         }
       }
+      void syncSmsOnOpen();
     };
 
     const subscription = AppState.addEventListener("change", onChange);

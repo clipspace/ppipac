@@ -7,7 +7,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
@@ -58,6 +58,7 @@ import {
   useCachedData,
 } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
+import { isSmsEnabled } from "@/lib/sms";
 import { updateChat } from "@/lib/sync";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
@@ -167,6 +168,8 @@ export default function ChatListScreen() {
   const [directOpen, setDirectOpen] = useState(false);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
+  /** This phone is the SMS gateway; refreshed after returning from setup. */
+  const [smsConnected, setSmsConnected] = useState(false);
   /** Result of the last "Mark all as read", shown under the header. */
   const [markAllStatus, setMarkAllStatus] = useState<{
     tone: "signal" | "danger";
@@ -231,6 +234,20 @@ export default function ChatListScreen() {
   useEffect(() => {
     if (keyboardInset > 0) setFabOpen(false);
   }, [keyboardInset]);
+
+  // The SMS tile/section reflects this phone's gateway state; setup is a
+  // pushed screen, so refresh whenever the inbox is focused again.
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void isSmsEnabled().then((value) => {
+        if (active) setSmsConnected(value);
+      });
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -374,6 +391,12 @@ export default function ChatListScreen() {
 
   const openSource = useCallback(
     (source: Source) => {
+      if (source === "sms") {
+        // SMS has no bridge credentials: the setup screen owns permissions,
+        // the gateway registration and history import.
+        router.push("/(app)/sms-setup");
+        return;
+      }
       router.push(
         source === "whatsapp"
           ? "/(app)/connect"
@@ -847,6 +870,15 @@ export default function ChatListScreen() {
       },
     },
     {
+      key: "sms",
+      label: t("sms.newFromInbox"),
+      icon: "chat" as const,
+      onPress: () => {
+        setFabOpen(false);
+        router.push("/(app)/sms-new");
+      },
+    },
+    {
       key: "apps",
       label: t("chat.connectSource"),
       icon: "server" as const,
@@ -1095,6 +1127,7 @@ export default function ChatListScreen() {
         <AddAppsLauncher
           accounts={accounts}
           whatsappConnected={whatsapp?.state === "connected"}
+          smsConnected={smsConnected}
           sources={sources}
           supported={supported}
           onPick={(source) => {

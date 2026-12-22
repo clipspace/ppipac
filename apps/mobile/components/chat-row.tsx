@@ -8,6 +8,8 @@ import Svg, { Path } from "react-native-svg";
 
 import type { ChatRow } from "@/lib/types";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { cachedDeviceContacts } from "@/lib/device-contacts";
+import { displayChatTitle } from "@/lib/sms-display";
 import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
 import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
@@ -130,6 +132,10 @@ export const ChatRowItem = memo(function ChatRowItem({
     .filter(Boolean)
     .join(" · ");
 
+  // The phone's address book is the freshest name for an SMS number; every
+  // other source keeps the server title exactly as delivered.
+  const title = displayChatTitle(chat, cachedDeviceContacts()) ?? chat.title;
+
   const open = useCallback(() => onOpen(chat.id), [chat.id, onOpen]);
 
   return (
@@ -141,10 +147,10 @@ export const ChatRowItem = memo(function ChatRowItem({
         accessibilityRole="button"
         accessibilityLabel={
           muted
-            ? `${chat.title}.${context ? ` ${context}.` : ""}${
+            ? `${title}.${context ? ` ${context}.` : ""}${
                 draft ? ` ${preview}.` : ""
               }${time ? ` ${time}.` : ""}${starred ? t("chat.starredSuffix") : ""}`
-            : `${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
+            : `${title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
                 unread ? t("chat.unreadSuffix") : ""
               }${starred ? t("chat.starredSuffix") : ""}`
         }
@@ -160,7 +166,7 @@ export const ChatRowItem = memo(function ChatRowItem({
         <View style={styles.avatarWrap}>
           <ChatAvatar
             chatId={chat.id}
-            title={chat.title}
+            title={title}
             size={frame.avatar}
             enabled={sourceHasProfilePhotos(chat.source)}
             enlarge
@@ -199,7 +205,7 @@ export const ChatRowItem = memo(function ChatRowItem({
               numberOfLines={1}
               style={[styles.title, unread ? styles.titleUnread : null]}
             >
-              {chat.title}
+              {title}
             </AppText>
             {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
             {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}

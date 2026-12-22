@@ -48,6 +48,7 @@ export const SOURCE_IDS: Source[] = [
   "matrix",
   "instagram",
   "facebook",
+  "sms",
 ];
 
 /** A route param is a string (or a repeated string); keep it only when it
@@ -377,6 +378,22 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     docs_url: null,
     limit: "Needs a Meta app and a Page token.",
     partial: ["replies", "deletes", "attachments", "voice", "mentions"],
+  },
+  /**
+   * SMS has no bridge account: this Android phone is the gateway and the
+   * server just queues commands for it. Text only - a plain SMS cannot carry
+   * media, reactions or replies. No read receipts either; delivery ticks come
+   * from the message status, and the chat screen marks SMS read locally.
+   */
+  sms: {
+    id: "sms",
+    label: "SMS",
+    capabilities: caps({}),
+    credential_fields: [],
+    docs_url: null,
+    limit:
+      "Uses this Android phone as the gateway. Plain SMS only: no MMS, RCS, media or reactions.",
+    partial: [],
   },
 };
 
@@ -1205,8 +1222,10 @@ export function accountsForSource(
   accounts: BridgeAccount[],
   source: ChatSource | "all",
 ): BridgeAccount[] {
-  if (source === "all" || source === "local") {
-    return source === "local" ? [] : accounts;
+  // `local` and `sms` have no bridge account: the server itself and this
+  // phone are the transport.
+  if (source === "all" || source === "local" || source === "sms") {
+    return source === "all" ? accounts : [];
   }
   return accounts.filter((account) => account.source === source);
 }
