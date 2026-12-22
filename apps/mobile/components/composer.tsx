@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -7,6 +7,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
@@ -42,18 +43,19 @@ import { openGalleryPicker } from "@/lib/media-picker-route";
 import { composerAction } from "@/lib/composer-action";
 import { replyReducer } from "@/lib/composer-reply";
 import {
+  buildMentionIndex,
   composerOwner,
   draftSeed,
   insertMentionText,
   mentionAllMatches,
   mentionRows,
+  queryMentionParticipants,
   sendText,
+  type MentionIndexEntry,
 } from "@/lib/composer-draft";
 import {
   cachedDeviceContacts,
   loadDeviceContacts,
-  phoneDigits,
-  savedNameForPhone,
   type DeviceContact,
 } from "@/lib/device-contacts";
 import {
@@ -147,14 +149,47 @@ interface ComposerProps {
   initialAssets?: UploadAsset[];
 }
 
-interface MentionSuggestion {
-  participant: ChatParticipant & { name: string };
-  /** The saved device name when there is a phone match, else participant name. */
-  primary: string;
-  /** Canonical `@handle` shown dim under a saved device name. */
-  secondary: string | null;
-  phoneDigits: string;
+/** Rows of the virtualized `@` popup, in display order (`@all` last). */
+type MentionListRow =
+  | { kind: "all"; key: "mention-all"; active: boolean }
+  | {
+      kind: "participant";
+      key: string;
+      active: boolean;
+      suggestion: MentionIndexEntry<ChatParticipant>;
+    };
+
+/**
+ * Fixed row metrics so the popup can give FlashList a bounded height (it
+ * needs one to virtualize) equal to its content until the 320 px ceiling.
+ * A row's minHeight is 58; the 2 px separator sits between rows and the list
+ * has 4 px padding on both ends.
+ */
+const MENTION_ROW_HEIGHT = 58;
+const MENTION_ROW_GAP = 2;
+const MENTION_LIST_PADDING = 4;
+const MENTION_LIST_MAX_HEIGHT = 320;
+
+function mentionListHeight(rowCount: number): number {
+  if (rowCount <= 0) return 0;
+  const rows = rowCount * MENTION_ROW_HEIGHT;
+  const gaps = Math.max(0, rowCount - 1) * MENTION_ROW_GAP;
+  return Math.min(
+    MENTION_LIST_MAX_HEIGHT,
+    rows + gaps + MENTION_LIST_PADDING * 2,
+  );
 }
+
+function mentionRowKey(row: MentionListRow): string {
+  return row.key;
+}
+
+function mentionRowType(row: MentionListRow): string {
+  return row.kind;
+}
+
+/** Stable default so a chat without members never rebuilds the mention index. */
+const NO_PARTICIPANTS: ChatParticipant[] = [];
 
 interface Staged {
   /** Stable local key: a media id only exists once the upload has landed. */
@@ -249,7 +284,7 @@ export const Composer = memo(function Composer({
   editing,
   chatTitle,
   capabilities,
-  participants = [],
+  participants = NO_PARTICIPANTS,
   mentionAllAllowed = false,
   viewOnceAllowed,
   serverLocal = false,
@@ -462,10 +497,6 @@ export const Composer = memo(function Composer({
 
   const canMention =
     supports(capabilities, "mentions") && participants.length > 0 && !editing;
-  const namedParticipants = participants.filter(
-    (participant): participant is ChatParticipant & { name: string } =>
-      Boolean(participant.name && participant.name.trim()),
-  );
   /** The whole-group row is offered below the people, never above them. */
   const mentionAllVisible =
     canMention &&
@@ -488,43 +519,45 @@ export const Composer = memo(function Composer({
     };
   }, [mentionOpen]);
 
-  const mentionSuggestions: MentionSuggestion[] =
-    canMention && mentionQuery !== null
-      ? (() => {
-          const needle = mentionQuery.trim().toLowerCase();
-          const needleDigits = phoneDigits(mentionQuery);
-          const rows: MentionSuggestion[] = [];
-          for (const participant of namedParticipants) {
-            const participantName = participant.name.trim();
-            const participantPhone = participant.phone_number ?? "";
-            const fallbackId = participant.id.split("@")[0] ?? "";
-            const fallbackDigits =
-              !participant.phone_number && /^\d{6,}$/.test(fallbackId)
-                ? fallbackId
-                : "";
-            const contactDigits = participant.phone_number
-              ? phoneDigits(participant.phone_number)
-              : fallbackDigits;
-            const savedName = savedNameForPhone(deviceContacts, contactDigits);
-            const matchesName =
-              participantName.toLowerCase().includes(needle) ||
-              (savedName ? savedName.toLowerCase().includes(needle) : false);
-            const matchesPhone =
-              needleDigits.length > 0 &&
-              (contactDigits.includes(needleDigits) ||
-                phoneDigits(participantPhone).includes(needleDigits));
-            if (!matchesName && !matchesPhone) continue;
-            rows.push({
-              participant,
-              primary: savedName || participantName,
-              secondary: savedName ? `@${participantName}` : null,
-              phoneDigits: contactDigits,
-            });
-          }
-          rows.sort((left, right) => left.primary.localeCompare(right.primary));
-          return rows.slice(0, 6);
-        })()
-      : [];
+  // Index once per member list/address book, not per keystroke: each entry
+  // carries its folded name, resolved saved name and phone digits.
+  const mentionIndex = useMemo(
+    () => buildMentionIndex(participants, deviceContacts),
+    [participants, deviceContacts],
+  );
+  const mentionSuggestions = useMemo(
+    () =>
+      canMention && mentionQuery !== null
+        ? queryMentionParticipants(mentionIndex, mentionQuery)
+        : [],
+    [canMention, mentionIndex, mentionQuery],
+  );
+  const mentionListRows = useMemo<MentionListRow[]>(() => {
+    if (!mentionAllVisible && mentionSuggestions.length === 0) return [];
+    const rows: MentionListRow[] = [];
+    for (const row of mentionRows(
+      mentionSuggestions.length,
+      mentionAllVisible,
+    )) {
+      if (row.kind === "all") {
+        rows.push({
+          kind: "all",
+          key: "mention-all",
+          active: mentionSuggestions.length === 0,
+        });
+        continue;
+      }
+      const suggestion = mentionSuggestions[row.index];
+      if (!suggestion) continue;
+      rows.push({
+        kind: "participant",
+        key: suggestion.participant.id,
+        active: row.index === 0,
+        suggestion,
+      });
+    }
+    return rows;
+  }, [mentionAllVisible, mentionSuggestions]);
 
   /** Open the list only for an `@` that starts a word and has no space after it. */
   function trackMentionQuery(next: string) {
@@ -556,6 +589,96 @@ export const Composer = memo(function Composer({
       current.includes(participant.id) ? current : [...current, participant.id],
     );
     setMentionQuery(null);
+  }
+
+  /**
+   * Draw one row of the virtualized `@` popup. FlashList owns scrolling and
+   * cell recycling; the row look, press handling and default-active rules are
+   * unchanged from the old plain list.
+   */
+  function renderMentionRow({ item }: { item: MentionListRow }) {
+    if (item.kind === "all") {
+      return (
+        <Pressable
+          onPress={() => {
+            tapLight();
+            insertMentionAll();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={t("composer.mentionAll")}
+          style={({ pressed }) => [
+            styles.mentionRow,
+            item.active ? styles.mentionRowActive : null,
+            pressed ? styles.mentionRowPressed : null,
+          ]}
+        >
+          <View style={[styles.mentionAvatar, styles.mentionAvatarAll]}>
+            <Icon name="users" size={20} color={colors.accentInk} />
+          </View>
+          <View style={styles.mentionText}>
+            <AppText
+              variant="body"
+              style={styles.mentionName}
+              numberOfLines={1}
+            >
+              {t("composer.mentionAll")}
+            </AppText>
+            <AppText
+              variant="micro"
+              color={colors.muted}
+              style={styles.mentionSecondary}
+              numberOfLines={1}
+            >
+              {t("composer.mentionAllHint")}
+            </AppText>
+          </View>
+        </Pressable>
+      );
+    }
+    const { suggestion } = item;
+    return (
+      <Pressable
+        onPress={() => {
+          tapLight();
+          insertMention(suggestion.participant);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={t("composer.mentionLabel", {
+          name: suggestion.primary,
+        })}
+        style={({ pressed }) => [
+          styles.mentionRow,
+          item.active ? styles.mentionRowActive : null,
+          pressed ? styles.mentionRowPressed : null,
+        ]}
+      >
+        <View
+          style={[
+            styles.mentionAvatar,
+            { backgroundColor: colorForKey(suggestion.participant.id) },
+          ]}
+        >
+          <AppText style={styles.mentionAvatarText}>
+            {initials(suggestion.primary)}
+          </AppText>
+        </View>
+        <View style={styles.mentionText}>
+          <AppText variant="body" style={styles.mentionName} numberOfLines={1}>
+            {suggestion.primary}
+          </AppText>
+          {suggestion.secondary ? (
+            <AppText
+              variant="micro"
+              color={colors.muted}
+              style={styles.mentionSecondary}
+              numberOfLines={1}
+            >
+              {suggestion.secondary}
+            </AppText>
+          ) : null}
+        </View>
+      </Pressable>
+    );
   }
 
   /**
@@ -1433,114 +1556,20 @@ export const Composer = memo(function Composer({
         </View>
       </Sheet>
 
-      {mentionAllVisible || mentionSuggestions.length > 0 ? (
+      {mentionListRows.length > 0 ? (
         <View style={styles.mentions}>
-          <ScrollView
-            style={styles.mentionScroll}
+          <FlashList
+            data={mentionListRows}
+            keyExtractor={mentionRowKey}
+            getItemType={mentionRowType}
+            renderItem={renderMentionRow}
+            ItemSeparatorComponent={MentionSeparator}
+            style={{ height: mentionListHeight(mentionListRows.length) }}
             contentContainerStyle={styles.mentionList}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
-          >
-            {mentionRows(mentionSuggestions.length, mentionAllVisible).map(
-              (row) => {
-                if (row.kind === "all") {
-                  return (
-                    <Pressable
-                      key="mention-all"
-                      onPress={() => {
-                        tapLight();
-                        insertMentionAll();
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={t("composer.mentionAll")}
-                      style={({ pressed }) => [
-                        styles.mentionRow,
-                        mentionSuggestions.length === 0
-                          ? styles.mentionRowActive
-                          : null,
-                        pressed ? styles.mentionRowPressed : null,
-                      ]}
-                    >
-                      <View style={[styles.mentionAvatar, styles.mentionAvatarAll]}>
-                        <Icon
-                          name="users"
-                          size={20}
-                          color={colors.accentInk}
-                        />
-                      </View>
-                      <View style={styles.mentionText}>
-                        <AppText
-                          variant="body"
-                          style={styles.mentionName}
-                          numberOfLines={1}
-                        >
-                          {t("composer.mentionAll")}
-                        </AppText>
-                        <AppText
-                          variant="micro"
-                          color={colors.muted}
-                          style={styles.mentionSecondary}
-                          numberOfLines={1}
-                        >
-                          {t("composer.mentionAllHint")}
-                        </AppText>
-                      </View>
-                    </Pressable>
-                  );
-                }
-                const suggestion = mentionSuggestions[row.index];
-                if (!suggestion) return null;
-                return (
-                  <Pressable
-                    key={suggestion.participant.id}
-                    onPress={() => {
-                      tapLight();
-                      insertMention(suggestion.participant);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("composer.mentionLabel", {
-                      name: suggestion.primary,
-                    })}
-                    style={({ pressed }) => [
-                      styles.mentionRow,
-                      row.index === 0 ? styles.mentionRowActive : null,
-                      pressed ? styles.mentionRowPressed : null,
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.mentionAvatar,
-                        { backgroundColor: colorForKey(suggestion.participant.id) },
-                      ]}
-                    >
-                      <AppText style={styles.mentionAvatarText}>
-                        {initials(suggestion.primary)}
-                      </AppText>
-                    </View>
-                    <View style={styles.mentionText}>
-                      <AppText
-                        variant="body"
-                        style={styles.mentionName}
-                        numberOfLines={1}
-                      >
-                        {suggestion.primary}
-                      </AppText>
-                      {suggestion.secondary ? (
-                        <AppText
-                          variant="micro"
-                          color={colors.muted}
-                          style={styles.mentionSecondary}
-                          numberOfLines={1}
-                        >
-                          {suggestion.secondary}
-                        </AppText>
-                      ) : null}
-                    </View>
-                  </Pressable>
-                );
-              },
-            )}
-          </ScrollView>
+            nestedScrollEnabled
+          />
         </View>
       ) : null}
 
@@ -1749,6 +1778,11 @@ export const Composer = memo(function Composer({
   );
 });
 
+/** Gap between mention rows; same 2 px the old list gap gave them. */
+function MentionSeparator() {
+  return <View style={styles.mentionSeparator} />;
+}
+
 const styles = StyleSheet.create({
   /**
    * The bar sits on the thread's own plane: no lighter strip and no hairline
@@ -1890,8 +1924,8 @@ const styles = StyleSheet.create({
     borderColor: colors.ruleStrong,
     overflow: "hidden",
   },
-  mentionScroll: { maxHeight: 320 },
-  mentionList: { padding: 4, gap: 2 },
+  mentionList: { padding: MENTION_LIST_PADDING },
+  mentionSeparator: { height: MENTION_ROW_GAP },
   mentionRow: {
     flexDirection: "row",
     alignItems: "center",

@@ -2,15 +2,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildMentionIndex,
   composerOwner,
   draftSeed,
   insertMentionText,
   mentionAllMatches,
   mentionRows,
+  queryMentionParticipants,
   restoredDraft,
   sendText,
   storedDraft,
   type DraftSeedInput,
+  type MentionContact,
+  type MentionParticipant,
 } from "./composer-draft";
 
 /** A freshly mounted composer in chat 1, the store still empty. */
@@ -211,5 +215,145 @@ describe("mention row order", () => {
     const rows = mentionRows(1, true);
     expect(rows[0]).toEqual({ kind: "participant", index: 0 });
     expect(rows.at(-1)).toEqual({ kind: "all" });
+  });
+});
+
+function member(
+  id: number,
+  name: string | null,
+  phone_number: string | null = null,
+): MentionParticipant {
+  return { id: `${id}@c.us`, name, phone_number };
+}
+
+describe("mention index", () => {
+  it("returns every match, not just the first six", () => {
+    const group = Array.from({ length: 17 }, (_, index) =>
+      member(index, `Member ${String(index).padStart(2, "0")}`),
+    );
+    const index = buildMentionIndex(group, []);
+    expect(queryMentionParticipants(index, "member")).toHaveLength(17);
+    // An empty query (bare `@`) lists the whole group too.
+    expect(queryMentionParticipants(index, "")).toHaveLength(17);
+  });
+
+  it("keeps all 3000 matches for a huge group with no cap", () => {
+    const huge = Array.from({ length: 3000 }, (_, index) =>
+      member(index, `Member ${String(index).padStart(4, "0")}`),
+    );
+    const index = buildMentionIndex(huge, []);
+    expect(queryMentionParticipants(index, "member")).toHaveLength(3000);
+    expect(queryMentionParticipants(index, "member 299")).toHaveLength(10);
+    expect(queryMentionParticipants(index, "2999")).toHaveLength(1);
+  });
+
+  it("precomputes the device-contact saved name map (first entry wins)", () => {
+    const contacts: MentionContact[] = [
+      { name: "Anna Saved", phoneDigits: "420777123456" },
+      { name: "Shadowed Name", phoneDigits: "420777123456" },
+      { name: "Bob Saved", phoneDigits: "420555000111" },
+    ];
+    const people: MentionParticipant[] = [
+      member(1, "Anna Group", "+420 777 123 456"),
+      member(2, "Bob Group", "+420 555 000 111"),
+      member(3, "Cyril Group", "+420 111 222 333"),
+    ];
+    const index = buildMentionIndex(people, contacts);
+    expect(queryMentionParticipants(index, "anna")).toEqual([
+      expect.objectContaining({
+        participant: people[0],
+        primary: "Anna Saved",
+        secondary: "@Anna Group",
+        phoneDigits: "420777123456",
+      }),
+    ]);
+    expect(queryMentionParticipants(index, "shadowed")).toEqual([]);
+    // Saved names sort entries by their displayed primary name.
+    expect(queryMentionParticipants(index, "").map((row) => row.primary)).toEqual([
+      "Anna Saved",
+      "Bob Saved",
+      "Cyril Group",
+    ]);
+    expect(queryMentionParticipants(index, "")[2]?.secondary).toBeNull();
+  });
+
+  it("folds case and diacritics in participant and saved names", () => {
+    const people: MentionParticipant[] = [
+      member(1, "Všichni Novák"),
+      member(2, "Šárka Dvořáková", "+420 777 123 456"),
+      member(3, null),
+      member(4, "   "),
+    ];
+    const index = buildMentionIndex(people, [
+      { name: "Žofie Černá", phoneDigits: "420777123456" },
+    ]);
+    expect(queryMentionParticipants(index, "vsichni").map((r) => r.primary)).toEqual([
+      "Všichni Novák",
+    ]);
+    expect(queryMentionParticipants(index, "NOVAK").map((r) => r.primary)).toEqual([
+      "Všichni Novák",
+    ]);
+    expect(queryMentionParticipants(index, "zofie").map((r) => r.primary)).toEqual([
+      "Žofie Černá",
+    ]);
+    expect(queryMentionParticipants(index, "dvorakova").map((r) => r.secondary)).toEqual([
+      "@Šárka Dvořáková",
+    ]);
+    // Unnamed/blank members never enter the picker.
+    expect(index).toHaveLength(2);
+  });
+
+  it("matches names, saved names and phone digits; numeric JID fallback too", () => {
+    const people: MentionParticipant[] = [
+      member(1, "Jana", "+420 777 123 456"),
+      { id: "420888999000@c.us", name: "Fallback Member", phone_number: null },
+    ];
+    const index = buildMentionIndex(people, [
+      { name: "Jana Contact", phoneDigits: "420777123456" },
+      { name: "Fallback Saved", phoneDigits: "420888999000" },
+    ]);
+    // Query matches the normalised phone with formatting stripped.
+    expect(queryMentionParticipants(index, "+420 777 12").map((r) => r.primary)).toEqual([
+      "Jana Contact",
+    ]);
+    // Digits fallback from the JID local part match both display and query.
+    expect(queryMentionParticipants(index, "420888999000").map((r) => r.primary)).toEqual([
+      "Fallback Saved",
+    ]);
+    expect(queryMentionParticipants(index, "fallback saved").map((r) => r.primary)).toEqual([
+      "Fallback Saved",
+    ]);
+    expect(queryMentionParticipants(index, "nobody")).toEqual([]);
+    // Non-digit queries never match an empty phone field.
+    expect(queryMentionParticipants(index, "zzz")).toEqual([]);
+  });
+
+  it("stacks all matching people above @all and keeps the first person default", () => {
+    const contacts: MentionContact[] = [];
+    const people: MentionParticipant[] = Array.from({ length: 9 }, (_, index) =>
+      member(index, `Anna ${9 - index}`),
+    );
+    const index = buildMentionIndex(people, contacts);
+    const suggestions = queryMentionParticipants(index, "a");
+    expect(mentionAllMatches("a")).toBe(true);
+    const rows = mentionRows(suggestions.length, true);
+    expect(rows).toHaveLength(10);
+    expect(rows[0]).toEqual({ kind: "participant", index: 0 });
+    expect(rows.at(-1)).toEqual({ kind: "all" });
+    expect(suggestions.map((row) => row.primary)).toEqual([
+      "Anna 1",
+      "Anna 2",
+      "Anna 3",
+      "Anna 4",
+      "Anna 5",
+      "Anna 6",
+      "Anna 7",
+      "Anna 8",
+      "Anna 9",
+    ]);
+    // Nobody matches: @all is the only row and therefore the default.
+    expect(mentionRows(queryMentionParticipants(index, "nobody").length, true)).toEqual([
+      { kind: "all" },
+    ]);
   });
 });

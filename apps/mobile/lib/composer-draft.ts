@@ -151,6 +151,133 @@ export type MentionRow =
   | { kind: "participant"; index: number }
   | { kind: "all" };
 
+/** Minimal participant shape the @ picker reads. */
+export interface MentionParticipant {
+  id: string;
+  name: string | null;
+  phone_number: string | null;
+}
+
+/** Minimal device-contact shape (see lib/device-contacts.ts). */
+export interface MentionContact {
+  name: string;
+  phoneDigits: string;
+}
+
+/**
+ * One searchable participant, with every per-participant string precomputed
+ * once per chat/address-book change so a keystroke is a single linear scan
+ * instead of a device-contact lookup, a phone normalisation and several
+ * lowercases per member.
+ */
+export interface MentionIndexEntry<
+  P extends MentionParticipant = MentionParticipant,
+> {
+  participant: P & { name: string };
+  /** Saved device name when the address book knows the phone, else participant name. */
+  primary: string;
+  /** Canonical `@handle` shown dim under a saved device name. */
+  secondary: string | null;
+  /** Searchable digits: normalised phone, or numeric fallback JID local part. */
+  phoneDigits: string;
+  /** Folded participant name, for case/diacritic-insensitive matching. */
+  foldedName: string;
+  /** Folded saved device name, or `""` when there is none. */
+  foldedSavedName: string;
+}
+
+export type MentionIndex<P extends MentionParticipant = MentionParticipant> =
+  MentionIndexEntry<P>[];
+
+/** Same floor as `lib/device-contacts.ts` for a usable phone match. */
+const MENTION_MIN_PHONE_DIGITS = 6;
+
+/** Mirror of `phoneDigits` in lib/device-contacts.ts (kept pure for tests). */
+function mentionPhoneDigits(value: string | null | undefined): string {
+  return (value ?? "").replace(/\D/g, "");
+}
+
+/**
+ * Build the @ search index once for a participant list and address book.
+ *
+ * Device contacts are bucketed into a `phoneDigits -> name` map once (first
+ * saved entry wins, like `savedNameForPhone`'s linear `.find`) so each member
+ * resolves its saved name in O(1) instead of O(contact count). Entries are
+ * sorted by display name here, once; `queryMentionParticipants` then preserves
+ * that order, so no sort runs per keystroke.
+ */
+export function buildMentionIndex<
+  P extends MentionParticipant,
+  C extends MentionContact,
+>(
+  participants: readonly P[],
+  deviceContacts: readonly C[],
+): MentionIndex<P> {
+  const savedNames = new Map<string, string>();
+  for (const contact of deviceContacts) {
+    if (!savedNames.has(contact.phoneDigits)) {
+      savedNames.set(contact.phoneDigits, contact.name);
+    }
+  }
+
+  const entries: MentionIndex<P> = [];
+  for (const participant of participants) {
+    const rawName = participant.name;
+    if (!rawName || !rawName.trim()) continue;
+    const participantName = rawName.trim();
+    const fallbackId = participant.id.split("@")[0] ?? "";
+    const fallbackDigits =
+      !participant.phone_number && /^\d{6,}$/.test(fallbackId)
+        ? fallbackId
+        : "";
+    const contactDigits = participant.phone_number
+      ? mentionPhoneDigits(participant.phone_number)
+      : fallbackDigits;
+    const savedName =
+      contactDigits.length >= MENTION_MIN_PHONE_DIGITS
+        ? savedNames.get(contactDigits)
+        : undefined;
+    entries.push({
+      participant: participant as P & { name: string },
+      primary: savedName || participantName,
+      secondary: savedName ? `@${participantName}` : null,
+      phoneDigits: contactDigits,
+      foldedName: foldMentionText(participantName),
+      foldedSavedName: savedName ? foldMentionText(savedName) : "",
+    });
+  }
+
+  // Stable sort keeps the original participant order for equal display names,
+  // matching sorting the filtered matches directly.
+  entries.sort((left, right) => left.primary.localeCompare(right.primary));
+  return entries;
+}
+
+/**
+ * Every participant whose name, saved device name or phone digits contains the
+ * query. One O(P) pass over the prebuilt index, no result cap, order preserved
+ * (people sorted by display name, ready for `mentionRows` to append `@all`).
+ */
+export function queryMentionParticipants<
+  P extends MentionParticipant,
+>(
+  index: MentionIndex<P>,
+  query: string,
+): MentionIndexEntry<P>[] {
+  const needle = foldMentionText(query);
+  const needleDigits = mentionPhoneDigits(query);
+  const matches: MentionIndexEntry<P>[] = [];
+  for (const entry of index) {
+    const matchesName =
+      entry.foldedName.includes(needle) ||
+      entry.foldedSavedName.includes(needle);
+    const matchesPhone =
+      needleDigits.length > 0 && entry.phoneDigits.includes(needleDigits);
+    if (matchesName || matchesPhone) matches.push(entry);
+  }
+  return matches;
+}
+
 /**
  * Stack the @ picker: people first, the whole-group row last.
  *
