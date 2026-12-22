@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { GET } from "@/app/i/route";
 import { GET as GET_SH } from "@/app/i.sh/route";
-import { INSTALLER_CACHE_CONTROL, INSTALLER_PATH } from "@/lib/install";
+import { GET as GET_PS1 } from "@/app/i.ps1/route";
+import {
+  INSTALLER_CACHE_CONTROL,
+  INSTALLER_PATH,
+  INSTALLER_PS1_PATH,
+} from "@/lib/install";
 
 /**
  * `/i` is what `curl -fsSL https://<host>/i | sh` hits. It must answer with a
@@ -43,5 +48,19 @@ describe("GET /i.sh", () => {
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toBe("/downloads/i.sh");
     expect(response.headers.get("cache-control")).toBe("public, max-age=300");
+  });
+});
+
+describe("GET /i.ps1", () => {
+  it("redirects to the PowerShell installer", () => {
+    const response = GET_PS1();
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(INSTALLER_PS1_PATH);
+    expect(INSTALLER_PS1_PATH).toBe("/downloads/i.ps1");
+    expect(response.headers.get("cache-control")).toBe(
+      INSTALLER_CACHE_CONTROL,
+    );
+    expect(response.headers.get("content-type")).toBeNull();
   });
 });
