@@ -40,6 +40,7 @@ import androidx.core.graphics.PathParser
 import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dev.ppipac.mobile.sms.SmsSync
 import expo.modules.notifications.notifications.model.NotificationAction
 import expo.modules.notifications.notifications.model.NotificationRequest
 import expo.modules.notifications.notifications.model.NotificationResponse
@@ -202,6 +203,16 @@ internal fun senderRowName(senderName: String?, conversationTitle: String): Stri
 class MessageNotificationService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
     val data = message.data
+
+    // Native SMS sync wake-ups: the server sends no banner payload for these.
+    // The module's sync worker talks to the same API and returns immediately,
+    // so every other push type below behaves exactly as before.
+    val pushType = data["type"]?.trim()?.lowercase()
+    if (pushType == "sms.command" || pushType == "sms.sync") {
+      SmsSync.handlePush(this, pushType)
+      return
+    }
+
     val chatId = data["chat_id"]
     if (data["muted"] == "true") {
       // A muted chat must leave neither a banner nor stored history behind.

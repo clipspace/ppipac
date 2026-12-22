@@ -37,7 +37,12 @@
         "REQUEST_INSTALL_PACKAGES",
         "READ_MEDIA_IMAGES",
         "READ_MEDIA_VIDEO",
-        "READ_CONTACTS"
+        "READ_CONTACTS",
+        "SEND_SMS",
+        "RECEIVE_SMS",
+        "READ_SMS",
+        "READ_PHONE_STATE",
+        "RECEIVE_BOOT_COMPLETED"
       ],
       "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
       "googleServicesFile": "./google-services.json"
@@ -87,6 +92,7 @@
       "./plugins/with-app-icons",
       "./plugins/with-update-installer",
       "./plugins/with-image-paste",
+      "./plugins/with-sms",
       "expo-background-task",
       [
         "expo-share-intent",
