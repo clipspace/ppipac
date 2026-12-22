@@ -7,6 +7,7 @@ import {
   StyleSheet,
   TextInput,
   View,
+  type TextInputInstance,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Image } from "expo-image";
@@ -49,12 +50,15 @@ import {
   draftClientIds,
   draftSeed,
   insertMentionText,
+  isStaleDraftEcho,
   mentionAllMatches,
   mentionRows,
   queryMentionParticipants,
   sendText,
   type MentionIndexEntry,
+  type SentEchoGuard,
 } from "@/lib/composer-draft";
+import type { OptimisticMediaHint } from "@/lib/optimistic-message";
 import { createClientId } from "@/lib/message-cache";
 import {
   cachedDeviceContacts,
@@ -136,7 +140,10 @@ interface ComposerProps {
   serverLocal?: boolean;
   onCancelReply: () => void;
   onCancelEdit: () => void;
-  onSend: (body: BetaMessageCreate) => void | Promise<unknown>;
+  onSend: (
+    body: BetaMessageCreate,
+    media?: OptimisticMediaHint,
+  ) => void | Promise<unknown>;
   /** Queue the same message for later; absent when scheduling is unavailable. */
   onSchedule?: (body: BetaMessageCreate, at: Date) => void | Promise<unknown>;
   onEditSubmit: (text: string) => void;
@@ -370,6 +377,14 @@ export const Composer = memo(function Composer({
   const inFlightRef = useRef(false);
   /** Stable client ids for the draft currently being submitted. */
   const draftClientIdsRef = useRef<string[] | null>(null);
+  /** Imperative handle so a controlled clear also clears the native field. */
+  const inputRef = useRef<TextInputInstance | null>(null);
+  /**
+   * Text just sent and its clear timestamp. Android's controlled TextInput can
+   * deliver a late onChangeText with the old value; the guard swallows that
+   * echo so the sent text does not jump back into the composer.
+   */
+  const sentEchoRef = useRef<SentEchoGuard | null>(null);
 
   // expo-audio records to the platform default container (m4a on Android and
   // iOS). The server accepts audio/mp4 for exactly this path.
@@ -405,6 +420,23 @@ export const Composer = memo(function Composer({
   function updateText(next: string) {
     latestText.current = next;
     setText(next);
+  }
+  /** Remember what was just sent so a late native echo cannot resurrect it. */
+  function guardSentEcho() {
+    const sent = latestText.current;
+    if (sent.length > 0) {
+      sentEchoRef.current = { text: sent, at: Date.now() };
+    }
+  }
+  /** Clear the native input alongside the controlled state. */
+  function clearNativeInput() {
+    const input = inputRef.current;
+    if (!input) return;
+    try {
+      input.clear();
+    } catch {
+      // The controlled `value` still keeps the field empty on web/mocks.
+    }
   }
 
   useEffect(() => {
@@ -1181,7 +1213,9 @@ export const Composer = memo(function Composer({
     // empty even if the store echoes something back a tick later. updateText
     // advances the synchronous mirror so a queued submit sees an empty draft.
     typedSinceSeed.current = true;
+    guardSentEcho();
     updateText("");
+    clearNativeInput();
     onTextChange?.("");
     updateStaged(() => []);
     setViewOnce(false);
@@ -1208,7 +1242,9 @@ export const Composer = memo(function Composer({
       if (!trimmed) return;
       onEditSubmit(trimmed);
       typedSinceSeed.current = true;
+      guardSentEcho();
       updateText("");
+      clearNativeInput();
       onTyping(false);
       return;
     }
@@ -1218,6 +1254,15 @@ export const Composer = memo(function Composer({
     inFlightRef.current = true;
     setSending(true);
     try {
+      // Capture the staged kinds before clearDraft empties the strip so each
+      // body's optimistic bubble is drawn as the right kind (video, voice...).
+      const mediaHints = new Map<string, OptimisticMediaHint>();
+      for (const item of stagedReadyNow()) {
+        mediaHints.set(item.media.id, {
+          kind: item.kind,
+          ...(item.voiceNote ? { voiceNote: true } : {}),
+        });
+      }
       const draftBodies = buildBodies();
       if (draftBodies.length === 0) return;
       // The same draft reuses its ids; a media album gets one distinct id per
@@ -1250,11 +1295,13 @@ export const Composer = memo(function Composer({
       kickSendAnimation();
       const requests: Promise<unknown>[] = [];
       for (const body of bodies) {
+        const mediaId = body.media_ids?.[0];
+        const mediaHint = mediaId ? mediaHints.get(mediaId) : undefined;
         // Hand each body off synchronously, in pick order; the chat screen
         // serialises the network requests. The composer stays busy (button
         // disabled, spinner visible) until every body has settled.
         try {
-          requests.push(Promise.resolve(onSend(body)));
+          requests.push(Promise.resolve(onSend(body, mediaHint)));
         } catch (cause) {
           requests.push(Promise.reject(cause));
         }
@@ -1642,8 +1689,21 @@ export const Composer = memo(function Composer({
          */}
         <View style={styles.inputPill}>
           <TextInput
+            ref={inputRef}
             value={text}
             onChangeText={(next) => {
+              if (isStaleDraftEcho(next, sentEchoRef.current, Date.now())) {
+                // A late native event carrying the just-sent value: keep the
+                // field empty and swallow the echo instead of resurrecting it.
+                if (latestText.current === "") {
+                  updateText("");
+                  clearNativeInput();
+                }
+                return;
+              }
+              // Any real non-empty input (a different draft, or the same text
+              // retyped after the echo window) ends the echo guard.
+              if (next !== "") sentEchoRef.current = null;
               typedSinceSeed.current = true;
               updateText(next);
               if (!editing) onTextChange?.(next);

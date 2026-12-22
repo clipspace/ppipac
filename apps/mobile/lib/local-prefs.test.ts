@@ -17,7 +17,12 @@ vi.mock("./settings", () => ({
 }));
 
 const PREFS_KEY = "ppipac.localChatPrefs.v1";
+const DRAFTS_KEY = "ppipac.localDrafts.v1";
 const DEVICE_KEY = "ppipac.devicePrefs.v1";
+
+function storedDrafts(): unknown {
+  return JSON.parse(store.data.get(DRAFTS_KEY) ?? "{}");
+}
 
 function stored(): unknown {
   return JSON.parse(store.data.get(PREFS_KEY) ?? "{}");
@@ -60,6 +65,44 @@ describe("clearing chat wallpapers", () => {
     await setChatWallpaper("a", null);
 
     expect(stored()).toEqual({});
+  });
+});
+
+describe("draft persistence", () => {
+  it("writes an emptied draft immediately over an earlier pending keystroke", async () => {
+    vi.useFakeTimers();
+    try {
+      const { saveDraft, getDraft } = await import("./local-prefs");
+
+      await saveDraft("a", "ahoj");
+      expect(store.data.has(DRAFTS_KEY)).toBe(false);
+      expect(getDraft("a")).toBe("ahoj");
+
+      await saveDraft("a", "");
+      expect(getDraft("a")).toBe("");
+      expect(storedDrafts()).toEqual({});
+
+      // The superseded keystroke timer must not resurrect the old draft.
+      await vi.advanceTimersByTimeAsync(600);
+      expect(storedDrafts()).toEqual({});
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes a pending draft on demand (background save)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { saveDraft, flushDraftSave } = await import("./local-prefs");
+
+      await saveDraft("a", "ahoj ");
+      expect(store.data.has(DRAFTS_KEY)).toBe(false);
+
+      await flushDraftSave();
+      expect(storedDrafts()).toEqual({ a: "ahoj " });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

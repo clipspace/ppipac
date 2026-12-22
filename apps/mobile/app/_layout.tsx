@@ -40,6 +40,7 @@ import {
   subscribeToQueryChanges,
 } from "@/lib/query";
 import { clearAvatarFailures } from "@/lib/avatars";
+import { flushDraftSave } from "@/lib/local-prefs";
 import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
 import {
@@ -141,6 +142,9 @@ export default function RootLayout() {
       // not lose the last burst of messages/chats.
       if (next === "background" || next === "inactive") {
         flushQueryCacheSave();
+        // The draft store is debounced too; a native kill right after
+        // backgrounding must not lose the last keystrokes typed in a chat.
+        void flushDraftSave();
       } else if (next === "active") {
         // Profile photos may have appeared while the app was away.
         clearAvatarFailures();

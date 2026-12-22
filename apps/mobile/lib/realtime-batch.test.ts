@@ -55,6 +55,110 @@ describe("realtime event coalescing", () => {
     expect(coalesceRealtimeEvents(events)).toEqual(events);
   });
 
+  it("coalesces repeated receipts for one message to the latest receipt", () => {
+    const events: RealtimeEvent[] = [
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m1"],
+          status: "pending",
+          timestamp: "2026-12-09T10:00:00.000Z",
+        },
+      },
+      messageNew("m2"),
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m1"],
+          status: "delivered",
+          timestamp: "2026-12-09T10:00:00.050Z",
+        },
+      },
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m1"],
+          status: "read",
+          timestamp: "2026-12-09T10:00:00.080Z",
+        },
+      },
+    ];
+    expect(coalesceRealtimeEvents(events)).toEqual([
+      messageNew("m2"),
+      events[3],
+    ]);
+  });
+
+  it("keeps receipts for different chats and messages", () => {
+    const events: RealtimeEvent[] = [
+      {
+        type: "receipt",
+        data: { chat_id: "c1", message_ids: ["m1"], status: "sent" },
+      },
+      {
+        type: "receipt",
+        data: { chat_id: "c1", message_ids: ["m2"], status: "sent" },
+      },
+      {
+        type: "receipt",
+        data: { chat_id: "c2", message_ids: ["m1"], status: "sent" },
+      },
+    ];
+    expect(coalesceRealtimeEvents(events)).toEqual(events);
+  });
+
+  it("keeps uncovered ids of a multi-message receipt and carries readers forward", () => {
+    const events: RealtimeEvent[] = [
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m1", "m2"],
+          status: "read",
+          reads: [
+            { message_id: "m1", remote_id: "u1", read_at: "t1" },
+            { message_id: "m2", remote_id: "u2", read_at: "t2" },
+          ],
+        },
+      },
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m1"],
+          status: "read",
+          reads: [{ message_id: "m1", remote_id: "u3", read_at: "t3" }],
+        },
+      },
+    ];
+    expect(coalesceRealtimeEvents(events)).toEqual([
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m2"],
+          status: "read",
+          reads: [{ message_id: "m2", remote_id: "u2", read_at: "t2" }],
+        },
+      },
+      {
+        type: "receipt",
+        data: {
+          chat_id: "c1",
+          message_ids: ["m1"],
+          status: "read",
+          reads: [
+            { message_id: "m1", remote_id: "u3", read_at: "t3" },
+            { message_id: "m1", remote_id: "u1", read_at: "t1" },
+          ],
+        },
+      },
+    ]);
+  });
+
   it("keeps unkeyed updates rather than dropping them", () => {
     const events: RealtimeEvent[] = [
       { type: "message.updated", data: {} },

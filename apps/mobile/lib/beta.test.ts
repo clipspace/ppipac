@@ -30,6 +30,7 @@ import {
   loginRequestFor,
   loginWaitsForCaptcha,
   mediaUnavailableText,
+  messageMissingMedia,
   mergePollTotals,
   mergePollUpdate,
   normalizeAccount,
@@ -1515,5 +1516,60 @@ describe("missing media placeholder", () => {
       title: "Audio unavailable",
       detail: "This attachment was not archived.",
     });
+  });
+
+  it("explains an unavailable view-once stub instead of a generic missing file", () => {
+    expect(
+      mediaUnavailableText("image", {
+        media_unavailable: true,
+        media_unavailable_reason: "view_once_unavailable",
+      }),
+    ).toEqual({
+      title: "View-once photo unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+    // Unknown kinds still get the view-once placeholder when the message says so.
+    expect(
+      mediaUnavailableText("unknown", null, { viewOnce: true }),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+    expect(
+      mediaUnavailableText("unknown", {
+        media_unavailable_reason: "view_once_unavailable",
+      }),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+  });
+
+  it("shows the missing-media placeholder for a view-once stub with no media", () => {
+    const base = {
+      media: null,
+      deleted: false,
+      status: "delivered" as const,
+      kind: "image" as const,
+      view_once: true,
+    };
+    expect(messageMissingMedia(base)).toBe(true);
+    expect(messageMissingMedia({ ...base, kind: "text" })).toBe(true);
+    expect(messageMissingMedia({ ...base, status: "pending" })).toBe(false);
+    expect(messageMissingMedia({ ...base, deleted: true })).toBe(false);
+    expect(
+      messageMissingMedia({
+        ...base,
+        view_once: false,
+        kind: "text",
+      }),
+    ).toBe(false);
+    expect(
+      messageMissingMedia({
+        ...base,
+        view_once: false,
+        kind: "document",
+      }),
+    ).toBe(true);
   });
 });

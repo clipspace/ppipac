@@ -71,6 +71,36 @@ export function restoredDraft(value: string | null | undefined): string {
   return value ?? "";
 }
 
+/**
+ * How long a late native `onChangeText` echo of just-sent text is ignored.
+ * Android's controlled `ReactEditText` can deliver the old value a tick after
+ * the composer cleared the field; past this window the same text is a genuine
+ * retype and must be accepted.
+ */
+export const STALE_DRAFT_ECHO_MS = 400;
+
+export interface SentEchoGuard {
+  text: string;
+  at: number;
+}
+
+/**
+ * Whether an incoming `onChangeText` value is a stale echo of text that was
+ * just sent and cleared, rather than new input. Pure so the timing rule is
+ * testable without a native TextInput.
+ */
+export function isStaleDraftEcho(
+  incoming: string,
+  guard: SentEchoGuard | null,
+  now: number,
+  windowMs: number = STALE_DRAFT_ECHO_MS,
+): boolean {
+  if (!guard || guard.text.length === 0) return false;
+  if (incoming !== guard.text) return false;
+  const elapsed = now - guard.at;
+  return elapsed >= 0 && elapsed <= windowMs;
+}
+
 /** The message body. Trimming belongs here and nowhere else. */
 export function sendText(text: string): string {
   return text.trim();

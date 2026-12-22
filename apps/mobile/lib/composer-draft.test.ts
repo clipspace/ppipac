@@ -7,15 +7,18 @@ import {
   draftClientIds,
   draftSeed,
   insertMentionText,
+  isStaleDraftEcho,
   mentionAllMatches,
   mentionRows,
   queryMentionParticipants,
   restoredDraft,
   sendText,
+  STALE_DRAFT_ECHO_MS,
   storedDraft,
   type DraftSeedInput,
   type MentionContact,
   type MentionParticipant,
+  type SentEchoGuard,
 } from "./composer-draft";
 
 /** A freshly mounted composer in chat 1, the store still empty. */
@@ -117,6 +120,36 @@ describe("draft persistence", () => {
 
   it("keeps a draft that is only whitespace, because the user typed it", () => {
     expect(storedDraft(" ")).toBe(" ");
+  });
+});
+
+describe("stale send echo filtering", () => {
+  const guard: SentEchoGuard = { text: "ahoj", at: 1_000 };
+
+  it("ignores the just-sent text arriving back within the window", () => {
+    expect(isStaleDraftEcho("ahoj", guard, 1_000)).toBe(true);
+    expect(isStaleDraftEcho("ahoj", guard, 1_000 + STALE_DRAFT_ECHO_MS)).toBe(
+      true,
+    );
+  });
+
+  it("accepts any genuinely different text immediately", () => {
+    expect(isStaleDraftEcho("ahoj ", guard, 1_050)).toBe(false);
+    expect(isStaleDraftEcho("neco", guard, 1_050)).toBe(false);
+    expect(isStaleDraftEcho("", guard, 1_050)).toBe(false);
+  });
+
+  it("accepts the same text again after the window as a real retype", () => {
+    expect(
+      isStaleDraftEcho("ahoj", guard, 1_000 + STALE_DRAFT_ECHO_MS + 1),
+    ).toBe(false);
+  });
+
+  it("has nothing to filter without a guard", () => {
+    expect(isStaleDraftEcho("ahoj", null, 1_000)).toBe(false);
+    expect(isStaleDraftEcho("", { text: "", at: 1_000 }, 1_000)).toBe(false);
+    // A clock that went backwards must not freeze the guard forever.
+    expect(isStaleDraftEcho("ahoj", guard, 900)).toBe(false);
   });
 });
 

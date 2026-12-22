@@ -613,6 +613,8 @@ interface MediaViewProps {
   fixedHeight?: number;
   /** Avatar gutter the row leaves; group incoming rows reserve 36 dp. */
   gutter?: number;
+  /** Bubble long-press handler: the poster's Pressable must forward it. */
+  onLongPress?: () => void;
 }
 
 /**
@@ -631,6 +633,7 @@ function MediaViewBody({
   width,
   fixedHeight,
   gutter = 0,
+  onLongPress,
 }: MediaViewProps) {
   const { t } = useI18n();
   const media = message.media;
@@ -1453,6 +1456,8 @@ function MediaViewBody({
             if (thumbSource && !posterIsVideo) openImage();
             else void openFile();
           }}
+          onLongPress={onLongPress}
+          delayLongPress={350}
           accessibilityRole="button"
           accessibilityLabel={t("media.viewOnceLabel", {
             kind: label.toLowerCase(),
@@ -1474,6 +1479,8 @@ function MediaViewBody({
             // gets the same compact retry card as any other unreadable file.
             <Pressable
               onPress={retryImage}
+              onLongPress={onLongPress}
+              delayLongPress={350}
               accessibilityRole="button"
               accessibilityLabel={t("media.stickerLoadFailedRetry")}
               style={({ pressed }) => [
@@ -1494,6 +1501,8 @@ function MediaViewBody({
             // gets, so a broken thumbnail reads as a failed file.
             <Pressable
               onPress={retryImage}
+              onLongPress={onLongPress}
+              delayLongPress={350}
               accessibilityRole="button"
               accessibilityLabel={t("media.kindLoadFailedRetry", { label })}
               style={({ pressed }) => [
@@ -1513,6 +1522,8 @@ function MediaViewBody({
         ) : (
           <Pressable
             onPress={openPoster}
+            onLongPress={onLongPress}
+            delayLongPress={350}
             accessibilityRole="button"
             accessibilityLabel={`${t("media.posterLabel", {
               label,
@@ -1615,6 +1626,7 @@ function MediaViewBody({
           message={message}
           downloading={downloading}
           onOpen={() => void openFile()}
+          onLongPress={onLongPress}
           // Inline playback needs the authenticated bytes on disk first. A
           // view-once clip keeps the existing open flow: playing it inline
           // would spend the one view behind the confirmation.
@@ -1623,6 +1635,8 @@ function MediaViewBody({
       ) : (
         <Pressable
           onPress={() => void openFile()}
+          onLongPress={onLongPress}
+          delayLongPress={350}
           accessibilityRole="button"
           accessibilityLabel={t("media.attachmentLabel", {
             label,

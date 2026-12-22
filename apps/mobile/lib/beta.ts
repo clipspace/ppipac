@@ -2025,6 +2025,33 @@ function parseMediaReason(value: string): {
   };
 }
 
+/** Kinds that normally carry a media attachment and can show a placeholder. */
+const MEDIA_BEARING_KINDS: ReadonlySet<string> = new Set([
+  "image",
+  "sticker",
+  "video",
+  "audio",
+  "voice",
+  "document",
+]);
+
+/**
+ * True when a rendered message should show the missing-media placeholder: it
+ * names a media kind (or is view-once) but has no attachment, and is not a
+ * deleted tombstone or an in-flight optimistic send.
+ */
+export function messageMissingMedia(
+  message: Pick<
+    BetaMessage,
+    "media" | "deleted" | "status" | "kind" | "view_once"
+  >,
+): boolean {
+  if (message.media || message.deleted || message.status === "pending") {
+    return false;
+  }
+  return Boolean(message.view_once) || MEDIA_BEARING_KINDS.has(message.kind);
+}
+
 export interface MediaUnavailableText {
   title: string;
   detail: string;
@@ -2040,28 +2067,49 @@ export interface MediaUnavailableText {
 export function mediaUnavailableText(
   kind: string,
   rawMetadata: Record<string, unknown> | null | undefined,
+  options?: { viewOnce?: boolean },
 ): MediaUnavailableText | null {
-  const labelKey = MEDIA_KIND_LABELS[kind];
-  if (labelKey === undefined) return null;
-  const label = translateCurrent(labelKey);
   const raw = rawMetadata ?? {};
   const rawReason =
     typeof raw.media_unavailable_reason === "string"
       ? raw.media_unavailable_reason
       : null;
+  const parsed = rawReason === null ? null : parseMediaReason(rawReason);
+  const kindLabelKey = MEDIA_KIND_LABELS[kind];
+  const viewOnceUnavailable =
+    parsed?.reason === "view_once_unavailable" ||
+    (options?.viewOnce === true && parsed === null);
+  if (kindLabelKey === undefined && !viewOnceUnavailable) return null;
+  if (viewOnceUnavailable) {
+    // A view-once stub the bridge could not download still deserves an honest
+    // placeholder instead of an empty bubble: say it was view-once and that it
+    // could not be opened, reusing the existing view-once copy.
+    const label =
+      kindLabelKey === undefined
+        ? translateCurrent("format.viewOnceGeneric")
+        : translateCurrent("format.viewOnceMedia", {
+            kind: translateCurrent(kindLabelKey).toLowerCase(),
+          });
+    return {
+      title: translateCurrent("beta.mediaUnavailableTitle", { label }),
+      detail: translateCurrent("media.viewOnceOpenFailed"),
+    };
+  }
+  if (kindLabelKey === undefined) return null;
+  const label = translateCurrent(kindLabelKey);
   const rawSize =
     typeof raw.media_unavailable_size === "number"
       ? raw.media_unavailable_size
       : null;
   const size = rawSize === null ? null : formatMediaSize(rawSize);
   const subject = size === null ? label : `${label} (${size})`;
-  if (rawReason === null) {
+  if (parsed === null) {
     return {
       title: translateCurrent("beta.mediaUnavailableTitle", { label }),
       detail: translateCurrent("beta.mediaUnavailableDetail"),
     };
   }
-  const { reason, status } = parseMediaReason(rawReason);
+  const { reason, status } = parsed;
   switch (reason) {
     case "history_skipped":
       return {

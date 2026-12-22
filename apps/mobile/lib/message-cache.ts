@@ -503,7 +503,49 @@ export function promoteReceiptStatus(
   return status;
 }
 
-/** Apply a receipt's status to the message log without losing a rejection. */
+const ROUTINE_STATUS_ORDER: readonly DeliveryStatus[] = [
+  "pending",
+  "sent",
+  "delivered",
+  "read",
+];
+
+/**
+ * Whether a status change should play the tick's short pulse.
+ *
+ * Routine delivery upgrades (pending → sent → delivered → read) replace the
+ * glyph in place: a send often receives several receipts in a row, and pulsing
+ * each one made the meta line blink clock → check → checks. Only a
+ * non-routine transition (for example recovering from a rejected state) gets
+ * the settling pulse.
+ */
+export function shouldPulseStatusChange(
+  previous: DeliveryStatus,
+  next: DeliveryStatus,
+): boolean {
+  if (previous === next) return false;
+  if (previous === "failed" || next === "failed") return false;
+  const from = ROUTINE_STATUS_ORDER.indexOf(previous);
+  const to = ROUTINE_STATUS_ORDER.indexOf(next);
+  if (from >= 0 && to > from) return false;
+  return true;
+}
+
+export function canRetryMessage(
+  message: Pick<BetaMessage, "id" | "direction" | "status" | "client_id">,
+): boolean {
+  if (message.direction !== "outgoing" || message.status !== "failed") {
+    return false;
+  }
+  // An optimistic row is local-only; retrying it allocates a fresh client id.
+  // A saved failed row needs its original idempotency key so the server finds
+  // and claims the failed row instead of creating a second message.
+  if (isOptimisticId(message.id)) return true;
+  return messageClientId(message) !== null;
+}
+
+/**
+ * Apply a receipt's status to the message log without losing a rejection. */
 export function applyReceipt(
   data: MessagePages,
   ids: string[],

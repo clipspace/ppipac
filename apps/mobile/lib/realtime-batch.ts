@@ -40,12 +40,43 @@ function chatUpdateId(data: unknown): string | null {
   return typeof chat?.id === "string" && chat.id.length > 0 ? chat.id : null;
 }
 
+interface ReceiptShape {
+  chatId: string;
+  messageIds: string[];
+}
+
+function receiptShape(data: unknown): ReceiptShape | null {
+  const record = data as { chat_id?: unknown; message_ids?: unknown } | null;
+  if (!record || typeof record.chat_id !== "string" || record.chat_id === "") {
+    return null;
+  }
+  if (!Array.isArray(record.message_ids)) return null;
+  const messageIds = record.message_ids.filter(
+    (id): id is string => typeof id === "string" && id.length > 0,
+  );
+  if (messageIds.length === 0) return null;
+  return { chatId: record.chat_id, messageIds };
+}
+
+function receiptKey(chatId: string, messageId: string): string {
+  return `${chatId}\u0000${messageId}`;
+}
+
+function readMessageId(read: unknown): string | null {
+  const value = (read as { message_id?: unknown } | null)?.message_id;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 /**
- * Collapse repeated `message.updated` per message id and `chat.updated` per
- * chat id to their latest payload, at the position of that last occurrence so
- * ordering relative to `message.new` / `message.deleted` stays faithful.
- * Everything else — including repeated `message.new`/`message.deleted` — is
- * kept in arrival order.
+ * Collapse repeated `message.updated` per message id, `chat.updated` per chat
+ * id, and `receipt` batches per message id to their latest payload, at the
+ * position of that last occurrence so ordering relative to
+ * `message.new` / `message.deleted` stays faithful. An earlier receipt for a
+ * message that a later receipt in the same batch covers is dropped; a
+ * multi-message receipt keeps its uncovered ids, and reader rows from a
+ * dropped read receipt are carried to the surviving one so no "Seen by" name
+ * is lost. Everything else — including repeated
+ * `message.new`/`message.deleted` — is kept in arrival order.
  */
 export function coalesceRealtimeEvents(
   events: readonly RealtimeEvent[],
@@ -54,7 +85,20 @@ export function coalesceRealtimeEvents(
   const messageSlots = new Map<string, number>();
   const chatSlots = new Map<string, number>();
 
-  for (const event of events) {
+  const receiptLast = new Map<string, number>();
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
+    if (event.type !== "receipt") continue;
+    const shape = receiptShape(event.data);
+    if (!shape) continue;
+    for (const id of shape.messageIds) {
+      receiptLast.set(receiptKey(shape.chatId, id), index);
+    }
+  }
+  const carriedReads = new Map<number, unknown[]>();
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
     if (event.type === "message.updated") {
       const id = messageUpdateId(event.data);
       if (id) {
@@ -71,6 +115,58 @@ export function coalesceRealtimeEvents(
         if (previous !== undefined) slots[previous] = null;
         slots.push(event);
         chatSlots.set(id, slots.length - 1);
+        continue;
+      }
+    } else if (event.type === "receipt") {
+      const shape = receiptShape(event.data);
+      if (shape) {
+        const kept = shape.messageIds.filter(
+          (id) => receiptLast.get(receiptKey(shape.chatId, id)) === index,
+        );
+        const keptSet = new Set(kept);
+        const record = event.data as Record<string, unknown>;
+        const existingReads = Array.isArray(record.reads) ? record.reads : [];
+        const retainedReads: unknown[] = [];
+        for (const read of existingReads) {
+          const messageId = readMessageId(read);
+          if (messageId === null) {
+            retainedReads.push(read);
+            continue;
+          }
+          if (keptSet.has(messageId)) {
+            retainedReads.push(read);
+            continue;
+          }
+          const target = receiptLast.get(
+            receiptKey(shape.chatId, messageId),
+          );
+          if (target === undefined || target === index) continue;
+          const list = carriedReads.get(target) ?? [];
+          list.push(read);
+          carriedReads.set(target, list);
+        }
+        const extraReads = carriedReads.get(index) ?? [];
+        if (extraReads.length > 0) carriedReads.delete(index);
+        const mergedReads = [...retainedReads, ...extraReads];
+        if (kept.length === 0) continue;
+        if (
+          kept.length === shape.messageIds.length &&
+          mergedReads.length === existingReads.length &&
+          extraReads.length === 0
+        ) {
+          slots.push(event);
+          continue;
+        }
+        const nextData: Record<string, unknown> = {
+          ...record,
+          message_ids: kept,
+        };
+        if (Array.isArray(record.reads)) {
+          nextData.reads = mergedReads;
+        } else if (mergedReads.length > 0) {
+          nextData.reads = mergedReads;
+        }
+        slots.push({ ...event, data: nextData });
         continue;
       }
     }

@@ -13,6 +13,7 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
+import { canRetryMessage } from "@/lib/message-cache";
 import { useGenZMode } from "@/lib/gen-z";
 import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
@@ -105,6 +106,7 @@ export function MessageActionsSheet({
   onClose,
   onReply,
   onReplyPrivately,
+  onRetry,
   onEdit,
   onDelete,
   onReveal,
@@ -125,6 +127,8 @@ export function MessageActionsSheet({
   onReply: (message: BetaMessage) => void;
   /** Opens or reuses a 1:1 chat with a group message's sender. */
   onReplyPrivately?: (message: BetaMessage) => void | Promise<void>;
+  /** Resends a failed outgoing message with its original idempotency key. */
+  onRetry?: (message: BetaMessage) => void | Promise<void>;
   onEdit: (message: BetaMessage) => void;
   onDelete: (message: BetaMessage, forEveryone: boolean) => Promise<void>;
   onReveal: (message: BetaMessage) => Promise<void>;
@@ -168,6 +172,12 @@ export function MessageActionsSheet({
       deleted: active.deleted,
       viewOnce: active.view_once,
     });
+  const canRetry =
+    Boolean(onRetry) &&
+    !active.deleted &&
+    active.direction === "outgoing" &&
+    active.status === "failed" &&
+    canRetryMessage(active);
   const canEdit =
     supports(capabilities, "edits") &&
     active.direction === "outgoing" &&
@@ -378,6 +388,19 @@ export function MessageActionsSheet({
               />
             ) : null}
           </>
+        ) : null}
+
+        {canRetry ? (
+          <ActionRow
+            icon="retry"
+            label={t("common.tryAgain")}
+            index={0}
+            onPress={() => {
+              if (busy) return;
+              void onRetry?.(active);
+              onClose();
+            }}
+          />
         ) : null}
 
         {canReply ? (

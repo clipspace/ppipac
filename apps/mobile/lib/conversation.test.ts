@@ -221,6 +221,22 @@ describe("buildConversationItems", () => {
     expect(clean.filter((item) => item.kind === "album")).toHaveLength(1);
   });
 
+  it("keeps failed photos out of albums so retry actions stay reachable", () => {
+    const photo = (id: string, overrides: Partial<BetaMessage> = {}) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        media: { id: `m-${id}` } as BetaMessage["media"],
+        ...overrides,
+      });
+    const failed = buildConversationItems([
+      photo("b", { status: "failed", direction: "outgoing", sender_id: "me" }),
+      photo("a", { direction: "outgoing", sender_id: "me" }),
+    ]);
+    expect(failed.filter((item) => item.kind === "album")).toHaveLength(0);
+    expect(failed.filter((item) => item.kind === "message")).toHaveLength(2);
+  });
+
   it("does not merge across a text, a sender or the group window", () => {
     const photo = (id: string, timestamp?: string) =>
       message(id, {

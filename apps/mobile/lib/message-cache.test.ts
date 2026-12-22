@@ -6,6 +6,7 @@ import {
   applyReceipt,
   applyReceiptReaders,
   applyReceiptToChats,
+  canRetryMessage,
   insertMessage,
   isHeadStale,
   mergeMessages,
@@ -13,6 +14,7 @@ import {
   patchMessage,
   preserveOptimisticOnPage,
   replaceOptimistic,
+  shouldPulseStatusChange,
   sortChats,
   type MessagePages,
   withoutDeletedChats,
@@ -207,6 +209,53 @@ describe("applyReceipt", () => {
       "failed",
     );
     expect(next.pages[0]!.messages[0]!.status).toBe("read");
+  });
+});
+
+describe("status change pulse", () => {
+  it("does not pulse routine delivery upgrades", () => {
+    expect(shouldPulseStatusChange("pending", "sent")).toBe(false);
+    expect(shouldPulseStatusChange("sent", "delivered")).toBe(false);
+    expect(shouldPulseStatusChange("delivered", "read")).toBe(false);
+    expect(shouldPulseStatusChange("pending", "read")).toBe(false);
+  });
+
+  it("stays still for unchanged or failed states", () => {
+    expect(shouldPulseStatusChange("sent", "sent")).toBe(false);
+    expect(shouldPulseStatusChange("failed", "pending")).toBe(false);
+    expect(shouldPulseStatusChange("sent", "failed")).toBe(false);
+  });
+
+  it("allows a non-routine transition to settle with its pulse", () => {
+    expect(shouldPulseStatusChange("read", "sent")).toBe(true);
+  });
+});
+
+describe("retry eligibility", () => {
+  const base = {
+    id: "00000000-0000-0000-0000-000000000001",
+    direction: "outgoing" as const,
+    status: "failed" as const,
+    client_id: "cid-1",
+  };
+
+  it("offers retry on any source's saved failed outgoing row with a client id", () => {
+    expect(canRetryMessage(base)).toBe(true);
+    expect(canRetryMessage({ ...base, id: "local:1:2" })).toBe(true);
+    // Source is not part of the rule: SMS, WhatsApp, Instagram all qualify.
+    expect(canRetryMessage({ ...base, client_id: "  cid  " })).toBe(true);
+  });
+
+  it("refuses rows without a usable client id or not failed outgoing", () => {
+    expect(canRetryMessage({ ...base, client_id: null })).toBe(false);
+    expect(canRetryMessage({ ...base, client_id: "   " })).toBe(false);
+    expect(canRetryMessage({ ...base, status: "pending" })).toBe(false);
+    expect(canRetryMessage({ ...base, status: "sent" })).toBe(false);
+    expect(canRetryMessage({ ...base, direction: "incoming" })).toBe(false);
+    // An optimistic row may lack a client id but is still retryable by local id.
+    expect(canRetryMessage({ ...base, id: "local:1:2", client_id: null })).toBe(
+      true,
+    );
   });
 });
 

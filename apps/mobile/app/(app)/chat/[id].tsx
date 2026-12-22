@@ -104,6 +104,7 @@ import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import {
   applyMessageToChats,
+  canRetryMessage,
   createClientId,
   insertMessage,
   isHeadStale,
@@ -115,6 +116,10 @@ import {
   replaceOptimistic,
   type MessagePages,
 } from "@/lib/message-cache";
+import {
+  optimisticMessageKind,
+  type OptimisticMediaHint,
+} from "@/lib/optimistic-message";
 import {
   queryClient,
   queryKeys,
@@ -174,6 +179,7 @@ function optimisticMessage(
   userId: string,
   chat?: BetaChat | null,
   clientId: string = createClientId(),
+  mediaHint?: OptimisticMediaHint | null,
 ): BetaMessage {
   const timestamp = new Date().toISOString();
   return {
@@ -185,7 +191,7 @@ function optimisticMessage(
     pending_media_id: body.media_ids?.[0] ?? null,
     sender_id: userId,
     direction: "outgoing",
-    kind: body.media_ids && body.media_ids.length > 0 ? "image" : "text",
+    kind: optimisticMessageKind(body, mediaHint),
     text: body.text ?? null,
     media: null,
     timestamp,
@@ -1414,7 +1420,7 @@ export default function ConversationScreen() {
   );
 
   const send = useCallback(
-    (body: BetaMessageCreate) => {
+    (body: BetaMessageCreate, mediaHint?: OptimisticMediaHint) => {
       // The composer keeps the text and says why; this guard only stops a
       // caller that skipped it from inserting a bubble that can never send.
       if (offline) {
@@ -1431,6 +1437,7 @@ export default function ConversationScreen() {
         auth.user?.id ?? "",
         chat,
         clientId,
+        mediaHint,
       );
       const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (cache) {
@@ -1569,13 +1576,11 @@ export default function ConversationScreen() {
 
   const retry = useCallback(
     (message: BetaMessage) => {
-      // An optimistic row is retried by its local id. A saved SMS row can also
-      // fail (the phone never sent it), and the server keeps the original
-      // client id, so resending the same body is idempotent there too.
-      const retryable =
-        message.id.startsWith("local:") ||
-        (chat?.source === "sms" && message.status === "failed");
-      if (!retryable) return;
+      // Any saved failed outgoing row with its idempotency key can be retried,
+      // regardless of source: the server claims the failed row by client_id
+      // and resends the same body. An optimistic local row is retried by its
+      // local id and gets a fresh key when it lacks one.
+      if (!canRetryMessage(message)) return;
       if (offline) {
         // Keep the failed bubble as it is; the text is still there to retry
         // once the connection is back.
@@ -1637,7 +1642,7 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [chat?.source, chatId, offline, rememberChatMessage],
+    [chatId, offline, rememberChatMessage],
   );
 
   const submitEdit = useCallback(
@@ -1666,6 +1671,12 @@ export default function ConversationScreen() {
 
   const deleteMessage = useCallback(
     async (message: BetaMessage, forEveryone: boolean) => {
+      if (message.id.startsWith("local:") && message.status === "failed") {
+        // A failed optimistic bubble only exists on this phone; the server
+        // has no UUID to delete, so dropping the cached row is the deletion.
+        removeCachedMessage(chatId, message.id);
+        return;
+      }
       // The action sheet catches this and shows it beside the delete buttons.
       if (offline) throw new Error(offlineCopy("delete"));
       const saved = await api.deleteMessage(message.id, forEveryone);
@@ -2656,6 +2667,7 @@ export default function ConversationScreen() {
         onClose={() => setActionMessage(null)}
         onReply={setReplyTo}
         onReplyPrivately={replyPrivately}
+        onRetry={retry}
         onEdit={setEditing}
         onDelete={deleteMessage}
         onReveal={revealMessage}

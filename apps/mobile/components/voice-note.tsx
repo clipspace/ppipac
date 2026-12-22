@@ -25,11 +25,14 @@ export function VoiceNote({
   message,
   downloading,
   onOpen,
+  onLongPress,
   onPrepare,
 }: {
   message: BetaMessage;
   downloading: boolean;
   onOpen: () => void;
+  /** Forward the bubble's long-press so actions still open on the play button. */
+  onLongPress?: () => void;
   /** Downloads the clip and returns its local URI; absent for view-once. */
   onPrepare?: () => Promise<string | null>;
 }) {
@@ -90,6 +93,8 @@ export function VoiceNote({
       <View style={styles.row}>
         <Pressable
           onPress={() => void toggle()}
+          onLongPress={onLongPress}
+          delayLongPress={350}
           disabled={busy}
           accessibilityRole="button"
           accessibilityLabel={

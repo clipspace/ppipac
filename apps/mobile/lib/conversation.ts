@@ -71,6 +71,7 @@ function albumEligible(message: BetaMessage): boolean {
   return Boolean(
     message.media &&
       (message.kind === "image" || message.kind === "video") &&
+      message.status !== "failed" &&
       !message.view_once &&
       !message.deleted &&
       !message.text &&

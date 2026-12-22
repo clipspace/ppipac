@@ -42,7 +42,18 @@ import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { useVideoInViewport } from "@/components/video-visibility";
 import { callMessageInfo, callMessageLabelKey } from "@/lib/call-message";
-import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
+import {
+  ephemeralLabel,
+  groupReactions,
+  mediaUnavailableText,
+  messageMissingMedia,
+  supports,
+} from "@/lib/beta";
+import {
+  canRetryMessage,
+  messageKey,
+  shouldPulseStatusChange,
+} from "@/lib/message-cache";
 import { sameReactionEmoji } from "@/lib/reaction-emoji";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
@@ -360,9 +371,11 @@ interface StatusTickProps {
 }
 
 /**
- * The tick swaps pending → sent → delivered → read with a tiny fade/scale so
- * the status change lands instead of blinking. Mounting and a recycled row
- * switching to another message stay still.
+ * The tick swaps pending → sent → delivered → read in place. Routine delivery
+ * upgrades do not replay the old fade/scale pulse (that made a fresh send
+ * visibly blink through clock → check → checks as receipts arrived); only a
+ * non-routine transition pulses. Mounting and a recycled row switching to
+ * another message stay still.
  */
 function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
   const reduced = useReducedMotion();
@@ -372,7 +385,8 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
 
   useEffect(() => {
     const sameMessage = previousId.current === messageId;
-    const sameStatus = previousStatus.current === status;
+    const previous = previousStatus.current;
+    const sameStatus = previous === status;
     previousId.current = messageId;
     previousStatus.current = status;
     if (!sameMessage) {
@@ -381,7 +395,7 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
       return;
     }
     if (sameStatus) return;
-    if (reduced) {
+    if (reduced || !shouldPulseStatusChange(previous, status)) {
       progress.value = 1;
       return;
     }
@@ -685,6 +699,8 @@ export const MessageRow = memo(function MessageRow({
   /** The reply side mirrors with the layout; nothing below hard-codes "right". */
   const direction: TextDirection = I18nManager.isRTL ? "rtl" : "ltr";
   const side = replySide(direction);
+  /** Stable across the optimistic `local:*` → saved UUID reconcile. */
+  const measureKey = messageKey(message);
   /** Physical px the row is drawn to the side of rest; always 0 off the reply side. */
   const replyOffset = useSharedValue(0);
   /** One buzz per gesture: crossing the threshold back and forth must not hum twice. */
@@ -698,30 +714,31 @@ export const MessageRow = memo(function MessageRow({
    *
    * The numbers come from `onTextLayout`/`onLayout`, which run after the first
    * layout, so a bubble starts stacked and settles once. They are kept for one
-   * message id because a virtualised list hands the same component a different
-   * message when it recycles a cell.
+   * stable message key (`client_id ?? id`) because a virtualised list hands
+   * the same component a different message when it recycles a cell, and the
+   * optimistic row's local id swaps to the server UUID on send.
    */
   const [measured, setMeasured] = useState<BubbleMeasure>(() => ({
-    messageId: message.id,
-    ...(measureCache.get(message.id) ?? EMPTY_MEASURE),
+    messageId: measureKey,
+    ...(measureCache.get(measureKey) ?? EMPTY_MEASURE),
   }));
   // A recycled cell may already have measured this message on an earlier pass.
-  const cached = measured.messageId === message.id ? null : measureCache.get(message.id);
+  const cached = measured.messageId === measureKey ? null : measureCache.get(measureKey);
   const measure =
-    measured.messageId === message.id ? measured : (cached ?? EMPTY_MEASURE);
+    measured.messageId === measureKey ? measured : (cached ?? EMPTY_MEASURE);
 
   // Write through only once the row has real geometry: the first render's
   // empty measure must not overwrite a good cached entry.
   useEffect(() => {
-    if (measured.messageId !== message.id || measured.textBoxWidth <= 0) return;
-    measureCache.set(message.id, {
+    if (measured.messageId !== measureKey || measured.textBoxWidth <= 0) return;
+    measureCache.set(measureKey, {
       lastLine: measured.lastLine,
       textBoxWidth: measured.textBoxWidth,
       metaWidth: measured.metaWidth,
       timeJoinsLine: measured.timeJoinsLine,
       timeRowWrapped: measured.timeRowWrapped,
     } satisfies CachedBubbleMeasure);
-  }, [measured, message.id]);
+  }, [measured, measureKey]);
 
   const measureText = useCallback(
     (event: TextLayoutEvent) => {
@@ -730,9 +747,9 @@ export const MessageRow = memo(function MessageRow({
       if (!last) return;
       setMeasured((previous) => {
         // A recycled cell keeps the old message's numbers; start clean.
-        const recycled = previous.messageId !== message.id;
+        const recycled = previous.messageId !== measureKey;
         const base = recycled
-          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          ? (measureCache.get(measureKey) ?? EMPTY_MEASURE)
           : previous;
         const sameLine =
           base.lastLine !== null &&
@@ -758,7 +775,7 @@ export const MessageRow = memo(function MessageRow({
         }
         const rejected = decision.timeRowWrapped && !decision.timeJoinsLine;
         return {
-          messageId: message.id,
+          messageId: measureKey,
           lastLine: rejected
             ? null
             : sameLine
@@ -770,44 +787,44 @@ export const MessageRow = memo(function MessageRow({
         };
       });
     },
-    [message.id],
+    [measureKey],
   );
 
   const measureTextBox = useCallback(
     (event: LayoutChangeEvent) => {
       const width = event.nativeEvent.layout.width;
       setMeasured((previous) => {
-        const recycled = previous.messageId !== message.id;
+        const recycled = previous.messageId !== measureKey;
         const base = recycled
-          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          ? (measureCache.get(measureKey) ?? EMPTY_MEASURE)
           : previous;
         if (!recycled && base.textBoxWidth === width) return previous;
         // A cached measurement from another width (rotation, split screen) is
-        // not valid here: drop the line and the latch, keep the message id.
+        // not valid here: drop the line and the latch, keep the message key.
         const resized = base.textBoxWidth > 0 && base.textBoxWidth !== width;
         return {
           ...(resized ? EMPTY_MEASURE : base),
-          messageId: message.id,
+          messageId: measureKey,
           textBoxWidth: width,
         };
       });
     },
-    [message.id],
+    [measureKey],
   );
 
   const measureMeta = useCallback(
     (event: LayoutChangeEvent) => {
       const width = event.nativeEvent.layout.width;
       setMeasured((previous) => {
-        const recycled = previous.messageId !== message.id;
+        const recycled = previous.messageId !== measureKey;
         const base = recycled
-          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          ? (measureCache.get(measureKey) ?? EMPTY_MEASURE)
           : previous;
         if (!recycled && Math.abs(base.metaWidth - width) < 0.5) return previous;
-        return { ...base, messageId: message.id, metaWidth: width };
+        return { ...base, messageId: measureKey, metaWidth: width };
       });
     },
-    [message.id],
+    [measureKey],
   );
 
   const showPoll = Boolean(message.poll) && !message.deleted;
@@ -940,17 +957,14 @@ export const MessageRow = memo(function MessageRow({
   const emojiAwaitingGenZ = bundledMeme !== null && !genZLoaded;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
-  const missingMedia =
-    !message.media &&
-    !message.deleted &&
-    message.status !== "pending" &&
-    ["image", "sticker", "video", "audio", "voice", "document"].includes(
-      message.kind,
-    );
+  // A view-once stub can also arrive with no media at all, regardless of kind.
+  const missingMedia = messageMissingMedia(message);
   // The bridge stores why the file is missing; show that instead of a generic
   // "not archived" for every case.
   const unavailableMedia = missingMedia
-    ? mediaUnavailableText(message.kind, message.raw_metadata)
+    ? mediaUnavailableText(message.kind, message.raw_metadata, {
+        viewOnce: message.view_once,
+      })
     : null;
   // Must run unconditionally: a system/placeholder row below returns early, and
   // FlashList recycles the same MessageRow instance into a normal bubble.
@@ -1063,7 +1077,7 @@ export const MessageRow = memo(function MessageRow({
     senderName,
     formatTime(message.timestamp),
     message.text ??
-      (message.media || message.poll
+      (message.media || message.poll || message.view_once
         ? messageSnippet(message)
         : t("message.messageDeleted")),
     message.edited_at ? t("message.edited") : "",
@@ -1141,7 +1155,7 @@ export const MessageRow = memo(function MessageRow({
       importantForAccessibility="no-hide-descendants"
     >
       <StatusTick
-        messageId={message.id}
+        messageId={measureKey}
         status={message.status}
         metaInk={metaInk}
         readInk={readTick}
@@ -1198,8 +1212,7 @@ export const MessageRow = memo(function MessageRow({
           <AppText variant="micro" color={colors.danger}>
             {t("message.notSent")}
           </AppText>
-          {message.id.startsWith("local:") ||
-          (source === "sms" && Boolean(message.client_id)) ? (
+          {canRetryMessage(message) ? (
             <TextButton onPress={() => onRetry(message)} color={colors.danger}>
               {t("common.tryAgain")}
             </TextButton>
@@ -1407,6 +1420,10 @@ export const MessageRow = memo(function MessageRow({
               senderLabel={senderName}
               onViewed={onViewed}
               gutter={!direct && !outgoing ? GROUP_GUTTER : 0}
+              onLongPress={() => {
+                tapMedium();
+                onActions(message);
+              }}
             />
           ) : null}
 
@@ -1905,6 +1922,7 @@ export function AlbumRow({
                       onViewed={onViewed}
                       width={cell}
                       fixedHeight={tileHeight}
+                      onLongPress={() => onActions(item)}
                     />
                   </View>
                 ))}
