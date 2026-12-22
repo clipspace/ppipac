@@ -478,7 +478,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         reactions: [],
         status: "pending",
         raw_metadata: null,
-        source: activeSource,
+        // Contracts may not list "sms" in Message["source"] yet; the client
+        // keeps the wider ChatSource union until the contract update lands.
+        source: activeSource as BetaMessage["source"],
         account_id: activeAccount?.id ?? null,
         ...(threadId ? { thread_id: threadId } : {}),
       };

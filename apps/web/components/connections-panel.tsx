@@ -227,37 +227,47 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                   ) : null}
                 </div>
 
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!canConnect && source.id !== "whatsapp"}
-                  title={
-                    canConnect || source.id === "whatsapp"
-                      ? undefined
-                      : "This server does not expose account management yet."
-                  }
-                  onClick={() => {
-                    if (source.id === "whatsapp") openWhatsApp();
-                    else setConnectSource(source);
-                  }}
-                >
-                  {source.id === "whatsapp"
-                    ? sourceAccounts.length > 0
-                      ? "Pair another device"
-                      : "Pair WhatsApp"
-                    : sourceAccounts.length > 0
-                      ? `Add ${source.label} account`
-                      : `Connect ${source.label}`}
-                </Button>
+                {source.id === "sms" ? (
+                  <span className="text-2xs text-moss">Managed on your phone</span>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!canConnect && source.id !== "whatsapp"}
+                    title={
+                      canConnect || source.id === "whatsapp"
+                        ? undefined
+                        : "This server does not expose account management yet."
+                    }
+                    onClick={() => {
+                      if (source.id === "whatsapp") openWhatsApp();
+                      else setConnectSource(source);
+                    }}
+                  >
+                    {source.id === "whatsapp"
+                      ? sourceAccounts.length > 0
+                        ? "Pair another device"
+                        : "Pair WhatsApp"
+                      : sourceAccounts.length > 0
+                        ? `Add ${source.label} account`
+                        : `Connect ${source.label}`}
+                  </Button>
+                )}
               </div>
 
               <div className="mt-3">
                 {sourceAccounts.length === 0 ? (
                   <p className="text-xs text-moss">
-                    No account connected.
-                    {source.id === "whatsapp"
-                      ? " Pairing uses a QR code and is available even on older servers."
-                      : ""}
+                    {source.id === "sms" ? (
+                      "Text-only SMS is managed by your server's phone gateway. Pair a phone in the mobile app."
+                    ) : (
+                      <>
+                        No account connected.
+                        {source.id === "whatsapp"
+                          ? " Pairing uses a QR code and is available even on older servers."
+                          : ""}
+                      </>
+                    )}
                   </p>
                 ) : (
                   <ul className="divide-y divide-rule border-t border-rule">

@@ -12,11 +12,11 @@ use serde_json::Value;
 pub use crate::sources::{
     account_status_label, build_credentials, build_credentials_for_mode, capabilities_for,
     default_credential_fields, default_sign_in_mode, default_sources, fields_for_mode,
-    qr_credentials, shows_mode_selector, source_label, source_short, supports_interactive_login,
-    supports_native_poll_voting, supports_qr_login, supports_user_mode, validate_display_name,
-    AccountCreateRequest, AccountResponse, AccountUpdateRequest, AccountsResponse, BridgeAccount,
-    Capabilities, Capability, CredentialField, SourceInfo, SourcesResponse,
-    INTERACTIVE_LOGIN_SOURCES, QR_LOGIN_SOURCES, SIGN_IN_MODES,
+    merge_sources, qr_credentials, shows_mode_selector, source_label, source_short,
+    supports_interactive_login, supports_native_poll_voting, supports_qr_login, supports_user_mode,
+    validate_display_name, AccountCreateRequest, AccountResponse, AccountUpdateRequest,
+    AccountsResponse, BridgeAccount, Capabilities, Capability, CredentialField, SourceInfo,
+    SourcesResponse, INTERACTIVE_LOGIN_SOURCES, QR_LOGIN_SOURCES, SIGN_IN_MODES,
 };
 
 /// Message kind used for polls. The poll payload is in `Message::poll`.

@@ -18,7 +18,7 @@ use ppipac_desktop_core::cache::Cache;
 use ppipac_desktop_core::config::{AppearanceMode, ConfigStore, DesktopConfig};
 use ppipac_desktop_core::models::{
     build_credentials_for_mode, default_credential_fields, default_preferences,
-    default_sign_in_mode, default_sources, poll_expiry, poll_options, poll_question,
+    default_sign_in_mode, default_sources, merge_sources, poll_expiry, poll_options, poll_question,
     qr_credentials, source_label, supports_interactive_login, supports_qr_login,
     supports_user_mode, validate_display_name, AccountCreateRequest, AccountLoginResult,
     AccountLoginVerifyRequest, AccountUpdateRequest, AccountsResponse, AuthResponse,
@@ -1974,7 +1974,7 @@ impl App {
                                 "The server listed no sources; showing built-in limits.".to_owned(),
                             );
                         } else {
-                            self.sources = sources;
+                            self.sources = merge_sources(sources);
                             self.sources_error = None;
                         }
                     }

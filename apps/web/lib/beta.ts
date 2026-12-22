@@ -16,6 +16,7 @@ export const SOURCE_IDS = [
   "matrix",
   "instagram",
   "facebook",
+  "sms",
 ] as const;
 
 export type SourceId = (typeof SOURCE_IDS)[number];

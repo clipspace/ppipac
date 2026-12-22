@@ -11,7 +11,7 @@ use serde_json::Value;
 
 /// Sources named by the beta contract. WhatsApp is the legacy source; the rest
 /// are bridge-backed.
-pub const KNOWN_SOURCES: [&str; 7] = [
+pub const KNOWN_SOURCES: [&str; 8] = [
     "whatsapp",
     "telegram",
     "discord",
@@ -19,7 +19,11 @@ pub const KNOWN_SOURCES: [&str; 7] = [
     "matrix",
     "instagram",
     "facebook",
+    "sms",
 ];
+
+/// Sources owned by the server's phone gateway rather than a connectable bridge.
+pub const SERVER_OWNED_SOURCES: [&str; 1] = ["sms"];
 
 /// Capabilities a source advertises. `partial` in the contract is represented
 /// as `true` here: the action exists but the UI must state the API limit.
@@ -183,6 +187,12 @@ impl Capabilities {
                 caps.typing = true;
                 caps.voice = true;
                 caps.mentions = true;
+            }
+            // SMS chats are relayed by the server's phone gateway and are
+            // text-only: media, reactions, replies, edits, deletes, typing,
+            // presence, receipts and polls are not available.
+            "sms" => {
+                caps.text = true;
             }
             // Instance-local rooms copy text only; attachments become an
             // `[attachment]` placeholder and the other actions do not fan out.
@@ -594,6 +604,37 @@ pub fn default_sources() -> Vec<SourceInfo> {
         .collect()
 }
 
+/// Merge `GET /sources` with the built-in catalog. Server-owned sources such as
+/// SMS are not connectable bridges, so a live server may omit them from its
+/// source list; keep their fallback metadata and capabilities available for
+/// chats. Server entries win for every id they publish.
+#[must_use]
+pub fn merge_sources(remote: Vec<SourceInfo>) -> Vec<SourceInfo> {
+    if remote.is_empty() {
+        return default_sources();
+    }
+    let mut merged = remote;
+    for id in SERVER_OWNED_SOURCES {
+        if !merged.iter().any(|info| info.id == id) {
+            merged.push(SourceInfo {
+                id: id.to_owned(),
+                label: source_label(id).to_owned(),
+                capabilities: Capabilities::for_source(id),
+                credential_fields: default_credential_fields(id),
+                docs_url: None,
+                help: None,
+            });
+        }
+    }
+    merged.sort_by_key(|info| {
+        KNOWN_SOURCES
+            .iter()
+            .position(|known| *known == info.id)
+            .unwrap_or(KNOWN_SOURCES.len())
+    });
+    merged
+}
+
 fn credential(
     name: &str,
     label: &str,
@@ -659,6 +700,7 @@ pub fn source_label(source: &str) -> &'static str {
         "matrix" => "Matrix",
         "instagram" => "Instagram",
         "facebook" => "Facebook",
+        "sms" => "SMS",
         "local" => "ppipac",
         _ => "Other source",
     }
@@ -674,6 +716,7 @@ pub fn source_short(source: &str) -> &'static str {
         "matrix" => "MX",
         "instagram" => "IG",
         "facebook" => "FB",
+        "sms" => "SM",
         "local" => "PP",
         _ => "??",
     }
@@ -800,6 +843,25 @@ mod tests {
         assert!(!Capabilities::for_source("instagram").native_polls);
         assert!(!Capabilities::for_source("facebook").edits);
         assert!(Capabilities::for_source("facebook").deletes);
+        let sms = Capabilities::for_source("sms");
+        assert!(sms.text);
+        assert!(!sms.media);
+        assert!(!sms.attachments);
+        assert!(!sms.reactions);
+        assert!(!sms.replies);
+        assert!(!sms.threads);
+        assert!(!sms.edits);
+        assert!(!sms.deletes);
+        assert!(!sms.native_polls);
+        assert!(!sms.local_polls);
+        assert!(!sms.read_receipts);
+        assert!(!sms.typing);
+        assert!(!sms.presence);
+        assert!(!sms.voice);
+        assert!(!sms.stickers);
+        assert!(!sms.mentions);
+        assert!(!sms.private_reply);
+        assert!(!sms.polls());
     }
 
     #[test]
@@ -1002,6 +1064,50 @@ mod tests {
         assert_eq!(sources.len(), KNOWN_SOURCES.len());
         assert!(sources.iter().all(|source| !source.capabilities.is_empty()));
         assert_eq!(source_short("whatsapp"), "WA");
+        assert_eq!(source_label("sms"), "SMS");
+        assert_eq!(source_short("sms"), "SM");
+    }
+
+    #[test]
+    fn merge_sources_keeps_server_owned_sms_when_the_server_omits_it() {
+        let remote = vec![SourceInfo {
+            id: "whatsapp".to_owned(),
+            label: "WhatsApp".to_owned(),
+            capabilities: Capabilities::for_source("whatsapp"),
+            credential_fields: Vec::new(),
+            docs_url: None,
+            help: None,
+        }];
+        let merged = merge_sources(remote);
+        assert_eq!(
+            merged
+                .iter()
+                .map(|info| info.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["whatsapp", "sms"]
+        );
+        let sms = merged
+            .iter()
+            .find(|info| info.id == "sms")
+            .expect("sms source");
+        assert_eq!(sms.display_label(), "SMS");
+        assert!(sms.credential_fields.is_empty());
+        assert!(sms.capabilities.text);
+        assert!(!sms.capabilities.local_polls);
+
+        // A server that does publish SMS keeps its own metadata.
+        let custom = SourceInfo {
+            id: "sms".to_owned(),
+            label: "Phone SMS".to_owned(),
+            capabilities: Capabilities::for_source("sms"),
+            credential_fields: Vec::new(),
+            docs_url: None,
+            help: None,
+        };
+        let merged = merge_sources(vec![custom]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].label, "Phone SMS");
+        assert_eq!(merge_sources(Vec::new()).len(), KNOWN_SOURCES.len());
     }
 
     #[test]

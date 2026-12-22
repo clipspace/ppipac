@@ -3409,7 +3409,9 @@ impl App {
                 .spacing(1)
                 .width(Length::Fill),
                 label(
-                    if account_count == 0 {
+                    if source.id == "sms" {
+                        "Server-owned".to_owned()
+                    } else if account_count == 0 {
                         "Not connected".to_owned()
                     } else {
                         format!("{account_count} account(s)")
@@ -3427,6 +3429,8 @@ impl App {
                         .style(theme::ghost)
                         .on_press(Message::OpenWhatsApp),
                 );
+            } else if source.id == "sms" {
+                row = row.push(label("Managed on your phone", 9, theme::moss()));
             } else if source.credential_fields.is_empty() {
                 row = row.push(label("No fields published", 9, theme::moss()));
             } else {

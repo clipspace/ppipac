@@ -111,6 +111,11 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     stickers: false,
     private_reply: false,
   }),
+  // SMS chats are relayed by the server's phone gateway and are text-only.
+  sms: {
+    ...emptyCapabilities(),
+    text: true,
+  },
 };
 
 export const SOURCE_LABELS: Record<ChatSource, string> = {
@@ -121,6 +126,7 @@ export const SOURCE_LABELS: Record<ChatSource, string> = {
   matrix: "Matrix",
   instagram: "Instagram",
   facebook: "Facebook",
+  sms: "SMS",
   local: "ppipac",
 };
 
@@ -237,6 +243,9 @@ export function capabilityNotice(
       return "Server-local 1:1 rooms mirror read receipts, edits, deletes, reactions, typing and mentions between their two accounts. Photos are copied to the other account's vault. Replies and polls do not fan out.";
     }
     return "Server-local rooms copy text only. Attachments, replies and polls are not copied. A 1:1 room mirrors read receipts, edits, deletes and reactions between its two accounts; the shared lobby has no single peer.";
+  }
+  if (source === "sms") {
+    return "SMS chats are text only. Media, reactions, replies, edits, deletes, typing and polls are not available.";
   }
   if (capabilities.threads) return null;
   if (source === "discord" || source === "slack" || source === "matrix") {

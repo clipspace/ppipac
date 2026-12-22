@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { BridgeAccount, SourceDefinition } from "@/lib/beta";
 import {
+  CAPABILITY_KEYS,
   FALLBACK_CAPABILITIES,
   LOCAL_CAPABILITIES,
   LOCAL_DIRECT_CAPABILITIES,
@@ -52,6 +53,19 @@ describe("source capability fallback", () => {
     expect(FALLBACK_CAPABILITIES.facebook.edits).toBe(false);
     expect(supports(FALLBACK_CAPABILITIES.instagram, "edits")).toBe(false);
     expect(supports(FALLBACK_CAPABILITIES.whatsapp, "edits")).toBe(true);
+  });
+
+  it("keeps SMS text-only with no polls or other optional actions", () => {
+    const sms = FALLBACK_CAPABILITIES.sms;
+    expect(sms.text).toBe(true);
+    for (const key of CAPABILITY_KEYS) {
+      if (key === "text") continue;
+      expect(supports(sms, key)).toBe(false);
+    }
+    expect(supportsPolls(sms)).toBe(false);
+    expect(resolveChatCapabilities("sms")).toEqual(sms);
+    expect(capabilityNotice(sms, "sms")).toContain("text only");
+    expect(capabilityNotice(sms, "sms")).not.toContain("Threads");
   });
 });
 
@@ -176,6 +190,7 @@ describe("poll voting capability", () => {
     expect(supportsNativePollVoting("matrix")).toBe(false);
     expect(supportsNativePollVoting("instagram")).toBe(false);
     expect(supportsNativePollVoting("facebook")).toBe(false);
+    expect(supportsNativePollVoting("sms")).toBe(false);
     expect(supportsNativePollVoting("local")).toBe(false);
     expect(supportsNativePollVoting(null)).toBe(false);
   });

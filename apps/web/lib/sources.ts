@@ -344,6 +344,15 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     ],
     capabilities: FALLBACK_CAPABILITIES.facebook,
   },
+  {
+    id: "sms",
+    label: SOURCE_LABELS.sms,
+    description:
+      "Text-only SMS chats handled by your server's phone gateway. Pair a phone in the mobile app.",
+    docs_url: null,
+    credentials: [],
+    capabilities: FALLBACK_CAPABILITIES.sms,
+  },
 ];
 
 export function fallbackSource(source: SourceId): SourceDefinition {
@@ -523,6 +532,14 @@ export function mergeSourceDefinitions(
   }
 
   if (merged.length === 0) return FALLBACK_SOURCES;
+  // Server-owned sources (SMS) are not connectable bridges, so `GET /sources`
+  // may omit them. Keep their fallback definition so chats still have
+  // metadata and capabilities once the phone gateway is connected.
+  for (const entry of FALLBACK_SOURCES) {
+    if (entry.id === "sms" && !merged.some((existing) => existing.id === "sms")) {
+      merged.push(entry);
+    }
+  }
   return merged.sort((a, b) => sourceOrder(a.id) - sourceOrder(b.id));
 }
 
