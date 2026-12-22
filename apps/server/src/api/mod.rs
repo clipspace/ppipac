@@ -4,7 +4,7 @@
 //! handshake requires a bearer session token. `/internal/*` is authenticated
 //! with the shared bridge token and must never be exposed by a reverse proxy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -10999,6 +10999,231 @@ async fn reaction_from_own_account(
         .is_some_and(|remote_account_id| remote_account_id == sender_remote_id))
 }
 
+/// Identity spellings of one `WhatsApp` person, used to match group readers
+/// against participants across LID/PN twins and phone numbers.
+#[derive(Debug, Default)]
+struct WhatsappIdentity {
+    ids: HashSet<String>,
+    phones: HashSet<String>,
+}
+
+impl WhatsappIdentity {
+    fn merge(&mut self, other: Self) {
+        self.ids.extend(other.ids);
+        self.phones.extend(other.phones);
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        !self.ids.is_disjoint(&other.ids) || !self.phones.is_disjoint(&other.phones)
+    }
+}
+
+/// Phone digits for a phone-form `WhatsApp` id. LIDs never become phone
+/// numbers: their numeric part is an identifier, not a reachable number.
+fn whatsapp_phone_digits(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((user, domain)) = trimmed.split_once('@') {
+        let domain = domain.trim().to_ascii_lowercase();
+        if !matches!(domain.as_str(), "s.whatsapp.net" | "c.us" | "hosted") {
+            return None;
+        }
+        let user = user.split(':').next().unwrap_or_default();
+        if user.is_empty() || !user.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        return Some(user.to_owned());
+    }
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.to_owned())
+}
+
+/// Resolve every spelling of one person known to this account: raw, normalized
+/// JID, canonical phone JID, LID aliases and phone digits. `extra_phone` links
+/// a participant row whose id is LID-only to its stored phone number.
+async fn whatsapp_identity_for(
+    storage: &UserStorage,
+    raw: &str,
+    account_id: Option<Uuid>,
+    extra_phone: Option<&str>,
+) -> Result<WhatsappIdentity, AppError> {
+    let mut identity = WhatsappIdentity::default();
+    let mut bases = Vec::new();
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        identity.ids.insert(trimmed.to_owned());
+        bases.push(trimmed.to_owned());
+        if let Some(normalized) = normalize_whatsapp_person_jid(trimmed) {
+            identity.ids.insert(normalized.clone());
+            bases.push(normalized);
+        }
+        if let Some(digits) = whatsapp_phone_digits(trimmed) {
+            identity.phones.insert(digits);
+        }
+    }
+    if let Some(phone) = extra_phone.map(str::trim).filter(|phone| !phone.is_empty()) {
+        let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        if !digits.is_empty() {
+            identity.phones.insert(digits.clone());
+            let jid = format!("{digits}@s.whatsapp.net");
+            identity.ids.insert(jid.clone());
+            bases.push(jid);
+        }
+    }
+    let mut seen_bases = HashSet::new();
+    for base in bases {
+        if !seen_bases.insert(base.clone()) {
+            continue;
+        }
+        if let Some(canonical) = storage.canonical_remote_id(&base, account_id).await? {
+            identity.ids.insert(canonical.clone());
+            if let Some(digits) = whatsapp_phone_digits(&canonical) {
+                identity.phones.insert(digits);
+            }
+            for alias in storage
+                .aliased_remote_ids_for_canonical(&canonical, account_id)
+                .await?
+            {
+                identity.ids.insert(alias);
+            }
+        }
+        for alias in storage
+            .aliased_remote_ids_for_canonical(&base, account_id)
+            .await?
+        {
+            identity.ids.insert(alias);
+        }
+    }
+    Ok(identity)
+}
+
+struct GroupParticipantIdentity {
+    identity: WhatsappIdentity,
+    /// Stable stored reader id for this participant (canonical phone JID when
+    /// known) so LID/PN twins collapse onto one `message_reads` row.
+    canonical_id: String,
+}
+
+struct GroupReceiptContext {
+    account_id: Option<Uuid>,
+    self_identity: WhatsappIdentity,
+    /// Non-self participants. Empty means the member list has not synced yet.
+    participants: Vec<GroupParticipantIdentity>,
+}
+
+impl GroupReceiptContext {
+    fn gated(&self) -> bool {
+        !self.participants.is_empty()
+    }
+
+    fn participant_index(&self, identity: &WhatsappIdentity) -> Option<usize> {
+        self.participants
+            .iter()
+            .position(|participant| participant.identity.intersects(identity))
+    }
+}
+
+/// Build the all-members read gate for one `WhatsApp` group chat.
+///
+/// Returns `None` for non-whatsapp chats and 1:1 chats, which keep the old
+/// receipt behavior. A group with zero participant rows returns a context with
+/// an empty participant list: callers use it to ignore readerless/self-only
+/// receipts while falling back to the legacy named-reader promotion rule.
+async fn group_receipt_context(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    context: EventContext,
+    chat: &Chat,
+    extra_self_ids: &[String],
+) -> Result<Option<GroupReceiptContext>, AppError> {
+    if chat.source != Source::Whatsapp || chat.kind != ChatKind::Group {
+        return Ok(None);
+    }
+    let account_id = context.account_id.or(chat.account_id);
+    let mut seeds = extra_self_ids.to_vec();
+    let mut account_ids = Vec::new();
+    for id in [context.account_id, chat.account_id].into_iter().flatten() {
+        if !account_ids.contains(&id) {
+            account_ids.push(id);
+        }
+    }
+    for id in account_ids {
+        if let Some(account) = state.db.get_bridge_account(user_id, id).await? {
+            if let Some(remote_account_id) = account.remote_account_id {
+                seeds.push(remote_account_id);
+            }
+        }
+    }
+    let status = current_whatsapp_status(state, user_id).await?;
+    if let Some(phone_number) = status.phone_number {
+        seeds.push(phone_number);
+    }
+    let mut self_identity = WhatsappIdentity::default();
+    for seed in seeds {
+        self_identity.merge(whatsapp_identity_for(storage, &seed, account_id, None).await?);
+    }
+
+    let mut participants = Vec::new();
+    for participant in storage.list_chat_participants(chat.id).await? {
+        let identity = whatsapp_identity_for(
+            storage,
+            &participant.id,
+            account_id,
+            participant.phone_number.as_deref(),
+        )
+        .await?;
+        if identity.intersects(&self_identity) {
+            continue;
+        }
+        let digits = participant
+            .phone_number
+            .as_deref()
+            .map(|phone| {
+                phone
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .collect::<String>()
+            })
+            .filter(|digits| !digits.is_empty());
+        let canonical_id = if let Some(canonical) = storage
+            .canonical_remote_id(&participant.id, account_id)
+            .await?
+        {
+            canonical
+        } else if let Some(digits) = digits {
+            format!("{digits}@s.whatsapp.net")
+        } else if let Some(normalized) = normalize_whatsapp_person_jid(&participant.id) {
+            normalized
+        } else {
+            participant.id.trim().to_owned()
+        };
+        participants.push(GroupParticipantIdentity {
+            identity,
+            canonical_id,
+        });
+    }
+    Ok(Some(GroupReceiptContext {
+        account_id,
+        self_identity,
+        participants,
+    }))
+}
+
+struct MatchedReceiptMessage {
+    remote_id: String,
+    chat_id: Uuid,
+    message_id: Uuid,
+    status: DeliveryStatus,
+    direction: Direction,
+    sender_id: String,
+}
+
 async fn handle_receipt(
     state: &AppState,
     storage: &UserStorage,
@@ -11023,8 +11248,7 @@ async fn handle_receipt(
     // back to the message id itself. An id we have never seen is a no-op: the
     // bridge has no retry for it and 404 would make it drop the whole batch.
     let chat = find_chat_scoped(storage, &event.chat_remote_id, context).await?;
-    let mut matched: Vec<(String, Uuid, Uuid)> = Vec::new();
-    let mut applied: Vec<(Uuid, Uuid)> = Vec::new();
+    let mut matched: Vec<MatchedReceiptMessage> = Vec::new();
     let mut unknown = 0usize;
     for remote_id in &event.message_remote_ids {
         let mut message = None;
@@ -11042,19 +11266,40 @@ async fn handle_receipt(
             unknown += 1;
             continue;
         };
-        matched.push((remote_id.clone(), message.chat_id, message.id));
-        // A message that was not read before cannot have real reader rows;
-        // any it carries came from an older bridge storing a delivery ack.
-        // Clear them when a real read arrives so stale names never reappear.
-        if status == DeliveryStatus::Read && message.status != DeliveryStatus::Read {
-            storage.clear_message_reads(message.id).await?;
+        matched.push(MatchedReceiptMessage {
+            remote_id: remote_id.clone(),
+            chat_id: message.chat_id,
+            message_id: message.id,
+            status: message.status,
+            direction: message.direction,
+            sender_id: message.sender_id,
+        });
+    }
+
+    let mut chats: HashMap<Uuid, Chat> = HashMap::new();
+    for target in &matched {
+        if chats.contains_key(&target.chat_id) {
+            continue;
         }
-        // Forward only, with `failed` as the documented exception: a late
-        // `delivered` must not clear a `read`, but a rejection must override
-        // the optimistic tick, and a later ack may recover it. See
-        // `promote_status`.
-        if storage.promote_status(message.id, status).await? {
-            applied.push((message.chat_id, message.id));
+        if let Some(chat) = storage.get_chat(target.chat_id).await? {
+            chats.insert(target.chat_id, chat);
+        }
+    }
+    let mut gates: HashMap<Uuid, GroupReceiptContext> = HashMap::new();
+    for (chat_id, chat) in &chats {
+        let extra_self_ids: Vec<String> = matched
+            .iter()
+            .filter(|target| {
+                target.chat_id == *chat_id
+                    && target.direction == Direction::Outgoing
+                    && !target.sender_id.trim().is_empty()
+            })
+            .map(|target| target.sender_id.clone())
+            .collect();
+        if let Some(gate) =
+            group_receipt_context(state, storage, user_id, context, chat, &extra_self_ids).await?
+        {
+            gates.insert(*chat_id, gate);
         }
     }
 
@@ -11064,12 +11309,13 @@ async fn handle_receipt(
     // come from the same sources a mention or poll voter uses (members,
     // contacts, people who wrote here), with the phone number as the last
     // resort and never the raw LID.
-    let mut readers_by_chat: HashMap<Uuid, Vec<(Uuid, MessageRead)>> = HashMap::new();
+    let mut readers_by_message: HashMap<Uuid, Vec<(MessageRead, String)>> = HashMap::new();
+    let mut messages_with_event_readers: HashSet<Uuid> = HashSet::new();
     if status == DeliveryStatus::Read {
         for reader in &event.readers {
-            let Some((_, chat_id, message_id)) = matched
+            let Some(target) = matched
                 .iter()
-                .find(|(remote_id, _, _)| remote_id == &reader.message_remote_id)
+                .find(|target| target.remote_id == reader.message_remote_id)
             else {
                 continue;
             };
@@ -11081,36 +11327,165 @@ async fn handle_receipt(
             else {
                 continue;
             };
-            readers_by_chat.entry(*chat_id).or_default().push((
-                *message_id,
-                MessageRead {
-                    remote_id: reader.user_remote_id.clone(),
-                    name: None,
-                    read_at,
-                },
-            ));
+            let raw = reader.user_remote_id.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let (stored_id, dedupe_key) = if let Some(gate) = gates.get(&target.chat_id) {
+                let identity = whatsapp_identity_for(storage, raw, gate.account_id, None).await?;
+                if identity.intersects(&gate.self_identity) {
+                    continue;
+                }
+                if let Some(index) = gate.participant_index(&identity) {
+                    (
+                        gate.participants[index].canonical_id.clone(),
+                        format!("participant:{index}"),
+                    )
+                } else {
+                    let canonical = match storage.canonical_remote_id(raw, gate.account_id).await? {
+                        Some(canonical) => canonical,
+                        None => {
+                            normalize_whatsapp_person_jid(raw).unwrap_or_else(|| raw.to_owned())
+                        }
+                    };
+                    (canonical.clone(), format!("reader:{canonical}"))
+                }
+            } else {
+                (raw.to_owned(), raw.to_owned())
+            };
+            messages_with_event_readers.insert(target.message_id);
+            readers_by_message
+                .entry(target.message_id)
+                .or_default()
+                .push((
+                    MessageRead {
+                        remote_id: stored_id,
+                        name: None,
+                        read_at,
+                    },
+                    dedupe_key,
+                ));
+        }
+    }
+
+    let mut applied: Vec<(Uuid, Uuid, DeliveryStatus)> = Vec::new();
+    for target in &matched {
+        let gate = gates.get(&target.chat_id);
+        if status == DeliveryStatus::Read {
+            if let Some(gate) = gate {
+                if gate.gated() {
+                    // All-members promotion happens after readers are stored
+                    // and accumulated across receipts. Never clear partial
+                    // readers here.
+                    continue;
+                }
+                // Member list has not synced (zero participant rows): keep the
+                // legacy named-reader promotion, but a readerless/self-only
+                // group read (played voice note, aggregate ack) still must not
+                // flip the whole group to read.
+                let has_named_reader = readers_by_message
+                    .get(&target.message_id)
+                    .is_some_and(|readers| !readers.is_empty());
+                if !has_named_reader {
+                    continue;
+                }
+                if target.status != DeliveryStatus::Read {
+                    storage.clear_message_reads(target.message_id).await?;
+                }
+            } else if target.status != DeliveryStatus::Read {
+                // A message that was not read before cannot have real reader
+                // rows; any it carries came from an older bridge storing a
+                // delivery ack. Clear them when a real read arrives so stale
+                // names never reappear.
+                storage.clear_message_reads(target.message_id).await?;
+            }
+        }
+        // Forward only, with `failed` as the documented exception: a late
+        // `delivered` must not clear a `read`, but a rejection must override
+        // the optimistic tick, and a later ack may recover it. See
+        // `promote_status`.
+        if storage.promote_status(target.message_id, status).await? {
+            applied.push((target.chat_id, target.message_id, status));
+        }
+    }
+
+    let message_chats: HashMap<Uuid, Uuid> = matched
+        .iter()
+        .map(|target| (target.message_id, target.chat_id))
+        .collect();
+    let mut readers_by_chat: HashMap<Uuid, Vec<(Uuid, MessageRead, String)>> = HashMap::new();
+    for (message_id, rows) in readers_by_message {
+        let Some(chat_id) = message_chats.get(&message_id).copied() else {
+            continue;
+        };
+        for (reader, dedupe_key) in rows {
+            readers_by_chat
+                .entry(chat_id)
+                .or_default()
+                .push((message_id, reader, dedupe_key));
         }
     }
     let mut stored_reads: Vec<(Uuid, MessageRead)> = Vec::new();
     for (chat_id, readers) in readers_by_chat {
         let sources = storage.mention_name_sources(chat_id).await?;
         let names = crate::mentions::name_index(&sources);
-        let mut by_message: HashMap<Uuid, Vec<MessageRead>> = HashMap::new();
-        for (message_id, mut reader) in readers {
+        let mut by_message: HashMap<Uuid, Vec<(MessageRead, String)>> = HashMap::new();
+        for (message_id, mut reader, dedupe_key) in readers {
             reader.name = voter_display_name(&reader.remote_id, &names, &sources);
             let rows = by_message.entry(message_id).or_default();
             match rows
                 .iter_mut()
-                .find(|existing| existing.remote_id == reader.remote_id)
+                .find(|(_, existing_key)| existing_key == &dedupe_key)
             {
-                Some(existing) if existing.read_at < reader.read_at => *existing = reader,
+                Some((existing, _)) if existing.read_at < reader.read_at => *existing = reader,
                 Some(_) => {}
-                None => rows.push(reader),
+                None => rows.push((reader, dedupe_key)),
             }
         }
-        for (message_id, reads) in by_message {
+        for (message_id, rows) in by_message {
+            let reads: Vec<MessageRead> = rows.into_iter().map(|(read, _)| read).collect();
             storage.record_message_reads(message_id, &reads).await?;
             stored_reads.extend(reads.into_iter().map(|read| (message_id, read)));
+        }
+    }
+
+    // WhatsApp groups: only promote to `read` once every non-self participant
+    // is covered by the stored readers (LID/PN twins count as one person).
+    for target in &matched {
+        if status != DeliveryStatus::Read {
+            continue;
+        }
+        let Some(gate) = gates.get(&target.chat_id) else {
+            continue;
+        };
+        if !gate.gated() {
+            continue;
+        }
+        // A readerless (or self-only) group receipt never promotes, even if
+        // older stored rows already cover the member list.
+        if !messages_with_event_readers.contains(&target.message_id) {
+            continue;
+        }
+        let mut covered = vec![false; gate.participants.len()];
+        for read in storage.list_message_reads(target.message_id).await? {
+            let identity =
+                whatsapp_identity_for(storage, &read.remote_id, gate.account_id, None).await?;
+            if identity.intersects(&gate.self_identity) {
+                continue;
+            }
+            for (index, participant) in gate.participants.iter().enumerate() {
+                if participant.identity.intersects(&identity) {
+                    covered[index] = true;
+                }
+            }
+        }
+        let all_read = !covered.is_empty() && covered.iter().all(|covered| *covered);
+        if all_read
+            && storage
+                .promote_status(target.message_id, DeliveryStatus::Read)
+                .await?
+        {
+            applied.push((target.chat_id, target.message_id, DeliveryStatus::Read));
         }
     }
 
@@ -11134,41 +11509,57 @@ async fn handle_receipt(
         return Ok(());
     }
 
-    // Broadcast per chat so clients receive the shape they already expect,
-    // plus the readers so the bubble can show "Seen by" without a refetch.
-    let mut grouped: Vec<(Uuid, Vec<Uuid>, Vec<Value>)> = Vec::new();
-    for (chat_id, message_id) in applied {
-        match grouped.iter_mut().find(|(id, _, _)| *id == chat_id) {
-            Some((_, ids, _)) => ids.push(message_id),
-            None => grouped.push((chat_id, vec![message_id], Vec::new())),
+    let mut effective_status: HashMap<Uuid, DeliveryStatus> = matched
+        .iter()
+        .map(|target| (target.message_id, target.status))
+        .collect();
+    for (_, message_id, applied_status) in &applied {
+        effective_status.insert(*message_id, *applied_status);
+    }
+
+    // Broadcast per chat and honest status so clients receive the shape they
+    // already expect, plus the readers so the bubble can show "Seen by"
+    // without a refetch. A partial group read keeps the prior status.
+    let mut grouped: Vec<(Uuid, DeliveryStatus, Vec<Uuid>, Vec<Value>)> = Vec::new();
+    for (chat_id, message_id, applied_status) in applied {
+        match grouped
+            .iter_mut()
+            .find(|(id, status, _, _)| *id == chat_id && *status == applied_status)
+        {
+            Some((_, _, ids, _)) => {
+                if !ids.contains(&message_id) {
+                    ids.push(message_id);
+                }
+            }
+            None => grouped.push((chat_id, applied_status, vec![message_id], Vec::new())),
         }
     }
     for (message_id, read) in stored_reads {
-        let Some(chat_id) = matched
-            .iter()
-            .find(|(_, _, id)| *id == message_id)
-            .map(|(_, chat_id, _)| *chat_id)
-        else {
+        let Some(chat_id) = message_chats.get(&message_id).copied() else {
             continue;
         };
-        let entry = match grouped.iter_mut().find(|(id, _, _)| *id == chat_id) {
+        let message_status = effective_status.get(&message_id).copied().unwrap_or(status);
+        let entry = match grouped
+            .iter_mut()
+            .find(|(id, entry_status, _, _)| *id == chat_id && *entry_status == message_status)
+        {
             Some(entry) => entry,
             None => {
-                grouped.push((chat_id, Vec::new(), Vec::new()));
+                grouped.push((chat_id, message_status, Vec::new(), Vec::new()));
                 grouped.last_mut().expect("just pushed")
             }
         };
-        if !entry.1.contains(&message_id) {
-            entry.1.push(message_id);
+        if !entry.2.contains(&message_id) {
+            entry.2.push(message_id);
         }
-        entry.2.push(json!({
+        entry.3.push(json!({
             "message_id": message_id,
             "remote_id": read.remote_id,
             "name": read.name,
             "read_at": read.read_at,
         }));
     }
-    for (chat_id, message_ids, reads) in grouped {
+    for (chat_id, broadcast_status, message_ids, reads) in grouped {
         state.ws.broadcast(
             user_id,
             json!({
@@ -11176,7 +11567,7 @@ async fn handle_receipt(
                 "data": {
                     "chat_id": chat_id,
                     "message_ids": message_ids,
-                    "status": status,
+                    "status": broadcast_status,
                     "timestamp": event.timestamp,
                     "reads": reads,
                 }
@@ -30495,6 +30886,532 @@ mod tests {
         assert_eq!(reads[0]["read_at"], "2026-12-14T09:34:35Z");
         assert_eq!(reads[1]["name"], "Adam");
         assert_eq!(reads[1]["read_at"], "2026-12-14T09:35:00Z");
+    }
+
+    /// A WhatsApp group only flips from delivered to read once every non-self
+    /// participant has read it. Partial readers stay delivered, are stored and
+    /// are broadcast with the honest status.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn bridge_group_read_requires_every_participant_and_broadcasts_partial_readers() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "group-all-read").await;
+        let chat_remote = "120363042000000010@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-all-read-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "All read", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-all-read-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "three people",
+                        "view_once": false,
+                        "status": "delivered",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-all-read-members",
+                json!({
+                    "remote_id": chat_remote,
+                    "participants": [
+                        {"remote_id": "111@s.whatsapp.net", "name": "Ina"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                        {"remote_id": "333@s.whatsapp.net", "name": "Eva"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_uuid = Uuid::parse_str(&chat_id).expect("chat uuid");
+        let stored = storage
+            .find_message_by_remote_id(chat_uuid, "wa-all-read-1")
+            .await
+            .expect("find message")
+            .expect("stored message");
+        let mut rx = server.state.ws.subscribe();
+
+        let receipt = |event: &str, user_remote_id: Option<&str>| {
+            let readers = match user_remote_id {
+                Some(remote_id) => json!([{
+                    "message_remote_id": "wa-all-read-1",
+                    "user_remote_id": remote_id,
+                    "timestamp": "2026-12-14T09:34:36Z",
+                }]),
+                None => json!([]),
+            };
+            bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                event,
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-all-read-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": readers,
+                }),
+            )
+        };
+
+        // 1 of 3: stays delivered, reader stored + broadcast with status
+        // delivered so clients never paint coloured ticks.
+        let (status, body) = server
+            .json(receipt("evt-all-read-1", Some("111@s.whatsapp.net")))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        let reads = body["messages"][0]["reads"]
+            .as_array()
+            .expect("partial reads");
+        assert_eq!(reads.len(), 1, "{body}");
+        assert_eq!(reads[0]["name"], "Ina");
+        let mut receipt_payloads = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "receipt" {
+                receipt_payloads.push(payload);
+            }
+        }
+        assert_eq!(receipt_payloads.len(), 1, "{receipt_payloads:?}");
+        assert_eq!(receipt_payloads[0]["data"]["status"], "delivered");
+        assert_eq!(
+            receipt_payloads[0]["data"]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            1
+        );
+        assert_eq!(
+            receipt_payloads[0]["data"]["reads"][0]["remote_id"],
+            "111@s.whatsapp.net"
+        );
+
+        // 2 of 3: still delivered.
+        let (status, body) = server
+            .json(receipt("evt-all-read-2", Some("222@lid")))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        assert_eq!(
+            body["messages"][0]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            2
+        );
+        let mut receipt_payloads = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "receipt" {
+                receipt_payloads.push(payload);
+            }
+        }
+        assert_eq!(receipt_payloads.len(), 1, "{receipt_payloads:?}");
+        assert_eq!(receipt_payloads[0]["data"]["status"], "delivered");
+        assert_eq!(
+            receipt_payloads[0]["data"]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            1
+        );
+        assert_eq!(
+            receipt_payloads[0]["data"]["reads"][0]["remote_id"],
+            "222@lid"
+        );
+
+        // 3 of 3: now the whole group has read it.
+        let (status, body) = server
+            .json(receipt("evt-all-read-3", Some("333@s.whatsapp.net")))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+        assert_eq!(
+            body["messages"][0]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            3
+        );
+        let mut receipt_payloads = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "receipt" {
+                receipt_payloads.push(payload);
+            }
+        }
+        assert_eq!(receipt_payloads.len(), 1, "{receipt_payloads:?}");
+        assert_eq!(receipt_payloads[0]["data"]["status"], "read");
+        assert_eq!(
+            receipt_payloads[0]["data"]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            1
+        );
+        assert_eq!(
+            receipt_payloads[0]["data"]["reads"][0]["remote_id"],
+            "333@s.whatsapp.net"
+        );
+
+        let stored_reads = storage
+            .list_message_reads(stored.id)
+            .await
+            .expect("stored reads");
+        assert_eq!(stored_reads.len(), 3, "{stored_reads:?}");
+    }
+
+    /// A played/aggregate read receipt has no reader and cannot prove every
+    /// group member read the message, so it never promotes a group.
+    #[tokio::test]
+    async fn bridge_group_readerless_read_never_promotes() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "group-played").await;
+        let chat_remote = "120363042000000011@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-played-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Played", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-played-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "voice?",
+                        "view_once": false,
+                        "status": "delivered",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-played-members",
+                json!({
+                    "remote_id": chat_remote,
+                    "participants": [
+                        {"remote_id": "111@s.whatsapp.net", "name": "Ina"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-played-read",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-played-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": [],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(
+            body["messages"][0]["status"], "delivered",
+            "readerless read must not promote a group: {body}"
+        );
+        assert!(
+            body["messages"][0].get("reads").is_none(),
+            "no readers were stored: {body}"
+        );
+    }
+
+    /// LID/PN twins count as one person and the own account never counts as a
+    /// reader or a required participant.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn bridge_group_dedupes_lid_twins_and_excludes_self() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "group-twins").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15550009999"),
+                None,
+                now().timestamp_millis(),
+            )
+            .await
+            .expect("whatsapp status");
+        let chat_remote = "120363042000000012@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-twins-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Twins", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-twins-1",
+                        "sender_remote_id": "15550009999@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "twins and self",
+                        "view_once": false,
+                        "status": "delivered",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-twins-members",
+                json!({
+                    "remote_id": chat_remote,
+                    "participants": [
+                        {"remote_id": "15550009999@s.whatsapp.net", "name": "Me"},
+                        {"remote_id": "111@lid", "name": "Ina", "phone_number": "+15550001111"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                        {"remote_id": "333@s.whatsapp.net", "name": "Eva"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+        let receipt = |event: &str, readers: Value| {
+            bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                event,
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-twins-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": readers,
+                }),
+            )
+        };
+
+        // Ina's LID + PN twin + our own account: only Ina counts (1 of 3).
+        let (status, body) = server
+            .json(receipt(
+                "evt-twins-1",
+                json!([
+                    {"message_remote_id": "wa-twins-1", "user_remote_id": "111@lid",
+                     "timestamp": "2026-12-14T09:34:35Z"},
+                    {"message_remote_id": "wa-twins-1", "user_remote_id": "15550001111@s.whatsapp.net",
+                     "timestamp": "2026-12-14T09:34:36Z"},
+                    {"message_remote_id": "wa-twins-1", "user_remote_id": "15550009999@s.whatsapp.net",
+                     "timestamp": "2026-12-14T09:34:36Z"},
+                ]),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        let reads = body["messages"][0]["reads"].as_array().expect("reads");
+        assert_eq!(
+            reads.len(),
+            1,
+            "twins collapse and self is excluded: {body}"
+        );
+        assert_eq!(reads[0]["remote_id"], "15550001111@s.whatsapp.net");
+        assert!(
+            reads
+                .iter()
+                .all(|read| read["remote_id"] != "15550009999@s.whatsapp.net"),
+            "own account must not appear as a reader: {body}"
+        );
+
+        // Adam (2 of 3): still delivered.
+        let (status, body) = server
+            .json(receipt(
+                "evt-twins-2",
+                json!([{"message_remote_id": "wa-twins-1", "user_remote_id": "222@lid",
+                        "timestamp": "2026-12-14T09:34:37Z"}]),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        assert_eq!(
+            body["messages"][0]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            2
+        );
+
+        // Eva (3 of 3): read.
+        let (status, body) = server
+            .json(receipt(
+                "evt-twins-3",
+                json!([{"message_remote_id": "wa-twins-1", "user_remote_id": "333@s.whatsapp.net",
+                        "timestamp": "2026-12-14T09:34:38Z"}]),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+        assert_eq!(
+            body["messages"][0]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            3
+        );
+    }
+
+    /// Groups whose member list has not synced (zero participant rows) keep
+    /// the legacy named-reader promotion so they are not stuck on delivered
+    /// forever; a readerless group read still never promotes.
+    #[tokio::test]
+    async fn bridge_group_without_participants_falls_back_to_named_read_promotion() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "group-nosync").await;
+        let chat_remote = "120363042000000013@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-nosync-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "No sync", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-nosync-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "unsynced members",
+                        "view_once": false,
+                        "status": "delivered",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-nosync-readerless",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-nosync-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:35Z",
+                    "readers": [],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(
+            body["messages"][0]["status"], "delivered",
+            "readerless read must not promote even without participants: {body}"
+        );
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-nosync-named",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-nosync-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": [{
+                        "message_remote_id": "wa-nosync-1",
+                        "user_remote_id": "111@s.whatsapp.net",
+                        "timestamp": "2026-12-14T09:34:36Z",
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(
+            body["messages"][0]["status"], "read",
+            "named reader keeps legacy promotion for unsynced groups: {body}"
+        );
+        assert_eq!(
+            body["messages"][0]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            1
+        );
     }
 
     /// The reader list is a group affordance. A 1:1 message keeps the ticks and

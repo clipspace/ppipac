@@ -1684,6 +1684,13 @@ export interface PollUpdatedEvent {
   };
 }
 
+export interface ReceiptReaderNotice {
+  message_id: string;
+  remote_id: string;
+  name?: string | null;
+  read_at: string;
+}
+
 export interface ReceiptEvent {
   type: "receipt";
   data: {
@@ -1691,6 +1698,12 @@ export interface ReceiptEvent {
     message_ids: string[];
     status: "sent" | "delivered" | "read" | "failed";
     timestamp: string;
+    /**
+     * Per-reader identities for group read receipts. Older servers omit it.
+     * A group may include readers here while `status` stays `"delivered"`
+     * because not every participant has read the message yet.
+     */
+    reads?: ReceiptReaderNotice[];
   };
 }
 

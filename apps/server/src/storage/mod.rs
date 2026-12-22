@@ -597,8 +597,9 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, 
     md.waveform AS media_waveform, \
     md.transcription AS media_transcription, \
     md.transcription_status AS media_transcription_status, \
-    CASE WHEN m.direction = 'outgoing' AND m.status = 'read' AND \
-        (SELECT c.kind FROM chats c WHERE c.id = m.chat_id) IN ('group', 'channel') \
+    CASE WHEN m.direction = 'outgoing' AND \
+        (SELECT c.kind FROM chats c WHERE c.id = m.chat_id) IN ('group', 'channel') AND \
+        (m.status = 'read' OR EXISTS(SELECT 1 FROM message_reads r WHERE r.message_id = m.id)) \
       THEN (SELECT json_group_array(json_object( \
              'remote_id', r.reader_remote_id, 'name', r.reader_name, \
              'read_at', r.read_at)) \
@@ -3026,6 +3027,26 @@ impl UserStorage {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Every stored reader for one message, oldest first.
+    pub async fn list_message_reads(&self, message_id: Uuid) -> Result<Vec<MessageRead>, AppError> {
+        let rows = sqlx::query(
+            "SELECT reader_remote_id, reader_name, read_at FROM message_reads \
+             WHERE message_id = ? ORDER BY read_at ASC, reader_remote_id ASC",
+        )
+        .bind(message_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut reads = Vec::with_capacity(rows.len());
+        for row in rows {
+            reads.push(MessageRead {
+                remote_id: row.try_get("reader_remote_id")?,
+                name: row.try_get("reader_name")?,
+                read_at: from_ms(row.try_get("read_at")?),
+            });
+        }
+        Ok(reads)
     }
 
     pub async fn record_message_reads(

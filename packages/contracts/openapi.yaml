@@ -5629,6 +5629,27 @@ components:
             timestamp:
               type: string
               format: date-time
+            reads:
+              type: array
+              description: |
+                Per-reader identities for group read receipts. May be present
+                while `status` stays `delivered` when not every participant has
+                read the message yet.
+              items:
+                type: object
+                required: [message_id, remote_id, read_at]
+                properties:
+                  message_id:
+                    type: string
+                    format: uuid
+                  remote_id:
+                    type: string
+                  name:
+                    type: string
+                    nullable: true
+                  read_at:
+                    type: string
+                    format: date-time
 
     PresenceEvent:
       type: object
