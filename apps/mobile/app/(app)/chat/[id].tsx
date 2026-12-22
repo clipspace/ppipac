@@ -67,7 +67,8 @@ import { api, describeError, isUnsupported } from "@/lib/api";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { displayChatTitle } from "@/lib/sms-display";
-import { ownReactionEmoji, sameReactionEmoji } from "@/lib/reaction-emoji";
+import { mergeReactionEcho, rollbackOwnReaction } from "@/lib/reaction-feedback";
+import { ReactionToggleMachine, type ReactionStep } from "@/lib/reaction-toggle";
 import { isClipPalChat } from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
 import {
@@ -80,7 +81,6 @@ import {
   sourceLabel,
   supports,
   threadReplies,
-  toggleReaction,
 } from "@/lib/beta";
 import {
   anchorDisabledAtTail,
@@ -361,6 +361,11 @@ export default function ConversationScreen() {
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const listRef = useRef<FlashListRef<ConversationItem>>(null);
+  /** Serialised/coalesced reaction toggles, keyed per message id. */
+  const reactionMachineRef = useRef<ReactionToggleMachine | null>(null);
+  if (!reactionMachineRef.current) {
+    reactionMachineRef.current = new ReactionToggleMachine();
+  }
   /**
    * Serialize network sends so a photo batch keeps its picked order even
    * though the composer unlocks immediately for the next message.
@@ -1835,6 +1840,21 @@ export default function ConversationScreen() {
     [chatId, rememberChatMessage],
   );
 
+  const findCachedMessage = useCallback(
+    (messageId: string): BetaMessage | null => {
+      const data = readMessagePages(
+        queryClient.getQueryData(queryKeys.messages(chatId)),
+      );
+      if (!data) return null;
+      for (const page of data.pages) {
+        const found = page.messages.find((message) => message.id === messageId);
+        if (found) return found;
+      }
+      return null;
+    },
+    [chatId],
+  );
+
   const createPoll = useCallback(
     async (poll: PollCreate) => {
       const saved = await api.createPoll(chatId, poll);
@@ -2017,44 +2037,101 @@ export default function ConversationScreen() {
   );
 
   const toggleReactionFor = useCallback(
-    async (message: BetaMessage, emoji: string) => {
-      if (!auth.user) return;
+    (message: BetaMessage, emoji: string): Promise<void> => {
+      if (!auth.user) return Promise.resolve();
       if (!capabilities.reactions) {
         setError(t("chat.reactionsUnavailable"));
-        return;
+        return Promise.resolve();
       }
       // Before the optimistic chip: a reaction that visibly lands and then
       // rolls back is worse than one line saying it needs a connection.
       if (offline) {
         setError(offlineCopy("react"));
-        return;
+        return Promise.resolve();
       }
-      // Compare variants the way the stored chip does, and remove the exact
-      // string the server stored so a legacy `❤` isn't re-added as `❤️`.
-      const storedOwn = ownReactionEmoji(message.reactions, auth.user.id);
-      const mine = sameReactionEmoji(storedOwn, emoji);
-      const removeEmoji = storedOwn ?? emoji;
-      const optimistic = toggleReaction(message.reactions, emoji, auth.user.id);
-      patchInCache({ ...message, reactions: optimistic });
+      const userId = auth.user.id;
+      const machine = reactionMachineRef.current!;
+      // Read the newest cached row (not the row's render prop) so two rapid
+      // taps toggle from the reaction that is actually on screen.
+      const latest = findCachedMessage(message.id) ?? message;
+      const plan = machine.begin({
+        messageId: message.id,
+        userId,
+        reactions: latest.reactions,
+        emoji,
+      });
+      patchInCache({ ...latest, reactions: plan.optimistic });
       // The chip is a small visual change; announce it for screen readers.
       AccessibilityInfo.announceForAccessibility(
-        mine ? t("chat.reactionRemoved") : t("chat.reactionAdded", { emoji }),
+        plan.removing
+          ? t("chat.reactionRemoved")
+          : t("chat.reactionAdded", { emoji }),
       );
-      try {
-        const saved = mine
-          ? await api.unreact(message.id, removeEmoji)
-          : await api.react(message.id, emoji);
-        if (Array.isArray(saved.reactions)) patchInCache(saved);
-      } catch (cause) {
-        patchInCache({ ...message, reactions: message.reactions });
-        setError(
-          isUnsupported(cause)
-            ? t("chat.reactionsUnsupported")
-            : describeError(cause),
-        );
-      }
+
+      const runStep = async (step: ReactionStep): Promise<void> => {
+        try {
+          const saved =
+            step.kind === "react"
+              ? await api.react(message.id, step.emoji)
+              : await api.unreact(message.id, step.emoji);
+          const savedReactions = Array.isArray(saved.reactions)
+            ? saved.reactions
+            : latest.reactions;
+          const result = machine.settle(message.id, {
+            ok: true,
+            reactions: savedReactions,
+          });
+          if (result.applyEcho) {
+            const local = findCachedMessage(message.id);
+            patchInCache({
+              ...saved,
+              reactions: mergeReactionEcho(
+                local?.reactions ?? savedReactions,
+                savedReactions,
+              ),
+            });
+          } else if (result.next) {
+            await runStep(result.next);
+          }
+        } catch (cause) {
+          const result = machine.settle(message.id, { ok: false });
+          if (result.next) {
+            await runStep(result.next);
+            return;
+          }
+          if (result.rollback) {
+            const local = findCachedMessage(message.id);
+            if (local) {
+              patchInCache({
+                ...local,
+                reactions: rollbackOwnReaction(
+                  local.reactions,
+                  userId,
+                  result.rollbackOwn,
+                ),
+              });
+            }
+          }
+          if (result.failed) {
+            setError(
+              isUnsupported(cause)
+                ? t("chat.reactionsUnsupported")
+                : describeError(cause),
+            );
+          }
+        }
+      };
+
+      return plan.step ? runStep(plan.step) : Promise.resolve();
     },
-    [auth.user, capabilities, offline, patchInCache, t],
+    [
+      auth.user,
+      capabilities,
+      offline,
+      patchInCache,
+      findCachedMessage,
+      t,
+    ],
   );
 
   const starMessageFor = useCallback(

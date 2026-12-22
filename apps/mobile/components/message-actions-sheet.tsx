@@ -4,11 +4,15 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import Animated, {
   FadeInDown,
+  useAnimatedStyle,
   useReducedMotion,
+  useSharedValue,
+  withTiming,
   ZoomIn,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
@@ -23,7 +27,13 @@ import {
   ownReactionEmoji,
   quickReactionsFor,
   reactionChoice,
+  sameReactionEmoji,
 } from "@/lib/reaction-emoji";
+import {
+  fireReactionBurstFromRect,
+  isBurstRectVisible,
+  reactionBubbleRect,
+} from "@/lib/reaction-burst";
 
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
@@ -41,6 +51,8 @@ import { ReactionGallery } from "./reaction-gallery";
 /** Rows arrive in reading order, 20 ms apart, and the stagger stops at six. */
 const ROW_STAGGER_MS = 20;
 const MAX_STAGGERED_ROWS = 6;
+/** The sheet slides away over `motion.duration.base`; fire the row burst after. */
+const SHEET_CLOSE_BURST_DELAY_MS = motion.duration.base;
 
 /**
  * The reaction strip is the one thing that pops: it is a row of finger targets,
@@ -97,6 +109,65 @@ function ActionRow({
   );
 }
 
+/**
+ * A reaction button that acknowledges the tap immediately with a small press
+ * scale; the reaction itself is fired non-blocking by the sheet handler.
+ */
+function ReactionButton({
+  glyph,
+  selected,
+  disabled,
+  onPress,
+  accessibilityLabel,
+  accessibilityState,
+}: {
+  glyph: string;
+  selected?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  accessibilityLabel: string;
+  accessibilityState?: { selected?: boolean; expanded?: boolean };
+}) {
+  const reduced = useReducedMotion();
+  const scale = useSharedValue(1);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+  const setPressed = (pressed: boolean) => {
+    const target = pressed ? 0.9 : 1;
+    if (reduced) {
+      scale.value = target;
+      return;
+    }
+    scale.value = withTiming(target, {
+      duration: motion.duration.press,
+      easing: motion.easing.out,
+    });
+  };
+  return (
+    <Animated.View style={animatedStyle}>
+      <Pressable
+        onPress={onPress}
+        onPressIn={() => setPressed(true)}
+        onPressOut={() => setPressed(false)}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityState={accessibilityState}
+        accessibilityLabel={accessibilityLabel}
+        style={({ pressed }) => [
+          styles.reactionButton,
+          selected ? styles.reactionSelected : null,
+          pressed ? { backgroundColor: colors.wash } : null,
+        ]}
+      >
+        <Text allowFontScaling={false} style={styles.reactionEmoji}>
+          {glyph}
+        </Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 export function MessageActionsSheet({
   message,
   capabilities,
@@ -143,6 +214,7 @@ export function MessageActionsSheet({
   const active = message ?? lastMessage.current;
   const dialog = useDialog();
   const reduced = useReducedMotion();
+  const window = useWindowDimensions();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -150,12 +222,27 @@ export function MessageActionsSheet({
   const genZ = useGenZMode();
   const customPalette = useCustomEmojiPalette();
   const { t } = useI18n();
+  const burstTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // A different message should not inherit the previous sheet state.
   useEffect(() => {
     setGalleryOpen(false);
     setMoreOpen(false);
+    if (message?.id && burstTimer.current) {
+      clearTimeout(burstTimer.current);
+      burstTimer.current = null;
+    }
   }, [message?.id]);
+
+  useEffect(
+    () => () => {
+      if (burstTimer.current) {
+        clearTimeout(burstTimer.current);
+        burstTimer.current = null;
+      }
+    },
+    [],
+  );
 
   if (!active) return null;
 
@@ -284,23 +371,35 @@ export function MessageActionsSheet({
     }
   }
 
-  async function react(emoji: string) {
+  function react(emoji: string) {
     if (!active || !onReact) return;
-    setBusy(true);
-    setError(null);
+    const target = active;
+    const removing = sameReactionEmoji(
+      ownReactionEmoji(target.reactions, userId),
+      emoji,
+    );
+    // Snapshot the bubble rect captured when the long press opened the sheet;
+    // the Modal window goes away and the root overlay shows the burst after it.
+    const anchor = reactionBubbleRect(target.id);
+    tapLight();
+    // Optimistic toggle runs in the parent; do not block the close on HTTP.
+    // The parent owns rollback + the error notice if the request fails.
     try {
-      await onReact(active, emoji);
-      tapLight();
-      onClose();
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : t("chat.action.reactFailed"),
-      );
-    } finally {
-      setBusy(false);
+      void Promise.resolve(onReact(target, emoji)).catch(() => {});
+    } catch {
+      // Keep the sheet closing even if a caller throws synchronously.
     }
+    onClose();
+    if (removing || reduced || !anchor) return;
+    const bounds = { width: window.width, height: window.height };
+    if (!isBurstRectVisible(anchor, bounds)) return;
+    if (burstTimer.current) clearTimeout(burstTimer.current);
+    burstTimer.current = setTimeout(() => {
+      burstTimer.current = null;
+      if (isBurstRectVisible(anchor, bounds)) {
+        fireReactionBurstFromRect(anchor, emoji);
+      }
+    }, SHEET_CLOSE_BURST_DELAY_MS);
   }
 
   return (
@@ -331,51 +430,35 @@ export function MessageActionsSheet({
               {quickReactions.map((emoji) => {
                 const choice = reactionChoice(active.reactions, userId, emoji);
                 return (
-                  <Pressable
+                  <ReactionButton
                     key={emoji}
-                    onPress={() =>
-                      void react(choice.selected && ownReaction ? ownReaction : emoji)
-                    }
+                    glyph={emoji}
+                    selected={choice.selected}
                     disabled={busy}
-                    accessibilityRole="button"
+                    onPress={() =>
+                      react(choice.selected && ownReaction ? ownReaction : emoji)
+                    }
                     accessibilityState={{ selected: choice.selected }}
                     accessibilityLabel={
                       choice.selected
                         ? t("chat.action.removeReaction", { emoji })
                         : t("chat.action.reactWith", { emoji })
                     }
-                    style={({ pressed }) => [
-                      styles.reactionButton,
-                      choice.selected ? styles.reactionSelected : null,
-                      pressed ? { backgroundColor: colors.wash } : null,
-                    ]}
-                  >
-                    <Text allowFontScaling={false} style={styles.reactionEmoji}>
-                      {emoji}
-                    </Text>
-                  </Pressable>
+                  />
                 );
               })}
-              <Pressable
-                onPress={() => setGalleryOpen((open) => !open)}
+              <ReactionButton
+                glyph={galleryOpen ? "×" : "＋"}
+                selected={galleryOpen}
                 disabled={busy}
-                accessibilityRole="button"
+                onPress={() => setGalleryOpen((open) => !open)}
+                accessibilityState={{ expanded: galleryOpen }}
                 accessibilityLabel={
                   galleryOpen
                     ? t("chat.action.closeGallery")
                     : t("chat.action.chooseEmoji")
                 }
-                accessibilityState={{ expanded: galleryOpen }}
-                style={({ pressed }) => [
-                  styles.reactionButton,
-                  galleryOpen ? styles.reactionSelected : null,
-                  pressed ? { backgroundColor: colors.wash } : null,
-                ]}
-              >
-                <Text allowFontScaling={false} style={styles.reactionEmoji}>
-                  {galleryOpen ? "×" : "＋"}
-                </Text>
-              </Pressable>
+              />
             </Animated.View>
             {galleryOpen ? (
               <ReactionGallery
@@ -384,7 +467,7 @@ export function MessageActionsSheet({
                 source={source}
                 customPalette={customPalette}
                 busy={busy}
-                onPick={(emoji) => void react(emoji)}
+                onPick={(emoji) => react(emoji)}
               />
             ) : null}
           </>

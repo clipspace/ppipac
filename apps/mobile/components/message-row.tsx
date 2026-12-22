@@ -32,6 +32,7 @@ import Animated, {
   withSpring,
   withTiming,
   ZoomIn,
+  ZoomOut,
   type SharedValue,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
@@ -54,7 +55,16 @@ import {
   messageKey,
   shouldPulseStatusChange,
 } from "@/lib/message-cache";
-import { sameReactionEmoji } from "@/lib/reaction-emoji";
+import { reactionEmojiKey, sameReactionEmoji } from "@/lib/reaction-emoji";
+import {
+  newReactionKeys,
+  reactionBandLayout,
+} from "@/lib/reaction-feedback";
+import {
+  fireReactionBurst,
+  forgetReactionBubbleRect,
+  rememberReactionBubbleRect,
+} from "@/lib/reaction-burst";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   createMeasureCache,
@@ -174,6 +184,12 @@ const QUICK_REACTION_EMOJI = "❤️";
 
 /** A reaction chip pops in once when it is added, never on a re-render. */
 const REACTION_POP = ZoomIn.duration(motion.duration.quick);
+/** A removed chip shrinks out instead of vanishing in one frame. */
+const REACTION_EXIT = ZoomOut.duration(motion.duration.press);
+/** Shared empty set, so mount/recycle renders allocate nothing. */
+const NO_NEW_REACTION_KEYS: ReadonlySet<string> = new Set();
+/** Extra bottom padding a text bubble reserves for the overlapping chip band. */
+const REACTION_BUBBLE_PADDING = 16;
 
 /** Where the time/tick row sits relative to the text. */
 type TimePlacement = BubbleTimePlacement;
@@ -970,6 +986,149 @@ export const MessageRow = memo(function MessageRow({
         viewOnce: message.view_once,
       })
     : null;
+
+  // Reaction chips hang over the bubble's bottom edge. A text bubble reserves a
+  // band for them so the last line and the time keep their distance; media and
+  // stickers without a time row let the chip sit on their own art instead.
+  const timeInside =
+    showTime || variant["meta.everyBubble"] || message.status === "failed";
+  const reserveChipBand =
+    message.reactions.length > 0 && (!hasMedia || timeInside);
+  /** The bubble's bottom padding before any reaction band is reserved. */
+  const baseBubblePaddingBottom = bareEmoji || bareSticker
+    ? 0
+    : hasMedia
+      ? 4
+      : frame.paddingBottom;
+  const reactionPadTarget = Math.max(
+    baseBubblePaddingBottom,
+    REACTION_BUBBLE_PADDING,
+  );
+
+  /**
+   * The reaction band animates only for newly added/removed emojis. The first
+   * render of a message (mount, scroll-in, recycle) has no previous keys, so
+   * existing chips never replay their pop.
+   */
+  const reactionGroups = useMemo(
+    () =>
+      message.reactions.length > 0
+        ? groupReactions(message.reactions, userId)
+        : [],
+    [message.reactions, userId],
+  );
+  const reactionChipKeys = useMemo(
+    () => reactionGroups.map((group) => reactionEmojiKey(group.emoji)),
+    [reactionGroups],
+  );
+  const committedReactionKeys = useRef<{
+    owner: string;
+    keys: readonly string[];
+  } | null>(null);
+  const previousReactionEntry = committedReactionKeys.current;
+  const addedReactionKeys =
+    previousReactionEntry !== null && previousReactionEntry.owner === measureKey
+      ? newReactionKeys(previousReactionEntry.keys, reactionChipKeys)
+      : NO_NEW_REACTION_KEYS;
+  useLayoutEffect(() => {
+    committedReactionKeys.current = {
+      owner: measureKey,
+      keys: reactionChipKeys,
+    };
+  }, [measureKey, reactionChipKeys]);
+
+  // The chip row lives in an animated band whose height/margin is the only
+  // thing changing when a chip arrives or leaves. Measuring the inner row and
+  // driving the outer band with a shared value keeps the row's layout stable:
+  // the inner content cannot change the column height directly, so there is no
+  // one-frame jump and no measure loop (onLayout only runs when chips change).
+  const reactionBandHeight = useSharedValue(0);
+  const reactionBandOverlap = useSharedValue(0);
+  const reactionBandOwner = useRef<string | null>(null);
+  const reactionBandTarget = useRef({ height: 0, overlap: 0 });
+  const onReactionsLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const next = reactionBandLayout(event.nativeEvent.layout.height);
+      reactionBandTarget.current = next;
+      const snapped = reduced || reactionBandOwner.current !== measureKey;
+      reactionBandOwner.current = measureKey;
+      if (snapped) {
+        cancelAnimation(reactionBandHeight);
+        cancelAnimation(reactionBandOverlap);
+        reactionBandHeight.value = next.height;
+        reactionBandOverlap.value = next.overlap;
+        return;
+      }
+      const timing = {
+        duration: motion.duration.quick,
+        easing: motion.easing.out,
+      };
+      reactionBandHeight.value = withTiming(next.height, timing);
+      reactionBandOverlap.value = withTiming(next.overlap, timing);
+    },
+    [measureKey, reactionBandHeight, reactionBandOverlap, reduced],
+  );
+  useLayoutEffect(() => {
+    if (!reduced) return;
+    cancelAnimation(reactionBandHeight);
+    cancelAnimation(reactionBandOverlap);
+    reactionBandHeight.value = reactionBandTarget.current.height;
+    reactionBandOverlap.value = reactionBandTarget.current.overlap;
+  }, [reactionBandHeight, reactionBandOverlap, reduced]);
+  const reactionBandStyle = useAnimatedStyle(() => ({
+    height: reactionBandHeight.value,
+    marginTop: -reactionBandOverlap.value,
+  }));
+
+  const reactionPadProgress = useSharedValue(reserveChipBand ? 1 : 0);
+  const reactionPadOwner = useRef(measureKey);
+  const reactionPadReady = useRef(false);
+  useLayoutEffect(() => {
+    const target = reserveChipBand ? 1 : 0;
+    const snapped =
+      reduced || !reactionPadReady.current || reactionPadOwner.current !== measureKey;
+    reactionPadOwner.current = measureKey;
+    reactionPadReady.current = true;
+    if (snapped) {
+      cancelAnimation(reactionPadProgress);
+      reactionPadProgress.value = target;
+      return;
+    }
+    reactionPadProgress.value = withTiming(target, {
+      duration: motion.duration.quick,
+      easing: motion.easing.out,
+    });
+  }, [measureKey, reactionPadProgress, reduced, reserveChipBand]);
+  const bubbleReactionStyle = useAnimatedStyle(() => ({
+    paddingBottom:
+      baseBubblePaddingBottom +
+      (reactionPadTarget - baseBubblePaddingBottom) * reactionPadProgress.value,
+  }));
+
+  const messageIdRef = useRef(message.id);
+  messageIdRef.current = message.id;
+  const rememberBubbleRect = useCallback(() => {
+    const view = bubbleRef.current;
+    const id = message.id;
+    if (!view || !id) return;
+    view.measureInWindow((x, y, width, height) => {
+      if (messageIdRef.current !== id) return;
+      if (width <= 0 || height <= 0) return;
+      rememberReactionBubbleRect(id, { x, y, width, height });
+    });
+  }, [message.id]);
+  useEffect(() => {
+    const id = message.id;
+    if (!id) return;
+    return () => {
+      forgetReactionBubbleRect(id);
+    };
+  }, [message.id]);
+  const openActions = useCallback(() => {
+    rememberBubbleRect();
+    onActions(message);
+  }, [message, onActions, rememberBubbleRect]);
+
   // Must run unconditionally: a system/placeholder row below returns early, and
   // FlashList recycles the same MessageRow instance into a normal bubble.
   const rowStyle = useAnimatedStyle(() => ({
@@ -1094,14 +1253,6 @@ export const MessageRow = memo(function MessageRow({
   // The last bubble of a group carries the tail corner; the others stay round
   // so a stack reads as one block.
   const tail = showTime;
-  // WhatsApp stamps every bubble; the default mode keeps one stamp per run.
-  const timeInside =
-    showTime || variant["meta.everyBubble"] || message.status === "failed";
-  // Reaction chips hang over the bubble's bottom edge. A text bubble reserves a
-  // band for them so the last line and the time keep their distance; media and
-  // stickers without a time row let the chip sit on their own art instead.
-  const reserveChipBand =
-    message.reactions.length > 0 && (!hasMedia || timeInside);
 
   const threadLink =
     supports(capabilities, "threads") && Boolean(message.thread_id);
@@ -1237,7 +1388,7 @@ export const MessageRow = memo(function MessageRow({
     <Pressable
       onLongPress={() => {
         tapMedium();
-        onActions(message);
+        openActions();
       }}
       delayLongPress={350}
       accessibilityRole="text"
@@ -1281,9 +1432,12 @@ export const MessageRow = memo(function MessageRow({
         if (event.nativeEvent.actionName === "activate" && canReply) onReply(message);
         if (event.nativeEvent.actionName === "react" && canQuickReact) {
           tapLight();
+          if (!hearted) {
+            fireReactionBurstFromView(bubbleRef.current, QUICK_REACTION_EMOJI);
+          }
           onToggleReaction?.(message, QUICK_REACTION_EMOJI);
         }
-        if (event.nativeEvent.actionName === "actions") onActions(message);
+        if (event.nativeEvent.actionName === "actions") openActions();
       }}
       style={({ pressed }) => [
         styles.row,
@@ -1347,12 +1501,13 @@ export const MessageRow = memo(function MessageRow({
             // A long press must not leave a stale first tap armed.
             doubleTapRef.current.reset();
             tapMedium();
-            onActions(message);
+            openActions();
           }}
           delayLongPress={350}
         >
-          <View
+          <Animated.View
             ref={bubbleRef}
+            collapsable={false}
             style={[
               styles.bubble,
               outgoing ? styles.bubbleOut : styles.bubbleIn,
@@ -1364,12 +1519,13 @@ export const MessageRow = memo(function MessageRow({
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
               bareEmoji ? styles.bubbleEmojiBare : null,
-              // Chips hang over the bottom edge, so the time needs breathing
-              // room above them to never share that band.
-              reserveChipBand ? styles.bubbleWithReactions : null,
               // A poll takes the full bubble column instead of hugging its
               // content: options, counts and the vote bar all get the width.
               showPoll ? { width: pollBubbleWidth } : null,
+              // Chips hang over the bottom edge, so the time needs breathing
+              // room above them; animated so adding/removing a like does not
+              // jump the row height in one frame.
+              bubbleReactionStyle,
             ]}
           >
           {message.reply_to ? (
@@ -1382,7 +1538,7 @@ export const MessageRow = memo(function MessageRow({
               }}
               onLongPress={() => {
                 tapMedium();
-                onActions(message);
+                openActions();
               }}
               delayLongPress={350}
               style={({ pressed }) => [
@@ -1426,7 +1582,7 @@ export const MessageRow = memo(function MessageRow({
               gutter={!direct && !outgoing ? GROUP_GUTTER : 0}
               onLongPress={() => {
                 tapMedium();
-                onActions(message);
+                openActions();
               }}
             />
           ) : null}
@@ -1579,7 +1735,7 @@ export const MessageRow = memo(function MessageRow({
               maxWidth={previewCardMaxWidth}
               onLongPress={() => {
                 tapMedium();
-                onActions(message);
+                openActions();
               }}
             />
           ) : null}
@@ -1627,12 +1783,13 @@ export const MessageRow = memo(function MessageRow({
 
           {timePlacement === "stacked" ? meta : null}
           <QuoteFlash active={quoteHighlighted} />
-        </View>
+        </Animated.View>
         </Pressable>
 
-        {message.reactions.length > 0 ? (
-          <View style={styles.reactions}>
-            {groupReactions(message.reactions, userId).map((group) => {
+        <Animated.View style={[styles.reactionBand, reactionBandStyle]}>
+          <View style={styles.reactions} onLayout={onReactionsLayout}>
+            {reactionGroups.map((group) => {
+              const chipKey = reactionEmojiKey(group.emoji);
               const interactive =
                 supports(capabilities, "reactions") && Boolean(onToggleReaction);
               const reactionLabel =
@@ -1648,13 +1805,32 @@ export const MessageRow = memo(function MessageRow({
                     });
               return (
                 <Animated.View
-                  key={group.emoji}
-                  entering={reduced ? undefined : REACTION_POP}
+                  key={chipKey}
+                  entering={
+                    !reduced && addedReactionKeys.has(chipKey)
+                      ? REACTION_POP
+                      : undefined
+                  }
+                  exiting={reduced ? undefined : REACTION_EXIT}
                 >
                   <Pressable
                     disabled={!interactive}
-                    onPress={() => {
+                    onPress={(event) => {
                       tapLight();
+                      if (!group.mine) {
+                        const { pageX, pageY } = event.nativeEvent;
+                        if (Number.isFinite(pageX) && Number.isFinite(pageY)) {
+                          fireReactionBurst(
+                            { x: pageX, y: pageY },
+                            group.emoji,
+                          );
+                        } else {
+                          fireReactionBurstFromView(
+                            bubbleRef.current,
+                            group.emoji,
+                          );
+                        }
+                      }
                       onToggleReaction?.(message, group.emoji);
                     }}
                     accessibilityRole={interactive ? "button" : "text"}
@@ -1679,7 +1855,7 @@ export const MessageRow = memo(function MessageRow({
               );
             })}
           </View>
-        ) : null}
+        </Animated.View>
 
         {seenByLine ? (
           <Pressable
@@ -2013,8 +2189,8 @@ const styles = StyleSheet.create({
   bubbleIn: { backgroundColor: bubbleTokens.incomingColor },
   bubbleOut: { backgroundColor: bubbleTokens.outgoingColor },
   // A chip hangs 12 pt over the bottom edge; lifting the time out of that band
-  // keeps the two from ever touching, however narrow the bubble is.
-  bubbleWithReactions: { paddingBottom: 16 },
+  // keeps the two from ever touching, however narrow the bubble is. The row's
+  // animated band handles that reserve now (`bubbleReactionStyle`).
   bubbleMedia: { padding: 4, overflow: "hidden" },
   // Emoji-only: the fill is gone and the jumbo glyph sits on the wall itself.
   bubbleEmojiBare: {
@@ -2149,14 +2325,15 @@ const styles = StyleSheet.create({
   replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
+  reactionBand: { overflow: "visible" },
   // The chip hangs below the bubble, over its bottom edge like WhatsApp, so it
   // lands in the same place for incoming and outgoing rows (the column already
-  // aligns its children to the bubble's leading edge).
+  // aligns its children to the bubble's leading edge). The outer band owns the
+  // negative pull (`reactionBandStyle`) so the row height can animate.
   reactions: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 4,
-    marginTop: -12,
   },
   reaction: {
     flexDirection: "row",

@@ -282,3 +282,68 @@ export function fireReactionBurst(anchor: BurstAnchor, emoji: string): number {
   for (const listener of [...listeners]) listener(request);
   return listeners.size;
 }
+
+/**
+ * Rect of the bubble whose action sheet is open, remembered when the long
+ * press opens the sheet. The sheet lives in its own Modal window, so its
+ * reaction tap schedules the burst for after the close animation using this
+ * rect; a recycled/offscreen row has no visible rect and skips the burst.
+ */
+const bubbleRects = new Map<string, BurstRect>();
+
+export function rememberReactionBubbleRect(
+  messageId: string,
+  rect: BurstRect,
+): void {
+  if (!messageId || !validRect(rect)) return;
+  bubbleRects.set(messageId, { ...rect });
+}
+
+export function forgetReactionBubbleRect(messageId: string): void {
+  bubbleRects.delete(messageId);
+}
+
+export function reactionBubbleRect(messageId: string): BurstRect | null {
+  const rect = bubbleRects.get(messageId);
+  return rect ? { ...rect } : null;
+}
+
+function validRect(rect: BurstRect | null | undefined): rect is BurstRect {
+  return Boolean(
+    rect &&
+      Number.isFinite(rect.x) &&
+      Number.isFinite(rect.y) &&
+      Number.isFinite(rect.width) &&
+      Number.isFinite(rect.height) &&
+      rect.width > 0 &&
+      rect.height > 0,
+  );
+}
+
+/** Whether any part of `rect` is inside the window bounds. */
+export function isBurstRectVisible(rect: BurstRect, bounds: BurstBounds): boolean {
+  if (!validRect(rect)) return false;
+  if (
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0
+  ) {
+    return false;
+  }
+  return (
+    rect.x + rect.width > 0 &&
+    rect.x < bounds.width &&
+    rect.y + rect.height > 0 &&
+    rect.y < bounds.height
+  );
+}
+
+/** Fire a burst from a previously measured bubble rect; invalid rects skip. */
+export function fireReactionBurstFromRect(
+  rect: BurstRect | null | undefined,
+  emoji: string,
+): number {
+  if (!validRect(rect)) return 0;
+  return fireReactionBurst(anchorFromRect(rect), emoji);
+}

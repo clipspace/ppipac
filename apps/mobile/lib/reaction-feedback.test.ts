@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import type { Reaction } from "@ppipac/contracts";
+
+import {
+  latestOwnReaction,
+  mergeReactionEcho,
+  newReactionKeys,
+  REACTION_CHIP_OVERLAP,
+  reactionBandLayout,
+  rollbackOwnReaction,
+} from "./reaction-feedback";
+
+function reaction(emoji: string, sender_id: string, timestamp: string): Reaction {
+  return { emoji, sender_id, timestamp };
+}
+
+describe("reaction feedback helpers", () => {
+  it("picks the latest own reaction and ignores other senders", () => {
+    const reactions = [
+      reaction("👍", "u2", "2026-12-01T10:00:00.000Z"),
+      reaction("❤️", "u1", "2026-12-01T10:01:00.000Z"),
+      reaction("🔥", "u1", "2026-12-01T10:02:00.000Z"),
+    ];
+    expect(latestOwnReaction(reactions, "u1")?.emoji).toBe("🔥");
+    expect(latestOwnReaction(reactions, "u3")).toBeNull();
+    expect(latestOwnReaction(reactions, null)).toBeNull();
+  });
+
+  it("merges an echo without remounting a VS16-different chip", () => {
+    const local = [
+      reaction("❤️", "u1", "2026-12-01T10:00:00.000Z"),
+      reaction("👍", "u2", "2026-12-01T10:00:00.000Z"),
+    ];
+    const server = [
+      reaction("❤", "u1", "2026-12-01T10:00:00.000Z"),
+      reaction("🔥", "u2", "2026-12-01T10:01:00.000Z"),
+    ];
+    const merged = mergeReactionEcho(local, server);
+    expect(merged.map((item) => item.emoji)).toEqual(["❤️", "🔥"]);
+    expect(merged[0]).toEqual({ ...server[0], emoji: "❤️" });
+    expect(merged[0]!.emoji).toBe("❤️");
+  });
+
+  it("keeps the server snapshot authoritative for removals and replacements", () => {
+    const local = [
+      reaction("❤️", "u1", "2026-12-01T10:00:00.000Z"),
+      reaction("😢", "u2", "2026-12-01T10:00:00.000Z"),
+    ];
+    const server = [
+      reaction("❤", "u1", "2026-12-01T10:00:00.000Z"),
+      reaction("😂", "u3", "2026-12-01T10:02:00.000Z"),
+    ];
+    expect(mergeReactionEcho(local, server).map((item) => item.emoji)).toEqual([
+      "❤️",
+      "😂",
+    ]);
+    expect(mergeReactionEcho(local, [])).toEqual([]);
+  });
+
+  it("detects only newly added emoji keys", () => {
+    expect(
+      [...newReactionKeys(["heart", "fire"], ["heart", "fire", "thumbs"])],
+    ).toEqual(["thumbs"]);
+    expect(
+      [...newReactionKeys([], ["heart", "fire"])].sort(),
+    ).toEqual(["fire", "heart"]);
+    expect([...newReactionKeys(["heart"], ["heart"])]).toEqual([]);
+    expect([...newReactionKeys(new Set(["fire"]), ["heart"])]).toEqual([
+      "heart",
+    ]);
+  });
+
+  it("rolls back only the user's own reaction and keeps realtime arrivals", () => {
+    const confirmedOwn = reaction("❤", "u1", "2026-12-01T10:00:00.000Z");
+    const current = [
+      reaction("❤️", "u1", "2026-12-01T10:05:00.000Z"),
+      reaction("🔥", "u2", "2026-12-01T10:02:00.000Z"),
+    ];
+    expect(rollbackOwnReaction(current, "u1", confirmedOwn)).toEqual([
+      current[1],
+      confirmedOwn,
+    ]);
+    expect(
+      rollbackOwnReaction(current, "u1", null).map((item) => item.sender_id),
+    ).toEqual(["u2"]);
+  });
+
+  it("computes the animated chip band height and overlap", () => {
+    expect(reactionBandLayout(24)).toEqual({
+      height: 24,
+      overlap: REACTION_CHIP_OVERLAP,
+    });
+    expect(reactionBandLayout(52)).toEqual({
+      height: 52,
+      overlap: REACTION_CHIP_OVERLAP,
+    });
+    expect(reactionBandLayout(0)).toEqual({ height: 0, overlap: 0 });
+    expect(reactionBandLayout(Number.NaN)).toEqual({ height: 0, overlap: 0 });
+    expect(reactionBandLayout(-4)).toEqual({ height: 0, overlap: 0 });
+  });
+});

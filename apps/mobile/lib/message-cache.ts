@@ -13,6 +13,7 @@ import type {
 
 import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
+import { mergeReactionEcho } from "./reaction-feedback";
 import type {
   BetaChat,
   BetaMessage,
@@ -159,6 +160,11 @@ function mergeSavedMessage(
     ...incoming,
     client_id: incoming.client_id ?? existing.client_id,
     status: promoteReceiptStatus(existing.status, incoming.status),
+    // A server echo that only drops/adds VS16 on a reaction keeps the glyph
+    // already on screen, so the chip is not remounted by the echo.
+    reactions: Array.isArray(incoming.reactions)
+      ? mergeReactionEcho(existing.reactions ?? [], incoming.reactions)
+      : existing.reactions,
   };
 }
 

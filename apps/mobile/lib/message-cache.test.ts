@@ -738,6 +738,23 @@ describe("preserveOptimisticOnPage", () => {
     expect(merged.messages.map((row) => row.id)).toEqual(["server-0"]);
   });
 
+  it("keeps the optimistic glyph when a reaction echo differs only by VS16", () => {
+    const local = outgoing("server-1", {
+      reactions: [
+        { emoji: "❤️", sender_id: "u1", timestamp: "2026-12-20T10:00:00.000Z" },
+      ],
+    });
+    const echo = outgoing("server-1", {
+      reactions: [
+        { emoji: "❤", sender_id: "u1", timestamp: "2026-12-20T10:00:00.000Z" },
+      ],
+    });
+    const updated = insertMessage(insertMessage(pages(null), local), echo);
+    const rows = updated.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reactions[0]?.emoji).toBe("❤️");
+  });
+
   it("does not duplicate a preserved row that the page already contains by id", () => {
     const saved = outgoing("server-1", {
       client_id: "cid-1",
