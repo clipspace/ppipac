@@ -166,8 +166,10 @@ const YORD_LIGHT: Palette = Palette {
     rule_strong: Color::from_rgb8(0xD6, 0xD3, 0xD5),  // stroke
     edge: Color::from_rgb8(0xD6, 0xD3, 0xD5),         // stroke
     signal: Color::from_rgb8(0xD4, 0x17, 0x4A),       // accent
-    // The darkened light accent itself reads at 4.76:1 on paper.
-    signal_text: Color::from_rgb8(0xD4, 0x17, 0x4A),
+    // The accent fill itself is only 4.46:1 on the fill/wash surface
+    // `#EDEDED` (and 4.76:1 on paper), so readable accent text uses one
+    // darker step: 5.18:1 on `#EDEDED`, 5.52:1 on paper, 6.06:1 on surface.
+    signal_text: Color::from_rgb8(0xC2, 0x14, 0x3F),
     signal_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF), // onAccent
     wash: Color::from_rgb8(0xED, 0xED, 0xED),       // fill
     danger: Color::from_rgb8(0xB8, 0x19, 0x3F),     // bad
@@ -397,7 +399,9 @@ const INSTAGRAM_LIGHT: Palette = Palette {
     rule_strong: Color::from_rgb8(0xC7, 0xC7, 0xC7),
     edge: Color::from_rgb8(0xDB, 0xDB, 0xDB),
     signal: Color::from_rgb8(0x37, 0x97, 0xF0),
-    signal_text: Color::from_rgb8(0x1B, 0x6F, 0xC0),
+    // One step darker than #1B6FC0 so accent text also clears AA on `wash`
+    // (#EFEFEF, 4.76:1) as well as paper (#FFFFFF, 5.47:1).
+    signal_text: Color::from_rgb8(0x1A, 0x6B, 0xB8),
     signal_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),
     wash: Color::from_rgb8(0xEF, 0xEF, 0xEF),
     danger: Color::from_rgb8(0xC6, 0x28, 0x28),
@@ -1059,6 +1063,17 @@ mod tests {
                 ("spine/spine_soft", palette.spine, palette.spine_soft),
                 ("paper/signal_text", palette.paper, palette.signal_text),
                 (
+                    "paper_sunk/signal_text",
+                    palette.paper_sunk,
+                    palette.signal_text,
+                ),
+                (
+                    "paper_raised/signal_text",
+                    palette.paper_raised,
+                    palette.signal_text,
+                ),
+                ("wash/signal_text", palette.wash, palette.signal_text),
+                (
                     "bubble_in/ink",
                     over(palette.bubble_in, palette.paper),
                     palette.ink,
@@ -1125,6 +1140,21 @@ mod tests {
         assert_eq!(YORD_DARK.bubble_out_link, YORD_DARK.bubble_out_ink);
         assert_eq!(YORD_LIGHT.paper, Color::from_rgb8(0xF5, 0xF4, 0xF5));
         assert_eq!(YORD_LIGHT.signal, Color::from_rgb8(0xD4, 0x17, 0x4A));
+        assert_eq!(YORD_LIGHT.signal_text, Color::from_rgb8(0xC2, 0x14, 0x3F));
+        // The selected/active wash and the sunk fill must both clear AA with
+        // the accent text token, not just the paper.
+        for (plate, surface) in [
+            ("paper", YORD_LIGHT.paper),
+            ("paper_sunk", YORD_LIGHT.paper_sunk),
+            ("paper_raised", YORD_LIGHT.paper_raised),
+            ("wash", YORD_LIGHT.wash),
+        ] {
+            let ratio = contrast(surface, YORD_LIGHT.signal_text);
+            assert!(
+                ratio >= 4.5,
+                "yord light: {plate}/signal_text is {ratio:.2} : 1, below AA 4.5"
+            );
+        }
         assert_eq!(YORD_LIGHT.bubble_out, YORD_LIGHT.signal);
         assert_eq!(
             YORD_LIGHT.bubble_out_ink,

@@ -233,7 +233,11 @@ impl ConfigStore {
         let bytes = fs::read(&self.path).map_err(|error| CoreError::Io(error.to_string()))?;
         let mut config: DesktopConfig =
             serde_json::from_slice(&bytes).map_err(|error| CoreError::Decode(error.to_string()))?;
-        migrate_appearance(&mut config);
+        if migrate_appearance(&mut config) {
+            // Persist the migration immediately so the version marker stays
+            // consistent on disk even if the app exits before the next `save`.
+            self.save(&config)?;
+        }
         Ok(config)
     }
 
@@ -269,12 +273,15 @@ impl ConfigStore {
 /// almost always the untouched default, so it moves to `yord`. Any explicit
 /// non-default choice (`whatsapp`, `beeper`, `instagram`) is kept, and once the
 /// version marker is written, an explicit `ppipac` is kept too.
-fn migrate_appearance(config: &mut DesktopConfig) {
+fn migrate_appearance(config: &mut DesktopConfig) -> bool {
     if config.appearance_version < CURRENT_APPEARANCE_VERSION {
         if config.appearance == AppearanceMode::Ppipac {
             config.appearance = AppearanceMode::Yord;
         }
         config.appearance_version = CURRENT_APPEARANCE_VERSION;
+        true
+    } else {
+        false
     }
 }
 
@@ -385,10 +392,28 @@ mod tests {
 
     #[test]
     fn appearance_ids_round_trip() {
+        assert_eq!(AppearanceMode::default(), AppearanceMode::Yord);
         assert_eq!(AppearanceMode::ALL.len(), 5);
+        assert_eq!(
+            AppearanceMode::ALL,
+            [
+                AppearanceMode::Yord,
+                AppearanceMode::Ppipac,
+                AppearanceMode::Beeper,
+                AppearanceMode::WhatsApp,
+                AppearanceMode::Instagram,
+            ]
+        );
         assert_eq!(AppearanceMode::ALL[0], AppearanceMode::Yord);
-        for mode in AppearanceMode::ALL {
-            assert_eq!(AppearanceMode::from_id(mode.id()), mode);
+        for (index, mode) in AppearanceMode::ALL.iter().enumerate() {
+            assert_eq!(AppearanceMode::from_id(mode.id()), *mode);
+            for other in AppearanceMode::ALL.iter().skip(index + 1) {
+                assert_ne!(
+                    mode.id(),
+                    other.id(),
+                    "appearance ids must be unique: {mode:?} / {other:?}"
+                );
+            }
         }
         assert_eq!(
             AppearanceMode::from_id(" WhatsApp "),
@@ -430,6 +455,11 @@ mod tests {
         assert_eq!(loaded.appearance, AppearanceMode::Yord);
         assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
         assert!(loaded.appearance_dark);
+        // The legacy config without an appearance marker is rewritten on load.
+        let persisted = std::fs::read_to_string(&path).expect("read");
+        assert!(persisted.contains(r#""appearance": "yord""#));
+        assert!(persisted.contains(r#""appearance_version": 2"#));
+        assert!(persisted.contains(r#""token": "pp_secret""#));
     }
 
     #[test]
@@ -447,12 +477,18 @@ mod tests {
         assert_eq!(migrated.appearance, AppearanceMode::Yord);
         assert_eq!(migrated.appearance_version, CURRENT_APPEARANCE_VERSION);
 
-        // Saving persists the marker, so a later explicit ppipac choice sticks.
-        store.save(&migrated).expect("save");
+        // Loading migrated the file on disk without an explicit save, so the
+        // marker is already there and a second load is a no-op.
         let saved = std::fs::read_to_string(&path).expect("read");
         assert!(saved.contains(r#""appearance": "yord""#));
         assert!(saved.contains(r#""appearance_version": 2"#));
+        let again = store.load().expect("reload");
+        assert_eq!(again.appearance, AppearanceMode::Yord);
+        assert_eq!(again.appearance_version, CURRENT_APPEARANCE_VERSION);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), saved);
 
+        // Saving persists the marker, so a later explicit ppipac choice sticks.
+        store.save(&migrated).expect("save");
         let explicit_pipac = DesktopConfig {
             appearance: AppearanceMode::Ppipac,
             ..DesktopConfig::default()
@@ -476,6 +512,34 @@ mod tests {
         let loaded = store.load().expect("load");
         assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
         assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
+    }
+
+    #[test]
+    fn explicit_ppipac_v2_file_is_not_rewritten_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        let raw = r#"{"token":"pp_secret","appearance":"ppipac","appearance_version":2}"#;
+        std::fs::write(&path, raw).expect("write");
+        let store = ConfigStore::new(&path);
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
+        assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
+        // No migration happened, so the file bytes are untouched.
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), raw);
+    }
+
+    #[test]
+    fn legacy_non_default_mode_persists_version_marker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        std::fs::write(&path, r#"{"token":"pp_secret","appearance":"whatsapp"}"#).expect("write");
+        let loaded = ConfigStore::new(&path).load().expect("load");
+        assert_eq!(loaded.appearance, AppearanceMode::WhatsApp);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(saved.contains(r#""appearance": "whatsapp""#));
+        assert!(saved.contains(r#""appearance_version": 2"#));
     }
 
     #[test]
