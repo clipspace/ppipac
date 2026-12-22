@@ -17,8 +17,8 @@ info:
     the DEK locally; the server receives the DEK only on `/auth/unlock`, keeps
     it in memory, and can read plaintext while unlocked. See `docs/SECURITY.md`.
   license:
-    name: AGPL-3.0-or-later
-    identifier: AGPL-3.0-or-later
+    name: FSL-1.1-Apache-2.0
+    identifier: FSL-1.1-Apache-2.0
 servers:
   - url: http://localhost:8080
     description: Local development

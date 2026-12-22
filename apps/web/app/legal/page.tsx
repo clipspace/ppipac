@@ -39,14 +39,15 @@ export default function LegalIndexPage() {
       </ul>
 
       <p className="mt-8 text-2xs leading-5 text-moss">
-        Source code for this instance must be offered under AGPL-3.0-or-later.
+        ppipac is source-available under FSL-1.1-Apache-2.0 (Apache-2.0 after
+        two years), except the WhatsApp bridge, which stays AGPL-3.0-or-later.
         The operator should replace the project source link with the exact
         version running here. See{" "}
         <Link
-          href="/legal/agpl"
+          href="/legal/fsl"
           className="underline decoration-edge underline-offset-4 hover:text-ink"
         >
-          the AGPL page
+          the licence page
         </Link>
         .
       </p>

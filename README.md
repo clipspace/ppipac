@@ -1,8 +1,8 @@
 # ppipac
 
 A self-hosted, Beeper-like universal messaging hub. One calm place for your
-conversations, running on hardware you control. Open source under
-AGPL-3.0-or-later.
+conversations, running on hardware you control. Source-available under
+FSL-1.1-Apache-2.0 (the WhatsApp bridge stays AGPL-3.0-or-later).
 
 **Status: beta — multi-source.** The stable WhatsApp MVP lives on `main`. The
 `beta` branch adds a multi-source account model, Telegram/Discord/Slack/Matrix
@@ -374,13 +374,26 @@ git add .github/workflows/ci.yml && git commit -m "ci: add workflow" && git push
 
 ## License
 
-ppipac is free software under the **GNU Affero General Public License v3.0 or
-later**. See [LICENSE](LICENSE). Contributions are accepted under the same
-license; see [CONTRIBUTING.md](CONTRIBUTING.md).
+ppipac is source-available under the **Functional Source License, Version 1.1,
+Apache 2.0 Future License** (`FSL-1.1-Apache-2.0`), not OSI open source. See
+[LICENSE](LICENSE). You may use, copy, modify, and redistribute it for any
+Permitted Purpose (internal use, non-commercial education and research, and
+professional services), but not to offer a competing product or service. Each
+release converts to the Apache License 2.0 on the second anniversary of the
+date it is made available. Contributions are accepted under the same license;
+see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Exception:** `services/whatsapp-bridge` remains under
+**AGPL-3.0-or-later** (`services/whatsapp-bridge/LICENSE`) because Baileys
+pulls in GPL-3.0 dependencies (`@cryptography/aes`, GPL-3.0-or-later; `libsignal`
+was GPL-3.0 in older 6.x releases and is MIT as of 7.0.1), which the FSL cannot
+cover in a combined work. The server, web, desktop, mobile, and other bridges do
+not bundle it.
 
 Operators publishing an instance should also adapt the legal templates in
-[`docs/legal/`](docs/legal/): privacy, terms, storage, AGPL guidance, and the
-generated third-party licence list. They are templates, not legal advice.
+[`docs/legal/`](docs/legal/): privacy, terms, storage, FSL and self-hosting
+guidance, and the generated third-party licence list. They are templates, not
+legal advice.
 
 The software comes with no warranty and the maintainer accepts no liability
 for its use; see [DISCLAIMER.md](DISCLAIMER.md).

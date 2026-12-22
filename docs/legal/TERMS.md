@@ -20,8 +20,9 @@ The service at `<https://your-instance.example>` is provided by:
 - **Contact:** `<contact@example.invalid>`
 - **Takedown / abuse contact:** `<abuse@example.invalid>`
 
-The ppipac project publishes free software under the GNU Affero General Public
-License, version 3 or later. The project is **not** the provider of this
+The ppipac project publishes source-available software under the Functional
+Source License, Version 1.1, Apache 2.0 Future License (`FSL-1.1-Apache-2.0`),
+except the WhatsApp bridge, which is under AGPL-3.0-or-later. The project is **not** the provider of this
 instance and does not operate, monitor, or support it. These terms are between
 you and the operator.
 
@@ -106,16 +107,20 @@ Bridges are optional. If you connect an account:
 The operator may disable a bridge at any time for security, legal, or
 operational reasons.
 
-## 7. Open-source licence and source code
+## 7. Licence and source code
 
-The ppipac software is licensed under **AGPL-3.0-or-later**, not under these
-terms. These terms govern the service, not your rights to the code. The licence
-text is in the repository's `LICENSE` file. See [AGPL.md](AGPL.md) for what the
-AGPL means for operators who modify the software and offer it over a network.
+The ppipac software is licensed under **FSL-1.1-Apache-2.0**, not under these
+terms, except `services/whatsapp-bridge`, which remains
+**AGPL-3.0-or-later** (see `services/whatsapp-bridge/LICENSE`). These terms
+govern the service, not your rights to the code. The licence texts are in the
+repository's `LICENSE` and `services/whatsapp-bridge/LICENSE` files. See
+[FSL.md](FSL.md) for what the licence allows, the competing-use restriction,
+the two-year conversion to Apache-2.0, and the AGPL obligations for the
+WhatsApp bridge.
 
-If the operator runs a modified version, they must offer the corresponding
-source as required by AGPL section 13. The operator should publish the source
-link here:
+If the operator runs a modified WhatsApp bridge, they must offer the
+corresponding source to network users as required by AGPL section 13. The
+operator should publish the source link here (good practice in all cases):
 
 - **Source for this instance:** `<https://your-source.example/ppipac>`
 - **Upstream project:** <https://github.com/clipspace/ppipac>
@@ -141,9 +146,10 @@ kind, to the maximum extent permitted by law. In particular, the operator does
 not warrant that the service will be uninterrupted, error-free, secure, or fit
 for a particular purpose, or that data will never be lost.
 
-The AGPL-3.0 software licence contains its own warranty disclaimer in sections
-15 and 16. Those disclaimers apply to the software. This section addresses the
-service.
+The FSL-1.1-Apache-2.0 licence contains its own warranty and liability
+disclaimers, and the AGPL-3.0-or-later bridge contains warranty disclaimers in
+sections 15 and 16. Those disclaimers apply to the software. This section
+addresses the service.
 
 Nothing in these terms excludes rights that cannot be excluded by law,
 including mandatory consumer rights in the Czech Republic and the European

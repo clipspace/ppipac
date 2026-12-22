@@ -7,7 +7,7 @@ default-members = ["apps/server"]
 version = "0.4.27"
 edition = "2021"
 rust-version = "1.100"
-license = "AGPL-3.0-or-later"
+license = "FSL-1.1-Apache-2.0"
 repository = "https://github.com/clipspace/ppipac"
 
 [workspace.dependencies]

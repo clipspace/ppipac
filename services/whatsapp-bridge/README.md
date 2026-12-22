@@ -312,3 +312,15 @@ npm test --workspace @ppipac/whatsapp-bridge
 
 The public API is owned by the Rust server. Bridge events are posted to
 `POST {event_url}`; see `docs/API.md` and `src/types.ts` for the wire types.
+
+## Licence
+
+This service is licensed under **AGPL-3.0-or-later** (see
+[`LICENSE`](LICENSE)), not under the FSL-1.1-Apache-2.0 that covers the rest of
+ppipac. Baileys brings in a GPL-3.0 dependency (`@cryptography/aes`,
+GPL-3.0-or-later; `libsignal` was GPL-3.0 in older 6.x releases and is MIT as of
+7.0.1). AGPL-3.0-or-later is compatible with it through GPLv3 section 13, while
+the FSL is not. Keep the AGPL licence and third-party notices
+when distributing the bridge; if you modify it and offer it to users over a
+network, AGPL section 13 requires offering them the Corresponding Source. See
+`docs/legal/FSL.md` and `docs/legal/THIRD-PARTY.md` at the repository root.

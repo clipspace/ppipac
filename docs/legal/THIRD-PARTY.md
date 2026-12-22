@@ -26,10 +26,10 @@ Lockfile fingerprints (first 12 hex characters of SHA-256):
 
 | Lockfile | SHA-256 (first 12) |
 | --- | --- |
-| `Cargo.lock` | `a2629751ee77` |
-| `apps/desktop/Cargo.lock` | `e48bd24e6cba` |
-| `package-lock.json` | `fb2b3673bf48` |
-| `services/bridge-chat/package-lock.json` | `ff00d0c15a7d` |
+| `Cargo.lock` | `81505a023ada` |
+| `apps/desktop/Cargo.lock` | `6c00d74e8118` |
+| `package-lock.json` | `da4bab72b9a2` |
+| `services/bridge-chat/package-lock.json` | `cbd1ef528dfb` |
 | `services/bridge-meta/package-lock.json` | `5fbc6ecf6d49` |
 
 **Runtime vs development.** The tables list runtime dependencies. Development
@@ -48,10 +48,10 @@ separately.
 
 | Component | Runtime packages | Distinct licence strings | Flagged |
 | --- | ---: | ---: | ---: |
-| Rust server | 312 | 30 | 0 |
-| Rust desktop | 602 | 35 | 1 |
-| Web / mobile / WhatsApp bridge | 801 | 21 | 28 |
-| bridge-chat | 95 | 10 | 1 |
+| Rust server | 322 | 30 | 0 |
+| Rust desktop | 638 | 36 | 10 |
+| Web / mobile / WhatsApp bridge | 824 | 20 | 27 |
+| bridge-chat | 97 | 10 | 1 |
 | bridge-meta | 146 | 9 | 0 |
 
 ## Licences that need attention
@@ -61,7 +61,7 @@ deciding whether the obligation applies to your distribution.
 
 | Package | Version | Licence | Why flagged | What to do |
 | --- | --- | --- | --- | --- |
-| `@cryptography/aes` | 0.1.1 | GPL-3.0-or-later | strong copyleft | Review the licence text and your distribution model. |
+| `@cryptography/aes` | 0.1.1 | GPL-3.0-or-later | strong copyleft | GPL-3.0-or-later, pulled in by Baileys for the WhatsApp bridge. The bridge is the AGPL-3.0-or-later exception to ppipac's FSL-1.1-Apache-2.0 licence because the FSL is not GPL-compatible. GPLv3 section 13 permits combining it with the AGPL bridge, but the GPL-covered part keeps its own source and notice obligations. It is not part of the web or mobile bundle. Do not relicense it. |
 | `@img/sharp-libvips-darwin-arm64` | 1.3.5 | LGPL-3.0-or-later | weak/file-level copyleft | LGPL-3.0-or-later (libvips). Next.js uses sharp for image optimisation. If you distribute a runtime that includes it, provide the LGPL notice and a way to obtain/relink the library. Not part of the browser JavaScript bundle. |
 | `@img/sharp-libvips-darwin-x64` | 1.3.5 | LGPL-3.0-or-later | weak/file-level copyleft | LGPL-3.0-or-later (libvips). Next.js uses sharp for image optimisation. If you distribute a runtime that includes it, provide the LGPL notice and a way to obtain/relink the library. Not part of the browser JavaScript bundle. |
 | `@img/sharp-libvips-linux-arm` | 1.3.5 | LGPL-3.0-or-later | weak/file-level copyleft | LGPL-3.0-or-later (libvips). Next.js uses sharp for image optimisation. If you distribute a runtime that includes it, provide the LGPL notice and a way to obtain/relink the library. Not part of the browser JavaScript bundle. |
@@ -77,7 +77,6 @@ deciding whether the obligation applies to your distribution.
 | `@img/sharp-win32-ia32` | 0.35.6 | Apache-2.0 AND LGPL-3.0-or-later | weak/file-level copyleft | Apache-2.0, with LGPL-3.0-or-later in the libvips/WASM builds. Used by Next.js image optimisation. Keep the notices and the LGPL relink/source offer for the libvips part if you distribute the runtime. |
 | `@img/sharp-win32-x64` | 0.35.6 | Apache-2.0 AND LGPL-3.0-or-later | weak/file-level copyleft | Apache-2.0, with LGPL-3.0-or-later in the libvips/WASM builds. Used by Next.js image optimisation. Keep the notices and the LGPL relink/source offer for the libvips part if you distribute the runtime. |
 | `caniuse-lite` | 1.0.30001829 | CC-BY-4.0 | attribution required | CC-BY-4.0 browser-support data used at build time. Attribution is required; keep the notice in distributions that include the data. |
-| `libsignal` | 6.0.0 | GPL-3.0 | strong copyleft | Used by Baileys for the WhatsApp bridge. GPL-3.0 is compatible with AGPL-3.0 in a combined work under GPLv3 section 13, but the GPL part keeps its own source and notice obligations. The bridge is server-side; it is not part of the web or mobile bundle. Do not relicense it. |
 | `lightningcss` | 1.33.0 | MPL-2.0 | weak/file-level copyleft | MPL-2.0. Build-time CSS transformer. MPL obligations attach to modified MPL-covered files, not to your application code. Keep the notice if you distribute the modified library. |
 | `lightningcss-android-arm64` | 1.33.0 | MPL-2.0 | weak/file-level copyleft | MPL-2.0. Build-time CSS transformer. MPL obligations attach to modified MPL-covered files, not to your application code. Keep the notice if you distribute the modified library. |
 | `lightningcss-darwin-arm64` | 1.33.0 | MPL-2.0 | weak/file-level copyleft | MPL-2.0. Build-time CSS transformer. MPL obligations attach to modified MPL-covered files, not to your application code. Keep the notice if you distribute the modified library. |
@@ -91,15 +90,28 @@ deciding whether the obligation applies to your distribution.
 | `lightningcss-win32-arm64-msvc` | 1.33.0 | MPL-2.0 | weak/file-level copyleft | MPL-2.0. Build-time CSS transformer. MPL obligations attach to modified MPL-covered files, not to your application code. Keep the notice if you distribute the modified library. |
 | `lightningcss-win32-x64-msvc` | 1.33.0 | MPL-2.0 | weak/file-level copyleft | MPL-2.0. Build-time CSS transformer. MPL obligations attach to modified MPL-covered files, not to your application code. Keep the notice if you distribute the modified library. |
 | `option-ext` | 0.2.0 | MPL-2.0 | weak/file-level copyleft | MPL-2.0, pulled in by the desktop configuration/directory crates. File-level copyleft: keep the notice for the MPL-covered file; it does not relicense ppipac's own source. |
+| `uniffi` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_bindgen` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_core` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_internal_macros` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_macros` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_meta` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_parse_rs` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_pipeline` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
+| `uniffi_udl` | 0.33.0 | MPL-2.0 | weak/file-level copyleft | Review the licence text and your distribution model. |
 
 ### Notes on specific findings
 
-- **`libsignal` (GPL-3.0, via Baileys).** This is the one strong-copyleft
-  runtime dependency. It is in the WhatsApp bridge, not in the browser or
-  mobile bundle. GPLv3 section 13 permits combining GPLv3 code with AGPLv3
-  code; the GPL-covered part stays GPL-covered. If you distribute the bridge,
-  ship its source and notices. If that is unacceptable, use a different
-  WhatsApp transport or do not ship the bridge.
+- **`@cryptography/aes` (GPL-3.0-or-later, via Baileys).** This is the
+  one strong-copyleft runtime dependency. It is in the WhatsApp bridge, not in
+  the browser or mobile bundle. `services/whatsapp-bridge` is the one
+  AGPL-3.0-or-later part of ppipac; the rest is FSL-1.1-Apache-2.0, which is
+  not GPL-compatible. GPLv3 section 13 permits combining GPLv3 code with
+  AGPLv3 code inside the bridge; the GPL-covered part stays GPL-covered.
+  If you distribute the bridge, ship its source and notices. If that is
+  unacceptable, use a different WhatsApp transport or do not ship the bridge.
+- **`libsignal`.** Older Baileys/libsignal 6.x is GPL-3.0 (see above); the
+  current lockfile resolves `libsignal` 7.0.1, which is MIT.
 - **`@img/sharp-libvips` (LGPL-3.0-or-later).** Present through Next.js
   image optimisation. A web deployment that uses the default Next.js image
   optimiser may load it on the server. Provide the LGPL notice and a way to
@@ -121,7 +133,7 @@ deciding whether the obligation applies to your distribution.
 | Literata (WOFF2, regular + italic) | `apps/web/public/fonts/literata-latin.woff2`, `literata-italic-latin.woff2` | SIL OFL-1.1 | Web client. The OFL text is in `apps/web/public/fonts/OFL-Literata.txt`. |
 | `@expo-google-fonts/familjen-grotesk` 0.4.2 | mobile bundle | MIT AND OFL-1.1 | TTF files are bundled into the mobile app. The package ships `LICENSE_FONT`; keep the OFL notice. |
 | `@expo-google-fonts/literata` 0.4.3 | mobile bundle | MIT AND OFL-1.1 | TTF files are bundled into the mobile app. The package ships `LICENSE_FONT`; keep the OFL notice. |
-| ppipac name, logo, app icons, and UI icons | `brand/`, `apps/*/assets`, `apps/web/public/brand` | AGPL-3.0-or-later (project) | Project-owned assets; the brand README records the terms. Third-party marks remain with their owners. |
+| ppipac name, logo, app icons, and UI icons | `brand/`, `apps/*/assets`, `apps/web/public/brand` | FSL-1.1-Apache-2.0 (project) | Project-owned assets; the brand README records the terms. Third-party marks remain with their owners. |
 
 The stock clients do not load fonts, scripts, or images from a third-party
 CDN. All runtime assets are served by the instance or bundled in the app.
@@ -182,6 +194,7 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
 | `data-encoding` | 2.11.1 | MIT |
 | `der` | 0.7.10 | Apache-2.0 OR MIT |
+| `deranged` | 0.5.9 | MIT OR Apache-2.0 |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
 | `displaydoc` | 0.2.7 | MIT OR Apache-2.0 |
 | `dotenvy` | 0.15.7 | MIT |
@@ -244,6 +257,7 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `ipnet` | 2.12.3 | MIT OR Apache-2.0 |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
+| `jsonwebtoken` | 9.3.1 | MIT |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 |
 | `libm` | 0.2.16 | MIT |
@@ -266,7 +280,9 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `multer` | 3.1.0 | MIT |
 | `multiversion_no_op` | 1.0.0 | Apache-2.0 OR MIT |
 | `nu-ansi-term` | 0.50.3 | MIT |
+| `num-bigint` | 0.4.8 | MIT OR Apache-2.0 |
 | `num-bigint-dig` | 0.8.6 | MIT/Apache-2.0 |
+| `num-conv` | 0.2.2 | MIT OR Apache-2.0 |
 | `num-integer` | 0.1.47 | MIT OR Apache-2.0 |
 | `num-iter` | 0.1.46 | MIT OR Apache-2.0 |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
@@ -276,6 +292,7 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 |
 | `password-hash` | 0.5.0 | MIT OR Apache-2.0 |
+| `pem` | 3.0.6 | MIT |
 | `pem-rfc7468` | 0.7.0 | Apache-2.0 OR MIT |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
 | `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |
@@ -285,7 +302,8 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `png` | 0.18.1 | MIT OR Apache-2.0 |
 | `poly1305` | 0.8.0 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `ppipac-server` | 0.4.0 | AGPL-3.0-or-later |
+| `powerfmt` | 0.2.1 | MIT OR Apache-2.0 |
+| `ppipac-server` | 0.4.27 | FSL-1.1-Apache-2.0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
@@ -331,6 +349,7 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `signature` | 2.2.0 | Apache-2.0 OR MIT |
 | `simd-adler32` | 0.3.10 | MIT |
 | `simdutf8` | 0.1.5 | MIT OR Apache-2.0 |
+| `simple_asn1` | 0.6.4 | ISC |
 | `slab` | 0.4.12 | MIT |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 |
@@ -353,6 +372,9 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 |
+| `time` | 0.3.55 | MIT OR Apache-2.0 |
+| `time-core` | 0.1.9 | MIT OR Apache-2.0 |
+| `time-macros` | 0.2.32 | MIT OR Apache-2.0 |
 | `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | `tokio` | 1.54.1 | MIT |
@@ -471,8 +493,13 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `as-raw-xcb-connection` | 1.0.1 | MIT OR Apache-2.0 |
 | `as-slice` | 0.2.1 | MIT OR Apache-2.0 |
 | `ash` | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
+| `askama` | 0.16.1 | MIT OR Apache-2.0 |
+| `askama_derive` | 0.16.1 | MIT OR Apache-2.0 |
+| `askama_macros` | 0.16.1 | MIT OR Apache-2.0 |
+| `askama_parser` | 0.16.1 | MIT OR Apache-2.0 |
 | `async-broadcast` | 0.7.2 | MIT OR Apache-2.0 |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT |
+| `async-compat` | 0.2.7 | Apache-2.0 OR MIT |
 | `async-executor` | 1.14.1 | Apache-2.0 OR MIT |
 | `async-io` | 2.6.0 | Apache-2.0 OR MIT |
 | `async-lock` | 3.5.0 | Apache-2.0 OR MIT |
@@ -488,6 +515,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `base64` | 0.22.1 | MIT OR Apache-2.0 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 |
 | `base64ct` | 1.8.3 | Apache-2.0 OR MIT |
+| `basic-toml` | 0.1.10 | MIT OR Apache-2.0 |
 | `bit-set` | 0.8.0 | Apache-2.0 OR MIT |
 | `bit-vec` | 0.8.0 | Apache-2.0 OR MIT |
 | `bit_field` | 0.10.4 | MIT OR Apache-2.0 |
@@ -510,6 +538,9 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `calloop` | 0.14.5 | MIT |
 | `calloop-wayland-source` | 0.3.0 | MIT |
 | `calloop-wayland-source` | 0.4.1 | MIT |
+| `camino` | 1.2.6 | MIT OR Apache-2.0 |
+| `cargo-platform` | 0.3.3 | MIT OR Apache-2.0 |
+| `cargo_metadata` | 0.23.1 | MIT |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 |
 | `chacha20` | 0.9.1 | Apache-2.0 OR MIT |
@@ -521,6 +552,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `clipboard_wayland` | 0.2.2 | Apache-2.0 |
 | `clipboard_x11` | 0.4.3 | MIT |
 | `codespan-reporting` | 0.12.0 | Apache-2.0 |
+| `codespan-reporting` | 0.13.1 | Apache-2.0 |
 | `color_quant` | 1.1.0 | MIT |
 | `combine` | 4.6.9 | MIT |
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT |
@@ -592,6 +624,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `foreign-types-macros` | 0.2.4 | MIT/Apache-2.0 |
 | `foreign-types-shared` | 0.3.1 | MIT/Apache-2.0 |
 | `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 |
+| `fs-err` | 3.3.2 | MIT OR Apache-2.0 |
 | `futures` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
@@ -610,8 +643,10 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `gif` | 0.13.3 | MIT OR Apache-2.0 |
 | `gif` | 0.14.2 | MIT OR Apache-2.0 |
 | `glam` | 0.25.0 | MIT OR Apache-2.0 |
+| `glob` | 0.3.4 | MIT OR Apache-2.0 |
 | `glow` | 0.16.0 | MIT OR Apache-2.0 OR Zlib |
 | `glutin_wgl_sys` | 0.6.1 | Apache-2.0 |
+| `goblin` | 0.8.2 | MIT |
 | `gpu-alloc` | 0.6.2 | MIT OR Apache-2.0 |
 | `gpu-alloc-types` | 0.3.1 | MIT OR Apache-2.0 |
 | `gpu-allocator` | 0.27.0 | MIT OR Apache-2.0 |
@@ -625,6 +660,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.17.2 | MIT OR Apache-2.0 |
 | `hashlink` | 0.12.2 | MIT OR Apache-2.0 |
+| `heck` | 0.5.0 | MIT OR Apache-2.0 |
 | `hermit-abi` | 0.5.3 | MIT OR Apache-2.0 |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 |
 | `hexf-parse` | 0.2.1 | CC0-1.0 |
@@ -712,6 +748,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `metal` | 0.32.0 | MIT OR Apache-2.0 |
 | `mime` | 0.3.18 | MIT OR Apache-2.0 |
 | `mime_guess` | 2.0.5 | MIT |
+| `minimal-lexical` | 0.2.1 | MIT/Apache-2.0 |
 | `miniz_oxide` | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | `mio` | 1.2.5 | MIT |
@@ -726,6 +763,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `ndk-sys` | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | `new_debug_unreachable` | 1.0.6 | MIT |
 | `no_std_io2` | 0.9.4 | Apache-2.0 OR MIT |
+| `nom` | 7.1.3 | MIT |
 | `nom` | 8.0.0 | MIT |
 | `noop_proc_macro` | 0.3.0 | MIT |
 | `num-bigint` | 0.4.8 | MIT OR Apache-2.0 |
@@ -792,8 +830,9 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `ppipac-desktop-app` | 0.1.0 | AGPL-3.0-or-later |
-| `ppipac-desktop-core` | 0.1.0 | AGPL-3.0-or-later |
+| `ppipac-core-ffi` | 0.1.3 | FSL-1.1-Apache-2.0 |
+| `ppipac-desktop-app` | 0.1.3 | FSL-1.1-Apache-2.0 |
+| `ppipac-desktop-core` | 0.1.3 | FSL-1.1-Apache-2.0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `presser` | 0.3.1 | MIT OR Apache-2.0 |
 | `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 |
@@ -854,13 +893,17 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | `scoped-tls` | 1.0.1 | MIT/Apache-2.0 |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 |
+| `scroll` | 0.12.0 | MIT |
+| `scroll_derive` | 0.12.1 | MIT |
 | `sctk-adwaita` | 0.10.1 | MIT |
 | `self_cell` | 1.3.0 | Apache-2.0 OR GPL-2.0-only |
+| `semver` | 1.0.28 | MIT OR Apache-2.0 |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 |
 | `serde_repr` | 0.1.21 | MIT OR Apache-2.0 |
+| `serde_spanned` | 1.1.3 | MIT OR Apache-2.0 |
 | `serde_urlencoded` | 0.7.1 | MIT/Apache-2.0 |
 | `sha1` | 0.11.0 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
@@ -876,6 +919,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `slab` | 0.4.12 | MIT |
 | `slotmap` | 1.1.1 | Zlib |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
+| `smawk` | 0.3.3 | MIT |
 | `smithay-client-toolkit` | 0.19.2 | MIT |
 | `smithay-client-toolkit` | 0.20.0 | MIT |
 | `smithay-clipboard` | 0.7.3 | MIT |
@@ -897,8 +941,10 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `synstructure` | 0.14.0 | MIT |
 | `sys-locale` | 0.3.2 | MIT OR Apache-2.0 |
 | `target-features` | 0.1.6 | MIT OR Apache-2.0 |
+| `target-lexicon` | 0.13.6 | Apache-2.0 WITH LLVM-exception |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 |
 | `termcolor` | 1.4.1 | Unlicense OR MIT |
+| `textwrap` | 0.16.4 | MIT |
 | `thiserror` | 1.0.69 | MIT OR Apache-2.0 |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 |
@@ -915,9 +961,11 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `tokio-stream` | 0.1.19 | MIT |
 | `tokio-tungstenite` | 0.30.0 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
+| `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
 | `tower` | 0.5.3 | MIT |
 | `tower-http` | 0.6.11 | MIT |
 | `tower-layer` | 0.3.3 | MIT |
@@ -941,6 +989,15 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `unicode-segmentation` | 1.13.3 | MIT OR Apache-2.0 |
 | `unicode-vo` | 0.1.0 | MIT/Apache-2.0 |
 | `unicode-width` | 0.2.3 | MIT OR Apache-2.0 |
+| `uniffi` | 0.33.0 | MPL-2.0 |
+| `uniffi_bindgen` | 0.33.0 | MPL-2.0 |
+| `uniffi_core` | 0.33.0 | MPL-2.0 |
+| `uniffi_internal_macros` | 0.33.0 | MPL-2.0 |
+| `uniffi_macros` | 0.33.0 | MPL-2.0 |
+| `uniffi_meta` | 0.33.0 | MPL-2.0 |
+| `uniffi_parse_rs` | 0.33.0 | MPL-2.0 |
+| `uniffi_pipeline` | 0.33.0 | MPL-2.0 |
+| `uniffi_udl` | 0.33.0 | MPL-2.0 |
 | `universal-hash` | 0.5.1 | MIT OR Apache-2.0 |
 | `untrusted` | 0.9.0 | ISC |
 | `url` | 2.5.9 | MIT OR Apache-2.0 |
@@ -974,6 +1031,7 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `web-time` | 1.1.0 | MIT OR Apache-2.0 |
 | `webpki-roots` | 0.26.11 | CDLA-Permissive-2.0 |
 | `webpki-roots` | 1.0.12 | CDLA-Permissive-2.0 |
+| `weedle2` | 5.0.0 | MIT |
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 |
 | `wgpu` | 27.0.1 | MIT OR Apache-2.0 |
 | `wgpu-core` | 27.0.3 | MIT OR Apache-2.0 |
@@ -1064,10 +1122,10 @@ Generated from the root `package-lock.json`.
 | Package | Version | Licence |
 | --- | --- | --- |
 | `2g` | 1.0.1 | MIT |
-| `@babel/code-frame` | 7.29.17 | MIT |
+| `@babel/code-frame` | 7.29.20 | MIT |
 | `@babel/compat-data` | 7.29.17 | MIT |
 | `@babel/core` | 7.29.17 | MIT |
-| `@babel/generator` | 7.29.17 | MIT |
+| `@babel/generator` | 7.29.21 | MIT |
 | `@babel/helper-annotate-as-pure` | 7.29.17 | MIT |
 | `@babel/helper-compilation-targets` | 7.29.17 | MIT |
 | `@babel/helper-create-class-features-plugin` | 7.29.17 | MIT |
@@ -1082,12 +1140,12 @@ Generated from the root `package-lock.json`.
 | `@babel/helper-remap-async-to-generator` | 7.29.17 | MIT |
 | `@babel/helper-replace-supers` | 7.29.17 | MIT |
 | `@babel/helper-skip-transparent-expression-wrappers` | 7.29.17 | MIT |
-| `@babel/helper-string-parser` | 7.29.17 | MIT |
-| `@babel/helper-validator-identifier` | 7.29.17 | MIT |
+| `@babel/helper-string-parser` | 7.29.20 | MIT |
+| `@babel/helper-validator-identifier` | 7.29.20 | MIT |
 | `@babel/helper-validator-option` | 7.29.17 | MIT |
 | `@babel/helper-wrap-function` | 7.29.17 | MIT |
 | `@babel/helpers` | 7.29.17 | MIT |
-| `@babel/parser` | 7.29.17 | MIT |
+| `@babel/parser` | 7.29.21 | MIT |
 | `@babel/plugin-proposal-decorators` | 7.29.17 | MIT |
 | `@babel/plugin-proposal-export-default-from` | 7.29.17 | MIT |
 | `@babel/plugin-syntax-decorators` | 7.29.17 | MIT |
@@ -1125,7 +1183,7 @@ Generated from the root `package-lock.json`.
 | `@babel/plugin-transform-react-jsx-self` | 7.29.7 | MIT |
 | `@babel/plugin-transform-react-jsx-source` | 7.29.7 | MIT |
 | `@babel/plugin-transform-react-pure-annotations` | 7.29.17 | MIT |
-| `@babel/plugin-transform-regenerator` | 7.29.17 | MIT |
+| `@babel/plugin-transform-regenerator` | 7.29.20 | MIT |
 | `@babel/plugin-transform-runtime` | 7.29.17 | MIT |
 | `@babel/plugin-transform-shorthand-properties` | 7.29.17 | MIT |
 | `@babel/plugin-transform-template-literals` | 7.29.17 | MIT |
@@ -1134,15 +1192,16 @@ Generated from the root `package-lock.json`.
 | `@babel/preset-typescript` | 7.29.17 | MIT |
 | `@babel/runtime` | 7.29.17 | MIT |
 | `@babel/template` | 7.29.17 | MIT |
-| `@babel/traverse` | 7.29.17 | MIT |
-| `@babel/types` | 7.29.17 | MIT |
-| `@borewit/text-codec` | 0.2.3 | MIT |
+| `@babel/traverse` | 7.29.20 | MIT |
+| `@babel/types` | 7.29.20 | MIT |
 | `@cacheable/memory` | 2.2.0 | MIT |
 | `@cacheable/node-cache` | 1.7.6 | MIT |
 | `@cacheable/utils` | 2.5.0 | MIT |
 | `@emnapi/runtime` | 1.11.3 | MIT |
 | `@expo-google-fonts/bricolage-grotesque` | 0.4.1 | MIT AND OFL-1.1 |
 | `@expo-google-fonts/instrument-sans` | 0.4.2 | MIT AND OFL-1.1 |
+| `@expo-google-fonts/jost` | 0.4.2 | MIT AND OFL-1.1 |
+| `@expo-google-fonts/unbounded` | 0.4.1 | MIT AND OFL-1.1 |
 | `@expo/cli` | 58.1.23 | MIT |
 | `@expo/code-signing-certificates` | 0.0.7 | MIT |
 | `@expo/config` | 58.0.13 | MIT |
@@ -1286,29 +1345,38 @@ Generated from the root `package-lock.json`.
 | `@radix-ui/react-use-effect-event` | 0.0.5 | MIT |
 | `@radix-ui/react-use-is-hydrated` | 0.1.3 | MIT |
 | `@radix-ui/react-use-layout-effect` | 1.1.4 | MIT |
+| `@react-native-cookies/cookies` | 6.2.1 | MIT |
 | `@react-native/asset-utils` | 0.88.1 | MIT |
+| `@react-native/asset-utils` | 0.88.2 | MIT |
+| `@react-native/asset-utils` | 0.88.2 | MIT |
 | `@react-native/babel-plugin-codegen` | 0.88.1 | MIT |
-| `@react-native/babel-preset` | 0.88.1 | MIT |
+| `@react-native/babel-plugin-codegen` | 0.88.2 | MIT |
+| `@react-native/babel-preset` | 0.88.2 | MIT |
 | `@react-native/codegen` | 0.88.1 | MIT |
-| `@react-native/community-cli-plugin` | 0.88.1 | MIT |
+| `@react-native/codegen` | 0.88.2 | MIT |
+| `@react-native/codegen` | 0.88.2 | MIT |
+| `@react-native/community-cli-plugin` | 0.88.2 | MIT |
 | `@react-native/debugger-frontend` | 0.88.1 | BSD-3-Clause |
+| `@react-native/debugger-frontend` | 0.88.2 | BSD-3-Clause |
 | `@react-native/debugger-shell` | 0.88.1 | MIT |
+| `@react-native/debugger-shell` | 0.88.2 | MIT |
 | `@react-native/dev-middleware` | 0.88.1 | MIT |
-| `@react-native/gradle-plugin` | 0.88.1 | MIT |
+| `@react-native/dev-middleware` | 0.88.2 | MIT |
+| `@react-native/gradle-plugin` | 0.88.2 | MIT |
 | `@react-native/js-polyfills` | 0.88.1 | MIT |
-| `@react-native/metro-babel-transformer` | 0.88.1 | MIT |
-| `@react-native/metro-config` | 0.88.1 | MIT |
+| `@react-native/js-polyfills` | 0.88.2 | MIT |
+| `@react-native/metro-babel-transformer` | 0.88.2 | MIT |
+| `@react-native/metro-config` | 0.88.2 | MIT |
 | `@react-native/normalize-colors` | 0.74.89 | MIT |
 | `@react-native/normalize-colors` | 0.88.1 | MIT |
-| `@react-native/virtualized-lists` | 0.88.1 | MIT |
+| `@react-native/normalize-colors` | 0.88.2 | MIT |
+| `@react-native/virtualized-lists` | 0.88.2 | MIT |
 | `@scure/base` | 2.4.0 | MIT |
 | `@shopify/flash-list` | 2.3.3 | MIT |
 | `@sinclair/typebox` | 0.27.12 | MIT |
 | `@swc/helpers` | 0.5.24 | Apache-2.0 |
 | `@tanstack/query-core` | 5.108.4 | MIT |
 | `@tanstack/react-query` | 5.108.4 | MIT |
-| `@tokenizer/inflate` | 0.4.1 | MIT |
-| `@tokenizer/token` | 0.3.0 | MIT |
 | `@types/babel__core` | 7.20.5 | MIT |
 | `@types/babel__generator` | 7.27.0 | MIT |
 | `@types/babel__template` | 7.4.4 | MIT |
@@ -1328,6 +1396,7 @@ Generated from the root `package-lock.json`.
 | `@ungap/structured-clone` | 1.4.0 | ISC |
 | `@xmldom/xmldom` | 0.8.15 | MIT |
 | `@xmldom/xmldom` | 0.9.12 | MIT |
+| `abort-controller` | 3.0.0 | MIT |
 | `abstract-logging` | 2.0.1 | MIT |
 | `accepts` | 1.3.8 | MIT |
 | `accepts` | 2.0.0 | MIT |
@@ -1346,6 +1415,7 @@ Generated from the root `package-lock.json`.
 | `ansi-styles` | 3.2.1 | MIT |
 | `ansi-styles` | 4.3.0 | MIT |
 | `ansi-styles` | 5.2.0 | MIT |
+| `arg` | 4.1.3 | MIT |
 | `arg` | 5.0.2 | MIT |
 | `argparse` | 2.0.1 | Python-2.0 |
 | `asap` | 2.0.6 | MIT |
@@ -1361,7 +1431,9 @@ Generated from the root `package-lock.json`.
 | `babel-plugin-syntax-hermes-parser` | 0.36.1 | MIT |
 | `babel-plugin-transform-flow-enums` | 0.0.2 | MIT |
 | `babel-preset-expo` | 58.0.28 | MIT |
-| `baileys` | 7.0.0 | MIT |
+| `badgin` | 1.2.3 | MIT |
+| `baileys` | 7.2.3 | MIT |
+| `baileys-core` | 0.6.1 | MIT |
 | `balanced-match` | 4.0.4 | MIT |
 | `base64-js` | 1.5.1 | MIT |
 | `baseline-browser-mapping` | 2.11.41 | Apache-2.0 |
@@ -1412,7 +1484,6 @@ Generated from the root `package-lock.json`.
 | `css-tree` | 1.1.3 | MIT |
 | `css-what` | 6.2.2 | BSD-2-Clause |
 | `csstype` | 3.2.4 | MIT |
-| `curve25519-js` | 0.0.4 | MIT |
 | `debug` | 2.6.9 | MIT |
 | `debug` | 2.6.9 | MIT |
 | `debug` | 2.6.9 | MIT |
@@ -1444,14 +1515,19 @@ Generated from the root `package-lock.json`.
 | `escalade` | 3.2.0 | MIT |
 | `escape-html` | 1.0.3 | MIT |
 | `escape-string-regexp` | 1.0.5 | MIT |
+| `escape-string-regexp` | 4.0.0 | MIT |
 | `etag` | 1.8.1 | MIT |
-| `eventemitter3` | 5.0.4 | MIT |
+| `event-target-shim` | 5.0.1 | MIT |
 | `expo` | 58.1.1 | MIT |
 | `expo-application` | 58.1.2 | MIT |
 | `expo-asset` | 58.0.21 | MIT |
+| `expo-audio` | 58.0.12 | MIT |
+| `expo-background-task` | 58.0.14 | MIT |
 | `expo-clipboard` | 58.0.4 | MIT |
 | `expo-constants` | 58.0.16 | MIT |
+| `expo-contacts` | 58.0.12 | MIT |
 | `expo-document-picker` | 58.0.5 | MIT |
+| `expo-eas-client` | 58.0.2 | MIT |
 | `expo-file-system` | 58.0.16 | MIT |
 | `expo-font` | 58.0.12 | MIT |
 | `expo-glass-effect` | 58.0.6 | MIT |
@@ -1460,20 +1536,33 @@ Generated from the root `package-lock.json`.
 | `expo-image-loader` | 58.0.3 | MIT |
 | `expo-image-picker` | 58.0.10 | MIT |
 | `expo-intent-launcher` | 58.0.3 | MIT |
+| `expo-json-utils` | 58.0.1 | MIT |
 | `expo-keep-awake` | 58.0.4 | MIT |
 | `expo-linking` | 58.0.17 | MIT |
+| `expo-local-authentication` | 58.0.3 | MIT |
+| `expo-manifests` | 58.0.1 | MIT |
+| `expo-media-library` | 58.0.15 | MIT |
 | `expo-modules-autolinking` | 58.1.0 | MIT |
 | `expo-modules-cli` | 0.5.0 | MIT |
 | `expo-modules-core` | 58.2.1 | MIT |
 | `expo-modules-jsi` | 58.0.24 | MIT |
 | `expo-modules-macros` | 0.33.0 | MIT |
+| `expo-network` | 58.0.6 | MIT |
+| `expo-notifications` | 58.1.11 | MIT |
 | `expo-router` | 58.0.34 | MIT |
 | `expo-secure-store` | 58.0.3 | MIT |
 | `expo-server` | 58.1.1 | MIT |
+| `expo-share-intent` | 9.0.0 | MIT |
 | `expo-sharing` | 58.0.24 | MIT |
 | `expo-splash-screen` | 58.0.15 | MIT |
 | `expo-sqlite` | 58.0.18 | MIT |
 | `expo-status-bar` | 58.0.5 | MIT |
+| `expo-structured-headers` | 58.0.1 | MIT |
+| `expo-task-manager` | 58.0.15 | MIT |
+| `expo-updates` | 58.0.23 | MIT |
+| `expo-updates-interface` | 58.0.1 | MIT |
+| `expo-video` | 58.0.14 | MIT |
+| `expo-video-thumbnails` | 58.0.3 | MIT |
 | `exponential-backoff` | 3.1.3 | Apache-2.0 |
 | `fast-base64-decode` | 1.0.0 | MIT |
 | `fast-decode-uri-component` | 1.0.1 | MIT |
@@ -1490,7 +1579,6 @@ Generated from the root `package-lock.json`.
 | `fbjs-css-vars` | 1.0.2 | MIT |
 | `fdir` | 6.5.0 | MIT |
 | `fetch-nodeshim` | 0.4.11 | MIT |
-| `file-type` | 21.3.4 | MIT |
 | `finalhandler` | 1.1.2 | MIT |
 | `find-my-way` | 9.10.2 | MIT |
 | `find-up` | 4.1.0 | MIT |
@@ -1524,7 +1612,6 @@ Generated from the root `package-lock.json`.
 | `http-errors` | 2.0.1 | MIT |
 | `https-proxy-agent` | 7.0.6 | MIT |
 | `hyphenate-style-name` | 1.1.0 | BSD-3-Clause |
-| `ieee754` | 1.2.1 | BSD-3-Clause |
 | `ignore` | 5.3.2 | MIT |
 | `inherits` | 2.0.4 | ISC |
 | `inline-style-prefixer` | 7.0.1 | MIT |
@@ -1551,7 +1638,7 @@ Generated from the root `package-lock.json`.
 | `kleur` | 3.0.3 | MIT |
 | `lan-network` | 0.2.1 | MIT |
 | `leven` | 3.1.0 | MIT |
-| `libsignal` | 6.0.0 | GPL-3.0 |
+| `libsignal` | 7.0.1 | MIT |
 | `light-my-request` | 6.8.1 | BSD-3-Clause |
 | `lightningcss` | 1.33.0 | MPL-2.0 |
 | `lightningcss-android-arm64` | 1.33.0 | MPL-2.0 |
@@ -1575,54 +1662,53 @@ Generated from the root `package-lock.json`.
 | `lru-cache` | 11.5.4 | BlueOak-1.0.0 |
 | `lru-cache` | 5.1.1 | ISC |
 | `mdn-data` | 2.0.14 | CC0-1.0 |
-| `media-typer` | 2.0.0 | MIT |
 | `memoize-one` | 5.2.1 | MIT |
 | `memoize-one` | 6.0.0 | MIT |
 | `merge-stream` | 2.0.0 | MIT |
 | `metro` | 0.87.3 | MIT |
-| `metro` | 0.87.3 | MIT |
+| `metro` | 0.87.4 | MIT |
 | `metro` | 0.88.1 | MIT |
 | `metro-babel-transformer` | 0.87.3 | MIT |
-| `metro-babel-transformer` | 0.87.3 | MIT |
+| `metro-babel-transformer` | 0.87.4 | MIT |
 | `metro-babel-transformer` | 0.88.1 | MIT |
 | `metro-cache` | 0.87.3 | MIT |
-| `metro-cache` | 0.87.3 | MIT |
+| `metro-cache` | 0.87.4 | MIT |
 | `metro-cache` | 0.88.1 | MIT |
 | `metro-cache-key` | 0.87.3 | MIT |
-| `metro-cache-key` | 0.87.3 | MIT |
+| `metro-cache-key` | 0.87.4 | MIT |
 | `metro-cache-key` | 0.88.1 | MIT |
 | `metro-config` | 0.87.3 | MIT |
-| `metro-config` | 0.87.3 | MIT |
+| `metro-config` | 0.87.4 | MIT |
 | `metro-config` | 0.88.1 | MIT |
 | `metro-core` | 0.87.3 | MIT |
-| `metro-core` | 0.87.3 | MIT |
+| `metro-core` | 0.87.4 | MIT |
 | `metro-core` | 0.88.1 | MIT |
 | `metro-file-map` | 0.87.3 | MIT |
-| `metro-file-map` | 0.87.3 | MIT |
+| `metro-file-map` | 0.87.4 | MIT |
 | `metro-file-map` | 0.88.1 | MIT |
 | `metro-minify-terser` | 0.87.3 | MIT |
-| `metro-minify-terser` | 0.87.3 | MIT |
+| `metro-minify-terser` | 0.87.4 | MIT |
 | `metro-minify-terser` | 0.88.1 | MIT |
 | `metro-resolver` | 0.87.3 | MIT |
-| `metro-resolver` | 0.87.3 | MIT |
+| `metro-resolver` | 0.87.4 | MIT |
 | `metro-resolver` | 0.88.1 | MIT |
 | `metro-runtime` | 0.87.3 | MIT |
 | `metro-runtime` | 0.87.3 | MIT |
-| `metro-runtime` | 0.87.3 | MIT |
+| `metro-runtime` | 0.87.4 | MIT |
 | `metro-runtime` | 0.88.1 | MIT |
 | `metro-source-map` | 0.87.3 | MIT |
 | `metro-source-map` | 0.87.3 | MIT |
-| `metro-source-map` | 0.87.3 | MIT |
+| `metro-source-map` | 0.87.4 | MIT |
 | `metro-source-map` | 0.88.1 | MIT |
 | `metro-symbolicate` | 0.87.3 | MIT |
 | `metro-symbolicate` | 0.87.3 | MIT |
-| `metro-symbolicate` | 0.87.3 | MIT |
+| `metro-symbolicate` | 0.87.4 | MIT |
 | `metro-symbolicate` | 0.88.1 | MIT |
 | `metro-transform-plugins` | 0.87.3 | MIT |
-| `metro-transform-plugins` | 0.87.3 | MIT |
+| `metro-transform-plugins` | 0.87.4 | MIT |
 | `metro-transform-plugins` | 0.88.1 | MIT |
 | `metro-transform-worker` | 0.87.3 | MIT |
-| `metro-transform-worker` | 0.87.3 | MIT |
+| `metro-transform-worker` | 0.87.4 | MIT |
 | `metro-transform-worker` | 0.88.1 | MIT |
 | `mime` | 1.6.0 | MIT |
 | `mime-db` | 1.52.0 | MIT |
@@ -1639,7 +1725,6 @@ Generated from the root `package-lock.json`.
 | `ms` | 2.0.0 | MIT |
 | `ms` | 2.1.3 | MIT |
 | `multitars` | 1.0.3 | MIT |
-| `music-metadata` | 11.16.1 | MIT |
 | `nanoid` | 3.3.20 | MIT |
 | `negotiator` | 0.6.3 | MIT |
 | `negotiator` | 0.6.4 | MIT |
@@ -1657,7 +1742,7 @@ Generated from the root `package-lock.json`.
 | `nullthrows` | 1.1.1 | MIT |
 | `ob1` | 0.87.3 | MIT |
 | `ob1` | 0.87.3 | MIT |
-| `ob1` | 0.87.3 | MIT |
+| `ob1` | 0.87.4 | MIT |
 | `ob1` | 0.88.1 | MIT |
 | `object-assign` | 4.1.1 | MIT |
 | `on-exit-leak-free` | 2.1.2 | MIT |
@@ -1669,8 +1754,6 @@ Generated from the root `package-lock.json`.
 | `ora` | 3.4.0 | MIT |
 | `p-limit` | 2.3.0 | MIT |
 | `p-locate` | 4.1.0 | MIT |
-| `p-queue` | 9.3.5 | MIT |
-| `p-timeout` | 7.0.2 | MIT |
 | `p-try` | 2.2.0 | MIT |
 | `parse-png` | 2.1.0 | MIT |
 | `parseurl` | 1.3.3 | MIT |
@@ -1700,6 +1783,7 @@ Generated from the root `package-lock.json`.
 | `prompts` | 2.4.2 | MIT |
 | `prop-types` | 15.8.1 | MIT |
 | `protobufjs` | 7.6.6 | BSD-3-Clause |
+| `protococktail` | 3.1058448691.0 | MIT |
 | `qified` | 0.10.1 | MIT |
 | `qrcode` | 1.5.4 | MIT |
 | `qrcode-generator` | 2.0.4 | MIT |
@@ -1713,9 +1797,9 @@ Generated from the root `package-lock.json`.
 | `react-is` | 16.13.1 | MIT |
 | `react-is` | 18.3.1 | MIT |
 | `react-is` | 19.3.1 | MIT |
-| `react-native` | 0.88.1 | MIT |
+| `react-native` | 0.88.2 | MIT |
 | `react-native-drawer-layout` | 4.2.13 | MIT |
-| `react-native-gesture-handler` | 3.3.0 | MIT |
+| `react-native-gesture-handler` | 3.4.0 | MIT |
 | `react-native-get-random-values` | 2.1.0 | MIT |
 | `react-native-is-edge-to-edge` | 1.3.1 | MIT |
 | `react-native-qrcode-svg` | 6.3.56 | MIT |
@@ -1724,6 +1808,7 @@ Generated from the root `package-lock.json`.
 | `react-native-screens` | 4.30.1 | MIT |
 | `react-native-svg` | 15.16.0 | MIT |
 | `react-native-web` | 0.21.4 | MIT |
+| `react-native-webview` | 14.0.1 | MIT |
 | `react-native-worklets` | 0.13.0 | MIT |
 | `react-qr-code` | 2.2.0 | MIT |
 | `react-refresh` | 0.14.2 | MIT |
@@ -1795,7 +1880,6 @@ Generated from the root `package-lock.json`.
 | `strip-ansi` | 6.0.1 | MIT |
 | `strip-ansi` | 6.0.1 | MIT |
 | `strip-ansi` | 6.0.1 | MIT |
-| `strtok3` | 10.8.0 | MIT |
 | `structured-headers` | 0.4.1 | MIT |
 | `styled-jsx` | 5.1.6 | MIT |
 | `styleq` | 0.1.3 | MIT |
@@ -1813,7 +1897,6 @@ Generated from the root `package-lock.json`.
 | `tinyglobby` | 0.2.17 | MIT |
 | `toad-cache` | 3.7.4 | MIT |
 | `toidentifier` | 1.0.1 | MIT |
-| `token-types` | 6.2.0 | MIT |
 | `toqr` | 0.1.1 | MIT |
 | `tr46` | 0.0.3 | MIT |
 | `tslib` | 2.9.1 | 0BSD |
@@ -1821,12 +1904,12 @@ Generated from the root `package-lock.json`.
 | `type-fest` | 0.7.1 | (MIT OR CC0-1.0) |
 | `typescript` | 5.9.3 | Apache-2.0 |
 | `ua-parser-js` | 1.0.41 | MIT |
-| `uint8array-extras` | 1.6.0 | MIT |
 | `undici-types` | 6.21.0 | MIT |
 | `unicode-canonical-property-names-ecmascript` | 2.0.1 | MIT |
 | `unicode-match-property-ecmascript` | 2.0.0 | MIT |
 | `unicode-match-property-value-ecmascript` | 2.2.1 | MIT |
 | `unicode-property-aliases-ecmascript` | 2.2.0 | MIT |
+| `unimodules-app-loader` | 58.0.2 | MIT |
 | `unpipe` | 1.0.0 | MIT |
 | `update-browserslist-db` | 1.4.0 | MIT |
 | `use-latest-callback` | 0.2.6 | MIT |
@@ -1837,13 +1920,11 @@ Generated from the root `package-lock.json`.
 | `warn-once` | 0.1.1 | MIT |
 | `wcwidth` | 1.0.1 | MIT |
 | `webidl-conversions` | 3.0.1 | BSD-2-Clause |
-| `whatsapp-rust-bridge` | 0.5.4 | MIT |
 | `whatwg-fetch` | 3.6.20 | MIT |
 | `whatwg-url` | 5.0.0 | MIT |
 | `whatwg-url-minimum` | 0.2.0 | MIT |
 | `which` | 2.0.2 | ISC |
 | `which-module` | 2.0.1 | ISC |
-| `win-guid` | 0.2.1 | MIT |
 | `wrap-ansi` | 6.2.0 | MIT |
 | `wrap-ansi` | 7.0.0 | MIT |
 | `ws` | 7.5.14 | MIT |
@@ -1851,7 +1932,7 @@ Generated from the root `package-lock.json`.
 | `ws` | 7.5.14 | MIT |
 | `ws` | 7.5.14 | MIT |
 | `ws` | 7.5.14 | MIT |
-| `ws` | 7.5.14 | MIT |
+| `ws` | 7.5.16 | MIT |
 | `ws` | 8.23.1 | MIT |
 | `xcode` | 4.0.0 | Apache-2.0 |
 | `xml2js` | 0.6.0 | MIT |
@@ -1923,6 +2004,8 @@ Generated from `services/bridge-chat/package-lock.json`.
 | `is-typedarray` | 1.0.0 | MIT |
 | `json-schema-ref-resolver` | 3.0.1 | MIT |
 | `json-schema-traverse` | 1.0.0 | MIT |
+| `libsodium` | 0.8.4 | ISC |
+| `libsodium-wrappers` | 0.8.4 | ISC |
 | `light-my-request` | 6.8.1 | BSD-3-Clause |
 | `mime` | 3.0.0 | MIT |
 | `ms` | 2.0.0 | MIT |
@@ -2128,7 +2211,7 @@ are outside the runtime inventory. Counts by component:
 
 | Component | Dev/build packages | Most common licences |
 | --- | --- | --- |
-| Web / mobile / WhatsApp bridge | 121 | MIT (118), 0BSD (1), Apache-2.0 (1), ISC (1) |
+| Web / mobile / WhatsApp bridge | 157 | MIT (150), Apache-2.0 (2), ISC (2), 0BSD (1) |
 | bridge-chat | 106 | MIT (101), Apache-2.0 (2), ISC (2), BSD-3-Clause (1) |
 | bridge-meta | 101 | MIT (96), Apache-2.0 (2), ISC (2), BSD-3-Clause (1) |
 

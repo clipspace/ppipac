@@ -48,12 +48,12 @@ export const LEGAL_DOCS: readonly LegalDoc[] = [
       "What the web, mobile, and desktop clients keep on your device, and why it is strictly necessary.",
   },
   {
-    slug: "agpl",
-    file: "AGPL.md",
-    title: "AGPL-3.0 and self-hosting",
-    label: "AGPL",
+    slug: "fsl",
+    file: "FSL.md",
+    title: "FSL-1.1 and self-hosting",
+    label: "FSL",
     description:
-      "What the AGPL means when you modify ppipac and offer it to other people over a network.",
+      "What the Functional Source License allows, the WhatsApp bridge's AGPL-3.0 exception, and what happens when you modify or self-host ppipac.",
   },
 ] as const;
 

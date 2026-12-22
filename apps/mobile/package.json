@@ -2,7 +2,7 @@
   "name": "@ppipac/mobile",
   "version": "0.6.28",
   "private": true,
-  "license": "AGPL-3.0-or-later",
+  "license": "FSL-1.1-Apache-2.0",
   "main": "index.js",
   "scripts": {
     "start": "expo start",

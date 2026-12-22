@@ -30,15 +30,19 @@ different looks unless the shared source of truth is tokens and maths, not packa
 | Tier | Licences | Use |
 | --- | --- | --- |
 | **A — usable** | Apache-2.0, MIT, BSD-2/3, ISC, CC0, Unlicense | Yes, with the provenance header below. Apache-2.0 requires keeping `NOTICE`. |
-| **B — never in-tree** | GPL-2.0/3.0, AGPL-3.0, SSPL, BUSL, Commons-Clause, "non-commercial", "free for personal use" | No. Not as a dependency, not as copied source. |
+| **B — never in-tree** | GPL-2.0/3.0, AGPL-3.0, SSPL, BUSL, Commons-Clause, "non-commercial", "free for personal use" | No. Not as a dependency, not as copied source. Sole exception: the GPL-3.0 deps already inside `services/whatsapp-bridge`, which stays AGPL-3.0-or-later. |
 | **C — LGPL** | LGPL-2.1/3.0 | Only via dynamic linking. We have no such case; treat as "no". |
 | **D — no licence file** | — | Assume proprietary. Do not use. A `license` field in `package.json`/`Cargo.toml` counts as a declaration but prefer a real `LICENSE` file; if both are absent, walk away. |
 
 **Our own licence.** Root `package.json`, both Cargo workspaces and `LICENSE` are
-AGPL-3.0-or-later, so GPL-3.0 is *legally* combinable with us today (AGPL-3.0 §13 /
-GPLv3 §13). Tier B is a **policy** choice, not a legal wall: it keeps relicensing
-open, and upstream GPL UI code is Compose/Android, so it would arrive dead. Do not
-let anyone reopen tier B on the grounds that "we're AGPL too".
+FSL-1.1-Apache-2.0 (source-available; each release converts to Apache-2.0 after
+two years), except `services/whatsapp-bridge`, which stays AGPL-3.0-or-later so it
+is compatible with its GPL-3.0 dependencies (`@cryptography/aes`
+GPL-3.0-or-later; `libsignal` 6.x was GPL-3.0, current 7.0.1 is MIT) under GPLv3
+§13. The FSL is not GPL-compatible, so Tier B is a hard wall for all
+new code: do not add GPL/AGPL dependencies outside that isolated bridge exception,
+and do not let anyone reopen tier B on the grounds that "we're source-available
+too".
 
 ### 1.2 Preference order (strongest first)
 
