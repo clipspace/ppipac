@@ -18,14 +18,19 @@
 //! left and the attachment on the right — so the phone builds the notification
 //! itself from the data keys below.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::db::Database;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -235,6 +240,291 @@ impl Fcm {
             "FCM {status}: {}",
             truncate(&text)
         )))
+    }
+}
+
+/// At most one notification per conversation in this window. A burst of
+/// messages (a reconnect replay, a busy group) shows the first banner update
+/// immediately and coalesces the rest into one trailing banner carrying the
+/// newest content. This is deliberately short: a human conversation may have
+/// several messages a minute, but each phone should wake once per burst.
+pub const PUSH_COALESCE_WINDOW: Duration = Duration::from_secs(10);
+/// Upper bound on simultaneous FCM HTTP sends across all conversations.
+pub const MAX_CONCURRENT_FCM_SENDS: usize = 4;
+
+/// An owned banner for the coalescing queue, which outlives the ingest call.
+#[derive(Debug, Default, Clone)]
+pub struct OwnedBanner {
+    pub title: String,
+    pub body: String,
+    pub chat_id: Option<String>,
+    pub message_id: Option<String>,
+    pub avatar: Option<String>,
+    pub picture: Option<String>,
+    pub is_group: Option<bool>,
+    pub source: Option<String>,
+    pub unread: Option<u32>,
+    pub text: Option<String>,
+    pub sender: OwnedSender,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct OwnedSender {
+    pub name: Option<String>,
+    pub id: Option<String>,
+    pub kind: Option<String>,
+    pub timestamp: Option<String>,
+    pub avatar: Option<String>,
+}
+
+impl OwnedBanner {
+    #[must_use]
+    pub fn as_banner(&self) -> Banner<'_> {
+        Banner {
+            title: &self.title,
+            body: &self.body,
+            chat_id: self.chat_id.as_deref(),
+            message_id: self.message_id.as_deref(),
+            avatar: self.avatar.as_deref(),
+            picture: self.picture.as_deref(),
+            is_group: self.is_group,
+            source: self.source.as_deref(),
+            unread: self.unread,
+            text: self.text.as_deref(),
+            sender: Sender {
+                name: self.sender.name.as_deref(),
+                id: self.sender.id.as_deref(),
+                kind: self.sender.kind.as_deref(),
+                timestamp: self.sender.timestamp.as_deref(),
+                avatar: self.sender.avatar.as_deref(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PushJob {
+    user_id: Uuid,
+    banner: OwnedBanner,
+}
+
+/// The conversation a push belongs to; locked-vault pushes have no chat id
+/// and coalesce together per user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PushKey {
+    pub user_id: Uuid,
+    pub chat_id: Option<Uuid>,
+}
+
+/// Outcome of offering one banner to the coalescer.
+#[derive(Debug)]
+enum PushAdmit {
+    /// The window is open: deliver this banner now.
+    SendNow(Box<PushJob>),
+    /// Store the banner as the pending newest and wake a flusher after `delay`.
+    ScheduleFlush(Duration),
+    /// A flusher is already scheduled; the pending banner was replaced.
+    Queued,
+}
+
+/// Outcome of a flusher waking up for one conversation.
+#[derive(Debug)]
+enum PushTake {
+    Ready(Box<PushJob>),
+    NotReady(Duration),
+    Empty,
+}
+
+struct ChatPushState {
+    last_sent_at: Option<Instant>,
+    /// Boxed so an idle conversation's entry stays small in the map.
+    pending: Option<Box<PushJob>>,
+    flusher_scheduled: bool,
+}
+
+/// Per-conversation push coalescer. Pure state machine so the timing rules
+/// can be tested without network or wall-clock sleeps.
+struct PushCoalescer {
+    window: Duration,
+    chats: Mutex<HashMap<PushKey, ChatPushState>>,
+}
+
+impl PushCoalescer {
+    #[must_use]
+    pub fn new(window: Duration) -> Self {
+        Self {
+            window,
+            chats: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn admit(&self, key: PushKey, job: PushJob, now: Instant) -> PushAdmit {
+        let mut chats = self
+            .chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = chats.entry(key).or_insert_with(|| ChatPushState {
+            last_sent_at: None,
+            pending: None,
+            flusher_scheduled: false,
+        });
+        if let Some(last_sent) = state.last_sent_at {
+            let elapsed = now.saturating_duration_since(last_sent);
+            if elapsed < self.window {
+                let remaining = self.window.saturating_sub(elapsed);
+                // Newest wins: an older queued banner never survives a newer
+                // message, so the trailing push carries the latest content.
+                state.pending = Some(Box::new(job));
+                if !state.flusher_scheduled {
+                    state.flusher_scheduled = true;
+                    return PushAdmit::ScheduleFlush(remaining);
+                }
+                return PushAdmit::Queued;
+            }
+        }
+        // The window is open. A newer banner replaces any stale pending one.
+        state.last_sent_at = Some(now);
+        state.pending = None;
+        PushAdmit::SendNow(Box::new(job))
+    }
+
+    pub fn take_due(&self, key: PushKey, now: Instant) -> PushTake {
+        let mut chats = self
+            .chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(state) = chats.get_mut(&key) else {
+            return PushTake::Empty;
+        };
+        if state.pending.is_none() {
+            state.flusher_scheduled = false;
+            if state
+                .last_sent_at
+                .is_some_and(|last| now.saturating_duration_since(last) >= self.window)
+            {
+                chats.remove(&key);
+            }
+            return PushTake::Empty;
+        }
+        if let Some(last_sent) = state.last_sent_at {
+            let elapsed = now.saturating_duration_since(last_sent);
+            if elapsed < self.window {
+                return PushTake::NotReady(self.window.saturating_sub(elapsed));
+            }
+        }
+        let job = state.pending.take().expect("checked pending above");
+        state.last_sent_at = Some(now);
+        PushTake::Ready(job)
+    }
+}
+
+/// Owned push transport shared with the coalescing flusher tasks.
+#[derive(Clone)]
+pub struct PushDispatcher {
+    inner: Arc<PushDispatcherInner>,
+}
+
+struct PushDispatcherInner {
+    config: Config,
+    db: Arc<Database>,
+    fcm: Option<Arc<Fcm>>,
+    coalescer: PushCoalescer,
+    fcm_permits: Semaphore,
+}
+
+impl PushDispatcher {
+    #[must_use]
+    pub fn new(config: Config, db: Arc<Database>, fcm: Option<Arc<Fcm>>) -> Self {
+        Self {
+            inner: Arc::new(PushDispatcherInner {
+                config,
+                db,
+                fcm,
+                coalescer: PushCoalescer::new(PUSH_COALESCE_WINDOW),
+                fcm_permits: Semaphore::new(MAX_CONCURRENT_FCM_SENDS),
+            }),
+        }
+    }
+
+    /// Offer a banner for delivery. The first message in a window is sent
+    /// immediately; following messages replace one pending banner and are
+    /// flushed once the window closes with the newest content.
+    pub fn submit(&self, user_id: Uuid, chat_id: Option<Uuid>, banner: OwnedBanner) {
+        let key = PushKey { user_id, chat_id };
+        let job = PushJob { user_id, banner };
+        match self.inner.coalescer.admit(key, job, Instant::now()) {
+            PushAdmit::SendNow(job) => {
+                let dispatcher = self.clone();
+                tokio::spawn(async move {
+                    dispatcher.send_job(*job).await;
+                });
+            }
+            PushAdmit::ScheduleFlush(delay) => {
+                let dispatcher = self.clone();
+                tokio::spawn(async move {
+                    dispatcher.flush_loop(key, delay).await;
+                });
+            }
+            PushAdmit::Queued => {}
+        }
+    }
+
+    async fn flush_loop(&self, key: PushKey, mut delay: Duration) {
+        loop {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            match self.inner.coalescer.take_due(key, Instant::now()) {
+                PushTake::Ready(job) => {
+                    self.send_job(*job).await;
+                    delay = Duration::ZERO;
+                }
+                PushTake::NotReady(remaining) => delay = remaining,
+                PushTake::Empty => break,
+            }
+        }
+    }
+
+    async fn send_job(&self, job: PushJob) {
+        if self.inner.config.ntfy_topic.is_some() {
+            crate::notify::spawn(
+                self.inner.config.clone(),
+                job.banner.title.clone(),
+                job.banner.body.clone(),
+            );
+        }
+        let Some(fcm) = self.inner.fcm.as_ref() else {
+            return;
+        };
+        let tokens = match self.inner.db.list_push_tokens(job.user_id).await {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                tracing::debug!(code = error.code(), "could not read push tokens");
+                return;
+            }
+        };
+        if tokens.is_empty() {
+            return;
+        }
+        let banner = job.banner.as_banner();
+        let mut dead = Vec::new();
+        for token in tokens {
+            let Ok(_permit) = self.inner.fcm_permits.acquire().await else {
+                return;
+            };
+            match fcm.send(&token, &banner).await {
+                Ok(()) => {}
+                Err(PushError::InvalidToken) => dead.push(token),
+                Err(error) => {
+                    tracing::debug!(%error, "FCM notification failed");
+                }
+            }
+        }
+        if !dead.is_empty() {
+            if let Err(error) = self.inner.db.prune_push_tokens(job.user_id, &dead).await {
+                tracing::debug!(code = error.code(), "could not prune dead push tokens");
+            }
+        }
     }
 }
 
@@ -588,6 +878,133 @@ mod tests {
         for value in body["data"].as_object().unwrap().values() {
             assert!(value.is_string(), "{value}");
         }
+    }
+
+    fn push_job(user_id: Uuid, body: &str) -> PushJob {
+        PushJob {
+            user_id,
+            banner: OwnedBanner {
+                title: "Chat".to_owned(),
+                body: body.to_owned(),
+                ..OwnedBanner::default()
+            },
+        }
+    }
+
+    #[test]
+    fn push_coalescer_sends_one_per_chat_per_window_and_keeps_newest() {
+        let user_id = Uuid::new_v4();
+        let chat_id = Uuid::new_v4();
+        let key = PushKey {
+            user_id,
+            chat_id: Some(chat_id),
+        };
+        let other = PushKey {
+            user_id,
+            chat_id: Some(Uuid::new_v4()),
+        };
+        let window = Duration::from_secs(10);
+        let coalescer = PushCoalescer::new(window);
+        let t0 = Instant::now();
+
+        // First message opens the window and goes out immediately.
+        match coalescer.admit(key, push_job(user_id, "first"), t0) {
+            PushAdmit::SendNow(job) => assert_eq!(job.banner.body, "first"),
+            other => panic!("expected SendNow, got {other:?}"),
+        }
+        // A second conversation is independent.
+        assert!(matches!(
+            coalescer.admit(
+                other,
+                push_job(user_id, "other"),
+                t0 + Duration::from_secs(1)
+            ),
+            PushAdmit::SendNow(_)
+        ));
+        // Within the window the pending banner is replaced; newest content wins.
+        assert!(matches!(
+            coalescer.admit(
+                key,
+                push_job(user_id, "second"),
+                t0 + Duration::from_secs(1)
+            ),
+            PushAdmit::ScheduleFlush(_)
+        ));
+        assert!(matches!(
+            coalescer.admit(key, push_job(user_id, "third"), t0 + Duration::from_secs(3)),
+            PushAdmit::Queued
+        ));
+
+        // Before the window closes the flusher waits for the remaining time.
+        match coalescer.take_due(key, t0 + Duration::from_secs(5)) {
+            PushTake::NotReady(remaining) => {
+                assert_eq!(remaining, Duration::from_secs(5));
+            }
+            other => panic!("expected NotReady, got {other:?}"),
+        }
+        // At the window edge exactly one trailing push carries the newest body.
+        match coalescer.take_due(key, t0 + window) {
+            PushTake::Ready(job) => assert_eq!(job.banner.body, "third"),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        assert!(matches!(
+            coalescer.take_due(key, t0 + window),
+            PushTake::Empty
+        ));
+        // After the window, a new message sends immediately again.
+        // The trailing push opened a fresh window, so the next message
+        // after that window sends immediately again.
+        assert!(matches!(
+            coalescer.admit(
+                key,
+                push_job(user_id, "fourth"),
+                t0 + window + window + Duration::from_secs(1)
+            ),
+            PushAdmit::SendNow(_)
+        ));
+    }
+
+    #[test]
+    fn push_coalescer_is_thread_safe_under_concurrent_admission() {
+        let user_id = Uuid::new_v4();
+        let chat_id = Some(Uuid::new_v4());
+        let key = PushKey { user_id, chat_id };
+        let window = Duration::from_secs(10);
+        let coalescer = Arc::new(PushCoalescer::new(window));
+        let now = Instant::now();
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let send_nows = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let coalescer = Arc::clone(&coalescer);
+            let barrier = Arc::clone(&barrier);
+            let send_nows = Arc::clone(&send_nows);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                if matches!(
+                    coalescer.admit(key, push_job(user_id, &format!("m{index}")), now),
+                    PushAdmit::SendNow(_)
+                ) {
+                    send_nows.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("thread");
+        }
+        assert_eq!(
+            send_nows.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "exactly one message opens the window; the rest coalesce"
+        );
+        assert!(
+            matches!(
+                coalescer.take_due(key, now + window),
+                PushTake::Ready(job) if job.banner.body.starts_with('m')
+            ),
+            "one pending banner survives with a complete body"
+        );
     }
 
     /// Run by hand once a real phone has registered:

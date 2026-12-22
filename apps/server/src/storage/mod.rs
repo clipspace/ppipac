@@ -1166,6 +1166,22 @@ impl std::fmt::Debug for UserStorage {
     }
 }
 
+/// Why an avatar lookup was cached as missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarMissKind {
+    /// Network/bridge/download failure or an expired URL: retry soon.
+    Transient,
+    /// The bridge answered explicitly that this chat/person has no avatar.
+    NoAvatar,
+}
+
+/// Short window for transient avatar failures, so a reconnect or a recovered
+/// CDN link brings the photo back without hammering the bridge meanwhile.
+pub const AVATAR_TRANSIENT_MISS_TTL: Duration = Duration::from_secs(90);
+/// Longer window for a bridge's explicit "no avatar" answer. Still expires so
+/// a privacy change or newly uploaded photo eventually appears.
+pub const AVATAR_NO_AVATAR_MISS_TTL: Duration = Duration::from_secs(30 * 60);
+
 impl UserStorage {
     async fn open(user: &User, key: Option<UserKey>, data_dir: &Path) -> Result<Self, AppError> {
         let paths = UserPaths::new(data_dir, &user.username)
@@ -1421,6 +1437,19 @@ impl UserStorage {
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref().map(chat_from_row).transpose()
+    }
+
+    /// When this chat row was first created. Used as a defence-in-depth
+    /// staleness reference for bridge messages (backlog predates the chat).
+    pub async fn chat_created_at(
+        &self,
+        chat_id: Uuid,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, AppError> {
+        let value: Option<i64> = sqlx::query_scalar("SELECT created_at FROM chats WHERE id = ?")
+            .bind(chat_id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(value.map(from_ms))
     }
 
     pub async fn get_chat_by_remote_id(&self, remote_id: &str) -> Result<Option<Chat>, AppError> {
@@ -4396,9 +4425,10 @@ impl UserStorage {
         Ok(value)
     }
 
-    /// True when the bridge recently reported that this chat has no photo.
-    /// The window is short because a failed bridge call (restart, reconnect)
-    /// looks the same as "no photo" and an avatar should recover on its own.
+    /// True while a negative avatar marker is still fresh. A transient
+    /// failure (bridge error, expired CDN URL, download error) expires in
+    /// [`AVATAR_TRANSIENT_MISS_TTL`]; only a bridge's explicit "no avatar"
+    /// answer is remembered for the longer [`AVATAR_NO_AVATAR_MISS_TTL`].
     pub fn avatar_known_missing(&self, chat_id: Uuid) -> bool {
         let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) else {
             return false;
@@ -4406,11 +4436,17 @@ impl UserStorage {
         Self::missing_marker_is_fresh(&path)
     }
 
-    pub fn mark_avatar_missing(&self, chat_id: Uuid) {
+    pub fn mark_avatar_missing(&self, chat_id: Uuid, kind: AvatarMissKind) {
         let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) else {
             return;
         };
-        Self::write_missing_marker(&path);
+        Self::write_missing_marker(&path, kind);
+    }
+
+    pub fn clear_avatar_missing(&self, chat_id: Uuid) {
+        if let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// The same cache, keyed by the participant's WhatsApp JID, for the small
@@ -4448,28 +4484,63 @@ impl UserStorage {
         Self::missing_marker_is_fresh(&path)
     }
 
-    pub fn mark_sender_avatar_missing(&self, remote_id: &str) {
+    pub fn mark_sender_avatar_missing(&self, remote_id: &str, kind: AvatarMissKind) {
         let Some(path) = self.paths.sender_avatar_missing_file(remote_id) else {
             return;
         };
-        Self::write_missing_marker(&path);
+        Self::write_missing_marker(&path, kind);
+    }
+
+    pub fn clear_sender_avatar_missing(&self, remote_id: &str) {
+        if let Some(path) = self.paths.sender_avatar_missing_file(remote_id) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Drop every negative avatar marker (chat and sender photos). Called
+    /// when a bridge session reconnects, because a null/error cached while it
+    /// was offline must not keep hiding a photo that is available again.
+    pub fn clear_all_avatar_missing(&self) -> usize {
+        let Ok(entries) = std::fs::read_dir(self.paths.avatar_dir()) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) == Some("none")
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn missing_marker_is_fresh(path: &Path) -> bool {
         let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
             return false;
         };
+        let ttl = match std::fs::read(path).as_deref() {
+            Ok(b"no_avatar") => AVATAR_NO_AVATAR_MISS_TTL,
+            // Older markers were empty; treat unknown content as transient so
+            // an avatar recovers quickly instead of staying hidden for long.
+            _ => AVATAR_TRANSIENT_MISS_TTL,
+        };
         SystemTime::now()
             .duration_since(modified)
             .unwrap_or_default()
-            < Duration::from_secs(30 * 60)
+            < ttl
     }
 
-    fn write_missing_marker(path: &Path) {
+    fn write_missing_marker(path: &Path, kind: AvatarMissKind) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = atomic_write_private(path, b"");
+        let content: &[u8] = match kind {
+            AvatarMissKind::Transient => b"transient",
+            AvatarMissKind::NoAvatar => b"no_avatar",
+        };
+        let _ = atomic_write_private(path, content);
     }
 
     /* --------------------------------------------------------------------- */
@@ -7954,6 +8025,63 @@ mod tests {
             UserPaths::sender_avatar_key("1@lid"),
             UserPaths::sender_avatar_key("2@lid")
         );
+    }
+
+    #[tokio::test]
+    async fn avatar_negative_markers_expire_by_kind_and_clear_on_reconnect() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-avatar-ttl", "Avatar").await;
+        let chat_marker = storage
+            .paths
+            .avatar_missing_file(&chat.id.to_string())
+            .expect("marker path");
+
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        assert!(storage.avatar_known_missing(chat.id));
+        let old_transient =
+            SystemTime::now() - Duration::from_secs(AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&chat_marker)
+            .expect("open marker")
+            .set_modified(old_transient)
+            .expect("backdate marker");
+        assert!(
+            !storage.avatar_known_missing(chat.id),
+            "a transient miss must expire after the short TTL"
+        );
+
+        // An explicit bridge "no avatar" stays cached past the transient TTL,
+        // but still expires on the longer window.
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::NoAvatar);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&chat_marker)
+            .expect("open marker")
+            .set_modified(old_transient)
+            .expect("backdate marker");
+        assert!(
+            storage.avatar_known_missing(chat.id),
+            "explicit no-avatar outlives the transient TTL"
+        );
+        let old_no_avatar =
+            SystemTime::now() - Duration::from_secs(AVATAR_NO_AVATAR_MISS_TTL.as_secs() + 5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&chat_marker)
+            .expect("open marker")
+            .set_modified(old_no_avatar)
+            .expect("backdate marker");
+        assert!(!storage.avatar_known_missing(chat.id));
+
+        // Reconnect clears both chat and sender markers in one sweep.
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        storage.mark_sender_avatar_missing("7", AvatarMissKind::NoAvatar);
+        assert!(storage.avatar_known_missing(chat.id));
+        assert!(storage.sender_avatar_known_missing("7"));
+        assert_eq!(storage.clear_all_avatar_missing(), 2);
+        assert!(!storage.avatar_known_missing(chat.id));
+        assert!(!storage.sender_avatar_known_missing("7"));
     }
 
     #[test]

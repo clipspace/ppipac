@@ -985,13 +985,15 @@ impl Source {
                 ..Capabilities::FULL
             },
             // Graph API limits: no threads, edits, presence, stickers,
-            // private replies.
+            // private replies or mention markup (Meta takes plain text; the
+            // bridge's own matrix says `mentions: false` for both).
             Self::Instagram | Self::Facebook => Capabilities {
                 threads: false,
                 edits: false,
                 native_polls: false,
                 presence: false,
                 stickers: false,
+                mentions: false,
                 private_reply: false,
                 ..Capabilities::FULL
             },
@@ -1740,6 +1742,11 @@ mod tests {
         assert!(Source::Discord.capabilities().threads);
         assert!(!Source::Discord.capabilities().private_reply);
         assert!(!Source::Instagram.capabilities().edits);
+        // Instagram user sessions send quote replies; Meta sources take plain
+        // text only, so no mention markup.
+        assert!(Source::Instagram.capabilities().replies);
+        assert!(!Source::Instagram.capabilities().mentions);
+        assert!(!Source::Facebook.capabilities().mentions);
         assert!(!Source::Local.capabilities().private_reply);
     }
 

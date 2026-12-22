@@ -57,7 +57,7 @@ use crate::models::{
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
 use crate::state::AppState;
-use crate::storage::{atomic_write_private, UserPaths, UserStorage};
+use crate::storage::{atomic_write_private, AvatarMissKind, UserPaths, UserStorage};
 use crate::ws;
 
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
@@ -2494,65 +2494,29 @@ async fn deliver_push(
         }
     }
 
-    if ntfy {
-        crate::notify::spawn(state.config.clone(), title.clone(), body.clone());
-    }
-    let Some(fcm) = fcm else {
-        return;
+    // Every phone builds the same banner from these fields; the two URLs are
+    // the only pictures FCM is not allowed to paint itself. The dispatcher
+    // rate-limits per conversation and keeps only the newest pending banner.
+    let banner = crate::push::OwnedBanner {
+        title,
+        body,
+        chat_id: chat_id.map(|id| id.to_string()),
+        message_id: message_id.map(|id| id.to_string()),
+        avatar,
+        picture,
+        is_group: meta.is_group,
+        source: meta.source,
+        unread: meta.unread,
+        text: meta.text,
+        sender: crate::push::OwnedSender {
+            name: meta.sender_name,
+            id: meta.sender_id,
+            kind: meta.kind,
+            timestamp: meta.timestamp,
+            avatar: meta.sender_avatar,
+        },
     };
-    let db = state.db.clone();
-    let user_id = user.id;
-    let tokens = match db.list_push_tokens(user_id).await {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            tracing::debug!(code = error.code(), "could not read push tokens");
-            return;
-        }
-    };
-    if tokens.is_empty() {
-        return;
-    }
-    let fcm = Arc::clone(fcm);
-    let chat = chat_id.map(|id| id.to_string());
-    let message = message_id.map(|id| id.to_string());
-    tokio::spawn(async move {
-        let mut dead = Vec::new();
-        // Every phone builds the same banner from these fields; the two URLs
-        // are the only pictures FCM is not allowed to paint itself.
-        let banner = crate::push::Banner {
-            title: &title,
-            body: &body,
-            chat_id: chat.as_deref(),
-            message_id: message.as_deref(),
-            avatar: avatar.as_deref(),
-            picture: picture.as_deref(),
-            text: meta.text.as_deref(),
-            is_group: meta.is_group,
-            source: meta.source.as_deref(),
-            unread: meta.unread,
-            sender: crate::push::Sender {
-                name: meta.sender_name.as_deref(),
-                id: meta.sender_id.as_deref(),
-                kind: meta.kind.as_deref(),
-                timestamp: meta.timestamp.as_deref(),
-                avatar: meta.sender_avatar.as_deref(),
-            },
-        };
-        for token in tokens {
-            match fcm.send(&token, &banner).await {
-                Ok(()) => {}
-                Err(crate::push::PushError::InvalidToken) => dead.push(token),
-                Err(error) => {
-                    tracing::debug!(%error, "FCM notification failed");
-                }
-            }
-        }
-        if !dead.is_empty() {
-            if let Err(error) = db.prune_push_tokens(user_id, &dead).await {
-                tracing::debug!(code = error.code(), "could not prune dead push tokens");
-            }
-        }
-    });
+    state.push.submit(user.id, chat_id, banner);
 }
 
 async fn get_preferences(
@@ -7804,6 +7768,7 @@ async fn chat_avatar(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = storage
@@ -7811,8 +7776,24 @@ async fn chat_avatar(
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
     Ok(avatar_response(
-        resolve_chat_avatar(&state, &session.user, &storage, &chat).await?,
+        resolve_chat_avatar(
+            &state,
+            &session.user,
+            &storage,
+            &chat,
+            avatar_refresh_requested(&query),
+        )
+        .await?,
     ))
+}
+
+/// Clients append `v=N` (or `refresh=1`) to retry an avatar after a failure.
+/// That request invalidates a cached negative marker and refreshes the bytes.
+fn avatar_refresh_requested(query: &HashMap<String, String>) -> bool {
+    query.contains_key("v")
+        || query
+            .get("refresh")
+            .is_some_and(|value| parse_flag(value) || value == "1")
 }
 
 /// The bytes behind [`chat_avatar`], cached on disk for a week.
@@ -7821,8 +7802,11 @@ async fn resolve_chat_avatar(
     user: &User,
     storage: &UserStorage,
     chat: &Chat,
+    refresh: bool,
 ) -> Result<Vec<u8>, AppError> {
-    if let Some(bytes) = storage.cached_avatar(chat.id) {
+    if refresh {
+        storage.clear_avatar_missing(chat.id);
+    } else if let Some(bytes) = storage.cached_avatar(chat.id) {
         return Ok(bytes);
     }
     // clip pal has no bridged profile photo; a DM with it shows the bundled
@@ -7834,7 +7818,7 @@ async fn resolve_chat_avatar(
         }
         return Ok(bytes.to_vec());
     }
-    if storage.avatar_known_missing(chat.id) {
+    if !refresh && storage.avatar_known_missing(chat.id) {
         return Err(AppError::not_found("avatar not available"));
     }
     let Some(remote_id) = chat.remote_id.clone() else {
@@ -7844,25 +7828,26 @@ async fn resolve_chat_avatar(
     if let Some(url) = chat.avatar_url.clone() {
         candidates.push(url);
     }
-    let mut bridge_answered = false;
+    // Distinguish an explicit "no avatar" answer from a transient failure:
+    // only the former may suppress retries for the long window.
+    let mut explicit_no_avatar = false;
     match bridge_profile_picture(state, user.id, chat, &remote_id).await {
-        Ok(url) => {
-            bridge_answered = true;
-            if let Some(url) = url {
-                if !candidates.contains(&url) {
-                    candidates.insert(0, url);
-                }
+        Ok(Some(url)) => {
+            if !candidates.contains(&url) {
+                candidates.insert(0, url);
             }
         }
+        Ok(None) => explicit_no_avatar = true,
         Err(error) => tracing::debug!(%error, "could not ask the bridge for a chat avatar"),
     }
+    let miss_kind = if explicit_no_avatar {
+        AvatarMissKind::NoAvatar
+    } else {
+        AvatarMissKind::Transient
+    };
     let client = avatar_client()?;
     let Some(bytes) = download_avatar(&client, candidates).await else {
-        // A bridge error is not "no photo"; retry instead of hiding the photo
-        // for half an hour after a restart or reconnect.
-        if bridge_answered {
-            storage.mark_avatar_missing(chat.id);
-        }
+        storage.mark_avatar_missing(chat.id, miss_kind);
         return Err(AppError::not_found("avatar not available"));
     };
     if let Err(error) = storage.store_avatar(chat.id, &bytes) {
@@ -7901,6 +7886,7 @@ async fn is_assistant_chat(state: &Arc<AppState>, chat: &Chat) -> Result<bool, A
 async fn notify_chat_avatar(
     State(state): State<Arc<AppState>>,
     Path((user_id, chat_id, token)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let expected = notification_avatar_token(&state.config.bridge_token, user_id, chat_id);
     if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
@@ -7918,7 +7904,14 @@ async fn notify_chat_avatar(
         .await?
         .ok_or_else(|| AppError::not_found("avatar not available"))?;
     Ok(avatar_response(
-        resolve_chat_avatar(&state, &user, &storage, &chat).await?,
+        resolve_chat_avatar(
+            &state,
+            &user,
+            &storage,
+            &chat,
+            avatar_refresh_requested(&query),
+        )
+        .await?,
     ))
 }
 
@@ -7931,6 +7924,7 @@ async fn notify_chat_avatar(
 async fn notify_sender_avatar(
     State(state): State<Arc<AppState>>,
     Path((user_id, chat_id, sender, token)): Path<(Uuid, Uuid, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let unavailable = || AppError::not_found("avatar not available");
     let sender = hex_decode(&sender).ok_or_else(unavailable)?;
@@ -7946,7 +7940,15 @@ async fn notify_sender_avatar(
     let storage = state.storage_for(&user).await?;
     let chat = storage.get_chat(chat_id).await?.ok_or_else(unavailable)?;
     Ok(avatar_response(
-        resolve_sender_avatar(&state, &user, &storage, &chat, &sender).await?,
+        resolve_sender_avatar(
+            &state,
+            &user,
+            &storage,
+            &chat,
+            &sender,
+            avatar_refresh_requested(&query),
+        )
+        .await?,
     ))
 }
 
@@ -8187,6 +8189,7 @@ async fn sender_avatar(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
     Path((id, sender)): Path<(Uuid, String)>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = storage
@@ -8194,7 +8197,15 @@ async fn sender_avatar(
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
     Ok(avatar_response(
-        resolve_sender_avatar(&state, &session.user, &storage, &chat, &sender).await?,
+        resolve_sender_avatar(
+            &state,
+            &session.user,
+            &storage,
+            &chat,
+            &sender,
+            avatar_refresh_requested(&query),
+        )
+        .await?,
     ))
 }
 
@@ -8205,14 +8216,17 @@ async fn resolve_sender_avatar(
     storage: &UserStorage,
     chat: &Chat,
     sender: &str,
+    refresh: bool,
 ) -> Result<Vec<u8>, AppError> {
     if !matches!(chat.source, Source::Whatsapp | Source::Instagram) {
         return Err(AppError::not_found("avatar not available"));
     }
-    if let Some(bytes) = storage.cached_sender_avatar(sender) {
+    if refresh {
+        storage.clear_sender_avatar_missing(sender);
+    } else if let Some(bytes) = storage.cached_sender_avatar(sender) {
         return Ok(bytes);
     }
-    if storage.sender_avatar_known_missing(sender) {
+    if !refresh && storage.sender_avatar_known_missing(sender) {
         return Err(AppError::not_found("avatar not available"));
     }
     let mut candidates: Vec<String> = Vec::new();
@@ -8221,29 +8235,28 @@ async fn resolve_sender_avatar(
     if let Ok(Some(url)) = storage.latest_sender_avatar(chat.id, sender).await {
         candidates.push(url);
     }
-    let mut bridge_answered = false;
+    let mut explicit_no_avatar = false;
     match bridge_profile_picture(state, user.id, chat, sender).await {
-        Ok(url) => {
-            bridge_answered = true;
-            if let Some(url) = url {
-                if !candidates.contains(&url) {
-                    candidates.insert(0, url);
-                }
+        Ok(Some(url)) => {
+            if !candidates.contains(&url) {
+                candidates.insert(0, url);
             }
         }
+        Ok(None) => explicit_no_avatar = true,
         Err(error) => tracing::debug!(%error, "could not ask the bridge for a sender avatar"),
     }
+    let miss_kind = if explicit_no_avatar {
+        AvatarMissKind::NoAvatar
+    } else {
+        AvatarMissKind::Transient
+    };
     if candidates.is_empty() {
-        if bridge_answered {
-            storage.mark_sender_avatar_missing(sender);
-        }
+        storage.mark_sender_avatar_missing(sender, miss_kind);
         return Err(AppError::not_found("avatar not available"));
     }
     let client = avatar_client()?;
     let Some(bytes) = download_avatar(&client, candidates).await else {
-        if bridge_answered {
-            storage.mark_sender_avatar_missing(sender);
-        }
+        storage.mark_sender_avatar_missing(sender, miss_kind);
         return Err(AppError::not_found("avatar not available"));
     };
     if let Err(error) = storage.store_sender_avatar(sender, &bytes) {
@@ -9118,7 +9131,7 @@ struct BridgeMessage {
     media: Option<MediaRef>,
     #[serde(default)]
     view_once: bool,
-    #[serde(default)]
+    #[serde(default, alias = "replied_to_item_id")]
     reply_to_remote_id: Option<String>,
     #[serde(default)]
     status: Option<DeliveryStatus>,
@@ -9664,6 +9677,16 @@ async fn bridge_events(
                     }),
                 );
                 broadcast_account(&state, user_id, &updated);
+                if status == AccountStatus::Connected {
+                    let cleared = storage.clear_all_avatar_missing();
+                    if cleared > 0 {
+                        tracing::debug!(
+                            cleared,
+                            account_id = %account_id,
+                            "cleared cached avatar misses after reconnect"
+                        );
+                    }
+                }
             } else {
                 let connection_state = WhatsAppConnectionState::parse(&data.state)
                     .ok_or_else(|| AppError::bad_request("unknown WhatsApp connection state"))?;
@@ -9675,6 +9698,15 @@ async fn bridge_events(
                 );
                 status.last_error_code = data.last_error_code;
                 store_whatsapp_status(&state, user_id, &status).await?;
+                if connection_state == WhatsAppConnectionState::Connected {
+                    let cleared = storage.clear_all_avatar_missing();
+                    if cleared > 0 {
+                        tracing::debug!(
+                            cleared,
+                            "cleared cached avatar misses after WhatsApp reconnect"
+                        );
+                    }
+                }
                 state
                     .ws
                     .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
@@ -9904,6 +9936,33 @@ struct ConnectionEvent {
     last_error_code: Option<String>,
 }
 
+/// A message timestamp older than this relative to receipt/connection time is
+/// treated as backlog even if the bridge omitted `historical: true`. Ten
+/// minutes leaves room for ordinary retries and moments of offline delivery
+/// while catching a reconnect burst of old conversations.
+const STALE_MESSAGE_AFTER: chrono::Duration = chrono::Duration::minutes(10);
+
+/// Defence-in-depth staleness check for incoming bridge messages.
+fn is_stale_incoming_message(
+    timestamp: DateTime<Utc>,
+    received_at: DateTime<Utc>,
+    account_created_at: Option<DateTime<Utc>>,
+    chat_created_at: Option<DateTime<Utc>>,
+) -> bool {
+    if timestamp + STALE_MESSAGE_AFTER < received_at {
+        return true;
+    }
+    // A message that predates the account connection or the chat row by more
+    // than the same grace is backlog from before this source was connected.
+    // The grace keeps a live message delayed by a few minutes notifying.
+    for created_at in [account_created_at, chat_created_at] {
+        if created_at.is_some_and(|created_at| timestamp + STALE_MESSAGE_AFTER < created_at) {
+            return true;
+        }
+    }
+    false
+}
+
 async fn handle_bridge_message(
     state: &AppState,
     storage: &Arc<UserStorage>,
@@ -10017,6 +10076,7 @@ async fn handle_bridge_message(
         resolve_poll_voter_names(storage, chat.id, poll).await?;
     }
 
+    let message_timestamp = parse_timestamp(&event.message.timestamp);
     let mut message = storage
         .insert_message(NewMessage {
             client_id: None,
@@ -10030,7 +10090,7 @@ async fn handle_bridge_message(
             kind: event.message.kind,
             text: localized_text,
             media_id,
-            timestamp: parse_timestamp(&event.message.timestamp),
+            timestamp: message_timestamp,
             view_once: event.message.view_once,
             reply_to,
             status: event.message.status.unwrap_or_else(|| {
@@ -10058,15 +10118,36 @@ async fn handle_bridge_message(
     index_message(state, user_id, storage, &message).await;
 
     let historical = event.message.historical;
-    if !historical && event.message.direction == Direction::Incoming {
+    let backlog_by_age = if !historical && event.message.direction == Direction::Incoming {
+        let account_created_at = match context.account_id {
+            Some(account_id) => state
+                .db
+                .find_bridge_account(account_id)
+                .await?
+                .map(|(_, account)| account.created_at),
+            None => None,
+        };
+        let chat_created_at = storage.chat_created_at(chat.id).await?;
+        is_stale_incoming_message(
+            message_timestamp,
+            now(),
+            account_created_at,
+            chat_created_at,
+        )
+    } else {
+        false
+    };
+    let quiet_backlog = historical || backlog_by_age;
+    if !quiet_backlog && event.message.direction == Direction::Incoming {
         storage.increment_unread(chat.id).await?;
     }
 
-    // Rules run for every ingested message, including historical imports and
-    // outgoing bridge echoes. A failed evaluation is logged by code and never
-    // drops the message.
+    // Rules run for historical imports (existing label/route behaviour) and
+    // live messages, but never for timestamp-stale backlog that arrived without
+    // the flag: a reconnect sync must not replay automations hundreds of times.
+    // A failed evaluation is logged by code and never drops the message.
     let services = ActionServices::from_state(state);
-    if preference_flag(state, user_id, "messaging.rules", true).await {
+    if !backlog_by_age && preference_flag(state, user_id, "messaging.rules", true).await {
         if let Err(error) = state
             .rules
             .evaluate_message(storage, user, &message, &services)
@@ -10076,11 +10157,12 @@ async fn handle_bridge_message(
         }
     }
 
-    if historical {
-        // A backlog (the bridge was offline for a while) arrives as one burst
-        // of historical messages. Open clients still need to know: move the
-        // chat row to its newest message and ask for one delta instead of
-        // firing a `message.new` notice per recovered message.
+    if quiet_backlog {
+        // A backlog (the bridge was offline for a while, or a sync replay
+        // forgot `historical`) arrives as one burst of messages. Open clients
+        // still need to know: move the chat row to its newest message and ask
+        // for one delta instead of firing a `message.new` notice or push per
+        // recovered message.
         let chat = load_chat(storage, chat.id).await?;
         broadcast_chat(state, storage, user_id, chat).await?;
         state.ws.broadcast(
@@ -15710,7 +15792,7 @@ mod tests {
                     "message": {
                         "remote_id": "remote-unread-1",
                         "sender_remote_id": "bob@s.whatsapp.net",
-                        "timestamp": "2026-12-02T18:01:00Z",
+                        "timestamp": recent_timestamp(),
                         "direction": "incoming",
                         "kind": "text",
                         "text": "hello",
@@ -15868,7 +15950,7 @@ mod tests {
                         "message": {
                             "remote_id": format!("remote-sweep-{index}"),
                             "sender_remote_id": "bob@s.whatsapp.net",
-                            "timestamp": "2026-12-02T18:01:00Z",
+                            "timestamp": recent_timestamp(),
                             "direction": "incoming",
                             "kind": "text",
                             "text": "hi",
@@ -16543,7 +16625,7 @@ mod tests {
                         "remote_id": "remote-muted-1",
                         "sender_remote_id": "bob@s.whatsapp.net",
                         "sender_name": "Bob",
-                        "timestamp": "2026-12-02T18:01:00Z",
+                        "timestamp": recent_timestamp(),
                         "direction": "incoming",
                         "kind": "text",
                         "text": "should stay silent",
@@ -16587,7 +16669,7 @@ mod tests {
                         "remote_id": "remote-open-1",
                         "sender_remote_id": "bob@s.whatsapp.net",
                         "sender_name": "Bob",
-                        "timestamp": "2026-12-02T18:02:00Z",
+                        "timestamp": recent_timestamp(),
                         "direction": "incoming",
                         "kind": "text",
                         "text": "now allowed",
@@ -26421,12 +26503,20 @@ mod tests {
             .await
     }
 
+    fn timestamp_minutes_ago(minutes: i64) -> String {
+        (now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Secs, true)
+    }
+
+    fn recent_timestamp() -> String {
+        timestamp_minutes_ago(1)
+    }
+
     fn message_event(user_id: Uuid, chat_remote: &str, message_remote: &str, text: &str) -> Value {
         json!({
             "type": "message",
             "user_id": user_id,
             "event_id": format!("evt-{message_remote}"),
-            "timestamp": "2026-12-02T18:00:00Z",
+            "timestamp": recent_timestamp(),
             "data": {
                 "chat": {
                     "remote_id": chat_remote,
@@ -26437,7 +26527,7 @@ mod tests {
                     "remote_id": message_remote,
                     "sender_remote_id": "bob",
                     "sender_name": "Bob",
-                    "timestamp": "2026-12-02T18:00:00Z",
+                    "timestamp": recent_timestamp(),
                     "direction": "incoming",
                     "kind": "text",
                     "text": text,
@@ -27559,9 +27649,8 @@ mod tests {
 
         // Fill the vault-locked queue with events newer than the one we send:
         // a full queue refuses a staler event instead of evicting fresher ones.
-        let base = DateTime::parse_from_rfc3339("2026-12-02T18:00:00Z")
-            .expect("timestamp")
-            .timestamp_millis();
+        // Relative to now, because the event below carries a `recent_timestamp`.
+        let base = now().timestamp_millis() - 30_000;
         for offset in 1..=500 {
             assert!(
                 server
@@ -33338,5 +33427,589 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["commands"].as_array().expect("commands").len(), 1);
         let _ = user;
+    }
+
+    /// The staleness threshold is a strict 10-minute grace: a message delayed
+    /// by ordinary retries still notifies, one second older is backlog.
+    #[test]
+    fn stale_message_threshold_keeps_delayed_live_messages() {
+        let received = now();
+        let delayed = received - chrono::Duration::minutes(2);
+        assert!(!is_stale_incoming_message(delayed, received, None, None));
+        // A long-lived account/chat must not make a delayed message stale.
+        assert!(!is_stale_incoming_message(
+            delayed,
+            received,
+            Some(received - chrono::Duration::hours(1)),
+            Some(received - chrono::Duration::hours(1)),
+        ));
+        assert!(!is_stale_incoming_message(
+            received - STALE_MESSAGE_AFTER,
+            received,
+            None,
+            None
+        ));
+        assert!(is_stale_incoming_message(
+            received - STALE_MESSAGE_AFTER - chrono::Duration::seconds(1),
+            received,
+            None,
+            None
+        ));
+    }
+
+    /// A reconnect burst that forgets `historical: true` must still be stored
+    /// quietly: no unread badge, no push, no per-message `message.new`, only a
+    /// coalesced sync hint + chat refresh. A genuinely delayed live message
+    /// (two minutes old here) still notifies normally.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn stale_timestamp_messages_are_quiet_while_delayed_live_still_notifies() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "stalefeed").await;
+        let chat_remote = "120363-stale-feed@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-stale-chat",
+                json!({"remote_id": chat_remote, "title": "Old", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = chats["chats"][0]["id"]
+            .as_str()
+            .expect("chat id")
+            .to_owned();
+        let mut rx = server.state.ws.subscribe();
+
+        // 30 minutes old: backlog even without the historical flag.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-stale-msg",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Old", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-stale-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": timestamp_minutes_ago(30),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "old backlog",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 0, "{chats}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(page["messages"][0]["text"], "old backlog");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a stale burst must not push"
+        );
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events
+                .iter()
+                .any(|(_, event)| event["type"] == "sync" && event["data"]["reason"] == "history"),
+            "stale message asks for a delta sync: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|(_, event)| event["type"] != "message.new"),
+            "stale message must not broadcast message.new: {events:?}"
+        );
+
+        // Two minutes old is ordinary delivery delay and remains live.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-delayed-live",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Old", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-live-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": timestamp_minutes_ago(2),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "still live",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 1, "{chats}");
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events
+                .iter()
+                .any(|(_, event)| event["type"] == "message.new"),
+            "delayed live message broadcasts normally: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn historical_flag_stays_silent_and_locked_queue_is_unchanged() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "historyquiet").await;
+        let remote = "120363-history-quiet@g.us";
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-explicit-history",
+                json!({
+                    "chat": {"remote_id": remote, "title": "History", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-history-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "imported",
+                        "historical": true,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 0, "{chats}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let events = drain_ws_events(&mut rx);
+        assert!(events.iter().any(|(_, event)| event["type"] == "sync"));
+        assert!(events
+            .iter()
+            .all(|(_, event)| event["type"] != "message.new"));
+
+        // While the vault is locked the queue path is not filtered by age:
+        // explicit historical is dropped, an old ordinary message still queues.
+        let locked_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let locked_ntfy = mock_ntfy(Arc::clone(&locked_hits)).await;
+        let locked = TestServer::with_config(|config| {
+            config.ntfy_url = Some(locked_ntfy);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (locked_token, locked_user, key) = register_encrypted(&locked, "historylocked").await;
+        let dek = crypto::b64_encode(key.as_bytes());
+        let (status, body) = locked
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&locked_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = locked
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&locked_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = locked
+            .json(bridge_event(
+                &locked,
+                "message",
+                locked_user.id,
+                "evt-locked-old",
+                json!({
+                    "chat": {"remote_id": "120363-locked-old@g.us", "title": "Locked", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-locked-old",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": timestamp_minutes_ago(30),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "queued old",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        let (status, body) = locked
+            .json(bridge_event(
+                &locked,
+                "message",
+                locked_user.id,
+                "evt-locked-historical",
+                json!({
+                    "chat": {"remote_id": "120363-locked-old@g.us", "title": "Locked", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-locked-historical",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": timestamp_minutes_ago(30),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "queued history",
+                        "historical": true,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["dropped"], "historical", "{body}");
+    }
+
+    #[tokio::test]
+    async fn push_burst_in_one_chat_is_coalesced() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pushburst").await;
+
+        let send = |remote: &str, event_id: &str, text: &str| {
+            let server = &server;
+            let user_id = user.id;
+            let remote = remote.to_owned();
+            let event_id = event_id.to_owned();
+            let text = text.to_owned();
+            async move {
+                let body = json!({
+                    "chat": {"remote_id": remote, "title": "Burst", "kind": "direct"},
+                    "message": {
+                        "remote_id": event_id,
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": text,
+                    }
+                });
+                server
+                    .json(bridge_event(server, "message", user_id, &event_id, body))
+                    .await
+            }
+        };
+
+        let (status, body) = send("burst-chat-1", "burst-msg-1", "first").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // A second message in the same window is coalesced into one pending
+        // trailing banner instead of waking the phone again immediately.
+        let (status, body) = send("burst-chat-1", "burst-msg-2", "second").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "same chat within the window sends only one push"
+        );
+
+        // A different conversation has its own window and pushes immediately.
+        let (status, body) = send("burst-chat-2", "burst-msg-3", "other chat").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let _ = token;
+    }
+
+    #[tokio::test]
+    async fn avatar_misses_clear_on_reconnect_and_refresh_query() {
+        let png = tiny_png();
+        let cdn = Router::new().route(
+            "/avatar.jpg",
+            get(move || {
+                let png = png.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], png) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let avatar_url = format!("http://{cdn_addr}/avatar.jpg");
+        let bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let avatar_url = avatar_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    Json(json!({"remote_id": remote_id, "url": avatar_url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "avatarrecover").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-thread-cache".to_owned()),
+                title: "Friend".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        seed_group_message(
+            &storage,
+            chat.id,
+            "ig-msg-cache",
+            Some("7"),
+            Some("Friend"),
+            Direction::Incoming,
+            Source::Instagram,
+            Some(account.id),
+        )
+        .await;
+
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        storage.mark_sender_avatar_missing("7", AvatarMissKind::NoAvatar);
+        assert!(storage.avatar_known_missing(chat.id));
+        assert!(storage.sender_avatar_known_missing("7"));
+        let (status, body) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-cache-reconnect",
+                json!({"state": "connected", "capabilities": Source::Instagram.capabilities()}),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!storage.avatar_known_missing(chat.id));
+        assert!(!storage.sender_avatar_known_missing("7"));
+
+        // A cache-busting `v=` query bypasses a freshly set miss marker and
+        // downloads the photo again (mobile's retry URL).
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?v=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+
+        storage.mark_sender_avatar_missing("7", AvatarMissKind::NoAvatar);
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/7/avatar?refresh=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+    }
+
+    #[tokio::test]
+    async fn instagram_reply_uses_account_capabilities_and_passes_reply_to() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "igreply").await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Capabilities {
+                replies: false,
+                ..Source::Instagram.capabilities()
+            },
+        )
+        .await;
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-thread-reply".to_owned()),
+                title: "Friend".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let incoming = seed_group_message(
+            &storage,
+            chat.id,
+            "ig-item-1",
+            Some("7"),
+            Some("Friend"),
+            Direction::Incoming,
+            Source::Instagram,
+            Some(account.id),
+        )
+        .await;
+
+        // The old bridge snapshot says replies:false, so the server gates it.
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "quoted", "reply_to": incoming.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"]["code"], "unsupported_capability");
+        assert!(captured.lock().expect("capture").is_empty());
+
+        // The bridge reconnect reports the new user-session capabilities
+        // (replies:true), and the same request is accepted and forwarded.
+        let (status, body) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-replies-cap",
+                json!({"state": "connected", "capabilities": Source::Instagram.capabilities()}),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "quoted", "reply_to": incoming.id}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["reply_to"], incoming.id.to_string(), "{sent}");
+        let sends = captured.lock().expect("capture").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["reply_to"], "ig-item-1", "{sends:?}");
+
+        // Incoming IG echo with a reply target resolves to the local quote.
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-reply-echo",
+                json!({
+                    "chat": {"remote_id": "ig-thread-reply", "title": "Friend", "kind": "direct"},
+                    "message": {
+                        "remote_id": "ig-item-2",
+                        "sender_remote_id": "7",
+                        "sender_name": "Friend",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "with quote",
+                        "reply_to_remote_id": "ig-item-1",
+                    }
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let echoed = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "with quote")
+            .expect("reply echo");
+        assert_eq!(echoed["reply_to"], incoming.id.to_string(), "{echoed}");
     }
 }

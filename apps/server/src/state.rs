@@ -39,6 +39,8 @@ pub struct AppState {
     pub local: Arc<crate::local::LocalQueue>,
     /// Firebase Cloud Messaging sender, when a service account is configured.
     pub fcm: Option<Arc<crate::push::Fcm>>,
+    /// Coalesced push delivery (ntfy + FCM) with per-chat rate limiting.
+    pub push: crate::push::PushDispatcher,
 }
 
 impl std::fmt::Debug for AppState {
@@ -112,6 +114,7 @@ impl AppState {
             None => None,
         };
 
+        let push = crate::push::PushDispatcher::new(config.clone(), Arc::clone(&db), fcm.clone());
         let state = Self {
             config,
             db,
@@ -128,6 +131,7 @@ impl AppState {
             scheduler_wake: Arc::new(tokio::sync::Notify::new()),
             local: Arc::new(crate::local::LocalQueue::default()),
             fcm,
+            push,
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -157,6 +161,7 @@ impl AppState {
             scheduler_wake: Arc::clone(&self.scheduler_wake),
             local: Arc::clone(&self.local),
             fcm: self.fcm.clone(),
+            push: self.push.clone(),
         }
     }
 
