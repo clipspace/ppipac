@@ -13,6 +13,7 @@ import Animated, {
 
 import { DOCK_ORDER, findClipPalChatId, type DockItemId } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { openChat, openTab } from "@/lib/chat-nav";
 import { afterGesture } from "@/lib/close-guard";
 import { tapLight } from "@/lib/haptics";
 import { queryKeys, useCachedData } from "@/lib/query";
@@ -45,13 +46,11 @@ function openDestination(
   router: ReturnType<typeof useRouter>,
   item: DockItemId,
 ) {
-  if (item === "messages") {
-    router.navigate({ pathname: "/(app)", params: { tabSwipe: "1" } });
-  } else if (item === "settings") {
-    router.navigate({ pathname: "/(app)/settings", params: { tabSwipe: "1" } });
-  } else if (item === "account") {
-    router.navigate({ pathname: "/(app)/accounts", params: { tabSwipe: "1" } });
-  }
+  if (item === "messages") openTab(router, "/(app)", { tabSwipe: true });
+  else if (item === "settings")
+    openTab(router, "/(app)/settings", { tabSwipe: true });
+  else if (item === "account")
+    openTab(router, "/(app)/accounts", { tabSwipe: true });
 }
 
 /**
@@ -102,20 +101,14 @@ export function TabSwipe({
       }
       // The inbox cache already knows the clip pal room: go straight there.
       if (clipPalId) {
-        router.navigate({
-          pathname: "/(app)/chat/[id]",
-          params: { id: clipPalId, tabSwipe: "1" },
-        });
+        openChat(router, clipPalId, { tabSwipe: "1" });
         return;
       }
       if (opening.current) return;
       opening.current = true;
       void openAssistantChat()
         .then((resolved) => {
-          router.navigate({
-            pathname: "/(app)/chat/[id]",
-            params: { id: resolved, tabSwipe: "1" },
-          });
+          openChat(router, resolved, { tabSwipe: "1" });
         })
         .catch(() => {
           // The assistant screen owns the retry and the error line.

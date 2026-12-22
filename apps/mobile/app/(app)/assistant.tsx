@@ -9,6 +9,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { describeError } from "@/lib/api";
 import { openAssistantChat } from "@/lib/assistant";
+import { dismissToChat } from "@/lib/chat-nav";
 import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 
@@ -33,7 +34,9 @@ export default function AssistantScreen() {
     setError(null);
     try {
       const id = await openAssistantChat();
-      router.replace({ pathname: "/(app)/chat/[id]", params: { id } });
+      // This route is a modal over the workspace: pop back to the clip pal
+      // conversation if it is already below, otherwise replace this screen.
+      dismissToChat(router, id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : describeError(cause));
       setBusy(false);

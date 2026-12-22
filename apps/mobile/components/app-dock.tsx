@@ -40,6 +40,7 @@ import {
   type DockItemId,
 } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { openChat as openChatRoute, openTab } from "@/lib/chat-nav";
 import { afterGesture } from "@/lib/close-guard";
 import { selection, tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
@@ -193,17 +194,14 @@ export function AppDock() {
     if (openingClipPal) return;
     // The inbox cache already knows the room: go straight there.
     if (clipPalChatId) {
-      router.navigate({
-        pathname: "/(app)/chat/[id]",
-        params: { id: clipPalChatId },
-      });
+      openChatRoute(router, clipPalChatId);
       return;
     }
     // First open (or a cold cache): the server resolves the reserved room.
     setOpeningClipPal(true);
     try {
       const id = await openAssistantChat();
-      router.navigate({ pathname: "/(app)/chat/[id]", params: { id } });
+      openChatRoute(router, id);
     } catch {
       // The assistant screen owns the retry and the error line.
       router.navigate("/(app)/assistant");
@@ -215,9 +213,9 @@ export function AppDock() {
   const activate = (index: number) => {
     const item = DOCK_ORDER[index];
     if (!item || item === active) return;
-    if (item === "messages") router.navigate("/(app)");
-    else if (item === "settings") router.navigate("/(app)/settings");
-    else if (item === "account") router.navigate("/(app)/accounts");
+    if (item === "messages") openTab(router, "/(app)");
+    else if (item === "settings") openTab(router, "/(app)/settings");
+    else if (item === "account") openTab(router, "/(app)/accounts");
     else void openClipPal();
   };
 

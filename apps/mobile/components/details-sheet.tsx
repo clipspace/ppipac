@@ -21,6 +21,7 @@ import {
 } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
+import { openChat } from "@/lib/chat-nav";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
@@ -306,10 +307,7 @@ export function DetailsSheet({
     }
     if (!chat) return;
     onClose();
-    router.push({
-      pathname: "/(app)/chat/[id]",
-      params: { id: chat.id, message: messageId },
-    });
+    openChat(router, chat.id, { message: messageId });
   }
   const subtitle = chat
     ? [

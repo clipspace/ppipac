@@ -11,6 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { openChat } from "@/lib/chat-nav";
 import { useI18n } from "@/lib/i18n";
 import { formatDueTime, relativeDueTime } from "@/lib/scheduling";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
@@ -101,12 +102,7 @@ export default function RemindersScreen() {
             </TextButton>
           )}
           <TextButton
-            onPress={() =>
-              router.push({
-                pathname: "/(app)/chat/[id]",
-                params: { id: reminder.chat_id },
-              })
-            }
+            onPress={() => openChat(router, reminder.chat_id)}
           >
             {t("reminders.openChat")}
           </TextButton>

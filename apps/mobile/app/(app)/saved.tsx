@@ -10,6 +10,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { openChat } from "@/lib/chat-nav";
 import { messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { queryKeys, useCachedData } from "@/lib/query";
@@ -146,12 +147,7 @@ export default function SavedScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("saved.openA11y", { title })}
-                onPress={() =>
-                  router.push({
-                    pathname: "/(app)/chat/[id]",
-                    params: { id: message.chat_id },
-                  })
-                }
+                onPress={() => openChat(router, message.chat_id)}
                 style={({ pressed }) => [
                   styles.itemBody,
                   pressed ? { backgroundColor: colors.wash } : null,

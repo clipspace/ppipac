@@ -73,7 +73,7 @@ export default function WorkspaceLayout() {
                 : { animation: "fade", animationDuration: 220 }
             }
           />
-          <Stack.Screen name="chat/[id]" />
+          <Stack.Screen name="chat/[id]" dangerouslySingular />
           <Stack.Screen name="settings" />
           <Stack.Screen name="experimental/instagram" />
           <Stack.Screen name="accounts" />

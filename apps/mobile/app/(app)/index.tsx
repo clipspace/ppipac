@@ -38,6 +38,7 @@ import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
 import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api, describeError } from "@/lib/api";
+import { openChat as openChatRoute } from "@/lib/chat-nav";
 import { openAssistantChat } from "@/lib/assistant";
 import { normalizeChat } from "@/lib/beta";
 import { reelsEntryVisible } from "@/lib/experimental-instagram";
@@ -329,7 +330,7 @@ export default function ChatListScreen() {
   const openChat = useCallback(
     (id: string) => {
       setFabOpen(false);
-      router.push({ pathname: "/(app)/chat/[id]", params: { id } });
+      openChatRoute(router, id);
     },
     [router],
   );
@@ -390,7 +391,7 @@ export default function ChatListScreen() {
       const chat = normalizeChat(await api.openDirectChat(username));
       if (!chat) throw new Error(t("chat.unreadableChat"));
       await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-      router.push({ pathname: "/(app)/chat/[id]", params: { id: chat.id } });
+      openChatRoute(router, chat.id);
     },
     [offline, router, t],
   );
@@ -408,7 +409,7 @@ export default function ChatListScreen() {
     }
     try {
       const id = await openAssistantChat();
-      router.push({ pathname: "/(app)/chat/[id]", params: { id } });
+      openChatRoute(router, id);
     } catch (cause) {
       setAssistantError(describeError(cause));
     }

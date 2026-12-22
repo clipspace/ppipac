@@ -13,6 +13,7 @@ import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { openChat } from "@/lib/chat-nav";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { formatDueTime, relativeDueTime } from "@/lib/scheduling";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
@@ -149,12 +150,7 @@ export default function ScheduledScreen() {
             </TextButton>
           ) : null}
           <TextButton
-            onPress={() =>
-              router.push({
-                pathname: "/(app)/chat/[id]",
-                params: { id: item.chat_id },
-              })
-            }
+            onPress={() => openChat(router, item.chat_id)}
           >
             {t("scheduled.openChat")}
           </TextButton>

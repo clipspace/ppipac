@@ -1,0 +1,134 @@
+//Co-created by ai DeepSeek V4.1 Flash 1214
+import { describe, expect, it } from "vitest";
+import type { Href } from "expo-router";
+
+import {
+  CHAT_SINGULAR,
+  chatHref,
+  dismissToChat,
+  openChat,
+  openTab,
+  tabHref,
+} from "./chat-nav";
+
+function fakeRouter() {
+  const calls: Array<{
+    kind: "navigate" | "dismissTo";
+    href: Href;
+    options?: unknown;
+  }> = [];
+  return {
+    calls,
+    router: {
+      navigate(href: Href, options?: { dangerouslySingular?: boolean }) {
+        calls.push({ kind: "navigate", href, options });
+      },
+      dismissTo(href: Href, options?: { dangerouslySingular?: boolean }) {
+        calls.push({ kind: "dismissTo", href, options });
+      },
+    },
+  };
+}
+
+describe("chatHref", () => {
+  it("builds the conversation href with only the id by default", () => {
+    expect(chatHref("chat-1")).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-1" },
+    });
+  });
+
+  it("preserves the message and tabSwipe params", () => {
+    expect(chatHref("chat-1", { message: "msg-9" })).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-1", message: "msg-9" },
+    });
+    expect(chatHref("chat-1", { tabSwipe: "1" })).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-1", tabSwipe: "1" },
+    });
+    expect(chatHref("chat-1", { message: "msg-9", tabSwipe: "1" })).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-1", message: "msg-9", tabSwipe: "1" },
+    });
+  });
+
+  it("drops empty params instead of sending blank query values", () => {
+    expect(chatHref("chat-1", { message: "", tabSwipe: "" })).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-1" },
+    });
+  });
+});
+
+describe("openChat", () => {
+  it("navigates with the singular option so existing copies are reused and cleaned", () => {
+    const { calls, router } = fakeRouter();
+    openChat(router, "chat-1");
+
+    expect(calls).toEqual([
+      {
+        kind: "navigate",
+        href: {
+          pathname: "/(app)/chat/[id]",
+          params: { id: "chat-1" },
+        },
+        options: CHAT_SINGULAR,
+      },
+    ]);
+    expect(CHAT_SINGULAR).toEqual({ dangerouslySingular: true });
+  });
+
+  it("forwards message jump and tabSwipe params", () => {
+    const { calls, router } = fakeRouter();
+    openChat(router, "chat-1", { message: "msg-2", tabSwipe: "1" });
+    expect(calls[0]?.href).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-1", message: "msg-2", tabSwipe: "1" },
+    });
+    expect(calls[0]?.options).toEqual({ dangerouslySingular: true });
+  });
+});
+
+describe("dismissToChat", () => {
+  it("uses dismissTo so a chat already below is popped to instead of duplicated", () => {
+    const { calls, router } = fakeRouter();
+    dismissToChat(router, "chat-1", { message: "msg-3" });
+    expect(calls).toEqual([
+      {
+        kind: "dismissTo",
+        href: {
+          pathname: "/(app)/chat/[id]",
+          params: { id: "chat-1", message: "msg-3" },
+        },
+        options: undefined,
+      },
+    ]);
+  });
+});
+
+describe("tab navigation", () => {
+  it("builds plain and tabSwipe hrefs", () => {
+    expect(tabHref("/(app)")).toBe("/(app)");
+    expect(tabHref("/(app)/settings", true)).toEqual({
+      pathname: "/(app)/settings",
+      params: { tabSwipe: "1" },
+    });
+  });
+
+  it("uses dismissTo for every primary destination", () => {
+    const { calls, router } = fakeRouter();
+    openTab(router, "/(app)");
+    openTab(router, "/(app)/settings", { tabSwipe: true });
+    openTab(router, "/(app)/accounts");
+    expect(calls).toEqual([
+      { kind: "dismissTo", href: "/(app)", options: undefined },
+      {
+        kind: "dismissTo",
+        href: { pathname: "/(app)/settings", params: { tabSwipe: "1" } },
+        options: undefined,
+      },
+      { kind: "dismissTo", href: "/(app)/accounts", options: undefined },
+    ]);
+  });
+});

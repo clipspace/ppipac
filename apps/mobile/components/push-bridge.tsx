@@ -4,6 +4,7 @@ import { Platform, ToastAndroid } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
+import { openChat as openChatRoute } from "@/lib/chat-nav";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
@@ -68,7 +69,12 @@ export function PushBridge() {
   const { status } = useAuth();
   const router = useRouter();
   const statusRef = useRef(status);
-  const handled = useRef<string | null>(null);
+  /**
+   * Response keys already handled. A response can be replayed by the listener
+   * and `getLastNotificationResponseAsync`, and a burst of banners should not
+   * grow this without bound, so keep the most recent few dozen.
+   */
+  const handled = useRef<Set<string>>(new Set());
   /** Steps that need the vault, replayed by the unlock effect. */
   const queued = useRef<NotificationStep[]>([]);
   const chats = useCachedData<ChatRow[]>(queryKeys.chats);
@@ -94,9 +100,6 @@ export function PushBridge() {
   }, [mutedKey, status]);
 
   useEffect(() => {
-    const openChat = (chatId: string) => {
-      router.push({ pathname: "/(app)/chat/[id]", params: { id: chatId } });
-    };
     const openUpdates = () => {
       router.push({
         pathname: "/(app)/settings/[section]",
@@ -114,8 +117,12 @@ export function PushBridge() {
         response.actionIdentifier,
         response.userText ?? "",
       ].join(":");
-      if (handled.current === key) return;
-      handled.current = key;
+      if (handled.current.has(key)) return;
+      handled.current.add(key);
+      if (handled.current.size > 50) {
+        const oldest = handled.current.values().next().value;
+        if (oldest !== undefined) handled.current.delete(oldest);
+      }
 
       const data = response.notification.request.content.data as
         | Record<string, unknown>
@@ -141,7 +148,10 @@ export function PushBridge() {
             );
             break;
           case "open-chat":
-            openChat(step.chatId);
+            // The reader may have opened that conversation between planning
+            // and running the steps; never stack a copy of it on top.
+            if (getActiveChatForNotifications() === step.chatId) break;
+            openChatRoute(router, step.chatId);
             break;
           case "open-updates":
             openUpdates();
@@ -220,10 +230,9 @@ export function PushBridge() {
     void (async () => {
       for (const step of steps) {
         if (step.type === "queue-open-chat") {
-          router.push({
-            pathname: "/(app)/chat/[id]",
-            params: { id: step.chatId },
-          });
+          if (getActiveChatForNotifications() !== step.chatId) {
+            openChatRoute(router, step.chatId);
+          }
         } else if (step.type === "queue-chat-action") {
           await applyChatAction(step.chatId, step.action);
         } else if (step.type === "queue-route") {

@@ -117,6 +117,9 @@ export function planNotificationResponse(
   if (!chatId) return steps;
 
   if (input.isDefaultAction) {
+    // Tapping a banner for the conversation already on screen must not push
+    // another copy of that chat; the banner just goes away.
+    if (input.activeChatId === chatId) return steps;
     steps.push(
       input.unlocked
         ? { type: "open-chat", chatId }

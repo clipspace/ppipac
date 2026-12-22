@@ -49,6 +49,7 @@ import { SeenBySheet } from "@/components/seen-by-sheet";
 import { latestSeenByMessageId } from "@/lib/seen-by";
 import { chatAllowsLinkPreviews } from "@/lib/link-preview";
 import { TabSwipe } from "@/components/tab-swipe";
+import { openChat } from "@/lib/chat-nav";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { TypingDots } from "@/components/typing-indicator";
@@ -1197,7 +1198,7 @@ export default function ConversationScreen() {
           if (next !== existing) await saveDraft(opened.id, next);
         }
         setQuoteNotice(null);
-        router.push({ pathname: "/(app)/chat/[id]", params: { id: opened.id } });
+        openChat(router, opened.id);
       } catch (cause) {
         setQuoteNotice(null);
         setError(t(privateReplyErrorKey(cause)));

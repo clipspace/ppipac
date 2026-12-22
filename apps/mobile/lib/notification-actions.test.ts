@@ -85,6 +85,35 @@ describe("notification response plan", () => {
     ).toEqual(["dismiss", "queue-open-chat"]);
   });
 
+  it("only dismisses a tap for the chat already on screen", () => {
+    expect(
+      planNotificationResponse({ ...base, activeChatId: "chat-1" }),
+    ).toEqual([{ type: "dismiss" }]);
+    // Even if the unlock state is somehow stale, the chat is already visible.
+    expect(
+      planNotificationResponse({
+        ...base,
+        unlocked: false,
+        activeChatId: "chat-1",
+      }),
+    ).toEqual([{ type: "dismiss" }]);
+  });
+
+  it("still opens a different chat while another is on screen", () => {
+    expect(
+      types(planNotificationResponse({ ...base, activeChatId: "chat-2" })),
+    ).toEqual(["dismiss", "open-chat"]);
+    expect(
+      types(
+        planNotificationResponse({
+          ...base,
+          unlocked: false,
+          activeChatId: "chat-2",
+        }),
+      ),
+    ).toEqual(["dismiss", "queue-open-chat"]);
+  });
+
   it("sends a reply with an unlocked vault, even when the chat is not open", () => {
     // The DEK is in memory, so no navigation is needed to reach the API.
     expect(types(reply({ activeChatId: null }))).toEqual(["dismiss", "send"]);

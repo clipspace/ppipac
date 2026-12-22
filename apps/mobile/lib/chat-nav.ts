@@ -1,0 +1,81 @@
+//Co-created by ai DeepSeek V4.1 Flash 1214
+import type { Href } from "expo-router";
+
+/**
+ * Navigation helpers for conversations and the primary dock tabs.
+ *
+ * A conversation is a single stack identity (`dangerouslySingular` on the
+ * screen plus `dangerouslySingular: true` on navigation): opening a chat that
+ * is already in the stack moves it to the top and drops older copies, instead
+ * of pushing a duplicate the reader has to back out of repeatedly. Primary
+ * tabs use `dismissTo` so leaving a conversation pops back to the inbox (or
+ * replaces the current screen) rather than piling another tab onto the stack.
+ */
+
+export interface ChatNavParams {
+  /** Jump to and highlight a specific message. */
+  message?: string;
+  /** Marks a destination switch already animated by TabSwipe. */
+  tabSwipe?: string;
+}
+
+export type ChatHref = {
+  pathname: "/(app)/chat/[id]";
+  params: { id: string; message?: string; tabSwipe?: string };
+};
+
+export function chatHref(
+  chatId: string,
+  params: ChatNavParams = {},
+): ChatHref {
+  const next: ChatHref["params"] = { id: chatId };
+  if (params.message) next.message = params.message;
+  if (params.tabSwipe) next.tabSwipe = params.tabSwipe;
+  return { pathname: "/(app)/chat/[id]", params: next };
+}
+
+export const CHAT_SINGULAR = { dangerouslySingular: true } as const;
+
+/** Structural router slice used by these helpers (keeps tests expo-free). */
+export interface ChatNavRouter {
+  navigate: (href: Href, options?: { dangerouslySingular?: boolean }) => void;
+  dismissTo: (href: Href, options?: { dangerouslySingular?: boolean }) => void;
+}
+
+/** Open a conversation, reusing an existing screen for the same chat id. */
+export function openChat(
+  router: ChatNavRouter,
+  chatId: string,
+  params?: ChatNavParams,
+): void {
+  router.navigate(chatHref(chatId, params), CHAT_SINGULAR);
+}
+
+/** Pop back to a conversation already in the stack, or replace the current screen. */
+export function dismissToChat(
+  router: ChatNavRouter,
+  chatId: string,
+  params?: ChatNavParams,
+): void {
+  router.dismissTo(chatHref(chatId, params));
+}
+
+export type TabPath = "/(app)" | "/(app)/settings" | "/(app)/accounts";
+
+export interface TabHref {
+  pathname: TabPath;
+  params?: { tabSwipe: "1" };
+}
+
+export function tabHref(pathname: TabPath, tabSwipe = false): Href {
+  return tabSwipe ? { pathname, params: { tabSwipe: "1" } } : pathname;
+}
+
+/** Switch primary destination without stacking another copy of the tab. */
+export function openTab(
+  router: ChatNavRouter,
+  pathname: TabPath,
+  options: { tabSwipe?: boolean } = {},
+): void {
+  router.dismissTo(tabHref(pathname, options.tabSwipe));
+}
