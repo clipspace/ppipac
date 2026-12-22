@@ -59,6 +59,51 @@ fn is_group_jid(id: &str) -> bool {
         || id == "status@broadcast"
 }
 
+/// Whether a participant id can be sent to `WhatsApp` as a mention JID.
+///
+/// Group, broadcast and newsletter JIDs are not people; neither are empty or
+/// malformed ids (`@lid`, `123@`, ids with whitespace). Device-suffixed lids
+/// such as `123:4@lid` are valid.
+#[must_use]
+pub fn is_mentionable_jid(id: &str) -> bool {
+    if id.is_empty() || is_group_jid(id) {
+        return false;
+    }
+    if id.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    let Some((user, server)) = id.split_once('@') else {
+        return false;
+    };
+    if server.is_empty() || server.contains('@') {
+        return false;
+    }
+    let user = user.split(':').next().unwrap_or("");
+    let valid_user = !user.is_empty()
+        && user
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
+    let valid_server = server
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'));
+    valid_user && valid_server
+}
+
+/// True when `text` contains a standalone `@all` token, not the tail of an
+/// email (`foo@all`) or the prefix of a longer word (`@allx`).
+#[must_use]
+pub fn contains_at_all(text: &str) -> bool {
+    text.match_indices("@all").any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let before_ok = before.is_none_or(|ch| {
+            !(ch.is_alphanumeric() || matches!(ch, '@' | '.' | '_' | '+' | '-' | '/' | '\\'))
+        });
+        let after = text[at + "@all".len()..].chars().next();
+        let after_ok = after.is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        before_ok && after_ok
+    })
+}
+
 /// Build `token -> name` from every source available for one chat.
 ///
 /// The phone-number twin of a LID borrows its name, because a message can
@@ -317,5 +362,51 @@ mod tests {
         assert_eq!(shorten_unresolved("https://x/@user"), "https://x/@user");
         assert_eq!(shorten_unresolved("@420777627319"), "+420777627319");
         assert_eq!(shorten_unresolved("nothing here"), "nothing here");
+    }
+
+    #[test]
+    fn contains_at_all_matches_only_a_standalone_token() {
+        for text in ["@all", "ahoj @all", "@all!", "(@all), jak se mas", "@all\n"] {
+            assert!(contains_at_all(text), "{text:?}");
+        }
+        for text in [
+            "@allx",
+            "@all_2",
+            "foo@all",
+            "a@all.com",
+            "@all2",
+            "@ALL",
+            "all",
+            "",
+        ] {
+            assert!(!contains_at_all(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn mentionable_jids_are_people_only() {
+        for id in [
+            "123@s.whatsapp.net",
+            "125413296730353@lid",
+            "123:4@lid",
+            "420777627319@c.us",
+        ] {
+            assert!(is_mentionable_jid(id), "{id}");
+        }
+        for id in [
+            "",
+            "  ",
+            "120363041208266147@g.us",
+            "status@broadcast",
+            "123@newsletter",
+            "not-a-jid",
+            "@lid",
+            "123@",
+            "a@b@c",
+            "123 @lid",
+            "user name@lid",
+        ] {
+            assert!(!is_mentionable_jid(id), "{id:?}");
+        }
     }
 }

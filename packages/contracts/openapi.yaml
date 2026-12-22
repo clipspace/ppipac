@@ -4417,6 +4417,13 @@ components:
             network understands.
           items:
             type: string
+        mention_all:
+          type: boolean
+          default: false
+          description: |
+            Mention every member of a WhatsApp group. The server resolves the
+            member list and sends the mention ids; the text may also contain a
+            literal `@all`. Only supported in WhatsApp groups.
       anyOf:
         - required: [text]
         - required: [media_ids]

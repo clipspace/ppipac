@@ -43,7 +43,9 @@ use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
 use crate::engine::ActionServices;
 use crate::error::AppError;
-use crate::mentions::{mention_token, replace_at_token, MentionRef};
+use crate::mentions::{
+    contains_at_all, is_mentionable_jid, mention_token, replace_at_token, MentionRef,
+};
 use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
     ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
@@ -3056,6 +3058,9 @@ struct SendMessageInput {
     /// Participant ids (`chat_participants.id`) the text mentions.
     #[serde(default)]
     mentions: Vec<String>,
+    /// Mention every member of a WhatsApp group (`@all`).
+    #[serde(default)]
+    mention_all: bool,
 }
 
 /// Turn the names the composer inserted (`@Anna`) into the network tokens
@@ -3091,6 +3096,46 @@ fn apply_mentions(
         }
     }
     (Some(rewritten), mentioned)
+}
+
+/// Decide whether a send should mention every member of a WhatsApp group.
+///
+/// An explicit `mention_all` flag outside a WhatsApp group is rejected because
+/// clients should only offer it there; a literal `@all` in the text is ordinary
+/// text everywhere else.
+fn mention_all_applies(
+    chat: &Chat,
+    source: Source,
+    text: Option<&str>,
+    requested: bool,
+) -> Result<bool, AppError> {
+    let whatsapp_group = source == Source::Whatsapp && chat.kind == ChatKind::Group;
+    if requested && !whatsapp_group {
+        return Err(AppError::bad_request(
+            "mention_all is only supported in WhatsApp groups",
+        ));
+    }
+    Ok(whatsapp_group && (requested || text.is_some_and(contains_at_all)))
+}
+
+/// Append every mentionable member of a group to `mention_jids`, once each,
+/// leaving out the signed-in account when its phone number identifies it.
+fn append_mention_all(
+    participants: &[ChatParticipant],
+    self_ids: &[String],
+    mention_jids: &mut Vec<String>,
+) {
+    for participant in participants {
+        if !is_mentionable_jid(&participant.id) {
+            continue;
+        }
+        if participant_is_self(participant, self_ids) {
+            continue;
+        }
+        if !mention_jids.contains(&participant.id) {
+            mention_jids.push(participant.id.clone());
+        }
+    }
 }
 
 /// Turn incoming `@420123456` tokens back into `@Jakub Sixta` using every
@@ -3192,20 +3237,29 @@ async fn send_message(
         .filter(|text| !text.trim().is_empty())
         .map(|text| text.trim().to_owned());
 
-    if !input.mentions.is_empty() && !capabilities.mentions {
+    let mention_all = mention_all_applies(&chat, source, text.as_deref(), input.mention_all)?;
+    if (input.mention_all || !input.mentions.is_empty()) && !capabilities.mentions {
         return Err(AppError::unsupported_capability(
             "this source does not support mentions",
         ));
     }
+    let mention_all = mention_all && capabilities.mentions;
     // Only members of this chat can be mentioned, and only while the text still
     // carries their name — editing `@Anna` away drops the mention too.
-    let participants = if input.mentions.is_empty() {
+    let participants = if input.mentions.is_empty() && !mention_all {
         Vec::new()
     } else {
         chat_participants_for(&state, &session.user, &storage, &chat).await?
     };
-    let (outbound_text, mention_jids) =
+    let (outbound_text, mut mention_jids) =
         apply_mentions(text.as_deref(), &participants, &input.mentions);
+    if mention_all {
+        let phone_number = current_whatsapp_status(&state, session.user.id)
+            .await?
+            .phone_number;
+        let self_ids = group_self_ids(phone_number.as_deref());
+        append_mention_all(&participants, &self_ids, &mut mention_jids);
+    }
 
     let media = match input.media_ids.first() {
         Some(media_id) => Some(
@@ -12771,20 +12825,25 @@ mod tests {
     /// tests can assert on the rewritten text and the mention ids sent over.
     async fn mock_bridge_capturing_send() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
         let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
-        let sink = Arc::clone(&captured);
-        let app = Router::new().route(
-            "/sessions/{user}/send",
-            post(move |Json(body): Json<Value>| {
-                let sink = Arc::clone(&sink);
-                async move {
-                    sink.lock().expect("capture lock").push(body);
-                    Json(json!({
-                        "remote_message_id": "",
-                        "timestamp": "2026-12-02T18:00:00Z",
-                    }))
-                }
-            }),
-        );
+        let mut app = Router::new();
+        // Legacy chats send through `/sessions/{user}/send`; account-backed
+        // chats use `/accounts/{account}/send`. Capture both in one list.
+        for path in ["/sessions/{user}/send", "/accounts/{account}/send"] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture lock").push(body);
+                        Json(json!({
+                            "remote_message_id": "",
+                            "timestamp": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            );
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -17854,6 +17913,436 @@ mod tests {
         assert_eq!(sends.len(), 2, "{sends:?}");
         assert_eq!(sends[1]["text"], "hi @Anna");
         assert!(sends[1].get("mentions").is_none(), "{sends:?}");
+    }
+
+    #[test]
+    fn mention_all_appends_unique_mentionable_non_self_participants() {
+        let participant = |id: &str, phone: Option<&str>| ChatParticipant {
+            id: id.to_owned(),
+            name: None,
+            phone_number: phone.map(str::to_owned),
+            admin: None,
+        };
+        let participants = vec![
+            // Already mentioned by name: keep its first position, do not repeat.
+            participant("420111@s.whatsapp.net", None),
+            participant("420111@s.whatsapp.net", None),
+            participant("120363041208266147@g.us", None),
+            participant("status@broadcast", None),
+            participant("420999@s.whatsapp.net", Some("+15550009999")),
+            participant("999999999999999@lid", None),
+        ];
+        let self_ids = group_self_ids(Some("+15550009999"));
+        let mut mention_jids = vec!["420111@s.whatsapp.net".to_owned()];
+        append_mention_all(&participants, &self_ids, &mut mention_jids);
+        assert_eq!(
+            mention_jids,
+            vec![
+                "420111@s.whatsapp.net".to_owned(),
+                "999999999999999@lid".to_owned()
+            ]
+        );
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn mention_all_in_whatsapp_group_reaches_bridge_with_valid_member_jids() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mention-all").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-mention-all@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let participant = |id: &str, phone: Option<&str>| ChatParticipant {
+            id: id.to_owned(),
+            name: None,
+            phone_number: phone.map(str::to_owned),
+            admin: None,
+        };
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    participant("125413296730353@lid", None),
+                    participant("420111@s.whatsapp.net", Some("+420111")),
+                    participant("420222:3@s.whatsapp.net", None),
+                    participant("15550009999@s.whatsapp.net", Some("+15550009999")),
+                    // A LID twin with the account's phone is still the account.
+                    participant("999888777666555@lid", Some("+15550009999")),
+                    participant("120363-other@g.us", None),
+                    participant("status@broadcast", None),
+                    participant("123@newsletter", None),
+                    participant("not-a-jid", None),
+                    participant("@lid", None),
+                    participant("bad id@lid", None),
+                ],
+            )
+            .await
+            .expect("participants");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+
+        // Without a known session phone the account cannot identify itself, so
+        // every valid member id is sent (including the two self rows).
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "ahoj", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "ahoj");
+        assert_eq!(
+            sends[0]["mentions"],
+            json!([
+                "125413296730353@lid",
+                "15550009999@s.whatsapp.net",
+                "420111@s.whatsapp.net",
+                "420222:3@s.whatsapp.net",
+                "999888777666555@lid"
+            ])
+        );
+
+        // Once the session knows the account's phone, both self rows are skipped.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15550009999"),
+                None,
+                now().timestamp_millis(),
+            )
+            .await
+            .expect("whatsapp status");
+        let expected = json!([
+            "125413296730353@lid",
+            "420111@s.whatsapp.net",
+            "420222:3@s.whatsapp.net"
+        ]);
+
+        // Explicit flag: literal `@all` text stays exactly as composed.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "@all ahoj", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends[1]["text"], "@all ahoj");
+        assert_eq!(sends[1]["mentions"], expected);
+
+        // Manual `@all` without the flag behaves the same.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "ahoj @all!"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert_eq!(sends[2]["text"], "ahoj @all!");
+        assert_eq!(sends[2]["mentions"], expected);
+
+        // A longer word that merely starts with `@all` is not a mention-all.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "@allx ahoj"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 4, "{sends:?}");
+        assert_eq!(sends[3]["text"], "@allx ahoj");
+        assert!(sends[3].get("mentions").is_none(), "{sends:?}");
+    }
+
+    #[tokio::test]
+    async fn mention_all_combines_with_named_mentions_without_duplicates() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mention-all-named").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-mention-all-named@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    ChatParticipant {
+                        id: "420111@s.whatsapp.net".to_owned(),
+                        name: Some("Anna".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                    ChatParticipant {
+                        id: "420222@s.whatsapp.net".to_owned(),
+                        name: Some("Ben".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                ],
+            )
+            .await
+            .expect("participants");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({
+                    "text": "hi @Anna @all",
+                    "mentions": ["420111@s.whatsapp.net"],
+                    "mention_all": true
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "hi @420111 @all");
+        assert_eq!(
+            sends[0]["mentions"],
+            json!(["420111@s.whatsapp.net", "420222@s.whatsapp.net"])
+        );
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn mention_all_flag_is_rejected_outside_whatsapp_groups() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mention-all-outside").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let direct = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123456@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("direct chat");
+        let telegram =
+            seed_group_chat(&storage, "Telegram team", "-100123", Source::Telegram, None).await;
+
+        // The explicit flag is a client error in a direct chat...
+        let url = format!("/api/v1/chats/{}/messages", direct.id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "hi @all", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("mention_all is only supported")),
+            "{body}"
+        );
+        // ...but a literal `@all` there is just text.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "hi @all"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "hi @all");
+        assert!(sends[0].get("mentions").is_none(), "{sends:?}");
+
+        // The same rules apply to a non-WhatsApp group (Telegram).
+        let url = format!("/api/v1/chats/{}/messages", telegram.id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "hi", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("mention_all is only supported")),
+            "{body}"
+        );
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "hi @all"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends[1]["text"], "hi @all");
+        assert!(sends[1].get("mentions").is_none(), "{sends:?}");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn mention_all_works_on_the_account_path_and_honours_capabilities() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mention-all-account").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let participant = ChatParticipant {
+            id: "420111@s.whatsapp.net".to_owned(),
+            name: Some("Anna".to_owned()),
+            phone_number: None,
+            admin: None,
+        };
+
+        // Account-backed WhatsApp group sends through the account route.
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let chat = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-account-mention-all@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        storage
+            .replace_chat_participants(chat.id, &[participant.clone()])
+            .await
+            .expect("participants");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "@all ahoj", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "@all ahoj");
+        assert_eq!(sends[0]["mentions"], json!(["420111@s.whatsapp.net"]));
+
+        // An empty participant list is not an error; the text is sent alone.
+        let empty = seed_group_chat(
+            &storage,
+            "Empty",
+            "120363-empty-mention-all@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", empty.id),
+                &json!({"text": "ahoj", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends[1]["text"], "ahoj");
+        assert!(sends[1].get("mentions").is_none(), "{sends:?}");
+
+        // A WhatsApp account without the mentions capability cannot use the
+        // flag; a manual `@all` stays plain text instead of erroring.
+        let mut no_mentions = Source::Whatsapp.capabilities();
+        no_mentions.mentions = false;
+        let muted = make_account(&server, user.id, Source::Whatsapp, no_mentions).await;
+        let chat = seed_group_chat(
+            &storage,
+            "No mentions",
+            "120363-no-mentions@g.us",
+            Source::Whatsapp,
+            Some(muted.id),
+        )
+        .await;
+        storage
+            .replace_chat_participants(chat.id, &[participant.clone()])
+            .await
+            .expect("participants");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "@all ahoj", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability", "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "@all ahoj"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert_eq!(sends[2]["text"], "@all ahoj");
+        assert!(sends[2].get("mentions").is_none(), "{sends:?}");
     }
 
     #[allow(clippy::too_many_lines)]

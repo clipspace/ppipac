@@ -451,7 +451,10 @@ function parseSendRequest(body: unknown): SendRequest {
     view_once: optionalBoolean(record, "view_once", false),
     media,
     poll,
-    mentions: optionalStringArray(record, "mentions"),
+    // WhatsApp groups can hold over 1024 people, so the old 64-item cap would
+    // drop the tail of a mention-all send. 2048 leaves headroom above the
+    // protocol maximum. Each JID is still bounded by `optionalStringArray`.
+    mentions: optionalStringArray(record, "mentions", 2_048),
   };
 }
 

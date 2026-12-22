@@ -82,4 +82,28 @@ describe("bridge HTTP surface", () => {
     expect(response.statusCode).toBe(400);
     expect(response.json().error.code).toBe("bad_request");
   });
+
+  it("accepts group-sized mention lists and rejects one over the cap", async () => {
+    const mentions = (count: number) =>
+      Array.from({ length: count }, (_, index) => `${1_000_000 + index}@s.whatsapp.net`);
+    const send = (count: number) =>
+      app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/send`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { remote_id: "120363041208266147@g.us", text: "@all", mentions: mentions(count) },
+      });
+
+    // The old 64-item cap would have rejected these; parsing now succeeds and
+    // only the missing session fails the request.
+    for (const count of [70, 1024, 2048]) {
+      const response = await send(count);
+      expect(response.statusCode).toBe(404);
+      expect(response.json().error.code).toBe("not_found");
+    }
+
+    const rejected = await send(2049);
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error.message).toBe("mentions has too many items");
+  });
 });

@@ -1198,6 +1198,12 @@ interface MessageCreateBase {
    * `@Name` into the token each network understands.
    */
   mentions?: string[];
+  /**
+   * Mention every member of a WhatsApp group. The server resolves the member
+   * list and sends the mention ids; the text may also contain a literal `@all`.
+   * Only supported in WhatsApp groups.
+   */
+  mention_all?: boolean;
 }
 
 export type MessageCreate = MessageCreateBase &

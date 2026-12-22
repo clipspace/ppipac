@@ -185,6 +185,37 @@ describe("group sends go through Baileys' own sendMessage", () => {
     }
   });
 
+  it("hands a full group's mention list to Baileys unchanged", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      // WhatsApp groups allow up to ~1024 members; the bridge must not trim
+      // the list it was given.
+      const mentions = Array.from(
+        { length: 1024 },
+        (_, index) => `${1_000_000 + index}@s.whatsapp.net`,
+      );
+      await session.send({
+        remote_id: GROUP_JID,
+        text: "@all ahoj",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: null,
+        mentions,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        GROUP_JID,
+        { text: "@all ahoj", mentions },
+        {},
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("sends voice notes as push-to-talk and plain audio as audio files", async () => {
     const events: BridgeEventPayload[] = [];
     const audio = { buffer: Buffer.from([1, 2, 3, 4]), contentType: "audio/ogg" };
