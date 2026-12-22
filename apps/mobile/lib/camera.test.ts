@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  CAMERA_MAX_VIDEO_SECONDS,
+  cameraAccessState,
+  captureToUploadAsset,
+  clampCameraZoom,
+  canSwitchCameraMode,
+  formatRecordingTime,
+  nextCameraFlash,
+  photoCapture,
+  recordingElapsed,
+  recordingProgress,
+  videoCapture,
+  zoomFromPinch,
+} from "./camera";
+
+describe("cameraAccessState", () => {
+  it("maps web to unsupported", () => {
+    expect(
+      cameraAccessState({ platform: "web", status: "granted" }),
+    ).toBe("unsupported");
+  });
+
+  it("waits for the first native status", () => {
+    expect(cameraAccessState({ platform: "ios", status: null })).toBe("checking");
+    expect(cameraAccessState({ platform: "android" })).toBe("checking");
+  });
+
+  it("grants, asks or blocks according to the OS response", () => {
+    expect(
+      cameraAccessState({ platform: "android", status: "granted" }),
+    ).toBe("granted");
+    expect(
+      cameraAccessState({
+        platform: "android",
+        status: "denied",
+        canAskAgain: true,
+      }),
+    ).toBe("request");
+    expect(
+      cameraAccessState({
+        platform: "ios",
+        status: "denied",
+        canAskAgain: false,
+      }),
+    ).toBe("blocked");
+  });
+});
+
+describe("camera control helpers", () => {
+  it("cycles photo flash off → auto → on → off", () => {
+    expect(nextCameraFlash("off")).toBe("auto");
+    expect(nextCameraFlash("auto")).toBe("on");
+    expect(nextCameraFlash("on")).toBe("off");
+  });
+
+  it("only switches mode when idle", () => {
+    expect(canSwitchCameraMode({ recording: false, capturing: false })).toBe(
+      true,
+    );
+    expect(canSwitchCameraMode({ recording: true, capturing: false })).toBe(
+      false,
+    );
+    expect(canSwitchCameraMode({ recording: false, capturing: true })).toBe(
+      false,
+    );
+  });
+
+  it("clamps zoom and pinch scale into 0..1", () => {
+    expect(clampCameraZoom(-1)).toBe(0);
+    expect(clampCameraZoom(0.4)).toBe(0.4);
+    expect(clampCameraZoom(2)).toBe(1);
+    expect(clampCameraZoom(Number.NaN)).toBe(0);
+    expect(zoomFromPinch(0, 1)).toBe(0);
+    expect(zoomFromPinch(0, 2)).toBeGreaterThan(0);
+    expect(zoomFromPinch(0.9, 4)).toBe(1);
+    expect(zoomFromPinch(0.5, 0)).toBe(0.5);
+    expect(zoomFromPinch(0, 0.5)).toBe(0);
+    expect(zoomFromPinch(Number.NaN, 2)).toBeGreaterThan(0);
+  });
+});
+
+describe("recording timer", () => {
+  it("formats a floored m:ss clock", () => {
+    expect(formatRecordingTime(0)).toBe("0:00");
+    expect(formatRecordingTime(7.9)).toBe("0:07");
+    expect(formatRecordingTime(59.9)).toBe("0:59");
+    expect(formatRecordingTime(CAMERA_MAX_VIDEO_SECONDS)).toBe("1:00");
+    expect(formatRecordingTime(3661)).toBe("1:01:01");
+  });
+
+  it("reads bad input as 0:00", () => {
+    expect(formatRecordingTime(-3)).toBe("0:00");
+    expect(formatRecordingTime(null)).toBe("0:00");
+    expect(formatRecordingTime(undefined)).toBe("0:00");
+    expect(formatRecordingTime(Number.NaN)).toBe("0:00");
+  });
+
+  it("computes elapsed seconds safely", () => {
+    expect(recordingElapsed(1000, 3500)).toBe(2.5);
+    expect(recordingElapsed(3000, 1000)).toBe(0);
+    expect(recordingElapsed(Number.NaN, 1000)).toBe(0);
+  });
+
+  it("clamps progress to 0..1 and respects the maximum", () => {
+    expect(recordingProgress(0)).toBe(0);
+    expect(recordingProgress(-4)).toBe(0);
+    expect(recordingProgress(15)).toBe(0.25);
+    expect(recordingProgress(999)).toBe(1);
+    expect(recordingProgress(15, 30)).toBe(0.5);
+    expect(recordingProgress(15, 0)).toBe(0.25);
+  });
+});
+
+describe("capture mapping", () => {
+  it("turns a camera picture into a JPEG upload asset", () => {
+    const capture = photoCapture(
+      { uri: "file:///cache/Camera/photo.jpg", width: 1080, height: 1920, format: "jpg" },
+      1_700_000_000_000,
+    );
+    expect(capture).toEqual({
+      uri: "file:///cache/Camera/photo.jpg",
+      width: 1080,
+      height: 1920,
+      mimeType: "image/jpeg",
+      fileName: "photo-1700000000000.jpg",
+    });
+    expect(captureToUploadAsset(capture)).toEqual({
+      uri: "file:///cache/Camera/photo.jpg",
+      name: "photo-1700000000000.jpg",
+      type: "image/jpeg",
+    });
+  });
+
+  it("keeps a PNG capture honest if the platform returns one", () => {
+    const capture = photoCapture(
+      { uri: "blob:picture", format: "png" },
+      42,
+    );
+    expect(capture.mimeType).toBe("image/png");
+    expect(capture.fileName).toBe("photo-42.png");
+  });
+
+  it("maps Android mp4 and iOS mov recordings with their real container", () => {
+    const android = videoCapture(
+      { uri: "file:///cache/Camera/video.mp4", fileSize: 2048 },
+      1000,
+      7.4,
+    );
+    expect(android).toEqual({
+      uri: "file:///cache/Camera/video.mp4",
+      mimeType: "video/mp4",
+      fileName: "video-1000.mp4",
+      fileSize: 2048,
+      duration: 7.4,
+    });
+    expect(captureToUploadAsset(android)).toEqual({
+      uri: "file:///cache/Camera/video.mp4",
+      name: "video-1000.mp4",
+      type: "video/mp4",
+      size: 2048,
+    });
+
+    const ios = videoCapture(
+      { uri: "file:///var/mobile/Camera/ABC.mov?token=1" },
+      2000,
+      NaN,
+    );
+    expect(ios.mimeType).toBe("video/quicktime");
+    expect(ios.fileName).toBe("video-2000.mov");
+    expect(ios.duration).toBe(0);
+    expect(ios.fileSize).toBeUndefined();
+  });
+
+  it("falls back to mp4 for unknown recording extensions", () => {
+    const capture = videoCapture(
+      { uri: "file:///cache/Camera/recording", fileSize: 0 },
+      3000,
+      -1,
+    );
+    expect(capture.mimeType).toBe("video/mp4");
+    expect(capture.fileName).toBe("video-3000.mp4");
+    expect(capture.fileSize).toBeUndefined();
+    expect(capture.duration).toBe(0);
+  });
+});

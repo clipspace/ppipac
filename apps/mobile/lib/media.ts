@@ -82,7 +82,7 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
   if (!asset) return null;
   // Keep a copy in the phone's gallery by default, the same way the system
   // camera app would. A denied permission must not block attaching the shot.
-  await archiveCapturedPhoto(asset.uri);
+  await archiveCapturedMedia(asset.uri);
   const mime = asset.mimeType ?? "image/jpeg";
   return {
     uri: asset.uri,
@@ -94,11 +94,12 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
 }
 
 /**
- * Best-effort gallery copy for a camera capture: the photo still attaches when
- * the user has not allowed gallery writes. Downloads that the user explicitly
- * saves use `savePhotoFile`, which reports a denied permission honestly.
+ * Best-effort gallery copy for a camera capture (photo or video): the media
+ * still attaches when the user has not allowed gallery writes. Downloads that
+ * the user explicitly saves use `savePhotoFile`, which reports a denied
+ * permission honestly.
  */
-async function archiveCapturedPhoto(uri: string): Promise<void> {
+export async function archiveCapturedMedia(uri: string): Promise<void> {
   if (Platform.OS === "web") return;
   try {
     const MediaLibrary = await import("expo-media-library");

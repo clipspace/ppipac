@@ -21,7 +21,9 @@
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "ppipac needs access to your photos so you can send them in a conversation.",
         "NSPhotoLibraryAddUsageDescription": "ppipac needs access to save photos from conversations to your library.",
-        "NSFaceIDUsageDescription": "ppipac uses Face ID to release the vault key saved on this device."
+        "NSFaceIDUsageDescription": "ppipac uses Face ID to release the vault key saved on this device.",
+        "NSCameraUsageDescription": "ppipac needs access to your camera so you can take photos and record videos in a conversation.",
+        "NSMicrophoneUsageDescription": "ppipac needs access to your microphone so videos you record in a conversation have sound."
       }
     },
     "android": {
@@ -42,7 +44,9 @@
         "RECEIVE_SMS",
         "READ_SMS",
         "READ_PHONE_STATE",
-        "RECEIVE_BOOT_COMPLETED"
+        "RECEIVE_BOOT_COMPLETED",
+        "CAMERA",
+        "RECORD_AUDIO"
       ],
       "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
       "googleServicesFile": "./google-services.json"
@@ -75,6 +79,15 @@
         "expo-image-picker",
         {
           "photosPermission": "ppipac needs access to your photos so you can send them in a conversation."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "ppipac needs access to your camera so you can take photos and record videos in a conversation.",
+          "microphonePermission": "ppipac needs access to your microphone so videos you record in a conversation have sound.",
+          "recordAudioAndroid": true,
+          "barcodeScannerEnabled": false
         }
       ],
       "expo-sharing",

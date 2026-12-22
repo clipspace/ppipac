@@ -100,6 +100,14 @@ export default function WorkspaceLayout() {
             }}
           />
           <Stack.Screen
+            name="camera"
+            options={{
+              animation: "fade",
+              presentation: "fullScreenModal",
+              gestureEnabled: false,
+            }}
+          />
+          <Stack.Screen
             name="assistant"
             options={{ presentation: "modal", animation: "slide_from_bottom" }}
           />

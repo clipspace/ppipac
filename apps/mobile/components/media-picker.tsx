@@ -431,7 +431,7 @@ export function MediaPicker({
           onPress={onCamera}
           disabled={limit <= 0}
           accessibilityRole="button"
-          accessibilityLabel={t("media.picker.cameraA11y")}
+          accessibilityLabel={t("composer.camera")}
           style={({ pressed }) => [
             styles.camera,
             limit <= 0 ? styles.sourceDisabled : null,

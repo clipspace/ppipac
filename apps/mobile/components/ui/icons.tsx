@@ -56,7 +56,11 @@ export type IconName =
   | "pin"
   | "star"
   | "fingerprint"
-  | "link";
+  | "link"
+  | "flip"
+  | "flash"
+  | "flashOff"
+  | "grid";
 
 export function Icon({
   name,
@@ -386,6 +390,29 @@ export function Icon({
         <>
           <Path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.2 1.2" {...stroke} />
           <Path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.2-1.2" {...stroke} />
+        </>
+      ) : null}
+      {name === "flip" ? (
+        <>
+          <Path d="M4 9a8 8 0 0 1 14-3" {...stroke} />
+          <Path d="M18 2v4h-4" {...stroke} />
+          <Path d="M20 15a8 8 0 0 1-14 3" {...stroke} />
+          <Path d="M6 22v-4h4" {...stroke} />
+        </>
+      ) : null}
+      {name === "flash" ? (
+        <Path d="M13 2 5 13h6l-1 9 8-11h-6l1-9Z" {...stroke} />
+      ) : null}
+      {name === "flashOff" ? (
+        <>
+          <Path d="M13 2 5 13h6l-1 9 8-11h-6l1-9Z" {...stroke} />
+          <Line x1="3" y1="3" x2="21" y2="21" {...stroke} />
+        </>
+      ) : null}
+      {name === "grid" ? (
+        <>
+          <Rect x={4} y={4} width={16} height={16} rx={1.5} {...stroke} />
+          <Path d="M9.33 4v16M14.67 4v16M4 9.33h16M4 14.67h16" {...stroke} />
         </>
       ) : null}
     </Svg>

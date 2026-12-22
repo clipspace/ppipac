@@ -37,10 +37,10 @@ import {
   imageSource,
   kindForMime,
   pickAudio,
-  pickCameraImage,
   pickDocument,
   uploadAsset,
 } from "@/lib/media";
+import { openCameraCapture } from "@/lib/camera-route";
 import { openGalleryPicker } from "@/lib/media-picker-route";
 import { composerAction } from "@/lib/composer-action";
 import { replyReducer } from "@/lib/composer-reply";
@@ -365,6 +365,8 @@ export const Composer = memo(function Composer({
   const uploadSeq = useRef(0);
   /** Synchronous mirror of `staged`, so rapid paste/upload calls see the cap. */
   const stagedRef = useRef<Staged[]>([]);
+  /** False once the composer unmounts, so a camera result cannot upload into a dead screen. */
+  const mountedRef = useRef(true);
   /** How many upload batches/attachments are active; `uploading` stays true until 0. */
   const pendingUploadsRef = useRef(0);
   /** Photo uploads run one batch at a time so progress and slots stay honest. */
@@ -391,6 +393,13 @@ export const Composer = memo(function Composer({
   // iOS). The server accepts audio/mp4 for exactly this path.
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder, 200);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (editing) {
@@ -953,8 +962,9 @@ export const Composer = memo(function Composer({
     }
   }
 
-  /** One photo straight from the camera. */
-  async function attachCameraPhoto() {
+  /** One photo or video straight from our in-app camera. */
+  async function attachCamera() {
+    const fromPicker = pickerOpen;
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
@@ -963,10 +973,18 @@ export const Composer = memo(function Composer({
       return;
     }
     try {
-      const asset = await pickCameraImage();
-      if (!asset) return;
-      await uploadPhotos([asset]);
+      // Let the attachment sheet finish closing before pushing the camera
+      // modal, so two modals are never on screen at once.
+      if (fromPicker) {
+        await new Promise((resolve) => setTimeout(resolve, SHEET_CLOSE_MS));
+      }
+      if (!mountedRef.current) return;
+      const assets = await openCameraCapture(photoRoom);
+      if (!mountedRef.current) return;
+      if (assets.length === 0) return;
+      await uploadPhotos(assets);
     } catch (cause) {
+      if (!mountedRef.current) return;
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     }
   }
@@ -1783,7 +1801,7 @@ export const Composer = memo(function Composer({
               onPress={() => {
                 if (uploading || editing || photoRoom <= 0) return;
                 tapLight();
-                void attachCameraPhoto();
+                void attachCamera();
               }}
               disabled={uploading || Boolean(editing) || photoRoom <= 0}
               accessibilityRole="button"
@@ -1905,7 +1923,7 @@ export const Composer = memo(function Composer({
         limit={photoRoom}
         onClose={() => setPickerOpen(false)}
         onAdd={attachExistingPhotos}
-        onCamera={() => void attachCameraPhoto()}
+        onCamera={() => void attachCamera()}
         onPhone={() => void attachDevicePhotos()}
       />
 
