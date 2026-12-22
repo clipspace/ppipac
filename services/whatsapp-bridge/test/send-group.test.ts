@@ -24,7 +24,12 @@ interface FakeSocket {
   ev: { on: (event: string, handler: (payload: unknown) => void) => void };
   sendMessage: ReturnType<typeof vi.fn>;
   relayMessage: ReturnType<typeof vi.fn>;
+  readMessages: ReturnType<typeof vi.fn>;
+  sendPresenceUpdate: ReturnType<typeof vi.fn>;
   groupMetadata: ReturnType<typeof vi.fn>;
+  signalRepository: {
+    lidMapping: { getPNForLID: ReturnType<typeof vi.fn> };
+  };
   user: { id: string };
   end: ReturnType<typeof vi.fn>;
   logout: ReturnType<typeof vi.fn>;
@@ -51,11 +56,16 @@ vi.mock("baileys", async (importOriginal) => {
         messageTimestamp: 1_800_000_000,
       })),
       relayMessage: vi.fn(async () => "3EB0RELAYED"),
+      readMessages: vi.fn(async () => {}),
+      sendPresenceUpdate: vi.fn(async () => {}),
       groupMetadata: vi.fn(async () => ({
         id: GROUP_JID,
         subject: "group",
         participants: [{ id: "420792266256@s.whatsapp.net" }],
       })),
+      signalRepository: {
+        lidMapping: { getPNForLID: vi.fn(async () => null) },
+      },
       user: { id: "420792266256@s.whatsapp.net" },
       end: vi.fn(async () => {}),
       logout: vi.fn(async () => {}),
@@ -391,6 +401,123 @@ describe("a rejected stanza is not a green tick", () => {
       if (failed?.type !== "receipt") throw new Error("not a receipt");
       expect(failed.data.message_remote_ids).toEqual([FAILED_ID]);
       expect(failed.data.chat_remote_id).toBe(GROUP_JID);
+    } finally {
+      await session.stop();
+    }
+  });
+});
+
+describe("outbound addressing follows a known LID→PN twin", () => {
+  const LID = "125413296730353@lid";
+  const PN = "420602051566@s.whatsapp.net";
+
+  it("uses the PN on send, poll, react, edit, delete, read and typing", async () => {
+    const session = await startedSession([]);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      socket.signalRepository.lidMapping.getPNForLID.mockResolvedValue(PN);
+
+      await session.send({
+        remote_id: LID,
+        text: "hello",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        PN,
+        { text: "hello" },
+        {},
+      );
+
+      await session.send({
+        remote_id: LID,
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: { question: "Lunch?", options: ["Pizza", "Sushi"] },
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        PN,
+        expect.objectContaining({ poll: expect.objectContaining({ name: "Lunch?" }) }),
+        {},
+      );
+
+      await session.react({
+        remote_id: LID,
+        message_remote_id: "m1",
+        emoji: "👍",
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        PN,
+        expect.objectContaining({
+          react: expect.objectContaining({
+            key: expect.objectContaining({ remoteJid: PN }),
+          }),
+        }),
+      );
+
+      await session.edit({
+        remote_id: LID,
+        message_remote_id: "m1",
+        text: "edited",
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        PN,
+        expect.objectContaining({
+          edit: expect.objectContaining({ remoteJid: PN }),
+        }),
+      );
+
+      await session.delete({
+        remote_id: LID,
+        message_remote_id: "m1",
+        for_everyone: true,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        PN,
+        expect.objectContaining({
+          delete: expect.objectContaining({ remoteJid: PN }),
+        }),
+      );
+
+      await session.read({ remote_id: LID, message_remote_ids: ["m1"] });
+      expect(socket.readMessages).toHaveBeenLastCalledWith([
+        { remoteJid: PN, id: "m1" },
+      ]);
+
+      await session.typing({ remote_id: LID, is_typing: true });
+      expect(socket.sendPresenceUpdate).toHaveBeenLastCalledWith(
+        "composing",
+        PN,
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("keeps the LID when no PN twin is known", async () => {
+    const session = await startedSession([]);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      socket.signalRepository.lidMapping.getPNForLID.mockResolvedValue(null);
+      await session.send({
+        remote_id: LID,
+        text: "hello",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        LID,
+        { text: "hello" },
+        {},
+      );
     } finally {
       await session.stop();
     }

@@ -229,9 +229,17 @@ describe("timestamp and JID helpers", () => {
     expect(chatTitleFallback("15551234567@s.whatsapp.net", "direct")).toBe(
       "+15551234567",
     );
-    // A LID has neither a display name nor a phone number.
-    expect(chatTitleFallback("28183659290703@lid", "direct")).toBe("");
-    expect(chatTitleFallback("28183659290703@hosted.lid", "direct")).toBe("");
+    // A LID has no display name or phone number; its bare user part keeps the
+    // direct chat titled without pretending to be a phone.
+    expect(chatTitleFallback("28183659290703@lid", "direct")).toBe(
+      "28183659290703",
+    );
+    expect(chatTitleFallback("28183659290703@hosted.lid", "direct")).toBe(
+      "28183659290703",
+    );
+    expect(chatTitleFallback("28183659290703:4@lid", "direct")).toBe(
+      "28183659290703",
+    );
     expect(chatTitleFallback("28183659290703@lid", "direct", "Daniel")).toBe(
       "Daniel",
     );

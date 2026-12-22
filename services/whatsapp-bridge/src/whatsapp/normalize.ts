@@ -643,6 +643,12 @@ export function pnJidFromPhone(value: string | null | undefined): string | null 
  * too, but "+120363041208266147" reads like a stranger's number and would
  * replace the real subject once the group metadata syncs, so groups and
  * channels stay unnamed until a subject arrives.
+ *
+ * A LID is an opaque identity, not a phone number, so it never becomes
+ * "+<digits>". Its user part is still the only stable label available when no
+ * contact name is known, and an empty title would leave the chat blank in the
+ * inbox (the server only fills a LID label into an empty candidate), so the
+ * bare user part is returned instead.
  */
 export function chatTitleFallback(
   jid: string,
@@ -651,7 +657,10 @@ export function chatTitleFallback(
 ): string {
   if (typeof name === "string" && name !== "") return name;
   if (kind === "group" || kind === "channel") return "";
-  if (isLidJid(jid)) return "";
+  if (isLidJid(jid)) {
+    const user = normalizeUserJid(jid).split("@")[0]?.split(":")[0] ?? "";
+    return user === "" ? jid : user;
+  }
   return toE164(jid) ?? jid;
 }
 

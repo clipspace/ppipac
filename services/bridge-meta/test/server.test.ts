@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
 
+import { BridgeUnavailableError } from "../src/errors.js";
 import { buildServer } from "../src/server.js";
+import type { MetaSessionManager } from "../src/sessions/manager.js";
 import {
   FACEBOOK_ACCOUNT_ID,
   TOKEN,
@@ -115,6 +117,34 @@ describe("bridge-meta HTTP surface", () => {
       headers: { "x-bridge-token": TOKEN },
     });
     expect(unknown.statusCode).toBe(404);
+  });
+
+  it("answers 503 for a transient avatar miss so it is not cached as absent", async () => {
+    // Contract with apps/server: 200 `{url:null}` means "confidently no
+    // avatar" (cached for the long absent TTL), a non-2xx means "unknown,
+    // retry later" (short TTL). A failed refresh must use the latter.
+    const app = buildServer(testConfig(), {
+      manager: {
+        profilePicture: async () => {
+          throw new BridgeUnavailableError(
+            "Instagram profile picture is temporarily unavailable.",
+            503,
+          );
+        },
+        shutdown: async () => {},
+      } as unknown as MetaSessionManager,
+    });
+    try {
+      const response = await app.inject({
+        method: "GET",
+        url: `/accounts/${FACEBOOK_ACCOUNT_ID}/profile-picture?remote_id=psid-1`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(response.statusCode).toBe(503);
+      expect(response.json().error.code).toBe("bridge_unavailable");
+    } finally {
+      await app.close();
+    }
   });
 
   it("rejects a malformed start body", async () => {

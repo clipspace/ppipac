@@ -148,6 +148,8 @@ class FakeInstagram {
   pageCalls = 0;
   leaveError: Error | null = null;
   failReaction: Error | null = null;
+  /** Returned once by the next broadcast instead of the default response. */
+  nextBroadcastResult: unknown = null;
 
   private recordBroadcast(
     threadId: string,
@@ -158,6 +160,11 @@ class FakeInstagram {
       item: options.item,
       ...(options.form === undefined ? {} : { form: options.form }),
     });
+    if (this.nextBroadcastResult !== null) {
+      const result = this.nextBroadcastResult;
+      this.nextBroadcastResult = null;
+      return result;
+    }
     switch (options.item) {
       case "text":
         return { payload: { item_id: `out-${this.broadcasts.length}` } };
@@ -952,13 +959,13 @@ describe("InstagramUserSession", () => {
     expect(messages[0]?.message.sender_avatar).toBe(
       "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
     );
+    await expect(session.profilePicture("unknown")).resolves.toBeNull();
     await expect(session.profilePicture("t-avatars")).resolves.toBe(
       "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
     );
     await expect(session.profilePicture("7")).resolves.toBe(
       "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
     );
-    await expect(session.profilePicture("unknown")).resolves.toBeNull();
     await session.stop();
   });
 
@@ -1043,6 +1050,35 @@ describe("InstagramUserSession", () => {
     expect(client.seen).toEqual(["m1"]);
     await session.delete({ remote_id: "t1", message_remote_id: "m1", for_everyone: true });
     expect(client.deleted).toEqual(["m1"]);
+    await session.stop();
+  });
+
+  it("takes the sent id from the message_metadata entry that has one", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    // The first metadata entry belongs to something else (no item_id); the
+    // sent id is in the second one. Index 0 must not decide the ack.
+    client.nextBroadcastResult = {
+      message_metadata: [
+        { client_context: "ctx-other" },
+        { item_id: "meta-item-2", client_context: "ctx-sent" },
+      ],
+    };
+    const sent = await session.send({
+      remote_id: "t1",
+      kind: "text",
+      text: "metadata",
+      media: null,
+      poll: null,
+      reply_to: null,
+      thread_id: null,
+      quick_replies: null,
+      template: null,
+    });
+    expect(sent.remote_message_id).toBe("meta-item-2");
     await session.stop();
   });
 
@@ -1313,6 +1349,57 @@ describe("InstagramUserSession", () => {
     }
   });
 
+  it("throttles state writes during polls and flushes on stop", async () => {
+    events = [];
+    const store = new MemoryInstagramStateStore();
+    const save = vi.spyOn(store, "save");
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("s1", "one")])]];
+    const session = new InstagramUserSession(
+      context({}),
+      () => client.asClient(),
+      store,
+    );
+    await startSynced(session);
+    const afterStart = save.mock.calls.length;
+    expect(afterStart).toBeGreaterThan(0);
+
+    type PersistInternals = {
+      syncInbox(): Promise<void>;
+      lastPersistedAt: number;
+    };
+    const internals = session as unknown as PersistInternals;
+    // A new item makes the state dirty, but a write inside the throttle
+    // window is skipped: the JSON blob is not rewritten on every poll.
+    internals.lastPersistedAt = Date.now();
+    client.pages = [[thread([item("s1", "one"), item("s2", "two", "1700000002000000")])]];
+    await internals.syncInbox();
+    expect(save.mock.calls.length).toBe(afterStart);
+
+    // Once the window has passed the next poll flushes the pending state.
+    internals.lastPersistedAt = Date.now() - 10_000;
+    client.pages = [[thread([item("s1", "one"), item("s2", "two", "1700000002000000")])]];
+    await internals.syncInbox();
+    expect(save.mock.calls.length).toBe(afterStart + 1);
+
+    // A dirty state is flushed on stop even inside the window.
+    internals.lastPersistedAt = Date.now();
+    client.pages = [
+      [
+        thread([
+          item("s1", "one"),
+          item("s2", "two", "1700000002000000"),
+          item("s3", "three", "1700000003000000"),
+        ]),
+      ],
+    ];
+    await internals.syncInbox();
+    expect(save.mock.calls.length).toBe(afterStart + 1);
+    await session.stop();
+    expect(save.mock.calls.length).toBe(afterStart + 2);
+    expect(store.load(INSTAGRAM_ACCOUNT_ID)?.threads["t1"]?.itemId).toBe("s3");
+  });
+
   it("parses incoming Instagram quote replies and advertises replies", async () => {
     events = [];
     const client = new FakeInstagram();
@@ -1504,8 +1591,69 @@ describe("InstagramUserSession", () => {
     );
     await startSynced(failingSession);
     failing.inboxErrors.push(new Error("inbox down"));
-    await expect(failingSession.profilePicture("t-avatar")).resolves.toBeNull();
+    // A failed refresh is not evidence that the avatar is absent: the route
+    // must answer 503 so the server keeps its short-lived unknown cache.
+    await expect(
+      failingSession.profilePicture("t-avatar"),
+    ).rejects.toMatchObject({
+      code: "bridge_unavailable",
+      statusCode: 503,
+    });
     await failingSession.stop();
+  });
+
+  it("reports a transient avatar miss when an expired URL cannot be refreshed", async () => {
+    events = [];
+    const expired =
+      "https://scontent.example/friend.jpg?stp=dst-jpg_s320x320&oe=00000001";
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        {
+          ...thread([item("m1", "hello")]),
+          thread_id: "t-expired",
+          users: [
+            {
+              pk: 7,
+              username: "friend",
+              full_name: "Friend",
+              profile_pic_url: expired,
+            },
+            { pk: 42, username: "me", full_name: "Me" },
+          ],
+        },
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    client.inboxErrors.push(new Error("inbox down"));
+    await expect(session.profilePicture("t-expired")).rejects.toMatchObject({
+      code: "bridge_unavailable",
+    });
+    await session.stop();
+  });
+
+  it("reports an absent avatar for a known user with no picture", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        {
+          ...thread([item("m1", "hello")]),
+          thread_id: "t-no-pic",
+          users: [
+            { pk: 7, username: "friend", full_name: "Friend" },
+            { pk: 42, username: "me", full_name: "Me" },
+          ],
+        },
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    // user.info also answers without a profile picture, so this is a
+    // confirmed absence rather than a guessed one.
+    await expect(session.profilePicture("7")).resolves.toBeNull();
+    await session.stop();
   });
 
   it("reports an error when there is no saved session yet", async () => {

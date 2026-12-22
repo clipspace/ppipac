@@ -624,7 +624,9 @@ class BaileysSession implements WhatsAppSession {
 
   async send(request: SendRequest): Promise<SendResult> {
     const sock = this.requireSocket();
-    const jid = request.remote_id;
+    // Address the phone-number twin when the LID mapping knows it; an unknown
+    // LID stays a LID (never invent a PN).
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
 
     if (request.poll !== null) {
       return this.sendPoll(sock, jid, request);
@@ -773,11 +775,12 @@ class BaileysSession implements WhatsAppSession {
 
   async react(request: ReactRequest): Promise<void> {
     const sock = this.requireSocket();
-    await sock.sendMessage(request.remote_id, {
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    await sock.sendMessage(jid, {
       react: {
         // WhatsApp removes a reaction when the text is empty.
         text: request.remove === true ? "" : request.emoji,
-        key: this.messageKey(request.remote_id, request.message_remote_id),
+        key: this.messageKey(jid, request.message_remote_id),
       },
     });
   }
@@ -920,10 +923,11 @@ class BaileysSession implements WhatsAppSession {
 
   async edit(request: EditRequest): Promise<void> {
     const sock = this.requireSocket();
-    await sock.sendMessage(request.remote_id, {
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    await sock.sendMessage(jid, {
       text: request.text,
       edit: {
-        remoteJid: request.remote_id,
+        remoteJid: jid,
         fromMe: true,
         id: request.message_remote_id,
       },
@@ -933,9 +937,10 @@ class BaileysSession implements WhatsAppSession {
   async delete(request: DeleteRequest): Promise<void> {
     if (!request.for_everyone) return;
     const sock = this.requireSocket();
-    await sock.sendMessage(request.remote_id, {
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    await sock.sendMessage(jid, {
       delete: {
-        remoteJid: request.remote_id,
+        remoteJid: jid,
         fromMe: true,
         id: request.message_remote_id,
       },
@@ -944,9 +949,10 @@ class BaileysSession implements WhatsAppSession {
 
   async read(request: ReadRequest): Promise<void> {
     const sock = this.requireSocket();
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
     await sock.readMessages(
       request.message_remote_ids.map((id) => ({
-        remoteJid: request.remote_id,
+        remoteJid: jid,
         id,
       })),
     );
@@ -954,9 +960,10 @@ class BaileysSession implements WhatsAppSession {
 
   async typing(request: TypingRequest): Promise<void> {
     const sock = this.requireSocket();
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
     await sock.sendPresenceUpdate(
       request.is_typing ? "composing" : "paused",
-      request.remote_id,
+      jid,
     );
   }
 

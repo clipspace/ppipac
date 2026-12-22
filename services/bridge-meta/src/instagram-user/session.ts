@@ -164,6 +164,19 @@ interface SeenItem {
   timestamp: number;
 }
 
+/**
+ * Outcome of an on-demand avatar refresh.
+ *
+ * `absent` means the source positively answered "this chat/user has no
+ * avatar" and may be cached as such. `transient` means the answer is unknown
+ * (inbox/info request failed, or a known URL expired and could not be
+ * renewed) and must not be cached as "no avatar".
+ */
+type ProfileRefreshResult =
+  | { kind: "url"; url: string }
+  | { kind: "absent" }
+  | { kind: "transient" };
+
 const POLL_FLOOR_MS = 2_000;
 const POLL_CEILING_MS = 60_000;
 /** Inbox pages fetched on the one-time baseline import (~last 10/thread). */
@@ -176,6 +189,8 @@ const MAX_PROFILE_REFRESH_TRACKED = 500;
 const PROFILE_REFRESH_MIN_INTERVAL_MS = 30_000;
 /** Minimum time between inbox refreshes for different remote ids. */
 const PROFILE_REFRESH_GLOBAL_MIN_INTERVAL_MS = 5_000;
+/** Minimum time between synchronous state-file rewrites during polling. */
+const STATE_PERSIST_MIN_INTERVAL_MS = 5_000;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -495,7 +510,7 @@ export class InstagramUserSession implements MetaSession {
   private readonly profileRefreshAt = new Map<string, number>();
   private readonly profileRefreshInFlight = new Map<
     string,
-    Promise<string | null>
+    Promise<ProfileRefreshResult>
   >();
   private profileRefreshPromise: Promise<void> | null = null;
   private lastProfileRefreshAt = 0;
@@ -506,6 +521,7 @@ export class InstagramUserSession implements MetaSession {
   private stateInitializedAt = 0;
   private baselineMaxTimestampUs = 0;
   private stateDirty = false;
+  private lastPersistedAt = 0;
   private failures = 0;
 
   constructor(
@@ -598,7 +614,7 @@ export class InstagramUserSession implements MetaSession {
   }
 
   async stop(): Promise<void> {
-    this.persistState();
+    this.persistState(true);
     this.generation += 1;
     this.running = false;
     this.connected = false;
@@ -690,7 +706,10 @@ export class InstagramUserSession implements MetaSession {
         threadId: request.remote_id,
         timestamp: Date.parse(timestamp),
       });
-      this.persistState();
+      // A send is rare and the seen id guards against the echo being
+      // re-ingested, so write it immediately instead of waiting for the poll
+      // throttle.
+      this.persistState(true);
       // The private API response is the acceptance ack. Without this receipt
       // the server keeps the row pending and the 60 s unacked timer turns a
       // sent Instagram message into "failed". Deliver it after the send HTTP
@@ -1904,13 +1923,28 @@ export class InstagramUserSession implements MetaSession {
     );
   }
 
+  /**
+   * Current avatar URL for a chat or sender.
+   *
+   * Returns `null` only when the avatar is confidently absent (group thread,
+   * or an inbox/user record with no picture). When the answer is unknown
+   * because a refresh failed, this throws `BridgeUnavailableError` (HTTP 503)
+   * so the server keeps its short-lived "unknown" cache instead of storing
+   * "no avatar" for the long absent-avatar TTL.
+   */
   async profilePicture(remoteId: string): Promise<string | null> {
     const cached = this.profileLookup(remoteId);
     if (cached.emptyByDesign) return null;
     if (cached.url !== null && !profileUrlExpired(cached.url)) {
       return cached.url;
     }
-    return await this.refreshProfile(remoteId);
+    const refreshed = await this.refreshProfile(remoteId);
+    if (refreshed.kind === "url") return refreshed.url;
+    if (refreshed.kind === "absent") return null;
+    throw new BridgeUnavailableError(
+      "Instagram profile picture is temporarily unavailable.",
+      503,
+    );
   }
 
   private profileLookup(remoteId: string): {
@@ -1952,24 +1986,28 @@ export class InstagramUserSession implements MetaSession {
    * same id is in flight, and globally rate-limited so an avatar proxy burst
    * cannot become an inbox storm.
    */
-  private async refreshProfile(remoteId: string): Promise<string | null> {
+  private async refreshProfile(remoteId: string): Promise<ProfileRefreshResult> {
     const inFlight = this.profileRefreshInFlight.get(remoteId);
     if (inFlight !== undefined) return inFlight;
     const ig = this.ig;
-    if (ig === null || !this.running || !this.connected) return null;
+    if (ig === null || !this.running || !this.connected) {
+      // Cannot ask Instagram anything: the avatar may exist, so this is not
+      // evidence of absence.
+      return { kind: "transient" };
+    }
     const now = Date.now();
-    const freshCached = (): string | null => {
+    const freshCached = (): ProfileRefreshResult | null => {
       const lookup = this.profileLookup(remoteId);
       return lookup.url !== null && !profileUrlExpired(lookup.url)
-        ? lookup.url
+        ? { kind: "url", url: lookup.url }
         : null;
     };
     const previous = this.profileRefreshAt.get(remoteId);
     if (previous !== undefined && now - previous < PROFILE_REFRESH_MIN_INTERVAL_MS) {
-      return freshCached();
+      return freshCached() ?? { kind: "transient" };
     }
     if (now - this.lastProfileRefreshAt < PROFILE_REFRESH_GLOBAL_MIN_INTERVAL_MS) {
-      return freshCached();
+      return freshCached() ?? { kind: "transient" };
     }
     this.profileRefreshAt.delete(remoteId);
     this.profileRefreshAt.set(remoteId, now);
@@ -1982,37 +2020,53 @@ export class InstagramUserSession implements MetaSession {
         this.profileRefreshAt.delete(id);
       }
     }
-    const task = (async (): Promise<string | null> => {
+    const task = (async (): Promise<ProfileRefreshResult> => {
+      const generation = this.generation;
       try {
         await this.refreshThreadsFromInbox(ig);
-        const lookup = this.profileLookup(remoteId);
-        if (lookup.url !== null && !profileUrlExpired(lookup.url)) {
-          return lookup.url;
-        }
-        if (/^\d+$/.test(remoteId)) {
-          try {
-            const raw = await ig.user.info(remoteId);
-            const user = asRecord(raw);
-            const avatar = user === null ? null : instagramAvatarUrl(user);
-            if (avatar !== null) {
-              this.rememberUserAvatar(remoteId, avatar);
-              return avatar;
-            }
-          } catch (error) {
-            this.logger.debug(
-              { accountId: this.accountId, error: safeErrorMessage(error) },
-              "Instagram profile info lookup failed",
-            );
-          }
-        }
-        return null;
       } catch (error) {
         this.logger.debug(
           { accountId: this.accountId, error: safeErrorMessage(error) },
           "Instagram profile refresh failed",
         );
-        return null;
+        return { kind: "transient" };
       }
+      if (generation !== this.generation || !this.running || !this.connected) {
+        // The refresh was abandoned (stop/reconnect); its silence is not
+        // evidence that the avatar is absent.
+        return { kind: "transient" };
+      }
+      const lookup = this.profileLookup(remoteId);
+      if (lookup.url !== null && !profileUrlExpired(lookup.url)) {
+        return { kind: "url", url: lookup.url };
+      }
+      if (lookup.emptyByDesign) return { kind: "absent" };
+      let infoUnconfirmed = false;
+      if (/^\d+$/.test(remoteId)) {
+        try {
+          const raw = await ig.user.info(remoteId);
+          const user = asRecord(raw);
+          const avatar = user === null ? null : instagramAvatarUrl(user);
+          if (avatar !== null) {
+            this.rememberUserAvatar(remoteId, avatar);
+            return { kind: "url", url: avatar };
+          }
+          if (user === null) infoUnconfirmed = true;
+        } catch (error) {
+          infoUnconfirmed = true;
+          this.logger.debug(
+            { accountId: this.accountId, error: safeErrorMessage(error) },
+            "Instagram profile info lookup failed",
+          );
+        }
+      }
+      // An inbox record with no avatar is positive evidence of absence. An
+      // expired URL (we know an avatar exists) or an unknown id whose info
+      // lookup failed is not: report it as transient instead.
+      if (lookup.url !== null) return { kind: "transient" };
+      if (lookup.found) return { kind: "absent" };
+      if (infoUnconfirmed) return { kind: "transient" };
+      return { kind: "absent" };
     })();
     this.profileRefreshInFlight.set(remoteId, task);
     try {
@@ -2108,8 +2162,21 @@ export class InstagramUserSession implements MetaSession {
     }
   }
 
-  private persistState(): void {
+  /**
+   * Flush the sync state to the store.
+   *
+   * Polling marks state dirty on every new item, but rewriting the whole JSON
+   * synchronously on every poll is wasteful. Unless forced, writes are
+   * throttled; the state stays dirty and the next poll after the interval (or
+   * `stop()`) writes it. On a crash at most one interval of cursors is lost,
+   * which only means a few already-seen items are re-checked on restart.
+   */
+  private persistState(force = false): void {
     if (!this.stateDirty) return;
+    const now = Date.now();
+    if (!force && now - this.lastPersistedAt < STATE_PERSIST_MIN_INTERVAL_MS) {
+      return;
+    }
     const state: InstagramSyncState = {
       version: 1,
       initialized: this.stateInitialized,
@@ -2122,6 +2189,7 @@ export class InstagramUserSession implements MetaSession {
     try {
       this.stateStore.save(this.accountId, state);
       this.stateDirty = false;
+      this.lastPersistedAt = now;
     } catch (error) {
       this.logger.warn(
         { accountId: this.accountId, error: safeErrorMessage(error) },
@@ -2439,18 +2507,30 @@ function extractBroadcastResult(response: unknown): {
   const root = asRecord(response);
   if (root === null) return { itemId: null, clientContext: null };
   const payload = asRecord(root["payload"]);
+  // The metadata array can hold several entries and the interesting one is
+  // not always first (e.g. a per-thread entry without an id precedes the
+  // per-item entry). Scan for the first entry that actually carries each
+  // field instead of trusting index 0: losing the sent id makes the echo of
+  // our own message look like a new incoming one.
   const metadata = asArray(root["message_metadata"])
     .map(asRecord)
     .filter((entry): entry is Json => entry !== null);
-  const first = metadata[0];
+  const idEntry = metadata.find((entry) => asId(entry["item_id"]) !== null);
+  const contextEntry = metadata.find(
+    (entry) => asString(entry["client_context"]) !== null,
+  );
   const itemId =
     asId(payload?.["item_id"]) ??
     asId(root["item_id"]) ??
-    asId(first?.["item_id"]);
+    asId(idEntry?.["item_id"]) ??
+    null;
   const clientContext =
     asString(payload?.["client_context"]) ??
     asString(root["client_context"]) ??
-    asString(first?.["client_context"]);
+    // Pair the context with the entry that carried the id when possible.
+    asString(idEntry?.["client_context"]) ??
+    asString(contextEntry?.["client_context"]) ??
+    null;
   return { itemId, clientContext };
 }
 
