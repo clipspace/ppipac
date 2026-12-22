@@ -76,6 +76,14 @@ pub struct SendMessageRequest {
     /// JIDs the text mentions; `WhatsApp` draws them as tappable names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// Ask the bridge to mark the group-wide `@all` mention when the server
+    /// expanded one. Omitted from the wire when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mention_all: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -269,6 +277,10 @@ pub struct AccountSendRequest {
     /// JIDs the text mentions. Ignored by bridges without mention support.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// Ask the bridge to mark the group-wide `@all` mention when the server
+    /// expanded one. Omitted from the wire when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mention_all: bool,
 }
 
 #[derive(Debug, Serialize)]

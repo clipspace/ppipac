@@ -1992,6 +1992,10 @@ impl App {
             format!("{total} {}", if total == 1 { "vote" } else { "votes" })
         };
 
+        let has_voter_names = poll
+            .options
+            .iter()
+            .any(|option| !poll.voter_names_for_option(&option.id).is_empty());
         let mut card = column![
             row![
                 medium(truncate(&poll.question, 72), 15, theme::ink()),
@@ -2009,7 +2013,11 @@ impl App {
                     } else {
                         "one choice"
                     },
-                    if poll.anonymous { " · anonymous" } else { "" }
+                    if poll.anonymous && !has_voter_names {
+                        " · anonymous"
+                    } else {
+                        ""
+                    }
                 ),
                 10,
                 theme::moss()
@@ -2038,15 +2046,21 @@ impl App {
             } else {
                 format!("{count} · {}%", (fraction * 100.0).round())
             };
-            let voters = if poll.anonymous {
-                String::new()
+            let voter_names = poll.voter_names_for_option(&option.id);
+            let voters = if voter_names.is_empty() {
+                if poll.anonymous && count > 0 {
+                    "Anonymous votes".to_owned()
+                } else {
+                    String::new()
+                }
+            } else if voter_names.len() > 6 {
+                format!(
+                    "{} +{} more",
+                    voter_names[..6].join(", "),
+                    voter_names.len() - 6
+                )
             } else {
-                poll.voters_for(&option.id)
-                    .iter()
-                    .filter_map(|vote| vote.voter_name.clone())
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                voter_names.join(", ")
             };
             // Accent rings while a vote is possible; neutral fills once the
             // ballot is in; hollow neutral marks when only results remain.

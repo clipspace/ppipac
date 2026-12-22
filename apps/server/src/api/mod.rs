@@ -3100,23 +3100,42 @@ fn apply_mentions(
 
 /// Decide whether a send should mention every member of a WhatsApp group.
 ///
-/// An explicit `mention_all` flag outside a WhatsApp group is rejected because
-/// clients should only offer it there; a literal `@all` in the text is ordinary
-/// text everywhere else.
+/// An explicit `mention_all` flag outside a WhatsApp group is rejected in
+/// `send_message` because clients should only offer it there; a literal `@all`
+/// in the text is ordinary text everywhere else. A named participant whose
+/// display name is `all` wins over the automatic text-token expansion; an
+/// explicit flag still expands everyone. The token rule itself lives in
+/// [`contains_at_all`]: a standalone lowercase `@all` at a word boundary,
+/// case-sensitive by design.
 fn mention_all_applies(
     chat: &Chat,
     source: Source,
     text: Option<&str>,
     requested: bool,
-) -> Result<bool, AppError> {
+    named_all_requested: bool,
+) -> bool {
     let whatsapp_group = source == Source::Whatsapp && chat.kind == ChatKind::Group;
-    if requested && !whatsapp_group {
-        return Err(AppError::bad_request(
-            "mention_all is only supported in WhatsApp groups",
-        ));
-    }
-    Ok(whatsapp_group && (requested || text.is_some_and(contains_at_all)))
+    whatsapp_group && (requested || (!named_all_requested && text.is_some_and(contains_at_all)))
 }
+
+/// Whether the explicit named mentions pick a participant literally called
+/// `all` (case-insensitive), which makes a bare `@all` in the text refer to that
+/// person instead of the whole group.
+fn named_all_mention_requested(participants: &[ChatParticipant], requested: &[String]) -> bool {
+    requested.iter().any(|id| {
+        participants
+            .iter()
+            .find(|participant| &participant.id == id)
+            .and_then(|participant| participant.name.as_deref())
+            .map(str::trim)
+            .is_some_and(|name| name.eq_ignore_ascii_case("all"))
+    })
+}
+
+/// The bridge protocol accepts at most this many mention JIDs; rejecting the
+/// merged list here gives the client a clear 400 instead of an opaque bridge
+/// failure after the message row was already claimed.
+const MAX_MENTION_JIDS: usize = 2048;
 
 /// Append every mentionable member of a group to `mention_jids`, once each,
 /// leaving out the signed-in account when its phone number identifies it.
@@ -3237,29 +3256,58 @@ async fn send_message(
         .filter(|text| !text.trim().is_empty())
         .map(|text| text.trim().to_owned());
 
-    let mention_all = mention_all_applies(&chat, source, text.as_deref(), input.mention_all)?;
-    if (input.mention_all || !input.mentions.is_empty()) && !capabilities.mentions {
-        return Err(AppError::unsupported_capability(
-            "this source does not support mentions",
-        ));
-    }
-    let mention_all = mention_all && capabilities.mentions;
-    // Only members of this chat can be mentioned, and only while the text still
-    // carries their name — editing `@Anna` away drops the mention too.
-    let participants = if input.mentions.is_empty() && !mention_all {
-        Vec::new()
+    let (outbound_text, mention_jids, mention_all) = if input.poll.is_some() {
+        // A poll carries no caption text on the wire; mention settings belong
+        // to the poll payload and must not produce stray mention metadata.
+        (text.clone(), Vec::new(), false)
     } else {
-        chat_participants_for(&state, &session.user, &storage, &chat).await?
+        let whatsapp_group = source == Source::Whatsapp && chat.kind == ChatKind::Group;
+        if input.mention_all && !whatsapp_group {
+            return Err(AppError::bad_request(
+                "mention_all is only supported in WhatsApp groups",
+            ));
+        }
+        if (input.mention_all || !input.mentions.is_empty()) && !capabilities.mentions {
+            return Err(AppError::unsupported_capability(
+                "this source does not support mentions",
+            ));
+        }
+        let text_has_at_all = text.as_deref().is_some_and(contains_at_all);
+        // Only members of this chat can be mentioned, and only while the text
+        // still carries their name — editing `@Anna` away drops the mention too.
+        let participants = if input.mention_all
+            || !input.mentions.is_empty()
+            || (whatsapp_group && capabilities.mentions && text_has_at_all)
+        {
+            chat_participants_for(&state, &session.user, &storage, &chat).await?
+        } else {
+            Vec::new()
+        };
+        let named_all_requested = named_all_mention_requested(&participants, &input.mentions);
+        let mention_all = capabilities.mentions
+            && mention_all_applies(
+                &chat,
+                source,
+                text.as_deref(),
+                input.mention_all,
+                named_all_requested,
+            );
+        let (outbound_text, mut mention_jids) =
+            apply_mentions(text.as_deref(), &participants, &input.mentions);
+        if mention_all {
+            let phone_number = current_whatsapp_status(&state, session.user.id)
+                .await?
+                .phone_number;
+            let self_ids = group_self_ids(phone_number.as_deref());
+            append_mention_all(&participants, &self_ids, &mut mention_jids);
+        }
+        if mention_jids.len() > MAX_MENTION_JIDS {
+            return Err(AppError::bad_request(format!(
+                "too many mentions (maximum {MAX_MENTION_JIDS})"
+            )));
+        }
+        (outbound_text, mention_jids, mention_all)
     };
-    let (outbound_text, mut mention_jids) =
-        apply_mentions(text.as_deref(), &participants, &input.mentions);
-    if mention_all {
-        let phone_number = current_whatsapp_status(&state, session.user.id)
-            .await?
-            .phone_number;
-        let self_ids = group_self_ids(phone_number.as_deref());
-        append_mention_all(&participants, &self_ids, &mut mention_jids);
-    }
 
     let media = match input.media_ids.first() {
         Some(media_id) => Some(
@@ -3416,6 +3464,7 @@ async fn send_message(
             reply_to: reply_to_remote_id,
             thread_id: thread_id.clone(),
             mentions: mention_jids.clone(),
+            mention_all,
         };
         state
             .bridge_for(account.source)
@@ -3430,6 +3479,7 @@ async fn send_message(
             media: media_payload,
             poll: poll_payload,
             mentions: mention_jids.clone(),
+            mention_all,
         };
         state.bridge.send_message(session.user.id, &request).await
     } else {
@@ -5810,6 +5860,7 @@ async fn create_chat_poll(
             reply_to: None,
             thread_id: None,
             mentions: Vec::new(),
+            mention_all: false,
         };
         state
             .bridge_for(source)
@@ -5824,6 +5875,7 @@ async fn create_chat_poll(
             media: None,
             poll: poll.native.then(|| poll.clone()),
             mentions: Vec::new(),
+            mention_all: false,
         };
         state.bridge.send_message(session.user.id, &request).await
     } else {
@@ -7032,6 +7084,7 @@ async fn forward_message(
                 reply_to: None,
                 thread_id: None,
                 mentions: Vec::new(),
+                mention_all: false,
             };
             state
                 .bridge_for(source)
@@ -7046,6 +7099,7 @@ async fn forward_message(
                 media: media_payload,
                 poll: None,
                 mentions: Vec::new(),
+                mention_all: false,
             };
             state.bridge.send_message(session.user.id, &request).await
         } else {
@@ -18110,6 +18164,7 @@ mod tests {
                 "999888777666555@lid"
             ])
         );
+        assert_eq!(sends[0]["mention_all"], true);
 
         // Once the session knows the account's phone, both self rows are skipped.
         server
@@ -18144,6 +18199,7 @@ mod tests {
         assert_eq!(sends.len(), 2, "{sends:?}");
         assert_eq!(sends[1]["text"], "@all ahoj");
         assert_eq!(sends[1]["mentions"], expected);
+        assert_eq!(sends[1]["mention_all"], true);
 
         // Manual `@all` without the flag behaves the same.
         let (status, body) = server
@@ -18159,6 +18215,7 @@ mod tests {
         assert_eq!(sends.len(), 3, "{sends:?}");
         assert_eq!(sends[2]["text"], "ahoj @all!");
         assert_eq!(sends[2]["mentions"], expected);
+        assert_eq!(sends[2]["mention_all"], true);
 
         // A longer word that merely starts with `@all` is not a mention-all.
         let (status, body) = server
@@ -18174,6 +18231,7 @@ mod tests {
         assert_eq!(sends.len(), 4, "{sends:?}");
         assert_eq!(sends[3]["text"], "@allx ahoj");
         assert!(sends[3].get("mentions").is_none(), "{sends:?}");
+        assert!(sends[3].get("mention_all").is_none(), "{sends:?}");
     }
 
     #[tokio::test]
@@ -18233,6 +18291,7 @@ mod tests {
             sends[0]["mentions"],
             json!(["420111@s.whatsapp.net", "420222@s.whatsapp.net"])
         );
+        assert_eq!(sends[0]["mention_all"], true);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -18291,6 +18350,7 @@ mod tests {
         assert_eq!(sends.len(), 1, "{sends:?}");
         assert_eq!(sends[0]["text"], "hi @all");
         assert!(sends[0].get("mentions").is_none(), "{sends:?}");
+        assert!(sends[0].get("mention_all").is_none(), "{sends:?}");
 
         // The same rules apply to a non-WhatsApp group (Telegram).
         let url = format!("/api/v1/chats/{}/messages", telegram.id);
@@ -18322,6 +18382,7 @@ mod tests {
         assert_eq!(sends.len(), 2, "{sends:?}");
         assert_eq!(sends[1]["text"], "hi @all");
         assert!(sends[1].get("mentions").is_none(), "{sends:?}");
+        assert!(sends[1].get("mention_all").is_none(), "{sends:?}");
     }
 
     #[allow(clippy::too_many_lines)]
@@ -18374,6 +18435,7 @@ mod tests {
         assert_eq!(sends.len(), 1, "{sends:?}");
         assert_eq!(sends[0]["text"], "@all ahoj");
         assert_eq!(sends[0]["mentions"], json!(["420111@s.whatsapp.net"]));
+        assert_eq!(sends[0]["mention_all"], true);
 
         // An empty participant list is not an error; the text is sent alone.
         let empty = seed_group_chat(
@@ -18397,6 +18459,7 @@ mod tests {
         assert_eq!(sends.len(), 2, "{sends:?}");
         assert_eq!(sends[1]["text"], "ahoj");
         assert!(sends[1].get("mentions").is_none(), "{sends:?}");
+        assert_eq!(sends[1]["mention_all"], true);
 
         // A WhatsApp account without the mentions capability cannot use the
         // flag; a manual `@all` stays plain text instead of erroring.
@@ -18439,6 +18502,181 @@ mod tests {
         assert_eq!(sends.len(), 3, "{sends:?}");
         assert_eq!(sends[2]["text"], "@all ahoj");
         assert!(sends[2].get("mentions").is_none(), "{sends:?}");
+        assert!(sends[2].get("mention_all").is_none(), "{sends:?}");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn mention_all_is_suppressed_for_a_participant_named_all_and_capped() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mention-all-named-participant").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-mentioned-all-person@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let all_id = "420333@s.whatsapp.net";
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    ChatParticipant {
+                        id: all_id.to_owned(),
+                        name: Some("ALL".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                    ChatParticipant {
+                        id: "420444@s.whatsapp.net".to_owned(),
+                        name: Some("Anna".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                ],
+            )
+            .await
+            .expect("participants");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+
+        // Naming the person literally called "all" makes `@all` refer to that
+        // person, not the whole group.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "@ALL hello @all", "mentions": [all_id]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["mentions"], json!([all_id]));
+        assert!(sends[0].get("mention_all").is_none(), "{sends:?}");
+
+        // The explicit flag still asks for the whole group.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "@ALL hello @all", "mentions": [all_id], "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends[1]["mentions"]
+            .as_array()
+            .expect("mentions")
+            .contains(&json!(all_id)));
+        assert_eq!(sends[1]["mention_all"], true);
+
+        // A merged mention list above the bridge protocol cap is a clear 400,
+        // before a message row is claimed or the bridge is called.
+        let big = seed_group_chat(
+            &storage,
+            "Big",
+            "120363-too-many-mentions@g.us",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let participants: Vec<ChatParticipant> = (0..=2048)
+            .map(|index| ChatParticipant {
+                id: format!("420{:09}@s.whatsapp.net", index + 1),
+                name: None,
+                phone_number: None,
+                admin: None,
+            })
+            .collect();
+        storage
+            .replace_chat_participants(big.id, &participants)
+            .await
+            .expect("participants");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", big.id),
+                &json!({"text": "hi", "mention_all": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("too many mentions")),
+            "{body}"
+        );
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn mention_settings_are_ignored_when_sending_a_poll() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "poll-mentions").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let chat = seed_group_chat(
+            &storage,
+            "Team",
+            "120363-poll-mention@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[ChatParticipant {
+                    id: "420111@s.whatsapp.net".to_owned(),
+                    name: Some("Anna".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({
+                    "text": "@all lunch?",
+                    "mentions": ["420111@s.whatsapp.net"],
+                    "mention_all": true,
+                    "poll": {"question": "Lunch?", "options": ["Pizza", "Sushi"]}
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0]["poll"].is_object(), "{sends:?}");
+        assert!(sends[0].get("mentions").is_none(), "{sends:?}");
+        assert!(sends[0].get("mention_all").is_none(), "{sends:?}");
     }
 
     #[allow(clippy::too_many_lines)]

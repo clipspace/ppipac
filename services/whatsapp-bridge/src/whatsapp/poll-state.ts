@@ -280,6 +280,21 @@ export function parsePersistedPollState(
   }
 
   const voterNames = new Map<string, string>();
+  // Older sidecars rebuilt `poll.voters` from ballots but had no `voterNames`
+  // map; seed from the stored voter names so those labels survive migration.
+  if (Array.isArray(poll["voters"])) {
+    for (const voter of poll["voters"]) {
+      if (!isRecord(voter)) continue;
+      const id = voter["id"];
+      const name = voter["name"];
+      if (typeof id !== "string" || id === "" || typeof name !== "string") {
+        continue;
+      }
+      const trimmed = name.trim();
+      if (trimmed === "" || voterNames.has(id)) continue;
+      voterNames.set(id, trimmed);
+    }
+  }
   if (Array.isArray(value["voterNames"])) {
     for (const entry of value["voterNames"]) {
       if (!Array.isArray(entry) || entry.length !== 2) continue;

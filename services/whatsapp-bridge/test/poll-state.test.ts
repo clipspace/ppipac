@@ -17,6 +17,8 @@ import { emptyPoll, normalizePollInput } from "../src/polls.js";
 import {
   PollStateFileStore,
   derivePollStateKey,
+  mergePollStates,
+  parsePersistedPollState,
   pollStateFilePath,
   serializePollState,
   type PollSessionState,
@@ -312,5 +314,100 @@ describe("poll state file store", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("persisted voter names", () => {
+  const VOTER = "15550002222@s.whatsapp.net";
+
+  it("seeds names from stored poll.voters before the optional voterNames map", () => {
+    const base = pollState("poll-1");
+    const legacy = serializePollState({
+      ...base,
+      voterNames: undefined,
+      poll: {
+        ...base.poll,
+        voters: [
+          {
+            id: VOTER,
+            name: "  Ada  ",
+            options: ["opt-1"],
+          },
+        ],
+      },
+    });
+    delete legacy.voterNames;
+    const parsed = parsePersistedPollState("poll-1", legacy);
+    expect(parsed?.voterNames?.get(VOTER)).toBe("Ada");
+    expect(parsed?.poll.voters.find((voter) => voter.id === VOTER)?.name).toBe(
+      "Ada",
+    );
+
+    const overridden = serializePollState({
+      ...base,
+      voterNames: new Map([[VOTER, "Override"]]),
+    });
+    const parsedOverride = parsePersistedPollState("poll-1", overridden);
+    expect(parsedOverride?.voterNames?.get(VOTER)).toBe("Override");
+    expect(
+      parsedOverride?.poll.voters.find((voter) => voter.id === VOTER)?.name,
+    ).toBe("Override");
+  });
+});
+
+describe("mergePollStates voter names", () => {
+  const VOTER = "15550002222@s.whatsapp.net";
+
+  const copy = (
+    updatedAtMs: number,
+    name?: string,
+  ): PollSessionState => {
+    const state = pollState("poll-1");
+    state.updatedAtMs = updatedAtMs;
+    state.voterNames =
+      name === undefined ? new Map() : new Map([[VOTER, name]]);
+    state.poll = { ...state.poll, voters: [] };
+    return state;
+  };
+
+  const mergedName = (state: PollSessionState) =>
+    state.voterNames?.get(VOTER) ??
+    state.poll.voters.find((voter) => voter.id === VOTER)?.name;
+
+  it("lets a newer incoming name fill a blank stored name", () => {
+    const current = copy(100, "   ");
+    const incoming = copy(200, "Ada");
+    expect(mergedName(mergePollStates(current, incoming))).toBe("Ada");
+  });
+
+  it("never blanks a stored non-blank name with a newer nameless copy", () => {
+    const current = copy(100, "Ada");
+    const incoming = copy(200);
+    expect(mergedName(mergePollStates(current, incoming))).toBe("Ada");
+  });
+
+  it("keeps the fresher copy's name in both timestamp branches", () => {
+    const freshCurrent = mergePollStates(
+      copy(200, "Fresh"),
+      copy(100, "Stale"),
+    );
+    expect(mergedName(freshCurrent)).toBe("Fresh");
+
+    const freshIncoming = mergePollStates(
+      copy(100, "Stale"),
+      copy(200, "Fresh"),
+    );
+    expect(mergedName(freshIncoming)).toBe("Fresh");
+
+    const sameTimestamp = mergePollStates(
+      copy(100, "Old"),
+      copy(100, "New"),
+    );
+    expect(mergedName(sameTimestamp)).toBe("New");
+  });
+
+  it("seeds names when there is no current copy", () => {
+    const merged = mergePollStates(undefined, copy(100, "Ada"));
+    expect(mergedName(merged)).toBe("Ada");
   });
 });

@@ -331,18 +331,68 @@ describe("voter names", () => {
     ]);
   });
 
-  it("keeps local vote names and dedupes a person present in both lists", () => {
+  it("merges local votes by voter id and keeps the native name", () => {
     const value = poll({
-      voters: [{ id: "1@s.whatsapp.net", name: "Ada", options: ["a"] }],
+      voters: [{ id: "u1", name: "Ada", options: ["a"] }],
       votes: [
-        { option_id: "a", voter_id: "me", voter_name: "Ada", at: NOW.toISOString() },
+        { option_id: "a", voter_id: "u1", voter_name: "Ada", at: NOW.toISOString() },
         {
           option_id: "a",
-          voter_id: "other",
+          voter_id: "u1",
+          voter_name: "Ada again",
+          at: NOW.toISOString(),
+        },
+        {
+          option_id: "a",
+          voter_id: "u2",
           voter_name: "Grace",
           at: NOW.toISOString(),
         },
-        { option_id: "a", voter_id: "anon", at: NOW.toISOString() },
+        { option_id: "a", voter_id: "u3", at: NOW.toISOString() },
+      ],
+    });
+    expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Grace"]);
+  });
+
+  it("keeps different voters who share a display name", () => {
+    const value = poll({
+      voters: [
+        { id: "1@s.whatsapp.net", name: "Ada", options: ["a"] },
+        { id: "2@s.whatsapp.net", name: "Ada", options: ["a"] },
+      ],
+      votes: [
+        {
+          option_id: "a",
+          voter_id: "3@s.whatsapp.net",
+          voter_name: "Ada",
+          at: NOW.toISOString(),
+        },
+      ],
+    });
+    expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Ada", "Ada"]);
+  });
+
+  it("falls back to the name when a voter id is missing", () => {
+    const value = poll({
+      votes: [
+        {
+          option_id: "a",
+          voter_id: "",
+          voter_name: " Ada ",
+          at: NOW.toISOString(),
+        },
+        {
+          option_id: "a",
+          voter_id: "",
+          voter_name: "Ada",
+          at: NOW.toISOString(),
+        },
+        {
+          option_id: "a",
+          voter_id: "",
+          voter_name: "Grace",
+          at: NOW.toISOString(),
+        },
       ],
     });
     expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Grace"]);

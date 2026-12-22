@@ -72,6 +72,9 @@ export function PollCard({
   const counts = useMemo(() => pollOptionCounts(poll), [poll]);
   const total = useMemo(() => pollTotalVotes(poll), [poll]);
   const partial = pollCountsArePartial(poll);
+  const hasVoterNames = poll.options.some(
+    (option) => voterNamesForOption(poll, option.id).length > 0,
+  );
   // A native poll needs `native_polls` on this account and a source that can
   // vote as the paired account (WhatsApp); a local poll needs `local_polls`.
   // Closed, already-voted and pending polls are not votable.
@@ -189,7 +192,7 @@ export function PollCard({
             <span>{t("poll.countsPartial")}</span>
           </>
         ) : null}
-        {poll.anonymous ? (
+        {poll.anonymous && !hasVoterNames ? (
           <>
             <span aria-hidden="true">·</span>
             <span>{t("poll.anonymous")}</span>

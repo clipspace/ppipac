@@ -377,12 +377,6 @@ class BaileysSession implements WhatsAppSession {
   /** Poll ids we already asked WhatsApp to resend from history. */
   private readonly pollHistoryRequests = new Map<string, number>();
   /**
-   * When the current socket last opened. A live poll creation newer than this
-   * cannot have lost a ballot to an earlier connection, so its tally may start
-   * out complete; anything older stays a lower bound.
-   */
-  private connectedAtMs: number | null = null;
-  /**
    * Message secrets of polls sent with explicit `anonymous: true`. Baileys'
    * poll helper cannot emit `hideParticipantName`, so `patchMessageBeforeSending`
    * looks the outgoing poll up by its unique secret and adds the field. The
@@ -659,6 +653,7 @@ class BaileysSession implements WhatsAppSession {
         request.media.voice_note === true,
         request.media.duration_ms ?? null,
         mentions,
+        request.mention_all === true,
       );
     } else {
       if (request.text === null || request.text === "") {
@@ -667,6 +662,7 @@ class BaileysSession implements WhatsAppSession {
       content = {
         text: request.text,
         ...(mentions.length > 0 ? { mentions } : {}),
+        ...(request.mention_all === true ? { mentionAll: true } : {}),
       };
     }
 
@@ -1409,9 +1405,6 @@ class BaileysSession implements WhatsAppSession {
     if (update.connection === "open") {
       this.clearPairingTimer();
       this.pairingPhone = null;
-      // Any ballot older than this instant may have been delivered to an
-      // earlier connection; polls created after it cannot have.
-      this.connectedAtMs = Date.now();
       const phone = toE164(this.sock?.user?.id);
       this.setStatus({
         state: "connected",
@@ -2091,50 +2084,54 @@ class BaileysSession implements WhatsAppSession {
     voterJid: string,
     name: string | null | undefined,
   ): boolean {
-    const trimmed = name?.trim();
-    if (voterJid === "" || trimmed === undefined || trimmed === "") return false;
+    const cleaned = sanitizeVoterName(name);
+    if (voterJid === "" || cleaned === undefined) return false;
     const names = (state.voterNames ??= new Map<string, string>());
-    if (names.get(voterJid) === trimmed) return false;
-    names.set(voterJid, trimmed);
+    if (names.get(voterJid) === cleaned) return false;
+    names.set(voterJid, cleaned);
     return true;
   }
 
   /**
    * Best display name for a voter this session can produce.
    *
-   * Stored ballot names first (the person's own push name), then the contact
-   * map under the JID and its normalized form (contacts are stored under both
-   * the PN and LID spelling when the mapping is known), our own profile name
-   * for our ballot, and finally a direct chat's title, which is the peer's
-   * name. A group title is never a voter name and a raw JID is never returned.
+   * Contact names under the JID and its normalized form first (a saved contact
+   * is more trustworthy than a self-asserted push name), then our own profile
+   * name for our ballot (matched by both PN and LID), then a direct chat's
+   * title, which is the peer's name, and finally the ballot's stored push
+   * name. A group title is never a voter name, a raw JID is never returned,
+   * and every name is trimmed/sanitized.
    */
   private voterName(
     state: PollSessionState,
     voterJid: string,
   ): string | undefined {
-    const stored = state.voterNames?.get(voterJid)?.trim();
-    if (stored !== undefined && stored !== "") return stored;
-    const contact = this.contactNames.get(voterJid)?.trim();
-    if (contact !== undefined && contact !== "") return contact;
     const normalized = jidNormalizedUser(voterJid);
-    if (normalized !== voterJid) {
-      const normalizedContact = this.contactNames.get(normalized)?.trim();
-      if (normalizedContact !== undefined && normalizedContact !== "") {
-        return normalizedContact;
-      }
+    const contact =
+      sanitizeVoterName(this.contactNames.get(voterJid)) ??
+      sanitizeVoterName(this.contactNames.get(normalized));
+    if (contact !== undefined) return contact;
+
+    const user = this.sock?.user;
+    const normalizedVoter = normalized === "" ? voterJid : normalized;
+    const selfIds = [user?.id, user?.lid, this.meId()]
+      .filter((id): id is string => typeof id === "string" && id !== "")
+      .map((id) => jidNormalizedUser(id));
+    const isSelf =
+      voterJid === this.meId() || selfIds.includes(normalizedVoter);
+    if (isSelf) {
+      // Our own ballot: the profile name wins over any push name, and never
+      // fall through to the chat title, which names the peer in a direct chat.
+      const own = sanitizeVoterName(user?.name);
+      if (own !== undefined) return own;
+      return sanitizeVoterName(state.voterNames?.get(voterJid));
     }
-    const me = this.meId();
-    if (me !== "" && (voterJid === me || normalized === me)) {
-      // Our own ballot: never fall through to the chat title, which names the
-      // other person in a direct chat.
-      const own = this.sock?.user?.name?.trim();
-      return own !== undefined && own !== "" ? own : undefined;
-    }
+
     if (chatKindFromJid(state.chatId) === "direct") {
-      const title = this.chatTitles.get(state.chatId)?.trim();
-      if (title !== undefined && title !== "") return title;
+      const title = sanitizeVoterName(this.chatTitles.get(state.chatId));
+      if (title !== undefined) return title;
     }
-    return undefined;
+    return sanitizeVoterName(state.voterNames?.get(voterJid));
   }
 
   private registerPoll(state: PollSessionState): void {
@@ -2289,7 +2286,10 @@ class BaileysSession implements WhatsAppSession {
       }
       this.polls.set(
         messageId,
-        mergePollStates(this.polls.get(messageId), state),
+        mergePollStates(
+          this.polls.get(messageId),
+          this.restoredPollPartial(state),
+        ),
       );
     }
   }
@@ -2302,12 +2302,27 @@ class BaileysSession implements WhatsAppSession {
     for (const [messageId, state] of states) {
       this.polls.set(
         messageId,
-        mergePollStates(this.polls.get(messageId), state),
+        mergePollStates(
+          this.polls.get(messageId),
+          this.restoredPollPartial(state),
+        ),
       );
     }
     if (states.size > 0) {
       this.logger.debug({ count: states.size }, "loaded persisted poll state");
     }
+  }
+
+  /**
+   * Ballots that arrived while the bridge was down are never resent, so a
+   * poll restored from persistence can never carry a complete tally.
+   */
+  private restoredPollPartial(state: PollSessionState): PollSessionState {
+    return {
+      ...state,
+      partial: true,
+      poll: withCountsPartial(state.poll, true),
+    };
   }
 
   private pollStateStore(): PollStateFileStore | null {
@@ -3131,32 +3146,17 @@ class BaileysSession implements WhatsAppSession {
         }
       }
       // WhatsApp never hands a device a tally it did not count itself. Only a
-      // poll this session created has a complete count; a poll first seen here
-      // (history replay, or one made by someone else) may already carry votes
-      // this bridge never received, and with no secret not even the next
-      // ballot can be counted. Both cases are a lower bound, never a confident
-      // zero.
+      // poll this account created via `sendPoll` (registered with
+      // `partial: false`) starts complete; a poll first seen here, live or in
+      // history, may already carry votes this bridge never received, and with
+      // no secret not even the next ballot can be counted. Incoming polls are
+      // therefore always a lower bound, never a confident zero.
       const pollCreatedAtMs = timestampToMs(message.messageTimestamp);
-      // ...except a live poll created after this socket opened: nothing could
-      // vote before the poll existed and WhatsApp delivers the creation before
-      // its votes, so no ballot can have been missed. A reconnect gap is
-      // already covered because `markPollTalliesPartial` flips known polls,
-      // and an offline backlog keeps the old message timestamp (or arrives as
-      // `append`, i.e. historical). The comparison assumes the host clock is
-      // not behind WhatsApp's message timestamps; if it is, an old poll could
-      // look new, so keep the margin conservative.
-      const createdWhileConnected =
-        !options.historical &&
-        secret !== null &&
-        known === undefined &&
-        this.connectedAtMs !== null &&
-        pollCreatedAtMs !== null &&
-        pollCreatedAtMs >= this.connectedAtMs;
       const partial =
         options.historical ||
         known?.partial === true ||
         secret === null ||
-        (known === undefined && !createdWhileConnected);
+        known === undefined;
       pollState = withCountsPartial(
         pollWithBallots(poll, ballots),
         partial,
@@ -4080,6 +4080,27 @@ class BaileysSession implements WhatsAppSession {
 /* Module helpers                                                            */
 /* ------------------------------------------------------------------------- */
 
+const VOTER_NAME_MAX_CHARS = 100;
+
+/**
+ * Clean a voter label: strip control characters, trim, reject empty strings
+ * and keep it within a bounded length so a malicious or broken push name
+ * cannot smuggle control codes into the UI.
+ */
+function sanitizeVoterName(
+  value: string | null | undefined,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/\p{Cc}/gu, "").trim();
+  if (cleaned === "") return undefined;
+  const chars = Array.from(cleaned);
+  const limited =
+    chars.length > VOTER_NAME_MAX_CHARS
+      ? chars.slice(0, VOTER_NAME_MAX_CHARS).join("").trim()
+      : cleaned;
+  return limited === "" ? undefined : limited;
+}
+
 function buildMediaContent(
   kind: SendRequest["media"] extends null ? never : NonNullable<SendRequest["media"]>["kind"],
   buffer: Buffer,
@@ -4090,10 +4111,14 @@ function buildMediaContent(
   voiceNote: boolean,
   durationMs: number | null,
   mentions: string[] = [],
+  mentionAll = false,
 ): AnyMessageContent {
   const captionPart = caption === undefined ? {} : { caption };
   const viewOncePart = viewOnce ? { viewOnce: true } : {};
-  const mentionPart = mentions.length > 0 ? { mentions } : {};
+  const mentionPart = {
+    ...(mentions.length > 0 ? { mentions } : {}),
+    ...(mentionAll ? { mentionAll: true } : {}),
+  };
 
   switch (kind) {
     case "image":
@@ -4129,6 +4154,7 @@ function buildMediaContent(
         mimetype: mimeType,
         fileName: fileName ?? "file",
         ...captionPart,
+        ...mentionPart,
       };
     case "sticker":
       return {

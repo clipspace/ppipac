@@ -92,7 +92,12 @@ interface RelayCall {
 }
 
 interface FakeSocket {
-  user: { id: string };
+  user: { id: string; lid?: string; name?: string };
+  sendMessage?: (
+    jid: string,
+    content: unknown,
+    options: unknown,
+  ) => Promise<WAMessage>;
   relayMessage(
     jid: string,
     message: proto.IMessage,
@@ -165,7 +170,7 @@ interface SessionInternals {
   polls: Map<string, PollStateForTest>;
   pendingPollBallots: Map<string, unknown[]>;
   contactNames: Map<string, string>;
-  connectedAtMs: number | null;
+  chatTitles: Map<string, string>;
   keyStore: { readState(name: string): unknown } | null;
   pollFileDirty: boolean;
   pollFileTimer: ReturnType<typeof setTimeout> | null;
@@ -620,6 +625,146 @@ describe("native poll voting", () => {
     expect(update?.data.poll.voters).toEqual([
       { id: voter, name: "Grace", options: ["opt-1"] },
     ]);
+  });
+
+  it("prefers a saved contact name over the ballot push name", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    const voter = "15550005555@s.whatsapp.net";
+    internals.contactNames.set(voter, "Grace");
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Pizza"], state.encKey!, null, "Ada")],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.voters).toEqual([
+      { id: voter, name: "Grace", options: ["opt-1"] },
+    ]);
+  });
+
+  it("names our own LID ballot from the profile, not a direct chat title", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    sock.user = {
+      id: "15551234567:12@s.whatsapp.net",
+      lid: "900123@lid",
+      name: "My Profile",
+    };
+    internals.sock = sock;
+    state.chatId = "15550001111@s.whatsapp.net";
+    internals.chatTitles.set(state.chatId, "Peer Name");
+    const voter = "900123@lid";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Pizza"], state.encKey!, null, "Stale Push")],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.voters).toEqual([
+      { id: voter, name: "My Profile", options: ["opt-1"] },
+    ]);
+  });
+
+  it("never labels our own ballot with a direct chat title", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    sock.user = { id: "15551234567:12@s.whatsapp.net", lid: "900123@lid" };
+    internals.sock = sock;
+    state.chatId = "15550001111@s.whatsapp.net";
+    internals.chatTitles.set(state.chatId, "Peer Name");
+    const voter = "900123@lid";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Pizza"], state.encKey!, null)],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.voters).toEqual([
+      { id: voter, options: ["opt-1"] },
+    ]);
+  });
+
+  it("prefers a direct chat title over a stored push name for a peer", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    state.chatId = "15550001111@s.whatsapp.net";
+    internals.chatTitles.set(state.chatId, "Peer Name");
+    const voter = "15550001111@s.whatsapp.net";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Pizza"], state.encKey!, null, "Self Push")],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.voters).toEqual([
+      { id: voter, name: "Peer Name", options: ["opt-1"] },
+    ]);
+  });
+
+  it("sanitizes voter names and drops control-only labels", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    const longName = "X".repeat(150);
+    const clean = "15550005551@s.whatsapp.net";
+    const long = "15550005552@s.whatsapp.net";
+    const empty = "15550005553@s.whatsapp.net";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [
+        liveVote(clean, ["Pizza"], state.encKey!, null, " \u0000Ada\u0007\n "),
+        liveVote(long, ["Pizza"], state.encKey!, null, longName),
+        liveVote(empty, ["Pizza"], state.encKey!, null, " \n\u0000 "),
+      ],
+    });
+
+    const update = events
+      .filter(
+        (event): event is EventEnvelope<"poll_update"> =>
+          event.type === "poll_update",
+      )
+      .at(-1);
+    const voters = update?.data.poll.voters ?? [];
+    expect(voters).toContainEqual({
+      id: clean,
+      name: "Ada",
+      options: ["opt-1"],
+    });
+    expect(voters).toContainEqual({
+      id: long,
+      name: "X".repeat(100),
+      options: ["opt-1"],
+    });
+    const emptyVoter = voters.find((voter) => voter.id === empty);
+    expect(emptyVoter?.options).toEqual(["opt-1"]);
+    expect(emptyVoter?.name).toBeUndefined();
+    expect(state.voterNames?.get(clean)).toBe("Ada");
+    expect(state.voterNames?.get(long)).toBe("X".repeat(100));
+    expect(state.voterNames?.has(empty)).toBe(false);
   });
 
   it("counts ballots that are still sealed inside a history batch", async () => {
@@ -1145,6 +1290,63 @@ describe("native poll voting", () => {
     }
   });
 
+  it("marks polls restored from KV and the sidecar as partial on load", async () => {
+    for (const source of ["kv", "file"] as const) {
+      const dir = await mkdtemp(join(tmpdir(), `ppipac-polls-restore-${source}-`));
+      try {
+        let stored: unknown = null;
+        const persistentServer: ServerClient = {
+          ...server,
+          getCreds: async () => stored,
+          saveCreds: async (_baseUrl, _userId, creds) => {
+            stored = creds;
+          },
+        };
+        const first = makeSession(persistentServer, {
+          ...(source === "file"
+            ? { pollStateDir: dir, credentialSaveDebounceMs: 0 }
+            : { credentialSaveDebounceMs: 0 }),
+        });
+        const firstInternals = first.session as unknown as SessionInternals;
+        await firstInternals.ensureAuthState();
+        const { state } = seedPoll(first.session, { partial: false });
+        expect(state.poll.counts_partial).toBeUndefined();
+        firstInternals.persistPoll(state);
+        await firstInternals.flushCreds();
+        if (source === "file") {
+          await firstInternals.flushPollStateFile();
+          const credsRecord = stored as { keys?: Record<string, unknown> };
+          expect(credsRecord.keys?.["ppipac:poll-state"]).toBeDefined();
+          delete credsRecord.keys?.["ppipac:poll-state"];
+        }
+
+        const second = makeSession(
+          persistentServer,
+          source === "file" ? { pollStateDir: dir } : {},
+        );
+        const secondInternals = second.session as unknown as SessionInternals;
+        await secondInternals.ensureAuthState();
+        const restored = secondInternals.polls.get(POLL_ID);
+        expect(restored?.partial).toBe(true);
+        expect(restored?.poll.counts_partial).toBe(true);
+
+        secondInternals.sock = fakeSocket();
+        await second.session.vote({
+          remote_id: GROUP,
+          message_remote_id: POLL_ID,
+          option_ids: ["opt-2"],
+        });
+        const update = second.events.find(
+          (event): event is EventEnvelope<"poll_update"> =>
+            event.type === "poll_update",
+        );
+        expect(update?.data.poll.counts_partial).toBe(true);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("keeps poll state dirty and retries after a failed file save", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ppipac-polls-retry-"));
     try {
@@ -1514,40 +1716,10 @@ describe("native poll voting", () => {
     expect(internals.polls.get(POLL_ID)?.ballots.get(voter)).toEqual(["opt-2"]);
   });
 
-  it("starts a live poll created after connect as a complete tally", async () => {
+  it("always marks an incoming live poll as a partial tally", async () => {
     const { session, events } = makeSession();
     const internals = session as unknown as SessionInternals;
     internals.sock = fakeSocket();
-    // The socket opened before the poll was created.
-    internals.connectedAtMs = 1_699_999_000_000;
-    const secret = new Uint8Array(
-      createHash("sha256").update("live-complete").digest(),
-    );
-
-    await internals.handleMessagesUpsert({
-      type: "notify",
-      messages: [historyPoll(secret)],
-    });
-
-    const pollEvent = events.find(
-      (
-        event,
-      ): event is EventEnvelope<"message"> & {
-        data: { message: { poll?: BridgePoll } };
-      } => event.type === "message",
-    );
-    // Created after this socket opened: no ballot can be missing, so the
-    // tally is complete even though the poll was first seen here.
-    expect(pollEvent?.data.message.poll?.counts_partial).toBeUndefined();
-  });
-
-  it("keeps a live poll older than the connection as a lower bound", async () => {
-    const { session, events } = makeSession();
-    const internals = session as unknown as SessionInternals;
-    internals.sock = fakeSocket();
-    // The poll predates this socket: votes may have reached an earlier
-    // connection and WhatsApp never resends them.
-    internals.connectedAtMs = 1_700_000_100_000;
     const secret = new Uint8Array(
       createHash("sha256").update("live-partial").digest(),
     );
@@ -1564,7 +1736,46 @@ describe("native poll voting", () => {
         data: { message: { poll?: BridgePoll } };
       } => event.type === "message",
     );
+    // WhatsApp never hands a device a tally it did not count itself; only a
+    // poll this account sent can start complete.
     expect(pollEvent?.data.message.poll?.counts_partial).toBe(true);
+  });
+
+  it("keeps a poll sent by this account as a complete tally", async () => {
+    const { session } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    const sock = fakeSocket();
+    const sent: WAMessage = {
+      key: { remoteJid: GROUP, id: "wa-own-poll-1", fromMe: true },
+      message: {
+        pollCreationMessage: {
+          name: "Lunch?",
+          options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+          selectableOptionsCount: 1,
+        },
+        messageContextInfo: { messageSecret: new Uint8Array(32).fill(5) },
+      },
+      messageTimestamp: 1_700_000_000,
+    };
+    sock.sendMessage = async () => sent;
+    internals.sock = sock;
+
+    await session.send({
+      remote_id: GROUP,
+      text: null,
+      reply_to_remote_id: null,
+      view_once: false,
+      media: null,
+      poll: {
+        id: "local-own-poll",
+        question: "Lunch?",
+        options: ["Pizza", "Sushi"],
+      },
+    });
+
+    const state = internals.polls.get("wa-own-poll-1");
+    expect(state?.partial).toBe(false);
+    expect(state?.poll.counts_partial).toBeUndefined();
   });
 
   it("evicts the oldest persisted polls to stay under the byte cap", async () => {

@@ -455,6 +455,8 @@ function parseSendRequest(body: unknown): SendRequest {
     // drop the tail of a mention-all send. 2048 leaves headroom above the
     // protocol maximum. Each JID is still bounded by `optionalStringArray`.
     mentions: optionalStringArray(record, "mentions", 2_048),
+    // Baileys uses this to set nonJidMentions=1 alongside the mention list.
+    mention_all: optionalBoolean(record, "mention_all", false),
   };
 }
 

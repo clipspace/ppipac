@@ -3,6 +3,8 @@
 //! Field names mirror `packages/contracts/src/index.ts` exactly (snake_case)
 //! so a payload can be deserialized without a translation layer.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -617,6 +619,44 @@ impl Poll {
             .iter()
             .filter(|vote| vote.option_id == option_id)
             .collect()
+    }
+
+    /// Names behind one option, anonymous polls included: native `voters`
+    /// entries whose options contain `option_id` first, then named `votes` as a
+    /// fallback. Trimmed, non-empty and deduplicated by voter id when present
+    /// (falling back to the name when ids are missing), so same-named voters
+    /// with different ids stay separate.
+    #[must_use]
+    pub fn voter_names_for_option(&self, option_id: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut seen_ids = HashSet::new();
+        let mut seen_names = HashSet::new();
+        let mut push = |id: &str, raw_name: Option<&str>| {
+            let Some(name) = raw_name.map(str::trim).filter(|name| !name.is_empty()) else {
+                return;
+            };
+            let voter_id = id.trim();
+            if voter_id.is_empty() {
+                if seen_names.contains(name) {
+                    return;
+                }
+            } else if !seen_ids.insert(voter_id.to_owned()) {
+                return;
+            }
+            seen_names.insert(name.to_owned());
+            names.push(name.to_owned());
+        };
+        for voter in &self.voters {
+            if voter.options.iter().any(|id| id == option_id) {
+                push(&voter.id, voter.name.as_deref());
+            }
+        }
+        for vote in &self.votes {
+            if vote.option_id == option_id {
+                push(&vote.voter_id, vote.voter_name.as_deref());
+            }
+        }
+        names
     }
 
     #[must_use]
@@ -1391,7 +1431,79 @@ mod tests {
     }
 
     #[test]
-    fn poll_counts_fall_back_to_votes() {
+    fn poll_voter_names_include_voters_and_votes_for_anonymous_polls() {
+        let mut poll = poll(true, false);
+        poll.anonymous = true;
+        poll.options = vec![
+            PollOption {
+                id: "o1".to_owned(),
+                text: "Yes".to_owned(),
+            },
+            PollOption {
+                id: "o2".to_owned(),
+                text: "No".to_owned(),
+            },
+        ];
+        poll.voters = vec![
+            PollVoter {
+                id: "1@s.whatsapp.net".to_owned(),
+                name: Some("  Ada  ".to_owned()),
+                options: vec!["o1".to_owned()],
+            },
+            PollVoter {
+                id: "2@s.whatsapp.net".to_owned(),
+                name: Some("Grace".to_owned()),
+                options: vec!["o1".to_owned(), "o2".to_owned()],
+            },
+            PollVoter {
+                id: "3@s.whatsapp.net".to_owned(),
+                name: Some("   ".to_owned()),
+                options: vec!["o1".to_owned()],
+            },
+            // Same id as the first voter: a duplicate must not repeat.
+            PollVoter {
+                id: "1@s.whatsapp.net".to_owned(),
+                name: Some("Ada duplicate".to_owned()),
+                options: vec!["o1".to_owned()],
+            },
+        ];
+        poll.votes = vec![
+            PollVote {
+                option_id: "o1".to_owned(),
+                voter_id: "1@s.whatsapp.net".to_owned(),
+                voter_name: Some("Ada from vote".to_owned()),
+                at: "2026-12-02T18:00:00Z".to_owned(),
+            },
+            PollVote {
+                option_id: "o1".to_owned(),
+                voter_id: "u1".to_owned(),
+                voter_name: Some(" Alice ".to_owned()),
+                at: "2026-12-02T18:01:00Z".to_owned(),
+            },
+            PollVote {
+                option_id: "o1".to_owned(),
+                voter_id: "u2".to_owned(),
+                voter_name: None,
+                at: "2026-12-02T18:02:00Z".to_owned(),
+            },
+            // Missing id falls back to name deduplication.
+            PollVote {
+                option_id: "o1".to_owned(),
+                voter_id: String::new(),
+                voter_name: Some("Alice".to_owned()),
+                at: "2026-12-02T18:03:00Z".to_owned(),
+            },
+        ];
+
+        assert_eq!(
+            poll.voter_names_for_option("o1"),
+            vec!["Ada".to_owned(), "Grace".to_owned(), "Alice".to_owned()]
+        );
+        assert_eq!(poll.voter_names_for_option("o2"), vec!["Grace".to_owned()]);
+    }
+
+    #[test]
+    fn poll_votes_fall_back_to_votes() {
         let poll = poll(false, false);
         assert_eq!(poll.total_votes(), 2);
         assert_eq!(

@@ -90,7 +90,9 @@ pub fn is_mentionable_jid(id: &str) -> bool {
 }
 
 /// True when `text` contains a standalone `@all` token, not the tail of an
-/// email (`foo@all`) or the prefix of a longer word (`@allx`).
+/// email (`foo@all`) or the prefix of a longer word (`@allx`). Matching is
+/// case-sensitive by design: only lowercase `@all` expands, `@ALL` stays
+/// ordinary text.
 #[must_use]
 pub fn contains_at_all(text: &str) -> bool {
     text.match_indices("@all").any(|(at, _)| {

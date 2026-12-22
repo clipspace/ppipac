@@ -106,4 +106,33 @@ describe("bridge HTTP surface", () => {
     expect(rejected.statusCode).toBe(400);
     expect(rejected.json().error.message).toBe("mentions has too many items");
   });
+
+  it("parses mention_all as an optional boolean on send", async () => {
+    const send = (mention_all: unknown) =>
+      app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/send`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: {
+          remote_id: "120363041208266147@g.us",
+          text: "@all",
+          mention_all,
+        },
+      });
+
+    // Parsing succeeds; only the missing session fails the request.
+    for (const value of [true, false]) {
+      const response = await send(value);
+      expect(response.statusCode).toBe(404);
+      expect(response.json().error.code).toBe("not_found");
+    }
+
+    for (const value of ["true", 1, {}]) {
+      const response = await send(value);
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.message).toBe(
+        "mention_all must be a boolean",
+      );
+    }
+  });
 });

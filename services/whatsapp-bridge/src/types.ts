@@ -87,6 +87,8 @@ export interface SendRequest {
   media: SendMediaInput | null;
   /** JIDs the text mentions. WhatsApp shows them as tappable names. */
   mentions?: string[];
+  /** Mark `@all` as a group-wide mention so WhatsApp renders it as one. */
+  mention_all?: boolean;
   /** Native poll to create; mutually exclusive with `media`. */
   poll: SendPollInput | null;
 }

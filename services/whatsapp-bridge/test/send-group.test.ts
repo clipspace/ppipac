@@ -205,10 +205,51 @@ describe("group sends go through Baileys' own sendMessage", () => {
         media: null,
         poll: null,
         mentions,
+        mention_all: true,
       });
       expect(socket.sendMessage).toHaveBeenLastCalledWith(
         GROUP_JID,
-        { text: "@all ahoj", mentions },
+        { text: "@all ahoj", mentions, mentionAll: true },
+        {},
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("passes mentions and mentionAll to captioned document media", async () => {
+    const events: BridgeEventPayload[] = [];
+    const file = { buffer: Buffer.from("%PDF-1.4"), contentType: "application/pdf" };
+    const session = await startedSession(events, file);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      const mentions = ["420792266256@s.whatsapp.net"];
+      await session.send({
+        remote_id: GROUP_JID,
+        text: "@all report attached",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: {
+          id: "2f1c0000-0000-4000-8000-000000000125",
+          kind: "document",
+          mime_type: "application/pdf",
+          file_name: "report.pdf",
+          view_once: false,
+        },
+        poll: null,
+        mentions,
+        mention_all: true,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        GROUP_JID,
+        expect.objectContaining({
+          document: file.buffer,
+          fileName: "report.pdf",
+          caption: "@all report attached",
+          mentions,
+          mentionAll: true,
+        }),
         {},
       );
     } finally {

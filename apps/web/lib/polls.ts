@@ -183,19 +183,39 @@ export function votersForOption(poll: Poll, optionId: string): PollVote[] {
 /**
  * Names behind one option, anonymous polls included: `voters` is the native
  * ballot list (with bridge/server-resolved names) and `votes` still names the
- * ballots of local polls. Deduplicated; a ballot with no name adds nothing.
+ * ballots of local polls. A ballot is deduplicated by voter id when it has one,
+ * falling back to the trimmed name when ids are missing, so two different
+ * people with the same display name stay visible; a ballot with no name adds
+ * nothing.
  */
 export function voterNamesForOption(poll: Poll, optionId: string): string[] {
-  const names = new Set<string>();
+  const names: string[] = [];
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const add = (
+    id: string | null | undefined,
+    rawName: string | null | undefined,
+  ) => {
+    const name = rawName?.trim() ?? "";
+    if (!name) return;
+    const voterId = id?.trim() ?? "";
+    if (voterId !== "") {
+      if (seenIds.has(voterId)) return;
+      seenIds.add(voterId);
+    } else {
+      if (seenNames.has(name)) return;
+      seenNames.add(name);
+    }
+    seenNames.add(name);
+    names.push(name);
+  };
   for (const voter of pollVotersForOption(poll, optionId)) {
-    const name = voter.name?.trim();
-    if (name) names.add(name);
+    add(voter.id, voter.name);
   }
   for (const vote of votersForOption(poll, optionId)) {
-    const name = vote.voter_name?.trim();
-    if (name) names.add(name);
+    add(vote.voter_id, vote.voter_name);
   }
-  return [...names];
+  return names;
 }
 
 export function isPollExpired(poll: Poll, now: Date = new Date()): boolean {
