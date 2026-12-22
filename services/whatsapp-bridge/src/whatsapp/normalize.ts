@@ -326,9 +326,8 @@ export function isProtocolOnly(content: unknown): boolean {
  * `pollId` is the poll creation message id so vote updates can reference it.
  * WhatsApp ballots always arrive as encrypted per-voter messages, so `votes`
  * stays empty; `totals` carries the only tally the wire exposes. `anonymous`
- * mirrors the poll's `hideParticipantName` flag — a plain WhatsApp poll shows
- * who voted, an anonymous one does not, but either way this bridge never
- * learns a voter's name from the ballot.
+ * mirrors the poll's `hideParticipantName` flag; it is a display hint only,
+ * the ballots (and any push name they carry) are counted either way.
  */
 export function extractPoll(content: unknown, pollId: string): BridgePoll | null {
   const normalized = normalizeContent(content);

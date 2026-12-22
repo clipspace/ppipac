@@ -984,6 +984,21 @@ export interface PollTotal {
   count: number;
 }
 
+/**
+ * One person's ballot on a native poll, as far as the server could see.
+ *
+ * `id` is the network id (a WhatsApp JID, not a ppipac user id) and `options`
+ * are stable option ids. `name` is the bridge's push name/contact when known,
+ * otherwise a name the server resolved; it may be missing for a voter nothing
+ * knows. Anonymous polls carry these too: `anonymous` only changes what a UI
+ * chooses to show.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface Poll {
   id: string;
   question: string;
@@ -995,6 +1010,8 @@ export interface Poll {
   /** True when the network owns the poll; false for local ppipac polls. */
   native: boolean;
   votes: PollVote[];
+  /** Who voted for what on a native poll, named when a name is known. */
+  voters?: PollVoter[];
   totals: PollTotal[];
   /**
    * True when `totals` only cover votes this device has seen (native

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import type { WAMessageKey } from "baileys";
 
 import type { LoggerLike } from "../events.js";
-import { pollWithBallots, withCountsPartial } from "../polls.js";
+import { pollWithBallots, withCountsPartial, withVoterNames } from "../polls.js";
 import type { BridgePoll } from "../types.js";
 
 /**
@@ -33,6 +33,12 @@ export interface PollSessionState {
   createdAtMs: number | null;
   /** voter jid → selected stable option ids (one ballot per voter). */
   ballots: Map<string, string[]>;
+  /**
+   * voter jid → display name seen for that voter (ballot push name or the
+   * contact map). Kept beside the ballots because `pollWithBallots` rebuilds
+   * the voter list from them and would otherwise lose the names on restart.
+   */
+  voterNames?: Map<string, string>;
   /** Wall-clock time of the last mutation; picks the newer copy on load. */
   updatedAtMs?: number;
 }
@@ -50,6 +56,8 @@ export interface PersistedPollState {
   createdAtMs: number | null;
   poll: BridgePoll;
   ballots: Array<[string, string[]]>;
+  /** Optional so an older bridge can read a newer sidecar (and vice versa). */
+  voterNames?: Array<[string, string]>;
   updatedAtMs?: number;
 }
 
@@ -209,6 +217,9 @@ export function serializePollState(state: PollSessionState): PersistedPollState 
       voter,
       [...optionIds],
     ]),
+    ...(state.voterNames !== undefined && state.voterNames.size > 0
+      ? { voterNames: [...state.voterNames] }
+      : {}),
     ...(typeof state.updatedAtMs === "number"
       ? { updatedAtMs: state.updatedAtMs }
       : {}),
@@ -268,6 +279,17 @@ export function parsePersistedPollState(
     }
   }
 
+  const voterNames = new Map<string, string>();
+  if (Array.isArray(value["voterNames"])) {
+    for (const entry of value["voterNames"]) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const [voter, name] = entry;
+      if (typeof voter !== "string" || voter === "") continue;
+      if (typeof name !== "string" || name.trim() === "") continue;
+      voterNames.set(voter, name.trim());
+    }
+  }
+
   const stored = poll as unknown as BridgePoll;
   const partial = value["partial"] === true;
   const createdAtMs =
@@ -283,7 +305,10 @@ export function parsePersistedPollState(
   const encKey = decodePollSecret(value["encKey"]);
   if (encKey !== null && encKey.length !== 32) return null;
   return {
-    poll: withCountsPartial(pollWithBallots(stored, ballots), partial),
+    poll: withCountsPartial(
+      pollWithBallots(stored, ballots, (id) => voterNames.get(id)),
+      partial,
+    ),
     messageId,
     chatId,
     creatorJid,
@@ -292,6 +317,7 @@ export function parsePersistedPollState(
     partial,
     createdAtMs,
     ballots,
+    voterNames,
     updatedAtMs,
   };
 }
@@ -301,7 +327,14 @@ export function mergePollStates(
   current: PollSessionState | undefined,
   incoming: PollSessionState,
 ): PollSessionState {
-  if (current === undefined) return incoming;
+  if (current === undefined) {
+    const voterNames = namesFromState(incoming);
+    return {
+      ...incoming,
+      ...(voterNames.size > 0 ? { voterNames } : {}),
+      poll: withVoterNames(incoming.poll, (id) => voterNames.get(id)),
+    };
+  }
   const currentAt = current.updatedAtMs ?? 0;
   const incomingAt = incoming.updatedAtMs ?? 0;
   if (currentAt > incomingAt) {
@@ -309,27 +342,50 @@ export function mergePollStates(
     // poll persisted before `updatedAtMs` existed).
     const encKey = current.encKey ?? incoming.encKey;
     const partial = current.partial || incoming.partial;
-    const merged = { ...current, encKey, partial };
+    // The fresher copy's names win; the older one only fills gaps.
+    const voterNames = new Map([
+      ...namesFromState(incoming),
+      ...namesFromState(current),
+    ]);
+    const merged = { ...current, encKey, partial, voterNames };
     merged.poll = withCountsPartial(
-      pollWithBallots(merged.poll, merged.ballots),
+      pollWithBallots(merged.poll, merged.ballots, (id) => voterNames.get(id)),
       partial,
     );
     return merged;
   }
   const encKey = incoming.encKey ?? current.encKey;
   const partial = incoming.partial || current.partial;
+  const voterNames = new Map([
+    ...namesFromState(current),
+    ...namesFromState(incoming),
+  ]);
   let ballots = incoming.ballots;
   if (currentAt === incomingAt) {
     // No clock ordering: union by voter, letting the incoming copy win for
     // the same voter.
     ballots = new Map([...current.ballots, ...incoming.ballots]);
   }
-  const merged = { ...incoming, encKey, partial, ballots };
+  const merged = { ...incoming, encKey, partial, ballots, voterNames };
   merged.poll = withCountsPartial(
-    pollWithBallots(merged.poll, merged.ballots),
+    pollWithBallots(merged.poll, merged.ballots, (id) => voterNames.get(id)),
     partial,
   );
   return merged;
+}
+
+/** Every name one state copy carries, from its poll snapshot and name map. */
+function namesFromState(state: PollSessionState): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const voter of state.poll.voters) {
+    const name = voter.name?.trim();
+    if (name !== undefined && name !== "") names.set(voter.id, name);
+  }
+  for (const [id, name] of state.voterNames ?? []) {
+    const trimmed = name.trim();
+    if (trimmed !== "") names.set(id, trimmed);
+  }
+  return names;
 }
 
 /** Per-user poll state file path, or null when persistence is disabled. */

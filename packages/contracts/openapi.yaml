@@ -3087,6 +3087,22 @@ components:
           type: integer
           minimum: 0
 
+    PollVoter:
+      type: object
+      description: One person's ballot on a native poll. Anonymous polls carry these too; `anonymous` only changes what clients display.
+      required: [id, options]
+      properties:
+        id:
+          type: string
+          description: Network id (for WhatsApp a JID), not a ppipac user id.
+        name:
+          type: [string, "null"]
+          description: Push name/contact from the bridge when known, otherwise a name resolved by the server. Missing when nothing knows this voter.
+        options:
+          type: array
+          items:
+            type: string
+
     Poll:
       type: object
       required: [id, question, options, multiple, anonymous, expires_at, closed, native, votes, totals]
@@ -3115,6 +3131,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PollVote"
+        voters:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollVoter"
         totals:
           type: array
           items:

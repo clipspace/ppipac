@@ -540,6 +540,18 @@ pub struct PollTotal {
     pub count: u64,
 }
 
+/// One person's ballot on a native poll. `id` is a network id (for WhatsApp a
+/// JID, not a ppipac user id) and `name` is only set when something resolved
+/// one. Anonymous polls carry these too; the flag is a display choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollVoter {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Poll {
     pub id: String,
@@ -558,6 +570,10 @@ pub struct Poll {
     pub native: bool,
     #[serde(default)]
     pub votes: Vec<PollVote>,
+    /// Ballots the server saw, anonymous polls included. Empty when the
+    /// server sent none (older server, or no ballot reached it).
+    #[serde(default)]
+    pub voters: Vec<PollVoter>,
     #[serde(default)]
     pub totals: Vec<PollTotal>,
     /// True when the server can only report the votes this device has seen
@@ -1368,6 +1384,7 @@ mod tests {
                     at: "2026-12-02T18:01:00Z".to_owned(),
                 },
             ],
+            voters: Vec::new(),
             totals: Vec::new(),
             counts_partial: false,
         }

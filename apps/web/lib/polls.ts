@@ -4,6 +4,7 @@ import type {
   Poll,
   PollCreateRequest,
   PollVote,
+  PollVoter,
 } from "@/lib/beta";
 import {
   SOURCE_LABELS,
@@ -164,15 +165,37 @@ export function hasVoted(poll: Poll, voterId: string | null): boolean {
   return selectedOptionIds(poll, voterId).length > 0;
 }
 
+/** Native ballot entries the server reported for one option. */
+export function pollVotersForOption(poll: Poll, optionId: string): PollVoter[] {
+  return (poll.voters ?? []).filter(
+    (voter) =>
+      voter !== null &&
+      typeof voter === "object" &&
+      Array.isArray(voter.options) &&
+      voter.options.includes(optionId),
+  );
+}
+
 export function votersForOption(poll: Poll, optionId: string): PollVote[] {
   return votesFor(poll).filter((vote) => vote.option_id === optionId);
 }
 
+/**
+ * Names behind one option, anonymous polls included: `voters` is the native
+ * ballot list (with bridge/server-resolved names) and `votes` still names the
+ * ballots of local polls. Deduplicated; a ballot with no name adds nothing.
+ */
 export function voterNamesForOption(poll: Poll, optionId: string): string[] {
-  if (poll.anonymous) return [];
-  return votersForOption(poll, optionId)
-    .map((vote) => vote.voter_name?.trim() ?? "")
-    .filter((name) => name.length > 0);
+  const names = new Set<string>();
+  for (const voter of pollVotersForOption(poll, optionId)) {
+    const name = voter.name?.trim();
+    if (name) names.add(name);
+  }
+  for (const vote of votersForOption(poll, optionId)) {
+    const name = vote.voter_name?.trim();
+    if (name) names.add(name);
+  }
+  return [...names];
 }
 
 export function isPollExpired(poll: Poll, now: Date = new Date()): boolean {

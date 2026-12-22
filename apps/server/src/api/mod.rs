@@ -10077,11 +10077,11 @@ async fn handle_poll_event(
 /// Fold a bridge update into the poll stored here.
 ///
 /// A native tally comes from the bridge's encrypted-ballot count; the bridge
-/// can report totals (anonymous) or totals plus per-voter ballots (public).
-/// This instance's own vote never arrives as a voter body, so keep the locally
-/// recorded ballot (the UI shows the choice, and a re-vote replaces it) while
-/// taking whatever the network knows about the counts, the voters and the poll
-/// body.
+/// reports the ballots it could open together with the totals, for anonymous
+/// and public polls alike. This instance's own vote never arrives as a voter
+/// body, so keep the locally recorded ballot (the UI shows the choice, and a
+/// re-vote replaces it) while taking whatever the network knows about the
+/// counts, the voters and the poll body.
 ///
 /// Merge rule: only a **complete snapshot** — not marked `counts_partial` and
 /// carrying a tally row for every option — is authoritative. It may lower a
@@ -10142,12 +10142,10 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
 
     let remapped_voters =
         remap_poll_voter_options(incoming.voters.clone(), &incoming.options, &options);
-    let voters = if incoming.anonymous {
-        Vec::new()
-    } else if complete_snapshot {
+    let voters = if complete_snapshot {
         // A complete snapshot may remove a voter that retracted. Keep existing
-        // identities when a public snapshot reports positive counts but no
-        // voters at all: an older bridge sends totals without the ballot map.
+        // identities when a snapshot reports positive counts but no voters at
+        // all: an older bridge sends totals without the ballot map.
         if remapped_voters.is_empty()
             && incoming_rows.iter().flatten().any(|count| *count > 0)
             && !existing.voters.is_empty()
@@ -10189,7 +10187,10 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     merged.anonymous = existing.anonymous;
     merged.expires_at = existing.expires_at.or(incoming.expires_at);
     merged.closed = existing.closed || incoming.closed;
-    merged.voters = if merged.anonymous { Vec::new() } else { voters };
+    // Anonymous is only a display flag on WhatsApp: the bridge still reports
+    // the ballots it counted, so they are kept and the clients decide whether
+    // to show the names.
+    merged.voters = voters;
     merged.totals = totals;
     merged.counts_partial = !complete_snapshot;
     merged
@@ -10284,17 +10285,15 @@ fn merge_poll_voters_union(existing: &[PollVoter], incoming: Vec<PollVoter>) -> 
 /// Resolve display names for the voters an update carries.
 ///
 /// The same sources mentions use: the chat's member list, contacts and people
-/// who already wrote here. A voter with no known name falls back to the phone
-/// number when one is known, never to a raw LID.
+/// who already wrote here. A name the bridge already resolved (its push name or
+/// contact map) is kept as is. A voter with no known name falls back to the
+/// phone number when one is known, never to a raw LID. Anonymous polls are
+/// resolved like any other: the flag only changes what clients display.
 async fn resolve_poll_voter_names(
     storage: &UserStorage,
     chat_id: Uuid,
     poll: &mut Poll,
 ) -> Result<(), AppError> {
-    if poll.anonymous {
-        poll.voters.clear();
-        return Ok(());
-    }
     if poll.voters.is_empty() {
         return Ok(());
     }
@@ -10776,12 +10775,71 @@ mod tests {
         assert_eq!(removed.voters.len(), 1);
         assert_eq!(removed.voters[0].id, anna);
 
-        // An anonymous poll never attributes a ballot, whatever the bridge
-        // sends.
+        // An anonymous update keeps the bridge's ballot list: the flag only
+        // changes how clients label it.
         let mut anonymous = visible_native_poll(vec![voter(anna, &["opt-a"])]);
         anonymous.anonymous = true;
         let hidden = merge_native_poll(Some(&removed), anonymous);
-        assert!(hidden.voters.is_empty());
+        assert_eq!(hidden.voters.len(), 1);
+        assert_eq!(hidden.voters[0].id, anna);
+    }
+
+    #[test]
+    fn anonymous_poll_keeps_bridge_voters_through_the_merge() {
+        let anna = "111@s.whatsapp.net";
+        let mut existing = visible_native_poll(Vec::new());
+        existing.anonymous = true;
+
+        // A partial update unions the voter in instead of dropping it because
+        // the poll hides names.
+        let mut incoming = visible_native_poll(vec![voter(anna, &["opt-a"])]);
+        incoming.anonymous = true;
+        incoming.counts_partial = true;
+        let merged = merge_native_poll(Some(&existing), incoming);
+        assert!(merged.anonymous);
+        assert_eq!(merged.voters.len(), 1);
+        assert_eq!(merged.voters[0].id, anna);
+
+        // A complete snapshot keeps them too, and may still replace the list.
+        let mut complete = visible_native_poll(vec![voter(anna, &["opt-a"])]);
+        complete.anonymous = true;
+        complete.counts_partial = false;
+        let merged = merge_native_poll(Some(&merged), complete);
+        assert!(merged.anonymous);
+        assert_eq!(merged.voters.len(), 1);
+        assert_eq!(merged.voters[0].id, anna);
+    }
+
+    #[test]
+    fn bridge_named_voter_is_kept_by_the_merge() {
+        let anna = "111@s.whatsapp.net";
+        let existing = visible_native_poll(vec![PollVoter {
+            id: anna.to_owned(),
+            name: None,
+            options: vec!["opt-a".to_owned()],
+        }]);
+        // The bridge resolves push names and contacts too: its name fills a
+        // blank stored entry.
+        let mut named = visible_native_poll(vec![PollVoter {
+            id: anna.to_owned(),
+            name: Some("Ada from bridge".to_owned()),
+            options: vec!["opt-a".to_owned()],
+        }]);
+        named.counts_partial = true;
+        let merged = merge_native_poll(Some(&existing), named);
+        assert_eq!(merged.voters[0].name.as_deref(), Some("Ada from bridge"));
+
+        // A blank bridge name never replaces a name already stored here.
+        let mut stored = merged.clone();
+        stored.voters[0].name = Some("Anna".to_owned());
+        let mut blank = visible_native_poll(vec![PollVoter {
+            id: anna.to_owned(),
+            name: Some("   ".to_owned()),
+            options: vec!["opt-a".to_owned()],
+        }]);
+        blank.counts_partial = true;
+        let merged = merge_native_poll(Some(&stored), blank);
+        assert_eq!(merged.voters[0].name.as_deref(), Some("Anna"));
     }
 
     #[test]
@@ -11234,6 +11292,44 @@ mod tests {
         // A LID with no name and no phone stays unnamed instead of showing the
         // network id as if it were a person.
         assert_eq!(voter_display_name("333@lid", &names, &sources), None);
+    }
+
+    #[tokio::test]
+    async fn anonymous_poll_still_resolves_voter_names() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "wa-anon-names").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let mut poll = visible_native_poll(vec![
+            PollVoter {
+                id: "111@s.whatsapp.net".to_owned(),
+                name: Some("Bridge Ada".to_owned()),
+                options: vec!["opt-a".to_owned()],
+            },
+            voter("222@s.whatsapp.net", &["opt-b"]),
+        ]);
+        poll.anonymous = true;
+
+        resolve_poll_voter_names(&storage, chat.id, &mut poll)
+            .await
+            .expect("names");
+
+        // Anonymous is no reason to erase the ballot list; the bridge's name is
+        // kept and the unnamed voter gets the number fallback.
+        assert_eq!(poll.voters.len(), 2);
+        assert_eq!(poll.voters[0].name.as_deref(), Some("Bridge Ada"));
+        assert_eq!(poll.voters[1].name.as_deref(), Some("+222"));
     }
 
     struct TestServer {

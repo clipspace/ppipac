@@ -248,16 +248,16 @@ export function pollWithTotals(
 /**
  * Who voted for what, from one ballot per voter.
  *
- * An anonymous poll (WhatsApp's "hide voter names") never gets this list: the
- * ballots still count, but attributing them to a person would leak exactly
- * what the poll was created to hide. Unknown option ids are dropped, and a
- * retracted ballot simply is not in `ballots` any more.
+ * This is the ballot list this bridge could decrypt, nothing more: WhatsApp's
+ * "hide voter names" flag does not change what it sends a linked device, so an
+ * anonymous poll keeps the same entries and the `anonymous` flag travels with
+ * them for the UI to label. Unknown option ids are dropped, and a retracted
+ * ballot simply is not in `ballots` any more.
  */
 export function votersFromBallots(
   poll: BridgePoll,
   ballots: Map<string, string[]>,
 ): PollVoter[] {
-  if (poll.anonymous) return [];
   const valid = new Set(poll.options.map((option) => option.id));
   const voters: PollVoter[] = [];
   for (const [id, optionIds] of ballots) {
@@ -272,19 +272,46 @@ export function votersFromBallots(
 }
 
 /**
- * Recompute a native poll from its ballots: the per-option tally and, unless
- * the poll hides voters, who selected what. The poll body (question, options,
- * flags) is kept as is.
+ * Recompute a native poll from its ballots: the per-option tally and who
+ * selected what. The poll body (question, options, flags) is kept as is.
+ * `nameFor` optionally supplies display names for the rebuilt voter entries.
  */
 export function pollWithBallots(
   poll: BridgePoll,
   ballots: Map<string, string[]>,
+  nameFor?: (voterId: string) => string | null | undefined,
 ): BridgePoll {
-  return {
+  const counted: BridgePoll = {
     ...poll,
     totals: totalsFromBallots(poll.options, ballots),
     voters: votersFromBallots(poll, ballots),
   };
+  return nameFor === undefined ? counted : withVoterNames(counted, nameFor);
+}
+
+/**
+ * Fill display names into a poll's voter list.
+ *
+ * The bridge knows network ids, not address-book names, so the caller passes
+ * what it can resolve (a stored push name, the contact map, the chat title of a
+ * direct chat). An existing name is never replaced, and a voter with nothing
+ * resolvable stays unnamed instead of showing a raw JID as if it were a name.
+ */
+export function withVoterNames(
+  poll: BridgePoll,
+  nameFor: (voterId: string) => string | null | undefined,
+): BridgePoll {
+  if (poll.voters.length === 0) return poll;
+  let changed = false;
+  const voters = poll.voters.map((voter) => {
+    const current = voter.name?.trim();
+    if (current !== undefined && current !== "") return voter;
+    const name = nameFor(voter.id)?.trim();
+    if (name === undefined || name === "") return voter;
+    changed = true;
+    return { ...voter, name };
+  });
+  return changed ? { ...poll, voters } : poll;
 }
 
 /**

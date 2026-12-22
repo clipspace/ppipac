@@ -1132,6 +1132,7 @@ mod tests {
                 voter_name: Some("Alice".to_owned()),
                 at: "2026-12-02T18:00:00Z".to_owned(),
             }],
+            voters: Vec::new(),
             totals: vec![crate::models::PollTotal {
                 option_id: "o1".to_owned(),
                 count: 1,

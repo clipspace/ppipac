@@ -183,6 +183,17 @@ export interface PollTotal {
   count: number;
 }
 
+/**
+ * One person's ballot on a native poll. `id` is a network id (a WhatsApp JID),
+ * not a ppipac user id; `name` may be missing when nothing knows the voter.
+ * Anonymous polls carry these too, and the UI decides how to label them.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface Poll {
   id: string;
   question: string;
@@ -199,6 +210,8 @@ export interface Poll {
    */
   counts_partial?: boolean;
   votes?: PollVote[];
+  /** Who voted for what, named when the bridge or server knows a name. */
+  voters?: PollVoter[];
   totals?: PollTotal[];
 }
 

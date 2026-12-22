@@ -12,6 +12,7 @@ import {
   pollWithTotals,
   totalsFromBallots,
   votersFromBallots,
+  withVoterNames,
 } from "../src/polls.js";
 import {
   callEvent,
@@ -198,7 +199,7 @@ describe("poll normalization", () => {
     });
   });
 
-  it("keeps voters for a default poll and only hides them when asked", () => {
+  it("keeps voters for default polls and for anonymous ones", () => {
     const input = normalizePollInput(
       { question: "Lunch?", options: ["Pizza", "Sushi"] },
       "poll-default",
@@ -209,13 +210,44 @@ describe("poll normalization", () => {
     expect(votersFromBallots(poll, ballots)).toEqual([
       { id: "voter-a@s.whatsapp.net", options: ["opt-1"] },
     ]);
-    expect(votersFromBallots({ ...poll, anonymous: true }, ballots)).toEqual([]);
+    // Hiding names is a display flag, not a reason to throw the ballots away:
+    // the UI decides what to show and counts stay attributable internally.
+    expect(votersFromBallots({ ...poll, anonymous: true }, ballots)).toEqual([
+      { id: "voter-a@s.whatsapp.net", options: ["opt-1"] },
+    ]);
 
     const hidden = normalizePollInput(
       { question: "Lunch?", options: ["Pizza", "Sushi"], anonymous: true },
       "poll-anon",
     );
     expect(hidden.anonymous).toBe(true);
+  });
+
+  it("fills voter names without replacing known ones", () => {
+    const poll = {
+      ...emptyPoll(
+        normalizePollInput({ question: "Lunch?", options: ["Pizza", "Sushi"] }, "p"),
+        { native: true },
+      ),
+      voters: [
+        { id: "voter-a@s.whatsapp.net", options: ["opt-1"] },
+        { id: "voter-b@s.whatsapp.net", name: "Already", options: ["opt-2"] },
+        { id: "voter-c@s.whatsapp.net", options: ["opt-1"] },
+      ],
+    };
+    const names = new Map([
+      ["voter-a@s.whatsapp.net", "  Ada  "],
+      ["voter-b@s.whatsapp.net", "Replaced?"],
+      ["voter-c@s.whatsapp.net", "   "],
+    ]);
+    const named = withVoterNames(poll, (id) => names.get(id));
+    expect(named.voters).toEqual([
+      { id: "voter-a@s.whatsapp.net", name: "Ada", options: ["opt-1"] },
+      { id: "voter-b@s.whatsapp.net", name: "Already", options: ["opt-2"] },
+      { id: "voter-c@s.whatsapp.net", options: ["opt-1"] },
+    ]);
+    // Nothing resolvable: the same object comes back, no empty names added.
+    expect(withVoterNames(poll, () => undefined)).toBe(poll);
   });
 
   it("keeps a counted ballot when a hash resolves to no known option", () => {
@@ -264,7 +296,7 @@ describe("poll normalization", () => {
     ]);
   });
 
-  it("keeps who voted for what unless the poll hides voters", () => {
+  it("keeps who voted for what, anonymous or not", () => {
     const poll = extractPoll(content, "poll-message-1");
     if (poll === null) throw new Error("poll missing");
     const ballots = new Map([
@@ -280,8 +312,11 @@ describe("poll normalization", () => {
       { id: "voter-a@s.whatsapp.net", options: ["opt-1"] },
       { id: "voter-b@s.whatsapp.net", options: ["opt-2"] },
     ]);
-    // The same ballots on a poll that hides voter names stay aggregate only.
-    expect(pollWithBallots({ ...poll, anonymous: true }, ballots).voters).toEqual([]);
+    // A poll that hides voter names still counts the same ballots; only the
+    // display changes.
+    expect(pollWithBallots({ ...poll, anonymous: true }, ballots).voters).toEqual(
+      counted.voters,
+    );
   });
 
   it("maps poll ids to the server's UUID contract", () => {

@@ -14,6 +14,7 @@ import {
   pollTotalVotes,
   pollVoteDisplayState,
   pollVoteHint,
+  pollVotersForOption,
   voterNamesForOption,
   selectedOptionIds,
   validatePollDraft,
@@ -165,7 +166,9 @@ describe("poll totals", () => {
     expect(hasVoted(value, "nobody")).toBe(false);
   });
 
-  it("hides voter names on anonymous polls", () => {
+  it("shows voter names on anonymous polls too", () => {
+    // The user decision: always show names, like Beeper. `anonymous` is a
+    // display flag, not a reason to discard the names we have.
     const value = poll({
       anonymous: true,
       votes: [
@@ -177,7 +180,7 @@ describe("poll totals", () => {
         },
       ],
     });
-    expect(voterNamesForOption(value, "a")).toEqual([]);
+    expect(voterNamesForOption(value, "a")).toEqual(["Alice"]);
   });
 });
 
@@ -306,6 +309,52 @@ describe("poll vote display state", () => {
         now: NOW,
       }),
     ).toBe("readonly");
+  });
+});
+
+describe("voter names", () => {
+  it("shows native voters for anonymous polls too", () => {
+    const value = poll({
+      native: true,
+      anonymous: true,
+      voters: [
+        { id: "1@s.whatsapp.net", name: "Ada", options: ["a"] },
+        { id: "2@s.whatsapp.net", name: "Grace", options: ["a", "b"] },
+        { id: "3@s.whatsapp.net", name: "  ", options: ["b"] },
+      ],
+    });
+    expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Grace"]);
+    expect(voterNamesForOption(value, "b")).toEqual(["Grace"]);
+    expect(pollVotersForOption(value, "b").map((voter) => voter.id)).toEqual([
+      "2@s.whatsapp.net",
+      "3@s.whatsapp.net",
+    ]);
+  });
+
+  it("keeps local vote names and dedupes a person present in both lists", () => {
+    const value = poll({
+      voters: [{ id: "1@s.whatsapp.net", name: "Ada", options: ["a"] }],
+      votes: [
+        { option_id: "a", voter_id: "me", voter_name: "Ada", at: NOW.toISOString() },
+        {
+          option_id: "a",
+          voter_id: "other",
+          voter_name: "Grace",
+          at: NOW.toISOString(),
+        },
+        { option_id: "a", voter_id: "anon", at: NOW.toISOString() },
+      ],
+    });
+    expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Grace"]);
+  });
+
+  it("returns nothing for an anonymous poll with no known names", () => {
+    const value = poll({
+      native: true,
+      anonymous: true,
+      totals: [{ option_id: "a", count: 3 }],
+    });
+    expect(voterNamesForOption(value, "a")).toEqual([]);
   });
 });
 

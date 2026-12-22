@@ -157,12 +157,15 @@ interface PollStateForTest {
   partial: boolean;
   createdAtMs: number | null;
   ballots: Map<string, string[]>;
+  voterNames?: Map<string, string>;
 }
 
 interface SessionInternals {
   sock: FakeSocket | null;
   polls: Map<string, PollStateForTest>;
   pendingPollBallots: Map<string, unknown[]>;
+  contactNames: Map<string, string>;
+  connectedAtMs: number | null;
   keyStore: { readState(name: string): unknown } | null;
   pollFileDirty: boolean;
   pollFileTimer: ReturnType<typeof setTimeout> | null;
@@ -575,6 +578,50 @@ describe("native poll voting", () => {
     ]);
   });
 
+  it("names a live voter from the ballot push name", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    const voter = "15550004444@s.whatsapp.net";
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], state.encKey!, null, "Ada")],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.voters).toEqual([
+      { id: voter, name: "Ada", options: ["opt-2"] },
+    ]);
+    // The name is kept in the state so a later publish (another voter, or a
+    // restart) still labels this ballot.
+    expect(state.voterNames?.get(voter)).toBe("Ada");
+  });
+
+  it("falls back to the contact map for a voter name", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const internals = session as unknown as SessionInternals;
+    const voter = "15550005555@s.whatsapp.net";
+    internals.contactNames.set(voter, "Grace");
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Pizza"], state.encKey!, null)],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.voters).toEqual([
+      { id: voter, name: "Grace", options: ["opt-1"] },
+    ]);
+  });
+
   it("counts ballots that are still sealed inside a history batch", async () => {
     // History arrives as raw messages: the vote is still an encrypted
     // `pollUpdateMessage`, and nothing else will ever deliver it again.
@@ -771,7 +818,7 @@ describe("native poll voting", () => {
     ]);
   });
 
-  it("counts a ballot without naming the voter when the poll hides them", async () => {
+  it("counts a ballot on a poll that hides voter names", async () => {
     const { session, events } = makeSession();
     const { state } = seedPoll(session);
     state.poll = { ...state.poll, anonymous: true };
@@ -788,7 +835,10 @@ describe("native poll voting", () => {
           event.type === "poll_update",
       )
       .at(-1);
-    expect(update?.data.poll.voters).toEqual([]);
+    // The anonymous flag travels with the poll; the ballot itself is still
+    // counted and listed (the UI decides whether to show it).
+    expect(update?.data.poll.anonymous).toBe(true);
+    expect(update?.data.poll.voters).toEqual([{ id: voter, options: ["opt-1"] }]);
     expect(update?.data.poll.totals).toEqual([
       { option_id: "opt-1", count: 1 },
       { option_id: "opt-2", count: 0 },
@@ -1464,6 +1514,59 @@ describe("native poll voting", () => {
     expect(internals.polls.get(POLL_ID)?.ballots.get(voter)).toEqual(["opt-2"]);
   });
 
+  it("starts a live poll created after connect as a complete tally", async () => {
+    const { session, events } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    internals.sock = fakeSocket();
+    // The socket opened before the poll was created.
+    internals.connectedAtMs = 1_699_999_000_000;
+    const secret = new Uint8Array(
+      createHash("sha256").update("live-complete").digest(),
+    );
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [historyPoll(secret)],
+    });
+
+    const pollEvent = events.find(
+      (
+        event,
+      ): event is EventEnvelope<"message"> & {
+        data: { message: { poll?: BridgePoll } };
+      } => event.type === "message",
+    );
+    // Created after this socket opened: no ballot can be missing, so the
+    // tally is complete even though the poll was first seen here.
+    expect(pollEvent?.data.message.poll?.counts_partial).toBeUndefined();
+  });
+
+  it("keeps a live poll older than the connection as a lower bound", async () => {
+    const { session, events } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    internals.sock = fakeSocket();
+    // The poll predates this socket: votes may have reached an earlier
+    // connection and WhatsApp never resends them.
+    internals.connectedAtMs = 1_700_000_100_000;
+    const secret = new Uint8Array(
+      createHash("sha256").update("live-partial").digest(),
+    );
+
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [historyPoll(secret)],
+    });
+
+    const pollEvent = events.find(
+      (
+        event,
+      ): event is EventEnvelope<"message"> & {
+        data: { message: { poll?: BridgePoll } };
+      } => event.type === "message",
+    );
+    expect(pollEvent?.data.message.poll?.counts_partial).toBe(true);
+  });
+
   it("evicts the oldest persisted polls to stay under the byte cap", async () => {
     const { session } = makeSession();
     const internals = session as unknown as SessionInternals;
@@ -1618,6 +1721,7 @@ function liveVote(
   optionTexts: string[],
   secret: Uint8Array,
   envelopeSecret: Uint8Array | null,
+  pushName?: string,
 ): WAMessage {
   const ballot = encryptPollBallot({
     optionTexts,
@@ -1633,6 +1737,7 @@ function liveVote(
       id: `wa-live-${voterJid}`,
       participant: voterJid,
     },
+    ...(pushName === undefined ? {} : { pushName }),
     message: {
       pollUpdateMessage: {
         pollCreationMessageKey: {

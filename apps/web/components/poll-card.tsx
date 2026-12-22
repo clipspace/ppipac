@@ -289,7 +289,7 @@ export function PollCard({
                         ? ` ${t("poll.andMore", { count: names.length - 6 })}`
                         : ""}
                     </span>
-                  ) : poll.anonymous ? (
+                  ) : poll.anonymous && count > 0 ? (
                     <span className="mt-1 block text-2xs leading-4 text-moss">
                       {t("poll.anonymousVotes")}
                     </span>

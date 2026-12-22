@@ -1233,10 +1233,12 @@ pub struct PollTotal {
 
 /// One person's visible ballot on a native poll.
 ///
-/// Only non-anonymous polls carry these. `id` is the network id (a WhatsApp
-/// JID); `name` is resolved from participants, contacts or earlier messages
-/// when the update is merged, and `options` are the stable option ids they
-/// selected.
+/// WhatsApp's "hide voter names" flag does not hide the ballots from a linked
+/// device, so anonymous polls carry these too; `anonymous` only tells clients
+/// how to label them. `id` is the network id (a WhatsApp JID); `name` is the
+/// bridge's push name/contact when it knows one, otherwise resolved here from
+/// participants, contacts or earlier messages, and `options` are the stable
+/// option ids they selected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollVoter {
     pub id: String,
@@ -1265,9 +1267,9 @@ pub struct Poll {
     #[serde(default, skip_serializing_if = "is_false")]
     pub counts_partial: bool,
     pub votes: Vec<PollVote>,
-    /// Native, non-anonymous polls only: who voted for what, as far as this
-    /// instance could see. Anonymous polls never carry identities, so this
-    /// stays empty and `totals` is the only tally.
+    /// Who voted for what on a native poll, as far as this instance could see.
+    /// Anonymous polls keep these too (the `anonymous` flag is a display
+    /// choice); a voter the server could not name is kept without a name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voters: Vec<PollVoter>,
     pub totals: Vec<PollTotal>,

@@ -69,6 +69,7 @@ function pollState(messageId = "poll-1"): PollSessionState {
     partial: true,
     createdAtMs: 1_700_000_000_000,
     ballots: new Map([["15550002222@s.whatsapp.net", ["opt-1"]]]),
+    voterNames: new Map([["15550002222@s.whatsapp.net", "Ada"]]),
     updatedAtMs: 1_700_000_100_000,
   };
 }
@@ -180,6 +181,12 @@ describe("poll state file store", () => {
       expect(restored).toBeDefined();
       expect(restored?.encKey).toEqual(original.encKey);
       expect(restored?.ballots).toEqual(original.ballots);
+      expect(restored?.voterNames).toEqual(original.voterNames);
+      // Names survive because they are stored beside the ballots, not only in
+      // the rebuilt voter list.
+      expect(restored?.poll.voters).toEqual([
+        { id: "15550002222@s.whatsapp.net", name: "Ada", options: ["opt-1"] },
+      ]);
       expect(restored?.partial).toBe(true);
       expect(restored?.poll.question).toBe("Lunch?");
 
