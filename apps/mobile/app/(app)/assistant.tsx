@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton } from "@/components/ui/button";
@@ -27,27 +27,36 @@ export default function AssistantScreen() {
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
-  const started = useRef(false);
+  /** The modal is focused: a late request result may still navigate. */
+  const focused = useRef(false);
 
   const open = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
       const id = await openAssistantChat();
+      // The modal can be closed while the request is in flight: a late
+      // dismissTo would navigate away from an unrelated screen.
+      if (!focused.current) return;
       // This route is a modal over the workspace: pop back to the clip pal
       // conversation if it is already below, otherwise replace this screen.
       dismissToChat(router, id);
     } catch (cause) {
+      if (!focused.current) return;
       setError(cause instanceof Error ? cause.message : describeError(cause));
       setBusy(false);
     }
   }, [router]);
 
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    void open();
-  }, [open]);
+  useFocusEffect(
+    useCallback(() => {
+      focused.current = true;
+      void open();
+      return () => {
+        focused.current = false;
+      };
+    }, [open]),
+  );
 
   return (
     <Screen edges={["top"]}>

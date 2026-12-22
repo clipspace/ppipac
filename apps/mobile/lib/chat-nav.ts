@@ -7,9 +7,13 @@ import type { Href } from "expo-router";
  * A conversation is a single stack identity (`dangerouslySingular` on the
  * screen plus `dangerouslySingular: true` on navigation): opening a chat that
  * is already in the stack moves it to the top and drops older copies, instead
- * of pushing a duplicate the reader has to back out of repeatedly. Primary
- * tabs use `dismissTo` so leaving a conversation pops back to the inbox (or
- * replaces the current screen) rather than piling another tab onto the stack.
+ * of pushing a duplicate the reader has to back out of repeatedly.
+ *
+ * Primary tabs split by intent. Messages is the stack root, so it pops back to
+ * the inbox with `dismissTo`. Settings and Account are ordinary pushed screens:
+ * `navigate` keeps whatever was below them, so Android back returns there
+ * instead of leaving the app. (`dismissTo` on a route that is not in the stack
+ * removes the current screen, which left Settings/Account alone on the stack.)
  */
 
 export interface ChatNavParams {
@@ -71,11 +75,22 @@ export function tabHref(pathname: TabPath, tabSwipe = false): Href {
   return tabSwipe ? { pathname, params: { tabSwipe: "1" } } : pathname;
 }
 
-/** Switch primary destination without stacking another copy of the tab. */
+/** The stack root: the inbox every conversation is opened above. */
+const ROOT_TAB: TabPath = "/(app)";
+
+/**
+ * Switch primary destination.
+ *
+ * Messages pops back to the inbox when a conversation (or another tab) is on
+ * top. Settings and Account push instead of replacing, so the inbox stays below
+ * them and Android back has somewhere to return.
+ */
 export function openTab(
   router: ChatNavRouter,
   pathname: TabPath,
   options: { tabSwipe?: boolean } = {},
 ): void {
-  router.dismissTo(tabHref(pathname, options.tabSwipe));
+  const href = tabHref(pathname, options.tabSwipe);
+  if (pathname === ROOT_TAB) router.dismissTo(href);
+  else router.navigate(href);
 }

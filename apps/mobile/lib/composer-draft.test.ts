@@ -6,6 +6,7 @@ import {
   draftSeed,
   insertMentionText,
   mentionAllMatches,
+  mentionRows,
   restoredDraft,
   sendText,
   storedDraft,
@@ -184,5 +185,31 @@ describe("mention all matching", () => {
   it("rejects queries that name nobody", () => {
     expect(mentionAllMatches("ann")).toBe(false);
     expect(mentionAllMatches("všichnix")).toBe(false);
+  });
+});
+
+describe("mention row order", () => {
+  it("puts every person above the whole-group row", () => {
+    expect(mentionRows(2, true)).toEqual([
+      { kind: "participant", index: 0 },
+      { kind: "participant", index: 1 },
+      { kind: "all" },
+    ]);
+  });
+
+  it("makes the group row first only when nobody matches", () => {
+    expect(mentionRows(0, true)).toEqual([{ kind: "all" }]);
+    expect(mentionRows(0, false)).toEqual([]);
+    expect(mentionRows(1, false)).toEqual([{ kind: "participant", index: 0 }]);
+    // A negative count is clamped, never padded.
+    expect(mentionRows(-1, true)).toEqual([{ kind: "all" }]);
+  });
+
+  it("@a matches both Anna and all, so Anna stays the default row", () => {
+    // The prefix match is why ordering matters: "all" starts with "a".
+    expect(mentionAllMatches("a")).toBe(true);
+    const rows = mentionRows(1, true);
+    expect(rows[0]).toEqual({ kind: "participant", index: 0 });
+    expect(rows.at(-1)).toEqual({ kind: "all" });
   });
 });

@@ -132,6 +132,13 @@ export interface PollTotal {
  * One person's visible ballot on a poll. Native polls carry these as far as the
  * bridge could see them, anonymous ones included; `name` is resolved by the
  * server and may be missing for a voter the chat knows nothing about.
+ *
+ * The contract sends `null` for an unknown name. `normalizeVoters` (and the
+ * votes fallback in `votersForOption`) normalize that to `undefined`, but a
+ * voter object passed straight through may still carry `null`, so consumers
+ * must treat both `null` and `undefined` as unnamed (read it through
+ * `pollVoterLabel` or `name?.trim()`). Narrowing this field to `string` alone
+ * would make the contract's `Message` no longer assignable to `BetaMessage`.
  */
 export interface PollVoter {
   id: string;

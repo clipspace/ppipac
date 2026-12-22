@@ -16,6 +16,7 @@ import {
 import {
   useFocusEffect,
   useLocalSearchParams,
+  useNavigation,
   useRouter,
 } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -328,6 +329,14 @@ export default function ConversationScreen() {
   const chatId = typeof id === "string" ? id : "";
   const jumpToMessageId = typeof jumpId === "string" ? jumpId : null;
   const router = useRouter();
+  /**
+   * Screen-scoped params, so clearing the jump request can never land on
+   * whatever route happens to be focused (the router's global `setParams`
+   * does). `setParams` merges: id and tabSwipe survive.
+   */
+  const navigation = useNavigation<{
+    setParams: (params: { message?: undefined }) => void;
+  }>();
   const auth = useAuth();
   const realtime = useRealtime();
   const { offline } = useOffline();
@@ -473,6 +482,9 @@ export default function ConversationScreen() {
   const [jumpMessages, setJumpMessages] = useState<BetaMessage[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const jumpAttempt = useRef<string | null>(null);
+  /** Latest `message` param, so a late clear never wipes a newer request. */
+  const jumpRequest = useRef<string | null>(jumpToMessageId);
+  jumpRequest.current = jumpToMessageId;
   /** A quote jump waiting for its row: scrolled when the row exists. */
   const [quoteJumpId, setQuoteJumpId] = useState<string | null>(null);
   /** The row the jump landed on, tinted briefly by `MessageRow`. */
@@ -998,31 +1010,56 @@ export default function ConversationScreen() {
   quoteRowsRef.current = quoteRows;
 
   // Open at a search result: load a context window when the target is not in
-  // the newest page, then highlight it briefly.
+  // the newest page, then highlight it briefly. The request is one-shot: once
+  // handled, the `message` param is cleared so re-opening the same message from
+  // search/saved/details works again when this screen is reused.
+  const flatMessagesRef = useRef(flatMessages);
+  flatMessagesRef.current = flatMessages;
+  const jumpMessagesRef = useRef(jumpMessages);
+  jumpMessagesRef.current = jumpMessages;
   useEffect(() => {
     if (!chatId || !jumpToMessageId) return;
-    if (jumpMessages.some((message) => message.id === jumpToMessageId)) return;
-    if (flatMessages.some((message) => message.id === jumpToMessageId)) {
-      setHighlightId(jumpToMessageId);
+    const target = jumpToMessageId;
+    const clearRequest = () => {
+      // A newer jump may have replaced this one while the request was in
+      // flight; clearing then would swallow the new message param.
+      if (jumpRequest.current === target) {
+        navigation.setParams({ message: undefined });
+      }
+    };
+    // Read the loaded pages from refs, not deps: a message arriving while the
+    // context request is in flight must not cancel and restart it.
+    if (
+      jumpMessagesRef.current.some((message) => message.id === target) ||
+      flatMessagesRef.current.some((message) => message.id === target)
+    ) {
+      setHighlightId(target);
+      clearRequest();
       return;
     }
-    if (jumpAttempt.current === jumpToMessageId) return;
-    jumpAttempt.current = jumpToMessageId;
+    if (jumpAttempt.current === target) return;
+    jumpAttempt.current = target;
     let cancelled = false;
     api
-      .messageContext(jumpToMessageId, 25, 25)
+      .messageContext(target, 25, 25)
       .then((context) => {
         if (cancelled) return;
         setJumpMessages([...context.before, context.message, ...context.after]);
-        setHighlightId(jumpToMessageId);
+        setHighlightId(target);
+        clearRequest();
       })
       .catch((cause: unknown) => {
-        if (!cancelled) setError(describeError(cause));
+        if (cancelled) return;
+        // A failed request keeps no claim on the target: a later tap retries.
+        jumpAttempt.current = null;
+        clearRequest();
+        setError(describeError(cause));
       });
     return () => {
       cancelled = true;
+      if (jumpAttempt.current === target) jumpAttempt.current = null;
     };
-  }, [chatId, flatMessages, jumpMessages, jumpToMessageId]);
+  }, [chatId, jumpToMessageId, navigation]);
 
   useEffect(() => {
     if (!highlightId) return;
@@ -1259,12 +1296,28 @@ export default function ConversationScreen() {
       .catch(() => {});
   }, [capabilities.read_receipts, chatId]);
 
+  /*
+   * The mark-read guard is once per focus, but the focus callback below
+   * changes identity whenever realtime updates (typing, presence) re-render
+   * this screen. Reset on a real blur only, in a stable effect, so a typing
+   * indicator cannot re-send markRead.
+   */
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        readSent.current = false;
+      };
+    }, []),
+  );
+
   useFocusEffect(
     useCallback(() => {
       focusedRef.current = true;
       realtime.setActiveChat(chatId);
       setActiveChatForNotifications(chatId);
       refreshNewestPage();
+      // Once per focus, not once per mount: a notification tap or a promote
+      // can reuse this screen, and the unread badge must clear on every visit.
       if (!readSent.current) {
         readSent.current = true;
         sendRead();

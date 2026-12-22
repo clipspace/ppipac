@@ -123,23 +123,46 @@ export function pollVoterLabel(
 }
 
 export interface PollVoterSummary {
-  /** Labels for the first `limit` voters, in order. */
+  /** Display labels, capped at `limit`; unnamed voters share one `×N` label. */
   labels: string[];
   /** Voters left off the inline summary. */
   extra: number;
 }
 
-/** The inline list under an option: names, with the fallback for unnamed voters. */
+/**
+ * The inline list under an option: distinct named voters first, then one
+ * aggregated fallback for the unnamed ones (`Unknown voter ×3`), at most
+ * `limit` labels. Collapsing the fallback keeps a row from reading
+ * "Unknown voter, Unknown voter, Unknown voter".
+ */
 export function pollVoterSummary(
   voters: readonly PollVoter[],
   unknownLabel: string,
   limit = 4,
 ): PollVoterSummary {
-  const shown = voters.slice(0, Math.max(0, limit));
-  return {
-    labels: shown.map((voter) => pollVoterLabel(voter, unknownLabel)),
-    extra: Math.max(0, voters.length - shown.length),
-  };
+  const room = Math.max(0, limit);
+  const labels: string[] = [];
+  const named = new Set<string>();
+  let unnamed = 0;
+  let covered = 0;
+  for (const voter of voters) {
+    const name = voter.name?.trim();
+    if (!name) {
+      unnamed += 1;
+      continue;
+    }
+    if (named.has(name)) continue;
+    named.add(name);
+    if (labels.length < room) {
+      labels.push(name);
+      covered += 1;
+    }
+  }
+  if (unnamed > 0 && labels.length < room) {
+    labels.push(unnamed === 1 ? unknownLabel : `${unknownLabel} ×${unnamed}`);
+    covered += unnamed;
+  }
+  return { labels, extra: Math.max(0, voters.length - covered) };
 }
 
 /**

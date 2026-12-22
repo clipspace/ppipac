@@ -1687,7 +1687,6 @@ export const ko: Record<TranslationKey, string> = {
   "poll.close": "투표 종료",
   "poll.closing": "종료 중…",
   "poll.unknownVoter": "알 수 없는 투표자",
-  "poll.votersHidden": " · 투표자 이름 숨김",
   "poll.yourVote": "내 투표",
   "poll.optionHint": "두 번 탭하여 투표하세요. 선택한 항목을 두 번 탭하면 투표를 취소합니다.",
   "poll.optionYourVoteChange": " 내 투표입니다. 두 번 탭하여 변경하거나 취소하세요.",

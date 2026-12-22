@@ -258,7 +258,7 @@ describe("normalisation", () => {
     ]);
   });
 
-  it("parses who voted for what and hides it on an anonymous poll", () => {
+  it("parses who voted for what and keeps it on an anonymous poll", () => {
     const parsed = normalizePoll({
       id: "p1",
       question: "Pick",

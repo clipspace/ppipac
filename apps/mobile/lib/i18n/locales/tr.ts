@@ -1744,7 +1744,6 @@ export const tr: Record<TranslationKey, string> = {
   "poll.close": "Anketi kapat",
   "poll.closing": "Kapatılıyor…",
   "poll.unknownVoter": "Bilinmeyen oy veren",
-  "poll.votersHidden": " · oy veren adları gizli",
   "poll.yourVote": "Oyunuz",
   "poll.optionHint": "Oy vermek için iki kez dokunun. Verdiğiniz oyu geri almak için seçtiğiniz seçeneğe iki kez dokunun.",
   "poll.optionYourVoteChange": " Oyunuz; değiştirmek veya kaldırmak için iki kez dokunun.",

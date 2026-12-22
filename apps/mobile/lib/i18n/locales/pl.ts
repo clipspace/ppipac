@@ -1758,7 +1758,6 @@ export const pl: Record<TranslationKey, string> = {
   "poll.close": "Zamknij ankietę",
   "poll.closing": "Zamykanie…",
   "poll.unknownVoter": "Nieznany głosujący",
-  "poll.votersHidden": " · nazwy głosujących ukryte",
   "poll.yourVote": "Twój głos",
   "poll.optionHint": "Dotknij dwukrotnie, aby zagłosować. Dotknij dwukrotnie wybranej opcji, aby cofnąć głos.",
   "poll.optionYourVoteChange": " Twój głos, dotknij dwukrotnie, aby go zmienić lub usunąć.",

@@ -1744,7 +1744,6 @@ export const ja: Record<TranslationKey, string> = {
   "poll.close": "投票を終了",
   "poll.closing": "終了中…",
   "poll.unknownVoter": "不明な投票者",
-  "poll.votersHidden": " · 投票者名は非表示",
   "poll.yourVote": "あなたの投票",
   "poll.optionHint": "ダブルタップで投票できます。選択した項目をダブルタップすると投票を取り消せます。",
   "poll.optionYourVoteChange": " あなたの投票です。ダブルタップして変更または削除できます。",

@@ -302,7 +302,7 @@ describe("poll copy", () => {
     ).toBe("Unknown voter");
   });
 
-  it("summarizes the first voters inline, counting the rest", () => {
+  it("summarizes voters inline, capping the labels", () => {
     const voters = [
       { id: "u1", name: "Ada", options: ["a"] },
       { id: "u2", options: ["a"] },
@@ -311,7 +311,8 @@ describe("poll copy", () => {
       { id: "u5", name: "Eve", options: ["a"] },
     ];
     expect(pollVoterSummary(voters, "Unknown voter")).toEqual({
-      labels: ["Ada", "Unknown voter", "Cy", "Dee"],
+      // Named voters first; the unnamed one is left to the +1.
+      labels: ["Ada", "Cy", "Dee", "Eve"],
       extra: 1,
     });
     expect(pollVoterSummary(voters.slice(0, 2), "Unknown voter")).toEqual({
@@ -322,6 +323,39 @@ describe("poll copy", () => {
       labels: [],
       extra: 0,
     });
+  });
+
+  it("collapses repeated unnamed voters into one counted fallback", () => {
+    expect(
+      pollVoterSummary(
+        [
+          { id: "u1", options: ["a"] },
+          { id: "u2", options: ["a"] },
+          { id: "u3", options: ["a"] },
+        ],
+        "Unknown voter",
+      ),
+    ).toEqual({ labels: ["Unknown voter ×3"], extra: 0 });
+    expect(
+      pollVoterSummary(
+        [
+          { id: "u1", name: "Ada", options: ["a"] },
+          { id: "u2", options: ["a"] },
+          { id: "u3", options: ["a"] },
+        ],
+        "Unknown voter",
+      ),
+    ).toEqual({ labels: ["Ada", "Unknown voter ×2"], extra: 0 });
+    // A repeated display name is one label, and the duplicate is counted.
+    expect(
+      pollVoterSummary(
+        [
+          { id: "u1", name: "Ada", options: ["a"] },
+          { id: "u2", name: "Ada", options: ["a"] },
+        ],
+        "Unknown voter",
+      ),
+    ).toEqual({ labels: ["Ada"], extra: 1 });
   });
 
   it("notes a past vote and explains an open read-only ballot", () => {

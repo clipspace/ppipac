@@ -1744,7 +1744,6 @@ export const id: Record<TranslationKey, string> = {
   "poll.close": "Tutup polling",
   "poll.closing": "Menutup…",
   "poll.unknownVoter": "Pemilih tidak dikenal",
-  "poll.votersHidden": " · nama pemilih disembunyikan",
   "poll.yourVote": "Suaramu",
   "poll.optionHint": "Ketuk dua kali untuk memilih. Ketuk dua kali opsi yang kamu pilih untuk menarik suaramu.",
   "poll.optionYourVoteChange": " Suaramu, ketuk dua kali untuk mengubah atau menghapusnya.",

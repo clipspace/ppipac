@@ -145,3 +145,28 @@ export function mentionAllMatches(query: string): boolean {
   if (folded === "") return true;
   return MENTION_ALL_WORDS.some((word) => word.startsWith(folded));
 }
+
+/** One row of the @ picker, in display order. */
+export type MentionRow =
+  | { kind: "participant"; index: number }
+  | { kind: "all" };
+
+/**
+ * Stack the @ picker: people first, the whole-group row last.
+ *
+ * A short query like `@a` matches both Anna and "all", so the group row must
+ * never sit above a person - a stray tap or Enter would tag everyone instead
+ * of Anna. The group row is the first row (and so the default one) only when
+ * no participant matches.
+ */
+export function mentionRows(
+  participantCount: number,
+  mentionAllVisible: boolean,
+): MentionRow[] {
+  const rows: MentionRow[] = [];
+  for (let index = 0; index < Math.max(0, participantCount); index++) {
+    rows.push({ kind: "participant", index });
+  }
+  if (mentionAllVisible) rows.push({ kind: "all" });
+  return rows;
+}

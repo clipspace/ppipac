@@ -50,8 +50,10 @@ export interface NotificationResponseInput {
   /** The vault is open, so the API can be called now. */
   unlocked: boolean;
   /**
-   * The chat currently on screen, if any. Kept for the tests and callers that
-   * describe the reader's position; a reply no longer depends on it.
+   * The chat on screen right now, or null. A banner tap for it only dismisses
+   * the banner - but only while the vault is open: a locked screen shows no
+   * chat, so the tap still has to open (or queue) it. A reply no longer
+   * depends on it.
    */
   activeChatId: string | null;
 }
@@ -59,6 +61,28 @@ export interface NotificationResponseInput {
 /** What an inline reply leaves behind once its send attempt resolves. */
 import { translateCurrent } from "./i18n/locales";
 import type { ChatRow } from "./types";
+
+/**
+ * Remember a notification response key as the most recently seen one.
+ *
+ * A response can be replayed by the listener and by the last-response getter,
+ * and a burst of banners must not grow the memory without bound. The map is a
+ * bounded most-recently-seen list: re-adding a key moves it to the end, so the
+ * eviction never drops a key that is still arriving.
+ */
+export function rememberHandledResponse(
+  handled: Map<string, true>,
+  key: string,
+  limit = 50,
+): void {
+  handled.delete(key);
+  handled.set(key, true);
+  while (handled.size > limit) {
+    const oldest = handled.keys().next().value;
+    if (oldest === undefined) break;
+    handled.delete(oldest);
+  }
+}
 
 export interface ReplySendOutcome {
   /** Text to keep as a draft, or null when the message went out. */
@@ -118,8 +142,9 @@ export function planNotificationResponse(
 
   if (input.isDefaultAction) {
     // Tapping a banner for the conversation already on screen must not push
-    // another copy of that chat; the banner just goes away.
-    if (input.activeChatId === chatId) return steps;
+    // another copy of that chat; the banner just goes away. Only the unlocked
+    // app can show it: while locked there is no visible chat to suppress.
+    if (input.unlocked && input.activeChatId === chatId) return steps;
     steps.push(
       input.unlocked
         ? { type: "open-chat", chatId }

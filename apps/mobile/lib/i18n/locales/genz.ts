@@ -1676,7 +1676,6 @@ export const genz: Record<TranslationKey, string> = {
   "poll.close": "Close poll 🔒",
   "poll.closing": "Closing… one sec 🔒",
   "poll.unknownVoter": "Mystery voter 🕵️",
-  "poll.votersHidden": " · voter names hidden, secret 🤫",
   "poll.yourVote": "Your vote, locked in ✅",
   "poll.optionHint": "Double tap to vote. Double tap your pick to take the vote back, fr. 👆",
   "poll.optionYourVoteChange": " Your vote, double tap to change or take it back. 👆",

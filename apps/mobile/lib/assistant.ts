@@ -9,7 +9,8 @@ import { queryClient, queryKeys } from "./query";
  * clip pal is a reserved ppipac account on the instance, so there is no
  * assistant surface to render: the server hands back a normal 1:1 room. The
  * inbox is refreshed first so the row exists behind the chat when the user comes
- * back to it, then callers push `/(app)/chat/[id]` with the returned id.
+ * back to it, then callers open the conversation with the returned id -
+ * `navigate` to reuse an existing screen, `dismissTo` when it may be below.
  */
 export async function openAssistantChat(): Promise<string> {
   const chat = normalizeChat(await api.openAssistantChat());

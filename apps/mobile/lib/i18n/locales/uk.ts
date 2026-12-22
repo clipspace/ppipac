@@ -1758,7 +1758,6 @@ export const uk: Record<TranslationKey, string> = {
   "poll.close": "Закрити опитування",
   "poll.closing": "Закриття…",
   "poll.unknownVoter": "Невідомий виборець",
-  "poll.votersHidden": " · імена виборців приховано",
   "poll.yourVote": "Ваш голос",
   "poll.optionHint": "Торкніться двічі, щоб проголосувати. Торкніться двічі свого варіанта, щоб скасувати голос.",
   "poll.optionYourVoteChange": " Ваш голос; торкніться двічі, щоб змінити або скасувати його.",

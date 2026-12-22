@@ -1744,7 +1744,6 @@ export const sk: Record<TranslationKey, string> = {
   "poll.close": "Uzavrieť anketu",
   "poll.closing": "Uzatvára sa…",
   "poll.unknownVoter": "Neznámy hlasujúci",
-  "poll.votersHidden": " · mená hlasujúcich sú skryté",
   "poll.yourVote": "Váš hlas",
   "poll.optionHint": "Dvojitým ťuknutím hlasujete. Dvojitým ťuknutím na zvolenú možnosť hlas stiahnete.",
   "poll.optionYourVoteChange": " Váš hlas, dvojitým ťuknutím ho zmeníte alebo odstránite.",

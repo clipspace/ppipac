@@ -1757,7 +1757,6 @@ export const ru: Record<TranslationKey, string> = {
   "poll.close": "Закрыть опрос",
   "poll.closing": "Закрытие…",
   "poll.unknownVoter": "Неизвестный проголосовавший",
-  "poll.votersHidden": " · имена проголосовавших скрыты",
   "poll.yourVote": "Ваш голос",
   "poll.optionHint": "Дважды коснитесь варианта, чтобы проголосовать. Дважды коснитесь выбранного варианта, чтобы отменить голос.",
   "poll.optionYourVoteChange": " Ваш голос; дважды коснитесь, чтобы изменить или убрать его.",

@@ -1756,7 +1756,6 @@ export const de: Record<TranslationKey, string> = {
   "poll.close": "Umfrage schließen",
   "poll.closing": "Wird geschlossen…",
   "poll.unknownVoter": "Unbekannter Wähler",
-  "poll.votersHidden": " · Namen der Abstimmenden ausgeblendet",
   "poll.yourVote": "Deine Stimme",
   "poll.optionHint": "Zum Abstimmen doppelt tippen. Tippe doppelt auf die gewählte Option, um die Stimme zurückzunehmen.",
   "poll.optionYourVoteChange": " Deine Stimme, doppelt tippen zum Ändern oder Zurücknehmen.",

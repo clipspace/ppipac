@@ -46,6 +46,7 @@ import {
   draftSeed,
   insertMentionText,
   mentionAllMatches,
+  mentionRows,
   sendText,
 } from "@/lib/composer-draft";
 import {
@@ -465,7 +466,7 @@ export const Composer = memo(function Composer({
     (participant): participant is ChatParticipant & { name: string } =>
       Boolean(participant.name && participant.name.trim()),
   );
-  /** One extra row above the people: WhatsApp expands a standalone `@all`. */
+  /** The whole-group row is offered below the people, never above them. */
   const mentionAllVisible =
     canMention &&
     mentionQuery !== null &&
@@ -1440,96 +1441,105 @@ export const Composer = memo(function Composer({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            {mentionAllVisible ? (
-              <Pressable
-                onPress={() => {
-                  tapLight();
-                  insertMentionAll();
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t("composer.mentionAll")}
-                style={({ pressed }) => [
-                  styles.mentionRow,
-                  styles.mentionRowActive,
-                  pressed ? styles.mentionRowPressed : null,
-                ]}
-              >
-                <View style={[styles.mentionAvatar, styles.mentionAvatarAll]}>
-                  <Icon
-                    name="users"
-                    size={20}
-                    color={colors.accentInk}
-                  />
-                </View>
-                <View style={styles.mentionText}>
-                  <AppText
-                    variant="body"
-                    style={styles.mentionName}
-                    numberOfLines={1}
-                  >
-                    {t("composer.mentionAll")}
-                  </AppText>
-                  <AppText
-                    variant="micro"
-                    color={colors.muted}
-                    style={styles.mentionSecondary}
-                    numberOfLines={1}
-                  >
-                    {t("composer.mentionAllHint")}
-                  </AppText>
-                </View>
-              </Pressable>
-            ) : null}
-            {mentionSuggestions.map((suggestion, index) => (
-              <Pressable
-                key={suggestion.participant.id}
-                onPress={() => {
-                  tapLight();
-                  insertMention(suggestion.participant);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t("composer.mentionLabel", {
-                  name: suggestion.primary,
-                })}
-                style={({ pressed }) => [
-                  styles.mentionRow,
-                  index === 0 && !mentionAllVisible
-                    ? styles.mentionRowActive
-                    : null,
-                  pressed ? styles.mentionRowPressed : null,
-                ]}
-              >
-                <View
-                  style={[
-                    styles.mentionAvatar,
-                    { backgroundColor: colorForKey(suggestion.participant.id) },
-                  ]}
-                >
-                  <AppText style={styles.mentionAvatarText}>
-                    {initials(suggestion.primary)}
-                  </AppText>
-                </View>
-                <View style={styles.mentionText}>
-                  <AppText
-                    variant="body"
-                    style={styles.mentionName}
-                    numberOfLines={1}
-                  >
-                    {suggestion.primary}
-                  </AppText>
-                  {suggestion.secondary ? (
-                    <AppText
-                      variant="micro"
-                      color={colors.muted}
-                      style={styles.mentionSecondary}
-                      numberOfLines={1}
+            {mentionRows(mentionSuggestions.length, mentionAllVisible).map(
+              (row) => {
+                if (row.kind === "all") {
+                  return (
+                    <Pressable
+                      key="mention-all"
+                      onPress={() => {
+                        tapLight();
+                        insertMentionAll();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("composer.mentionAll")}
+                      style={({ pressed }) => [
+                        styles.mentionRow,
+                        mentionSuggestions.length === 0
+                          ? styles.mentionRowActive
+                          : null,
+                        pressed ? styles.mentionRowPressed : null,
+                      ]}
                     >
-                      {suggestion.secondary}
-                    </AppText>
-                  ) : null}
-                </View>
-              </Pressable>
-            ))}
+                      <View style={[styles.mentionAvatar, styles.mentionAvatarAll]}>
+                        <Icon
+                          name="users"
+                          size={20}
+                          color={colors.accentInk}
+                        />
+                      </View>
+                      <View style={styles.mentionText}>
+                        <AppText
+                          variant="body"
+                          style={styles.mentionName}
+                          numberOfLines={1}
+                        >
+                          {t("composer.mentionAll")}
+                        </AppText>
+                        <AppText
+                          variant="micro"
+                          color={colors.muted}
+                          style={styles.mentionSecondary}
+                          numberOfLines={1}
+                        >
+                          {t("composer.mentionAllHint")}
+                        </AppText>
+                      </View>
+                    </Pressable>
+                  );
+                }
+                const suggestion = mentionSuggestions[row.index];
+                if (!suggestion) return null;
+                return (
+                  <Pressable
+                    key={suggestion.participant.id}
+                    onPress={() => {
+                      tapLight();
+                      insertMention(suggestion.participant);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("composer.mentionLabel", {
+                      name: suggestion.primary,
+                    })}
+                    style={({ pressed }) => [
+                      styles.mentionRow,
+                      row.index === 0 ? styles.mentionRowActive : null,
+                      pressed ? styles.mentionRowPressed : null,
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.mentionAvatar,
+                        { backgroundColor: colorForKey(suggestion.participant.id) },
+                      ]}
+                    >
+                      <AppText style={styles.mentionAvatarText}>
+                        {initials(suggestion.primary)}
+                      </AppText>
+                    </View>
+                    <View style={styles.mentionText}>
+                      <AppText
+                        variant="body"
+                        style={styles.mentionName}
+                        numberOfLines={1}
+                      >
+                        {suggestion.primary}
+                      </AppText>
+                      {suggestion.secondary ? (
+                        <AppText
+                          variant="micro"
+                          color={colors.muted}
+                          style={styles.mentionSecondary}
+                          numberOfLines={1}
+                        >
+                          {suggestion.secondary}
+                        </AppText>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              },
+            )}
           </ScrollView>
         </View>
       ) : null}

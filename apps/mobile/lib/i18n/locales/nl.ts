@@ -1744,7 +1744,6 @@ export const nl: Record<TranslationKey, string> = {
   "poll.close": "Peiling sluiten",
   "poll.closing": "Sluiten…",
   "poll.unknownVoter": "Onbekende stemmer",
-  "poll.votersHidden": " · namen van stemmers verborgen",
   "poll.yourVote": "Jouw stem",
   "poll.optionHint": "Dubbeltik om te stemmen. Dubbeltik op de optie die je koos om je stem terug te trekken.",
   "poll.optionYourVoteChange": " Jouw stem, dubbeltik om deze te wijzigen of te verwijderen.",

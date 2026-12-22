@@ -1744,7 +1744,6 @@ export const vi: Record<TranslationKey, string> = {
   "poll.close": "Đóng bình chọn",
   "poll.closing": "Đang đóng…",
   "poll.unknownVoter": "Người bỏ phiếu không rõ",
-  "poll.votersHidden": " · đã ẩn tên người bỏ phiếu",
   "poll.yourVote": "Phiếu bầu của bạn",
   "poll.optionHint": "Chạm hai lần để bỏ phiếu. Chạm hai lần vào tùy chọn bạn đã chọn để rút phiếu bầu.",
   "poll.optionYourVoteChange": " Phiếu bầu của bạn, chạm hai lần để thay đổi hoặc xóa.",

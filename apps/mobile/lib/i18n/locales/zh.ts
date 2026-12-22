@@ -1687,7 +1687,6 @@ export const zh: Record<TranslationKey, string> = {
   "poll.close": "结束投票",
   "poll.closing": "正在结束…",
   "poll.unknownVoter": "未知投票者",
-  "poll.votersHidden": " · 投票者姓名已隐藏",
   "poll.yourVote": "你的投票",
   "poll.optionHint": "双击投票。双击你选择的选项可撤回投票。",
   "poll.optionYourVoteChange": " 你的投票，双击可更改或移除。",

@@ -1371,11 +1371,11 @@ export function pollTotals(poll: Poll): PollTotal[] {
  *
  * A native poll carries two different tallies: `totals` is what the bridge
  * counted on the wire, while `votes` only ever holds this instance's own
- * ballot (WhatsApp polls are anonymous, so no bridge sends anyone else's). The
- * network total is the count, so it is never replaced; the local ballot only
- * fills an option the network clearly never saw (a zero). A total that already
- * counts the option is left alone, so a ballot the bridge decrypted is not
- * counted twice.
+ * ballot (other people's ballots arrive in `voters`, anonymous polls
+ * included). The network total is the count, so it is never replaced; the
+ * local ballot only fills an option the network clearly never saw (a zero). A
+ * total that already counts the option is left alone, so a ballot the bridge
+ * decrypted is not counted twice.
  */
 export function mergePollTotals(poll: Poll): PollTotal[] {
   const totals = pollTotals(poll);
@@ -1638,7 +1638,8 @@ export function applyPollVote(
  * A native poll carries `voters` as far as the bridge could see them —
  * anonymous polls included; a local poll, or a server that predates the field,
  * keeps identities on `votes` instead. A voter the server never named is still
- * returned with their id and no name rather than dropped.
+ * returned with their id and no name rather than dropped. `poll.anonymous` is
+ * display-only here: it never filters this list.
  */
 export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
   const voters = poll.voters ?? [];

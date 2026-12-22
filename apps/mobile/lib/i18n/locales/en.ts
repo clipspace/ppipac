@@ -1749,7 +1749,6 @@ export const en = {
   "poll.close": "Close poll",
   "poll.closing": "Closing…",
   "poll.unknownVoter": "Unknown voter",
-  "poll.votersHidden": " · voter names hidden",
   "poll.yourVote": "Your vote",
   "poll.optionHint": "Double tap to vote. Double tap the option you chose to take the vote back.",
   "poll.optionYourVoteChange": " Your vote, double tap to change or remove it.",

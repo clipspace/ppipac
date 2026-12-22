@@ -15,6 +15,7 @@ import {
   NOTIFICATION_ACTIONS,
   planNotificationResponse,
   planReplySendOutcome,
+  rememberHandledResponse,
   type NotificationStep,
 } from "@/lib/notification-actions";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
@@ -72,9 +73,9 @@ export function PushBridge() {
   /**
    * Response keys already handled. A response can be replayed by the listener
    * and `getLastNotificationResponseAsync`, and a burst of banners should not
-   * grow this without bound, so keep the most recent few dozen.
+   * grow this without bound: a Map keeps the 50 most recently seen keys.
    */
-  const handled = useRef<Set<string>>(new Set());
+  const handled = useRef<Map<string, true>>(new Map());
   /** Steps that need the vault, replayed by the unlock effect. */
   const queued = useRef<NotificationStep[]>([]);
   const chats = useCachedData<ChatRow[]>(queryKeys.chats);
@@ -117,12 +118,11 @@ export function PushBridge() {
         response.actionIdentifier,
         response.userText ?? "",
       ].join(":");
-      if (handled.current.has(key)) return;
-      handled.current.add(key);
-      if (handled.current.size > 50) {
-        const oldest = handled.current.values().next().value;
-        if (oldest !== undefined) handled.current.delete(oldest);
-      }
+      // Re-seen responses refresh their place, so eviction drops the truly
+      // oldest key; only a first sight runs the steps.
+      const seen = handled.current.has(key);
+      rememberHandledResponse(handled.current, key);
+      if (seen) return;
 
       const data = response.notification.request.content.data as
         | Record<string, unknown>

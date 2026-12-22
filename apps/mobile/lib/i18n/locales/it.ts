@@ -1761,7 +1761,6 @@ export const it: Record<TranslationKey, string> = {
   "poll.close": "Chiudi sondaggio",
   "poll.closing": "Chiusura…",
   "poll.unknownVoter": "Votante sconosciuto",
-  "poll.votersHidden": " · nomi dei votanti nascosti",
   "poll.yourVote": "Il tuo voto",
   "poll.optionHint": "Doppio tocco per votare. Doppio tocco sull'opzione scelta per ritirare il voto.",
   "poll.optionYourVoteChange": " Il tuo voto, doppio tocco per modificarlo o rimuoverlo.",

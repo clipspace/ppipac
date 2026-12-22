@@ -116,7 +116,9 @@ describe("tab navigation", () => {
     });
   });
 
-  it("uses dismissTo for every primary destination", () => {
+  it("pops to Messages but pushes the other primary destinations", () => {
+    // Messages is the stack root: dismissTo pops a conversation back to it.
+    // Settings/Account must not replace the inbox, or Android back exits.
     const { calls, router } = fakeRouter();
     openTab(router, "/(app)");
     openTab(router, "/(app)/settings", { tabSwipe: true });
@@ -124,11 +126,11 @@ describe("tab navigation", () => {
     expect(calls).toEqual([
       { kind: "dismissTo", href: "/(app)", options: undefined },
       {
-        kind: "dismissTo",
+        kind: "navigate",
         href: { pathname: "/(app)/settings", params: { tabSwipe: "1" } },
         options: undefined,
       },
-      { kind: "dismissTo", href: "/(app)/accounts", options: undefined },
+      { kind: "navigate", href: "/(app)/accounts", options: undefined },
     ]);
   });
 });

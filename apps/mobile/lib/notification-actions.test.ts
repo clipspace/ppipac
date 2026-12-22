@@ -4,6 +4,7 @@ import {
   NOTIFICATION_ACTIONS,
   planNotificationResponse,
   planReplySendOutcome,
+  rememberHandledResponse,
   type NotificationResponseInput,
   type NotificationStep,
 } from "./notification-actions";
@@ -85,18 +86,20 @@ describe("notification response plan", () => {
     ).toEqual(["dismiss", "queue-open-chat"]);
   });
 
-  it("only dismisses a tap for the chat already on screen", () => {
+  it("only dismisses a tap for the chat already visible on screen", () => {
     expect(
       planNotificationResponse({ ...base, activeChatId: "chat-1" }),
     ).toEqual([{ type: "dismiss" }]);
-    // Even if the unlock state is somehow stale, the chat is already visible.
+    // A locked screen shows no chat, so the same tap still queues the open.
     expect(
-      planNotificationResponse({
-        ...base,
-        unlocked: false,
-        activeChatId: "chat-1",
-      }),
-    ).toEqual([{ type: "dismiss" }]);
+      types(
+        planNotificationResponse({
+          ...base,
+          unlocked: false,
+          activeChatId: "chat-1",
+        }),
+      ),
+    ).toEqual(["dismiss", "queue-open-chat"]);
   });
 
   it("still opens a different chat while another is on screen", () => {
@@ -202,6 +205,34 @@ describe("notification response plan", () => {
       chatId: "chat-1",
       action: NOTIFICATION_ACTIONS.mute,
     });
+  });
+});
+
+describe("handled response keys", () => {
+  it("keeps a re-seen key instead of evicting it by its first arrival", () => {
+    const handled = new Map<string, true>();
+    rememberHandledResponse(handled, "a", 3);
+    rememberHandledResponse(handled, "b", 3);
+    // The same response arrives again: it moves to the end, not stays oldest.
+    rememberHandledResponse(handled, "a", 3);
+    rememberHandledResponse(handled, "c", 3);
+    expect([...handled.keys()]).toEqual(["b", "a", "c"]);
+    rememberHandledResponse(handled, "d", 3);
+    // "b" is the oldest now - the still-arriving "a" survived.
+    expect([...handled.keys()]).toEqual(["a", "c", "d"]);
+  });
+
+  it("stays idempotent for the same key and never exceeds the bound", () => {
+    const handled = new Map<string, true>();
+    rememberHandledResponse(handled, "a");
+    rememberHandledResponse(handled, "a");
+    expect([...handled.keys()]).toEqual(["a"]);
+    for (let index = 0; index < 100; index++) {
+      rememberHandledResponse(handled, `k${index}`);
+    }
+    expect(handled.size).toBe(50);
+    expect(handled.has("k99")).toBe(true);
+    expect(handled.has("a")).toBe(false);
   });
 });
 
