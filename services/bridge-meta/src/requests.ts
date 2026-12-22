@@ -175,11 +175,6 @@ function parsePoll(value: unknown): PollInput | null {
   if (value === undefined || value === null) return null;
   const record = requireRecord(value);
   const native = optionalBoolean(record, "native", false);
-  if (native) {
-    throw new UnsupportedCapabilityError(
-      "Meta has no native DM poll API; use a ppipac local poll",
-    );
-  }
 
   const question = requireString(record, "question", 500);
   const rawOptions = record["options"];
@@ -216,7 +211,7 @@ function parsePoll(value: unknown): PollInput | null {
     anonymous: optionalBoolean(record, "anonymous", false),
     expires_at: expiresAt,
     closed: optionalBoolean(record, "closed", false),
-    native: false,
+    native,
     totals: parsePollTotals(record["totals"]),
   };
 }
@@ -356,11 +351,46 @@ export function parseVoteRequest(body: unknown): VoteRequest {
     }
     return value;
   });
+  const optionTexts = optionalStringArray(record["option_texts"], "option_texts", 100, 200);
+  const pollId = optionalString(record, "poll_id", 256);
+  const pollTimestampMs = record["poll_timestamp_ms"];
+  if (
+    pollTimestampMs !== undefined &&
+    pollTimestampMs !== null &&
+    (typeof pollTimestampMs !== "number" ||
+      !Number.isFinite(pollTimestampMs) ||
+      pollTimestampMs < 0)
+  ) {
+    throw new BadRequestError("poll_timestamp_ms must be a non-negative number");
+  }
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: optionalString(record, "message_remote_id", 256),
     option_ids: optionIds,
+    ...(optionTexts === null ? {} : { option_texts: optionTexts }),
+    poll_id: pollId,
+    ...(typeof pollTimestampMs === "number"
+      ? { poll_timestamp_ms: pollTimestampMs }
+      : {}),
   };
+}
+
+function optionalStringArray(
+  value: unknown,
+  field: string,
+  maxItems: number,
+  maxLength: number,
+): string[] | null {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length > maxItems) {
+    throw new BadRequestError(`${field} must be an array`);
+  }
+  return value.map((item) => {
+    if (typeof item !== "string" || item.length === 0 || item.length > maxLength) {
+      throw new BadRequestError(`${field} must contain non-empty strings`);
+    }
+    return item;
+  });
 }
 
 export function parsePollCloseRequest(body: unknown): PollCloseRequest {

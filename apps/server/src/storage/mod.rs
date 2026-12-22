@@ -4524,6 +4524,39 @@ impl UserStorage {
         }
     }
 
+    /// Drop both the cached bytes and the negative marker for a chat avatar.
+    /// Used when a composite group avatar's membership changed.
+    pub fn delete_chat_avatar(&self, chat_id: Uuid) {
+        if let Some(path) = self.paths.avatar_file(&chat_id.to_string()) {
+            let _ = std::fs::remove_file(path);
+        }
+        self.clear_avatar_missing(chat_id);
+    }
+
+    /// Distinct incoming sender ids in a chat, newest first. Fallback for
+    /// group avatars when no participant rows were stored yet.
+    pub async fn recent_chat_sender_ids(
+        &self,
+        chat_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<String>, AppError> {
+        let rows = sqlx::query(
+            "SELECT sender_id FROM messages \
+             WHERE chat_id = ? AND sender_id IS NOT NULL AND TRIM(sender_id) <> '' \
+               AND direction = ? \
+             GROUP BY sender_id ORDER BY MAX(timestamp) DESC LIMIT ?",
+        )
+        .bind(chat_id.to_string())
+        .bind(crate::models::Direction::Incoming.as_str())
+        .bind(i64::from(limit.min(32)))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.try_get::<String, _>("sender_id").ok())
+            .collect())
+    }
+
     /// The same cache, keyed by the participant's WhatsApp JID, for the small
     /// photos next to group messages.
     pub fn cached_sender_avatar(&self, remote_id: &str) -> Option<Vec<u8>> {

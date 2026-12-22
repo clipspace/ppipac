@@ -229,8 +229,26 @@ pub struct InstagramFeedPage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramPostMedia {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub url: String,
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InstagramReelItem {
     pub id: String,
+    /// `reel` for video posts/reels, `post` for photos and carousels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
     pub caption: Option<String>,
     pub author: InstagramAuthor,
     pub taken_at: i64,
@@ -241,6 +259,9 @@ pub struct InstagramReelItem {
     pub width: u32,
     pub height: u32,
     pub duration_ms: u64,
+    /// Ordered photos/videos of a post or carousel (absent on older bridges).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Vec<InstagramPostMedia>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

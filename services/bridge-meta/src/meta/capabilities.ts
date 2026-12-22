@@ -16,7 +16,9 @@ export const FACEBOOK_CAPABILITIES: Capabilities = {
   edits: false,
   deletes: true,
   native_polls: false,
+  native_poll_create: false,
   local_polls: true,
+  media_captions: true,
   read_receipts: true,
   typing: true,
   presence: false,
@@ -30,9 +32,11 @@ export const FACEBOOK_CAPABILITIES: Capabilities = {
  * Instagram DMs through the private mobile API (a user session, like Beeper).
  *
  * The private API exposes text, media, voice notes, reactions, quote replies,
- * deletes and read state, but not message edits, native polls or a typing
- * indicator. Local ppipac polls are not sent either: a DM poll cannot be voted
- * on through the private API, so the UI should not offer one.
+ * deletes and read state, and can read/vote in Instagram DM polls. Creating a
+ * native poll is not supported yet; local polls are not sent either (they
+ * would be a plain text card). Photos/videos cannot carry a caption in the
+ * same API call, so the server splits a media+caption send into two linked
+ * messages.
  */
 export const INSTAGRAM_USER_CAPABILITIES: Capabilities = {
   text: true,
@@ -43,8 +47,10 @@ export const INSTAGRAM_USER_CAPABILITIES: Capabilities = {
   threads: false,
   edits: false,
   deletes: true,
-  native_polls: false,
+  native_polls: true,
+  native_poll_create: false,
   local_polls: false,
+  media_captions: false,
   read_receipts: true,
   typing: false,
   presence: false,
@@ -69,7 +75,9 @@ export const INSTAGRAM_CAPABILITIES: Capabilities = {
   edits: false,
   deletes: true,
   native_polls: false,
+  native_poll_create: false,
   local_polls: true,
+  media_captions: true,
   read_receipts: true,
   typing: true,
   presence: false,

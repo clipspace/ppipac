@@ -572,3 +572,54 @@ describe("Instagram Messaging send adapter", () => {
     ).rejects.toBeInstanceOf(UnsupportedCapabilityError);
   });
 });
+
+describe("Native poll and vote request parsing", () => {
+  it("accepts a native poll on send and parses vote poll metadata", async () => {
+    const { parseVoteRequest } = await import("../src/requests.js");
+    const sent = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "poll",
+      text: "Lunch?",
+      poll: {
+        id: "poll-1",
+        question: "Lunch?",
+        options: [
+          { id: "opt-1", text: "Pizza" },
+          { id: "opt-2", text: "Sushi" },
+        ],
+        multiple: false,
+        anonymous: false,
+        expires_at: null,
+        closed: false,
+        native: true,
+        totals: [],
+      },
+    });
+    expect(sent.poll).toMatchObject({
+      id: "poll-1",
+      question: "Lunch?",
+      native: true,
+      options: [
+        { id: "opt-1", text: "Pizza" },
+        { id: "opt-2", text: "Sushi" },
+      ],
+    });
+
+    const vote = parseVoteRequest({
+      remote_id: CHAT_ID,
+      message_remote_id: "poll-msg-1",
+      option_ids: ["opt-2"],
+      option_texts: ["Sushi"],
+      poll_id: "poll-1",
+      poll_timestamp_ms: 1_700_000_000_000,
+    });
+    expect(vote).toEqual({
+      remote_id: CHAT_ID,
+      message_remote_id: "poll-msg-1",
+      option_ids: ["opt-2"],
+      option_texts: ["Sushi"],
+      poll_id: "poll-1",
+      poll_timestamp_ms: 1_700_000_000_000,
+    });
+  });
+});

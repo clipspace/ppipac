@@ -24,7 +24,11 @@ export interface Capabilities {
   edits: boolean;
   deletes: boolean;
   native_polls: boolean;
+  /** Whether a native poll can be created (IG user sessions can only read/vote). */
+  native_poll_create: boolean;
   local_polls: boolean;
+  /** Whether media and text can be sent together in one network message. */
+  media_captions: boolean;
   read_receipts: boolean;
   typing: boolean;
   presence: boolean;
@@ -176,6 +180,9 @@ export interface VoteRequest {
   remote_id: string;
   message_remote_id: string | null;
   option_ids: string[];
+  option_texts?: string[];
+  poll_id?: string | null;
+  poll_timestamp_ms?: number | null;
 }
 
 export interface PollCloseRequest {
@@ -227,13 +234,15 @@ export interface BridgeMessage {
   sender_avatar?: string;
   timestamp: string;
   direction: "incoming" | "outgoing";
-  kind: MediaKind | "text" | "system";
+  kind: MediaKind | "text" | "system" | "poll";
   text?: string;
   media?: MediaRef;
   view_once: boolean;
   reply_to_remote_id?: string;
   status?: "pending" | "sent" | "delivered" | "read" | "failed";
   historical?: boolean;
+  /** Native poll carried by a message event of kind `poll`. */
+  poll?: PollState;
 }
 
 export interface MessageEventData {
@@ -301,6 +310,12 @@ export interface PollTotal {
   count: number;
 }
 
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface PollState {
   id: string;
   question: string;
@@ -309,16 +324,31 @@ export interface PollState {
   anonymous: boolean;
   expires_at: string | null;
   closed: boolean;
-  /** Always false: Meta has no native DM poll API. */
-  native: false;
+  /** True when the network owns the poll (Instagram DM polls). */
+  native: boolean;
   votes: PollVote[];
+  voters?: PollVoter[];
   totals: PollTotal[];
+  counts_partial?: boolean;
 }
 
 export interface PollEventData {
   chat_remote_id: string;
   message_remote_id: string;
   poll: PollState;
+}
+
+export interface GroupParticipantEventData {
+  remote_id: string;
+  name?: string;
+  admin?: string;
+}
+
+export interface GroupEventData {
+  remote_id: string;
+  participants: GroupParticipantEventData[];
+  /** Full metadata when absent; a membership delta otherwise. */
+  action?: string;
 }
 
 export interface BridgeEventDataMap {
@@ -330,6 +360,7 @@ export interface BridgeEventDataMap {
   typing: TypingEventData;
   poll: PollEventData;
   poll_update: PollEventData;
+  group: GroupEventData;
 }
 
 export type BridgeEventType = keyof BridgeEventDataMap;
@@ -389,6 +420,10 @@ export interface InstagramFeedPage {
 
 export interface InstagramReelItem {
   id: string;
+  /** `reel` for video posts/reels, `post` for photos and carousels. */
+  kind?: "post" | "reel";
+  shortcode?: string;
+  media_id?: string;
   caption: string | null;
   author: InstagramBrowseAuthor;
   /** Unix timestamp in seconds. */
@@ -400,6 +435,17 @@ export interface InstagramReelItem {
   width: number;
   height: number;
   duration_ms: number;
+  /** All photos/videos of a post or carousel, in order. */
+  media?: InstagramPostMedia[];
+}
+
+export interface InstagramPostMedia {
+  type: "image" | "video";
+  url: string;
+  thumbnail_url?: string | null;
+  width: number;
+  height: number;
+  duration_ms?: number | null;
 }
 
 export interface InstagramReelsPage {

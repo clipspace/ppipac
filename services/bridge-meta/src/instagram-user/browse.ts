@@ -6,6 +6,7 @@ import type {
   InstagramFeedItem,
   InstagramFeedMedia,
   InstagramFeedPage,
+  InstagramPostMedia,
   InstagramReelItem,
   InstagramReelsPage,
 } from "../types.js";
@@ -356,8 +357,140 @@ export function shortcodeToMediaPk(shortcode: string): string | null {
 }
 
 /**
+ * Normalize any post/reel/photo/carousel media-info item into the superset
+ * shape the bridge returns for `instagram/media`. Reels keep every legacy
+ * top-level field (`video_url`, `thumbnail_url`, dimensions, duration) while
+ * photo/carousel posts expose `kind: "post"` and the full ordered `media`
+ * list. `video_url` is the first video URL (or `""` for photo-only posts).
+ */
+export function normalizeInstagramPost(
+  raw: unknown,
+  shortcode?: string | null,
+  fallbackUser?: unknown,
+): InstagramReelItem | null {
+  const media = asRecord(raw);
+  if (media === null) return null;
+  const id = asId(media["id"]) ?? asId(media["pk"]);
+  if (id === null) return null;
+  const author =
+    normalizeInstagramAuthor(media["user"]) ??
+    normalizeInstagramAuthor(fallbackUser) ??
+    normalizeInstagramAuthor({ pk: "0", username: "", full_name: "" });
+  if (author === null) return null;
+  const mediaType = asNumber(media["media_type"]);
+  const carousel = asArray(media["carousel_media"])
+    .map(asRecord)
+    .filter((entry): entry is Json => entry !== null);
+  const children = mediaType === 8 || carousel.length > 0 ? carousel : [media];
+  const items: InstagramPostMedia[] = [];
+  for (const child of children) {
+    const image = pickImageCandidate(child);
+    const video = pickVideoCandidate(child);
+    const videoMedia = isVideoMedia(child);
+    if (videoMedia) {
+      if (video === null) continue;
+      const thumb = image !== null
+        ? instagramBrowseThumbnailUrl(image.url) ?? image.url
+        : instagramBrowseThumbnailUrl(asString(child["thumbnail_url"]));
+      items.push({
+        type: "video",
+        url: video.url,
+        thumbnail_url: thumb,
+        width:
+          firstPositive(
+            video.width,
+            image?.width,
+            asDimension(child["original_width"]),
+            asDimension(child["width"]),
+          ) ?? 0,
+        height:
+          firstPositive(
+            video.height,
+            image?.height,
+            asDimension(child["original_height"]),
+            asDimension(child["height"]),
+          ) ?? 0,
+        duration_ms: durationMs(child) ?? 0,
+      });
+    } else if (image !== null) {
+      items.push({
+        type: "image",
+        url: image.url,
+        thumbnail_url: null,
+        width:
+          firstPositive(
+            image.width,
+            asDimension(child["original_width"]),
+            asDimension(child["width"]),
+          ) ?? 0,
+        height:
+          firstPositive(
+            image.height,
+            asDimension(child["original_height"]),
+            asDimension(child["height"]),
+          ) ?? 0,
+        duration_ms: null,
+      });
+    }
+  }
+  if (items.length === 0) return null;
+
+  const first = items[0]!;
+  const firstVideo = items.find((entry) => entry.type === "video") ?? null;
+  const topImage = pickImageCandidate(media);
+  const topVideo = pickVideoCandidate(media);
+  const fallbackThumbnail = instagramBrowseThumbnailUrl(
+    asString(media["thumbnail_url"]),
+  );
+  const topThumbnail =
+    (topImage !== null
+      ? instagramBrowseThumbnailUrl(topImage.url) ?? topImage.url
+      : null) ??
+    first.thumbnail_url ??
+    (first.type === "image" ? first.url : null) ??
+    fallbackThumbnail;
+  const kind: InstagramReelItem["kind"] = mediaType === 2 ? "reel" : "post";
+  const width =
+    firstPositive(
+      topVideo?.width,
+      topImage?.width,
+      first.width,
+      asDimension(media["original_width"]),
+      asDimension(media["width"]),
+    ) ?? 0;
+  const height =
+    firstPositive(
+      topVideo?.height,
+      topImage?.height,
+      first.height,
+      asDimension(media["original_height"]),
+      asDimension(media["height"]),
+    ) ?? 0;
+  return {
+    id,
+    kind,
+    ...(shortcode ? { shortcode } : {}),
+    media_id: id,
+    caption: captionText(media),
+    author,
+    taken_at: takenAtSeconds(media["taken_at"]),
+    play_count:
+      asCount(media["play_count"]) ?? asCount(media["view_count"]),
+    like_count: asCount(media["like_count"]),
+    video_url: firstVideo?.url ?? "",
+    thumbnail_url: topThumbnail,
+    width,
+    height,
+    duration_ms:
+      (firstVideo !== null ? durationMs(media) ?? firstVideo.duration_ms ?? 0 : 0),
+    media: items,
+  };
+}
+
+/**
  * Resolve a single reel/post shortcode via `GET /api/v1/media/<pk>/info/`.
- * Normalized through the same reel normalizer so it matches `/reels` items.
+ * Video posts keep the legacy reel shape; photo/carousel posts return the
+ * general post shape with every carousel child.
  */
 export async function resolveInstagramMedia(
   ig: InstagramClient,
@@ -378,13 +511,11 @@ export async function resolveInstagramMedia(
     throw new Error("Instagram returned an unexpected media response");
   }
   const fallbackAuthor = { pk: "0", username: "", full_name: "" };
-  const reel =
-    normalizeInstagramReel(raw) ??
-    normalizeInstagramReel(raw, fallbackAuthor);
-  if (reel === null) {
+  const item = normalizeInstagramPost(raw, shortcode, fallbackAuthor);
+  if (item === null) {
     throw new Error("Instagram returned an unexpected media response");
   }
-  return reel;
+  return item;
 }
 
 function nextCursor(

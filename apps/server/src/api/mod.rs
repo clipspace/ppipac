@@ -480,7 +480,7 @@ fn message_preview(message: &Message) -> Option<String> {
 /// `account_id`.
 async fn chat_native_polls(state: &AppState, user_id: Uuid, chat: &Chat) -> Result<bool, AppError> {
     let (source, account, capabilities) = chat_capabilities(state, user_id, chat).await?;
-    if !capabilities.native_polls {
+    if !capabilities.native_polls || !capabilities.native_poll_create {
         return Ok(false);
     }
     if account.is_some() {
@@ -3623,6 +3623,210 @@ async fn localize_mentions(
     Ok((Some(text), mentions))
 }
 
+/// Deterministic client id for the linked caption row of a split media send.
+/// A retry with the original `client_id` finds and resumes the same caption row.
+fn split_caption_client_id(client_id: &str) -> String {
+    use sha2::Digest as _;
+    let digest = Sha256::digest(client_id.as_bytes());
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("caption:{hex}")
+}
+
+/// Safe failed-send detail: the bridge's structured rejection code/message is
+/// already human-authored (no media bytes or credentials), capped to a short
+/// string; anything else falls back to the generic HTTP status.
+fn safe_send_error_details(error: &crate::bridge::BridgeError) -> (String, String) {
+    fn clean(value: &str) -> String {
+        value
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(300)
+            .collect()
+    }
+    match error {
+        crate::bridge::BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => (
+            code.clone()
+                .filter(|code| !code.is_empty())
+                .unwrap_or_else(|| format!("http_{status}")),
+            message
+                .as_deref()
+                .map(clean)
+                .filter(|message| !message.is_empty())
+                .unwrap_or_else(|| format!("bridge rejected the request (HTTP {status})")),
+        ),
+        crate::bridge::BridgeError::Status { status } => (
+            format!("http_{status}"),
+            format!("bridge returned HTTP {status}"),
+        ),
+        crate::bridge::BridgeError::Transport(_) => (
+            "bridge_unavailable".to_owned(),
+            "the bridge could not be reached".to_owned(),
+        ),
+        crate::bridge::BridgeError::Config(_) => (
+            "bridge_config".to_owned(),
+            "the bridge is not configured".to_owned(),
+        ),
+    }
+}
+
+async fn attach_send_error(
+    storage: &UserStorage,
+    message_id: Uuid,
+    code: &str,
+    message: &str,
+) -> Result<(), AppError> {
+    let existing = load_message(storage, message_id).await?;
+    let mut metadata = existing.raw_metadata.clone().unwrap_or_else(|| json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.insert(
+            "send_error".to_owned(),
+            json!({
+                "code": code,
+                "message": message,
+                "at": now().to_rfc3339(),
+            }),
+        );
+    }
+    storage.set_raw_metadata(message_id, &metadata).await
+}
+
+async fn clear_send_error(storage: &UserStorage, message_id: Uuid) -> Result<(), AppError> {
+    let message = load_message(storage, message_id).await?;
+    let Some(metadata) = message.raw_metadata.as_ref() else {
+        return Ok(());
+    };
+    let Some(object) = metadata.as_object() else {
+        return Ok(());
+    };
+    if !object.contains_key("send_error") {
+        return Ok(());
+    }
+    let mut cleaned = metadata.clone();
+    if let Some(map) = cleaned.as_object_mut() {
+        map.remove("send_error");
+    }
+    storage.set_raw_metadata(message_id, &cleaned).await
+}
+
+async fn send_caption_message(
+    state: &Arc<AppState>,
+    storage: &UserStorage,
+    user: &User,
+    chat: &Chat,
+    source: Source,
+    account: Option<&BridgeAccount>,
+    caption: Message,
+) -> Result<Message, AppError> {
+    let caption_text = caption.text.clone().unwrap_or_default();
+    let delivery = if crate::local::is_local_chat(chat) {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    } else if let (Some(account), Some(remote_id)) = (account, chat.remote_id.as_deref()) {
+        let request = AccountSendRequest {
+            remote_id: remote_id.to_owned(),
+            kind: MessageKind::Text.as_str().to_owned(),
+            text: Some(caption_text),
+            media: None,
+            poll: None,
+            view_once: false,
+            reply_to: None,
+            thread_id: None,
+            mentions: Vec::new(),
+            mention_all: false,
+        };
+        state
+            .bridge_for(source)
+            .send_account(account.id, &request)
+            .await
+    } else if let Some(remote_id) = chat.remote_id.as_deref() {
+        let request = SendMessageRequest {
+            remote_id: remote_id.to_owned(),
+            text: Some(caption_text),
+            reply_to_remote_id: None,
+            view_once: false,
+            media: None,
+            poll: None,
+            mentions: Vec::new(),
+            mention_all: false,
+        };
+        state.bridge.send_message(user.id, &request).await
+    } else {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    };
+    match delivery {
+        Ok(result) => {
+            let owner = if result.remote_message_id.is_empty() {
+                storage.set_status(caption.id, DeliveryStatus::Sent).await?;
+                caption.id
+            } else {
+                storage
+                    .set_remote_id(caption.id, &result.remote_message_id)
+                    .await?
+            };
+            clear_send_error(storage, owner).await?;
+            load_message(storage, owner).await
+        }
+        Err(error) => {
+            let (code, message) = safe_send_error_details(&error);
+            let error: AppError = error.into();
+            tracing::debug!(
+                code = error.code(),
+                "bridge caption send failed; caption kept as failed"
+            );
+            storage
+                .set_status(caption.id, DeliveryStatus::Failed)
+                .await?;
+            attach_send_error(storage, caption.id, &code, &message).await?;
+            load_message(storage, caption.id).await
+        }
+    }
+}
+
+async fn retry_failed_linked_caption(
+    state: &Arc<AppState>,
+    storage: &UserStorage,
+    user: &User,
+    chat: &Chat,
+    source: Source,
+    account: Option<&BridgeAccount>,
+    client_id: Option<&str>,
+) -> Result<Option<Message>, AppError> {
+    let Some(client_id) = client_id else {
+        return Ok(None);
+    };
+    let caption_client_id = split_caption_client_id(client_id);
+    let Some(existing) = storage
+        .find_message_by_client_id(chat.id, &caption_client_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if existing.status != DeliveryStatus::Failed {
+        return Ok(None);
+    }
+    if !storage.claim_failed_retry(existing.id).await? {
+        return Ok(None);
+    }
+    let claimed = load_message(storage, existing.id).await?;
+    let sent = send_caption_message(state, storage, user, chat, source, account, claimed).await?;
+    index_message(state, user.id, storage, &sent).await;
+    broadcast_message(state, user.id, "message.updated", &sent);
+    Ok(Some(sent))
+}
+
 #[allow(clippy::too_many_lines)]
 async fn send_message(
     State(state): State<Arc<AppState>>,
@@ -3710,6 +3914,27 @@ async fn send_message(
             .await?
         {
             if existing.status != DeliveryStatus::Failed {
+                if existing
+                    .raw_metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("media_group_role"))
+                    .and_then(Value::as_str)
+                    == Some("media")
+                {
+                    retry_failed_linked_caption(
+                        &state,
+                        &storage,
+                        &session.user,
+                        &chat,
+                        source,
+                        account.as_ref(),
+                        Some(client_id),
+                    )
+                    .await?;
+                    let refreshed = load_message(&storage, existing.id).await?;
+                    broadcast_chat(&state, &storage, session.user.id, chat).await?;
+                    return Ok((StatusCode::CREATED, Json(refreshed)));
+                }
                 return Ok((StatusCode::CREATED, Json(existing)));
             }
             retry_existing = Some(existing);
@@ -3722,9 +3947,13 @@ async fn send_message(
     }
     // Normalize thread id so it matches the trimmed `thread_id` filter on read.
     let thread_id = input.thread_id.as_deref().map(str::trim).map(str::to_owned);
-    if input.poll.is_some() && !capabilities.supports_polls() {
+    if input.poll.is_some() && !capabilities.supports_poll_creation() {
         return Err(AppError::unsupported_capability(
-            "this source does not support polls",
+            if capabilities.native_polls && !capabilities.local_polls {
+                "this source can vote in native polls but cannot create them"
+            } else {
+                "this source does not support polls"
+            },
         ));
     }
 
@@ -3851,11 +4080,29 @@ async fn send_message(
             .as_ref()
             .map_or(MessageKind::Text, message_kind_for_media)
     };
-    let message_text = if poll.is_some() {
+    // Sources whose media API cannot carry a caption (Instagram private API):
+    // store the media row plus a linked caption text row. The media row keeps
+    // the caller's `client_id`; the caption row gets a deterministic derived id
+    // so retries resume either half without duplicating the other.
+    let split_caption = if media.is_some()
+        && poll.is_none()
+        && !capabilities.media_captions
+        && source != Source::Sms
+        && !crate::local::is_local_chat(&chat)
+        && text.is_some()
+    {
+        outbound_text.clone()
+    } else {
+        None
+    };
+    let message_text = if split_caption.is_some() {
+        None
+    } else if poll.is_some() {
         text.or_else(|| poll.as_ref().map(|poll| poll.question.clone()))
     } else {
         text
     };
+    let media_group_id = split_caption.as_ref().map(|_| Uuid::new_v4().to_string());
     let reply_to_remote_id = match input.reply_to {
         Some(reply_to) => {
             let replied = load_message(&storage, reply_to).await?;
@@ -3895,7 +4142,9 @@ async fn send_message(
                 view_once: input.view_once,
                 reply_to: input.reply_to,
                 status: DeliveryStatus::Pending,
-                raw_metadata: None,
+                raw_metadata: media_group_id
+                    .as_ref()
+                    .map(|group| json!({"media_group_id": group, "media_group_role": "media"})),
                 poll: poll.clone(),
                 thread_id: thread_id.clone(),
                 source,
@@ -3920,11 +4169,39 @@ async fn send_message(
     };
 
     // A local poll is mirrored as readable text on the network; a native poll
-    // is sent as the network poll object.
-    let bridge_text = match &poll {
-        Some(poll) if poll.native => Some(poll.question.clone()),
-        Some(poll) => Some(UserStorage::poll_summary(poll)),
-        None => outbound_text.clone(),
+    // is sent as the network poll object. A split caption goes in a second
+    // linked text send, so the media send itself carries no text.
+    let media_group_id = if split_caption.is_some() {
+        let existing = message
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("media_group_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        match existing {
+            Some(group) => Some(group),
+            None => {
+                let group = media_group_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let mut metadata = message.raw_metadata.clone().unwrap_or_else(|| json!({}));
+                if let Some(object) = metadata.as_object_mut() {
+                    object.insert("media_group_id".to_owned(), json!(group));
+                    object.insert("media_group_role".to_owned(), json!("media"));
+                }
+                storage.set_raw_metadata(message.id, &metadata).await?;
+                Some(group)
+            }
+        }
+    } else {
+        None
+    };
+    let bridge_text = if split_caption.is_some() {
+        None
+    } else {
+        match &poll {
+            Some(poll) if poll.native => Some(poll.question.clone()),
+            Some(poll) => Some(UserStorage::poll_summary(poll)),
+            None => outbound_text.clone(),
+        }
     };
     let media_payload = media.as_ref().map(|media| {
         let voice_note = media.kind == MediaKind::Audio && media.voice_note;
@@ -4015,6 +4292,7 @@ async fn send_message(
         })
     };
 
+    let mut caption_message: Option<(Message, bool)> = None;
     let message = match delivery {
         Ok(result) => {
             // The bridge echo can already own `remote_id`; storage then drops
@@ -4030,9 +4308,84 @@ async fn send_message(
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?
             };
-            load_message(&storage, owner).await?
+            clear_send_error(&storage, owner).await?;
+            let owner_message = load_message(&storage, owner).await?;
+            if let (Some(caption_text), Some(group_id)) =
+                (split_caption.clone(), media_group_id.clone())
+            {
+                let derived_client_id = client_id.as_deref().map(split_caption_client_id);
+                let existing = if let Some(derived) = derived_client_id.as_deref() {
+                    storage.find_message_by_client_id(chat.id, derived).await?
+                } else {
+                    None
+                };
+                let (caption_row, is_new) = if let Some(existing) = existing {
+                    if existing.status == DeliveryStatus::Failed
+                        && storage.claim_failed_retry(existing.id).await?
+                    {
+                        let claimed = load_message(&storage, existing.id).await?;
+                        let sent = send_caption_message(
+                            &state,
+                            &storage,
+                            &session.user,
+                            &chat,
+                            source,
+                            account.as_ref(),
+                            claimed,
+                        )
+                        .await?;
+                        (sent, false)
+                    } else {
+                        (existing, false)
+                    }
+                } else {
+                    let inserted = storage
+                        .insert_message(NewMessage {
+                            client_id: derived_client_id,
+                            id: None,
+                            chat_id: chat.id,
+                            remote_id: None,
+                            sender_id: Some(session.user.id.to_string()),
+                            sender_name: Some(session.user.username.clone()),
+                            sender_avatar: None,
+                            direction: Direction::Outgoing,
+                            kind: MessageKind::Text,
+                            text: Some(caption_text),
+                            media_id: None,
+                            timestamp: now(),
+                            view_once: false,
+                            reply_to: None,
+                            status: DeliveryStatus::Pending,
+                            raw_metadata: Some(json!({
+                                "media_group_id": group_id,
+                                "media_group_role": "caption",
+                                "caption_of": owner_message.id.to_string(),
+                            })),
+                            poll: None,
+                            thread_id: None,
+                            source,
+                            account_id: chat.account_id,
+                        })
+                        .await?;
+                    let sent = send_caption_message(
+                        &state,
+                        &storage,
+                        &session.user,
+                        &chat,
+                        source,
+                        account.as_ref(),
+                        inserted,
+                    )
+                    .await?;
+                    (sent, true)
+                };
+                index_message(&state, session.user.id, &storage, &caption_row).await;
+                caption_message = Some((caption_row, is_new));
+            }
+            owner_message
         }
         Err(error) => {
+            let (error_code, error_message) = safe_send_error_details(&error);
             let error: AppError = error.into();
             tracing::debug!(
                 code = error.code(),
@@ -4041,11 +4394,24 @@ async fn send_message(
             storage
                 .set_status(message.id, DeliveryStatus::Failed)
                 .await?;
+            attach_send_error(&storage, message.id, &error_code, &error_message).await?;
             load_message(&storage, message.id).await?
         }
     };
 
     broadcast_message(&state, session.user.id, "message.new", &message);
+    if let Some((caption, is_new)) = &caption_message {
+        broadcast_message(
+            &state,
+            session.user.id,
+            if *is_new {
+                "message.new"
+            } else {
+                "message.updated"
+            },
+            caption,
+        );
+    }
     if let Some(poll) = &message.poll {
         broadcast_poll(&state, session.user.id, &message, poll);
     }
@@ -6337,9 +6703,13 @@ async fn create_chat_poll(
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
     let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
-    if !capabilities.supports_polls() {
+    if !capabilities.supports_poll_creation() {
         return Err(AppError::unsupported_capability(
-            "this source does not support polls",
+            if capabilities.native_polls && !capabilities.local_polls {
+                "this source can vote in native polls but cannot create them"
+            } else {
+                "this source does not support polls"
+            },
         ));
     }
     let draft = parse_poll_draft(&input)?;
@@ -6436,13 +6806,17 @@ async fn create_chat_poll(
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?
             };
+            clear_send_error(&storage, owner).await?;
             load_message(&storage, owner).await?
         }
         Err(error) => {
-            tracing::debug!(kind = ?error, "bridge poll send failed");
+            let (error_code, error_message) = safe_send_error_details(&error);
+            let error: AppError = error.into();
+            tracing::debug!(code = error.code(), "bridge poll send failed");
             storage
                 .set_status(message.id, DeliveryStatus::Failed)
                 .await?;
+            attach_send_error(&storage, message.id, &error_code, &error_message).await?;
             load_message(&storage, message.id).await?
         }
     };
@@ -6482,21 +6856,22 @@ async fn vote_message(
     let storage = state.storage_for(&session.user).await?;
     let message = load_message(&storage, id).await?;
     let chat = load_chat(&storage, message.chat_id).await?;
-    let (source, account, _capabilities) =
-        chat_capabilities(&state, session.user.id, &chat).await?;
-    // A native poll only gets a network vote when the bridge can cast it as this
-    // deployment's own WhatsApp identity: either the paired account that owns
-    // the chat (`/accounts/:id/vote`) or the legacy bridge session the chats
-    // belong to (`/sessions/:userId/messages/vote`). Both routes also need the
-    // chat and the poll to have reached the network; without remote ids there is
-    // nothing to attach a ballot to, so such a poll keeps the storage refusal.
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
+    // A native poll only gets a network vote when the bridge can cast it as
+    // this deployment's own account identity: WhatsApp's paired device or an
+    // Instagram user session whose account capabilities advertise native polls
+    // (bot/Graph accounts keep `native_polls: false`). Either the paired
+    // account that owns the chat (`/accounts/:id/vote`) or the legacy bridge
+    // session. Both routes also need the chat and the poll to have reached the
+    // network; without remote ids there is nothing to attach a ballot to, so
+    // such a poll keeps the storage refusal.
     let native_poll = message.poll.as_ref().is_some_and(|poll| poll.native);
     let chat_remote_id = chat.remote_id.as_deref();
     let message_remote_id = storage.get_remote_id(id).await?;
-    let native_vote_supported = native_poll
-        && source.supports_bot_voting()
-        && chat_remote_id.is_some()
-        && message_remote_id.is_some();
+    let voting_supported =
+        source.supports_bot_voting() || (source == Source::Instagram && capabilities.native_polls);
+    let native_vote_supported =
+        native_poll && voting_supported && chat_remote_id.is_some() && message_remote_id.is_some();
 
     // Validate the stored poll before casting: a ballot this server would
     // refuse (closed, expired, unknown option, too many choices on a
@@ -7836,6 +8211,175 @@ fn avatar_refresh_requested(query: &HashMap<String, String>) -> bool {
         .is_some_and(|value| parse_flag(value) || value == "1")
 }
 
+fn composite_avatar_lock(chat_id: Uuid) -> Arc<AsyncMutex<()>> {
+    use std::sync::OnceLock;
+    static LOCKS: OnceLock<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("composite avatar lock map poisoned");
+    if map.len() > 256 {
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        map.entry(chat_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+    )
+}
+
+fn decode_avatar_photo(bytes: &[u8]) -> Option<image::DynamicImage> {
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+/// Compose up to four member photos into a 512x512 JPEG like a group collage:
+/// one photo fills the square, two sit side by side, three/four form a 2x2
+/// grid with a thin 2 px gap. Failed/undecodable members are skipped.
+fn compose_group_avatar_photos(photos: &[Vec<u8>]) -> Option<Vec<u8>> {
+    use image::ImageEncoder as _;
+    const SIZE: u32 = 512;
+    const GAP: u32 = 2;
+    let decoded: Vec<image::DynamicImage> = photos
+        .iter()
+        .filter_map(|bytes| decode_avatar_photo(bytes))
+        .take(4)
+        .collect();
+    let count = decoded.len();
+    if count == 0 {
+        return None;
+    }
+    if count == 1 {
+        let cell = decoded[0]
+            .resize_to_fill(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
+            .to_rgb8();
+        let mut output = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 85)
+            .write_image(cell.as_raw(), SIZE, SIZE, image::ExtendedColorType::Rgb8)
+            .ok()?;
+        return Some(output);
+    }
+    let cell_w = (SIZE - GAP) / 2;
+    let cell_h = if count == 2 { SIZE } else { cell_w };
+    let positions: &[(u32, u32)] = if count == 2 {
+        &[(0, 0), (cell_w + GAP, 0)]
+    } else {
+        &[
+            (0, 0),
+            (cell_w + GAP, 0),
+            (0, cell_w + GAP),
+            (cell_w + GAP, cell_w + GAP),
+        ]
+    };
+    let mut canvas = image::RgbImage::from_pixel(SIZE, SIZE, image::Rgb([255, 255, 255]));
+    for (index, photo) in decoded.iter().enumerate() {
+        let Some((x, y)) = positions.get(index) else {
+            break;
+        };
+        let cell = photo
+            .resize_to_fill(cell_w, cell_h, image::imageops::FilterType::Lanczos3)
+            .to_rgb8();
+        image::imageops::overlay(&mut canvas, &cell, i64::from(*x), i64::from(*y));
+    }
+    let mut output = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 85)
+        .write_image(canvas.as_raw(), SIZE, SIZE, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(output)
+}
+
+/// Beeper-style composite avatar for an Instagram group with no group photo:
+/// gather up to four numeric member pks (participant rows, or recent incoming
+/// senders as a fallback), reuse the sender-avatar cache/bridge pipeline, and
+/// compose them into one cached 512x512 JPEG.
+async fn resolve_instagram_group_avatar(
+    state: &Arc<AppState>,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    refresh: bool,
+) -> Result<Vec<u8>, AppError> {
+    let lock = composite_avatar_lock(chat.id);
+    let _guard = lock.lock().await;
+    if !refresh {
+        if let Some(bytes) = storage.cached_avatar(chat.id) {
+            return Ok(bytes);
+        }
+        if storage.avatar_known_missing(chat.id) {
+            return Err(AppError::not_found("avatar not available"));
+        }
+    }
+    let self_id = match chat.account_id {
+        Some(account_id) => state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await?
+            .and_then(|account| account.remote_account_id),
+        None => {
+            let accounts = state.db.list_bridge_accounts(user.id).await?;
+            let mut candidates = accounts.into_iter().filter(|account| {
+                account.source == Source::Instagram && account.status == AccountStatus::Connected
+            });
+            match (candidates.next(), candidates.next()) {
+                (Some(account), None) => account.remote_account_id,
+                _ => None,
+            }
+        }
+    };
+    let mut raw_ids: Vec<String> = storage
+        .list_chat_participants(chat.id)
+        .await?
+        .into_iter()
+        .map(|participant| participant.id)
+        .collect();
+    if raw_ids.is_empty() {
+        raw_ids = storage.recent_chat_sender_ids(chat.id, 16).await?;
+    }
+    let mut member_ids: Vec<String> = Vec::new();
+    for id in raw_ids {
+        if !id.chars().all(|character| character.is_ascii_digit()) {
+            continue;
+        }
+        if self_id.as_deref() == Some(id.as_str()) {
+            continue;
+        }
+        if member_ids.iter().any(|existing| existing == &id) {
+            continue;
+        }
+        member_ids.push(id);
+        if member_ids.len() >= 4 {
+            break;
+        }
+    }
+    if member_ids.is_empty() {
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::NoAvatar);
+        return Err(AppError::not_found("avatar not available"));
+    }
+    let photos =
+        futures_util::future::join_all(member_ids.iter().map(|remote_id| {
+            resolve_sender_avatar(state, user, storage, chat, remote_id, refresh)
+        }))
+        .await;
+    let usable: Vec<Vec<u8>> = photos.into_iter().filter_map(Result::ok).collect();
+    let Some(bytes) = compose_group_avatar_photos(&usable) else {
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::NoAvatar);
+        return Err(AppError::not_found("avatar not available"));
+    };
+    if let Err(error) = storage.store_avatar(chat.id, &bytes) {
+        tracing::debug!(%error, "could not cache the composite group avatar");
+    }
+    Ok(bytes)
+}
+
 /// The bytes behind [`chat_avatar`], cached on disk for a week.
 async fn resolve_chat_avatar(
     state: &Arc<AppState>,
@@ -7887,6 +8431,9 @@ async fn resolve_chat_avatar(
     };
     let client = avatar_client()?;
     let Some(bytes) = download_avatar(&client, candidates).await else {
+        if chat.source == Source::Instagram && chat.kind == ChatKind::Group {
+            return resolve_instagram_group_avatar(state, user, storage, chat, refresh).await;
+        }
         storage.mark_avatar_missing(chat.id, miss_kind);
         return Err(AppError::not_found("avatar not available"));
     };
@@ -9867,6 +10414,7 @@ async fn bridge_events(
                             .filter(|admin| !admin.is_empty()),
                     })
                     .collect();
+                let previous = storage.list_chat_participants(chat.id).await?;
                 // A full metadata event replaces the list; a membership change
                 // only carries the people it touched. A join request is not a
                 // membership yet and must not add anybody.
@@ -9890,6 +10438,11 @@ async fn bridge_events(
                 }
                 // Send the list as it is now, not the delta the bridge named.
                 let current = storage.list_chat_participants(chat.id).await?;
+                if current != previous && chat.source == Source::Instagram {
+                    // A composite group avatar is built from members; drop the
+                    // cached photo and miss marker so the next request rebuilds it.
+                    storage.delete_chat_avatar(chat.id);
+                }
                 state.ws.broadcast(
                     user_id,
                     json!({
@@ -31311,6 +31864,9 @@ mod tests {
                             _ => Json(json!({
                                 "items": [{
                                     "id": "5001_42",
+                                    "kind": "reel",
+                                    "shortcode": "Dd4130dzCrh",
+                                    "media_id": "5001_42",
                                     "caption": null,
                                     "author": {
                                         "pk": "42",
@@ -31326,6 +31882,24 @@ mod tests {
                                     "width": 1080,
                                     "height": 1920,
                                     "duration_ms": 15_200,
+                                    "media": [
+                                        {
+                                            "type": "image",
+                                            "url": "https://cdn.example/photo.jpg",
+                                            "thumbnail_url": null,
+                                            "width": 1080,
+                                            "height": 1080,
+                                            "duration_ms": null,
+                                        },
+                                        {
+                                            "type": "video",
+                                            "url": "https://cdn.example/reel.mp4",
+                                            "thumbnail_url": null,
+                                            "width": 1080,
+                                            "height": 1920,
+                                            "duration_ms": 15_200,
+                                        },
+                                    ],
                                 }],
                             }))
                             .into_response(),
@@ -31384,6 +31958,14 @@ mod tests {
         assert_eq!(body["items"][0]["id"], "5001_42");
         assert_eq!(
             body["items"][0]["video_url"],
+            "https://cdn.example/reel.mp4"
+        );
+        assert_eq!(body["items"][0]["kind"], "reel");
+        assert_eq!(body["items"][0]["shortcode"], "Dd4130dzCrh");
+        assert_eq!(body["items"][0]["media_id"], "5001_42");
+        assert_eq!(body["items"][0]["media"][0]["type"], "image");
+        assert_eq!(
+            body["items"][0]["media"][1]["url"],
             "https://cdn.example/reel.mp4"
         );
 
@@ -34661,5 +35243,981 @@ mod tests {
             .find(|message| message["text"] == "with quote")
             .expect("reply echo");
         assert_eq!(echoed["reply_to"], incoming.id.to_string(), "{echoed}");
+    }
+    fn instagram_user_caps() -> Capabilities {
+        Capabilities {
+            native_polls: true,
+            native_poll_create: false,
+            local_polls: false,
+            media_captions: false,
+            ..Source::Instagram.capabilities()
+        }
+    }
+
+    #[tokio::test]
+    async fn instagram_media_caption_splits_into_linked_rows() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url.clone();
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "igcaption").await;
+        let account =
+            make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-caption-chat".to_owned()),
+                title: "Friend".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let media_id = upload_test_media(&server, &token, &tiny_png()).await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({
+                    "text": "sunset caption",
+                    "media_ids": [media_id],
+                    "client_id": "cap-send-1"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["kind"], "image", "{body}");
+        assert!(body["text"].is_null(), "{body}");
+        let group_id = body["raw_metadata"]["media_group_id"]
+            .as_str()
+            .expect("media_group_id")
+            .to_owned();
+        assert_eq!(body["raw_metadata"]["media_group_role"], "media", "{body}");
+        let media_row_id = body["id"].as_str().expect("id").to_owned();
+
+        let sends = captured.lock().expect("capture").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends[0]["media"].is_object(), "{sends:?}");
+        assert!(sends[0].get("text").is_none_or(Value::is_null), "{sends:?}");
+        assert_eq!(sends[1]["text"], "sunset caption", "{sends:?}");
+        assert!(sends[1].get("media").is_none(), "{sends:?}");
+
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let messages = page["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2, "{page}");
+        let caption = messages
+            .iter()
+            .find(|message| message["kind"] == "text")
+            .expect("caption row");
+        assert_eq!(caption["text"], "sunset caption", "{caption}");
+        assert_eq!(
+            caption["raw_metadata"]["media_group_id"], group_id,
+            "{caption}"
+        );
+        assert_eq!(
+            caption["raw_metadata"]["media_group_role"], "caption",
+            "{caption}"
+        );
+        assert_eq!(
+            caption["raw_metadata"]["caption_of"], media_row_id,
+            "{caption}"
+        );
+        assert_eq!(
+            caption["client_id"],
+            split_caption_client_id("cap-send-1"),
+            "{caption}"
+        );
+        // Reply/retry semantics: replaying the same client_id does not
+        // duplicate either the media or the caption.
+        let (status, _) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({
+                    "text": "sunset caption",
+                    "media_ids": [media_id],
+                    "client_id": "cap-send-1"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(captured.lock().expect("capture").len(), 2);
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 2);
+
+        // A source whose API supports captions keeps one combined send.
+        let caption_capable = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let single_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-caption-chat".to_owned()),
+                title: "WA".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(caption_capable.id),
+            })
+            .await
+            .expect("chat");
+        let media2 = upload_test_media(&server, &token, &tiny_png()).await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", single_chat.id),
+                &json!({"text": "one bubble", "media_ids": [media2]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["text"], "one bubble", "{body}");
+        let sends = captured.lock().expect("capture").clone();
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert_eq!(sends[2]["text"], "one bubble", "{sends:?}");
+        assert!(sends[2]["media"].is_object(), "{sends:?}");
+    }
+
+    #[tokio::test]
+    async fn failed_instagram_caption_is_stored_and_retried_without_duplicates() {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/accounts/{account}/send",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    let index = {
+                        let mut calls = sink.lock().expect("capture");
+                        let index = calls.len();
+                        calls.push(body);
+                        index
+                    };
+                    if index == 1 {
+                        return (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({
+                                "error": {
+                                    "code": "bridge_unavailable",
+                                    "message": "Instagram rejected the caption (HTTP 404).",
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "remote_message_id": format!("ig-remote-{index}"),
+                        "timestamp": "2026-12-02T18:00:00Z",
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "igcapretry").await;
+        let account =
+            make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-cap-retry".to_owned()),
+                title: "Friend".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let media_id = upload_test_media(&server, &token, &tiny_png()).await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({
+                    "text": "retry me",
+                    "media_ids": [media_id],
+                    "client_id": "cap-retry-1"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["kind"], "image", "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        let messages = page["messages"].as_array().expect("messages");
+        let failed_caption = messages
+            .iter()
+            .find(|message| message["kind"] == "text")
+            .expect("caption row");
+        assert_eq!(failed_caption["status"], "failed", "{failed_caption}");
+        assert_eq!(
+            failed_caption["raw_metadata"]["send_error"]["code"], "bridge_unavailable",
+            "{failed_caption}"
+        );
+        assert!(failed_caption["raw_metadata"]["send_error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("caption")));
+
+        // Retry with the same client_id: media is already sent, so only the
+        // failed linked caption goes through the bridge again.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({
+                    "text": "retry me",
+                    "media_ids": [media_id],
+                    "client_id": "cap-retry-1"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        let messages = page["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2, "{page}");
+        let retried = messages
+            .iter()
+            .find(|message| message["kind"] == "text")
+            .expect("caption row");
+        assert_ne!(retried["status"], "failed", "{retried}");
+        assert!(
+            retried["raw_metadata"].get("send_error").is_none(),
+            "{retried}"
+        );
+        assert_eq!(captured.lock().expect("capture").len(), 3);
+
+        // A failed media send leaves error details on the media row and does
+        // not create an orphan caption row.
+        let failing = Router::new().route(
+            "/accounts/{account}/send",
+            post(|| async {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": {"code": "bridge_unavailable", "message": "Instagram rejected the photo (HTTP 404)."}})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let fail_addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, failing).await;
+        });
+        let failing_server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{fail_addr}");
+        })
+        .await;
+        let (ftoken, fuser) = register_plain(&failing_server, "igfail").await;
+        let faccount = make_account(
+            &failing_server,
+            fuser.id,
+            Source::Instagram,
+            instagram_user_caps(),
+        )
+        .await;
+        let fstorage = failing_server
+            .state
+            .storage_for(&fuser)
+            .await
+            .expect("storage");
+        let fchat = fstorage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-fail-chat".to_owned()),
+                title: "Friend".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(faccount.id),
+            })
+            .await
+            .expect("chat");
+        let fmedia = upload_test_media(&failing_server, &ftoken, &tiny_png()).await;
+        let (status, body) = failing_server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", fchat.id),
+                &json!({
+                    "text": "no caption row",
+                    "media_ids": [fmedia],
+                    "client_id": "fail-cap-1"
+                }),
+                Some(&ftoken),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["status"], "failed", "{body}");
+        assert_eq!(
+            body["raw_metadata"]["send_error"]["code"], "bridge_unavailable",
+            "{body}"
+        );
+        let (_, page) = failing_server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", fchat.id),
+                &ftoken,
+            ))
+            .await;
+        assert_eq!(
+            page["messages"].as_array().expect("messages").len(),
+            1,
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn instagram_poll_ingest_vote_update_and_create_gating() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "igpoll").await;
+        let account =
+            make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let poll_id = "11111111-1111-5111-8111-111111111111";
+        let poll_body = |totals: Vec<Value>, partial: bool| {
+            json!({
+                "id": poll_id,
+                "question": "Dalsi jidlo",
+                "options": [
+                    {"id": "1", "text": "Pizza"},
+                    {"id": "2", "text": "Sushi"},
+                ],
+                "multiple": false,
+                "anonymous": false,
+                "expires_at": null,
+                "closed": false,
+                "native": true,
+                "counts_partial": partial,
+                "votes": [],
+                "voters": [{"id": "7", "name": "Friend", "options": ["1"]}],
+                "totals": totals,
+            })
+        };
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-poll-1",
+                json!({
+                    "chat": {
+                        "remote_id": "ig-poll-chat",
+                        "title": "Silvestr",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": "ig-poll-msg-1",
+                        "sender_remote_id": "7",
+                        "sender_name": "Friend",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "poll",
+                        "text": "Dalsi jidlo",
+                        "view_once": false,
+                        "poll": poll_body(
+                            vec![
+                                json!({"option_id": "1", "count": 1}),
+                                json!({"option_id": "2", "count": 0}),
+                            ],
+                            false,
+                        ),
+                    }
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{chats}");
+        let chat = &chats["chats"][0];
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        assert_eq!(chat["native_polls"], false, "{chat}");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let message = &page["messages"][0];
+        let message_id = message["id"].as_str().expect("message id").to_owned();
+        assert_eq!(message["kind"], "poll", "{message}");
+        assert_eq!(message["poll"]["native"], true, "{message}");
+        assert_ne!(message["poll"]["counts_partial"], true, "{message}");
+        assert_eq!(message["poll"]["totals"][0]["count"], 1, "{message}");
+        assert_eq!(message["poll"]["voters"][0]["name"], "Friend", "{message}");
+
+        // Voting is forwarded to the bridge for an Instagram account whose
+        // capabilities advertise native polls.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": ["2"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native"], true, "{body}");
+        assert!(body["votes"]
+            .as_array()
+            .expect("votes")
+            .iter()
+            .any(|vote| vote["option_id"] == "2" && vote["voter_id"] == user.id.to_string()));
+        let votes = captured.lock().expect("capture").votes.clone();
+        assert_eq!(votes.len(), 1, "{votes:?}");
+        assert_eq!(votes[0]["remote_id"], "ig-poll-chat", "{votes:?}");
+        assert_eq!(votes[0]["message_remote_id"], "ig-poll-msg-1", "{votes:?}");
+        assert_eq!(votes[0]["option_ids"][0], "2", "{votes:?}");
+        assert_eq!(votes[0]["option_texts"][0], "Sushi", "{votes:?}");
+        assert!(votes[0]["poll_timestamp_ms"].is_number(), "{votes:?}");
+
+        // A poll_update merges the new tally; a partial update never regresses
+        // counts and stays marked partial.
+        let (status, body) = server
+            .json(account_event_request(
+                "poll_update",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-poll-update-1",
+                json!({
+                    "chat_remote_id": "ig-poll-chat",
+                    "message_remote_id": "ig-poll-msg-1",
+                    "poll": poll_body(
+                        vec![
+                            json!({"option_id": "1", "count": 4}),
+                            json!({"option_id": "2", "count": 1}),
+                        ],
+                        false,
+                    ),
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{message_id}/poll"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["totals"][0]["count"], 4, "{body}");
+        assert_eq!(body["totals"][1]["count"], 1, "{body}");
+        assert_ne!(body["counts_partial"], true, "{body}");
+
+        let (status, body) = server
+            .json(account_event_request(
+                "poll_update",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-poll-update-2",
+                json!({
+                    "chat_remote_id": "ig-poll-chat",
+                    "message_remote_id": "ig-poll-msg-1",
+                    "poll": poll_body(
+                        vec![
+                            json!({"option_id": "1", "count": 1}),
+                            json!({"option_id": "2", "count": 9}),
+                        ],
+                        true,
+                    ),
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{message_id}/poll"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["totals"][0]["count"], 4, "{body}");
+        assert_eq!(body["totals"][1]["count"], 9, "{body}");
+        assert_eq!(body["counts_partial"], true, "{body}");
+
+        // Create is disabled on IG user sessions (native_poll_create:false,
+        // local_polls:false) while capability display/vote stays on.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/polls"),
+                &json!({"question": "Q?", "options": ["a", "b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability", "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["capabilities"]["native_polls"], true, "{body}");
+        assert_eq!(body["capabilities"]["native_poll_create"], false, "{body}");
+        assert_eq!(body["capabilities"]["local_polls"], false, "{body}");
+    }
+
+    fn colored_png(rgb: [u8; 3]) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let image = image::RgbImage::from_pixel(24, 24, image::Rgb(rgb));
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(image.as_raw(), 24, 24, image::ExtendedColorType::Rgb8)
+            .expect("png encode");
+        bytes
+    }
+
+    #[test]
+    fn composite_group_avatar_composes_1_to_4_photos_and_skips_bad_ones() {
+        for count in 1..=4usize {
+            let photos: Vec<Vec<u8>> = (0..count)
+                .map(|index| colored_png([(index * 60) as u8, 80, 200]))
+                .collect();
+            let bytes = compose_group_avatar_photos(&photos).expect("composite");
+            assert!(bytes.starts_with(&[0xFF, 0xD8]), "jpeg magic");
+            let decoded = image::load_from_memory(&bytes).expect("decode");
+            assert_eq!((decoded.width(), decoded.height()), (512, 512));
+        }
+        assert!(compose_group_avatar_photos(&[]).is_none());
+        assert!(compose_group_avatar_photos(&[b"not an image".to_vec()]).is_none());
+        let mixed = compose_group_avatar_photos(&[
+            b"not an image".to_vec(),
+            colored_png([1, 2, 3]),
+            colored_png([4, 5, 6]),
+        ])
+        .expect("one failed member skipped");
+        let decoded = image::load_from_memory(&mixed).expect("decode");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+    }
+
+    #[tokio::test]
+    async fn instagram_group_avatar_is_a_cached_composite_and_invalidates_on_membership_change() {
+        let pngs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>> =
+            Arc::new(std::sync::Mutex::new(
+                ["7", "8", "9", "10"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, id)| (id.to_owned(), colored_png([(index * 50) as u8, 120, 220])))
+                    .collect(),
+            ));
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        // Bind the CDN first so the bridge can point at its real address.
+        let cdn_pngs = Arc::clone(&pngs);
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| {
+                let cdn_pngs = Arc::clone(&cdn_pngs);
+                async move {
+                    let bytes = cdn_pngs
+                        .lock()
+                        .expect("lock")
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if bytes.is_empty() {
+                        (StatusCode::NOT_FOUND, Vec::new()).into_response()
+                    } else {
+                        (StatusCode::OK, [(CONTENT_TYPE, "image/png")], bytes).into_response()
+                    }
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url = match remote_id.as_str() {
+                        "7" | "8" | "9" | "10" => {
+                            Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                        }
+                        _ => None,
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "iggroupavatar").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Instagram,
+            "42",
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-group-composite".to_owned()),
+                title: "Silvestr".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    ChatParticipant {
+                        id: "42".to_owned(),
+                        name: Some("Me".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                    ChatParticipant {
+                        id: "7".to_owned(),
+                        name: Some("Friend".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                    ChatParticipant {
+                        id: "8".to_owned(),
+                        name: Some("Other".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                ],
+            )
+            .await
+            .expect("participants");
+
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            headers
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, max-age=86400")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let decoded = image::load_from_memory(&bytes).expect("jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+        {
+            let seen = requested.lock().expect("lock");
+            assert!(!seen.iter().any(|id| id == "42"), "{seen:?}");
+            assert_eq!(seen.iter().filter(|id| *id == "7").count(), 1, "{seen:?}");
+            assert_eq!(seen.iter().filter(|id| *id == "8").count(), 1, "{seen:?}");
+        }
+
+        // Second request is served from the week cache without bridge calls.
+        let count_after_first = requested.lock().expect("lock").len();
+        let (status, _, cached) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cached, bytes);
+        assert_eq!(requested.lock().expect("lock").len(), count_after_first);
+
+        // A group participant event with a new member invalidates the composite;
+        // cached member avatars are reused and only the new member is fetched.
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-group-members-1",
+                json!({
+                    "remote_id": "ig-group-composite",
+                    "participants": [
+                        {"remote_id": "42", "name": "Me"},
+                        {"remote_id": "7", "name": "Friend"},
+                        {"remote_id": "8", "name": "Other"},
+                        {"remote_id": "9", "name": "Newbie"},
+                    ]
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let before = requested.lock().expect("lock").len();
+        let (status, _, refreshed) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(refreshed.starts_with(&[0xFF, 0xD8]));
+        let after = requested.lock().expect("lock").len();
+        assert!(after > before, "{before} -> {after}");
+        let seen = requested.lock().expect("lock");
+        let new_calls: Vec<&String> = seen[before..].iter().collect();
+        assert!(new_calls.iter().any(|id| *id == "9"), "{new_calls:?}");
+        assert!(
+            !new_calls.iter().any(|id| *id == "7" || *id == "8"),
+            "{new_calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn instagram_group_avatar_skips_failed_members_and_avoids_cache_hits_on_zero() {
+        // Use a real CDN for member 7, bridge null for 8.
+        let png = colored_png([20, 140, 60]);
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(_id): Path<String>| {
+                let png = png.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], png) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let cdn_addr = cdn_addr;
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = if remote_id == "7" || remote_id == "10" {
+                        Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "iggroupfail").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Instagram,
+            "42",
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        // One usable member plus one absent member: compose from the usable one.
+        let partial = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-group-partial".to_owned()),
+                title: "Partial".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                partial.id,
+                &[
+                    ChatParticipant {
+                        id: "7".to_owned(),
+                        name: Some("Has photo".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                    ChatParticipant {
+                        id: "8".to_owned(),
+                        name: Some("No photo".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                ],
+            )
+            .await
+            .expect("participants");
+        let (status, _, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", partial.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let decoded = image::load_from_memory(&bytes).expect("jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+
+        // No usable members: honest 404, no crash, and a fresh miss marker.
+        let empty = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-group-empty".to_owned()),
+                title: "Empty".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                empty.id,
+                &[ChatParticipant {
+                    id: "11".to_owned(),
+                    name: Some("No photo".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        // Fallback to recent incoming senders is exercised when participant
+        // rows are absent: member 10 has a photo in the bridge map.
+        let fallback = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-group-fallback".to_owned()),
+                title: "Fallback".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        seed_group_message(
+            &storage,
+            fallback.id,
+            "ig-fallback-1",
+            Some("10"),
+            Some("Member"),
+            Direction::Incoming,
+            Source::Instagram,
+            Some(account.id),
+        )
+        .await;
+        let (status, _, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", fallback.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", empty.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", empty.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

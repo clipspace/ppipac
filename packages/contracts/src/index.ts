@@ -398,8 +398,19 @@ export interface Capabilities {
   deletes: boolean;
   /** Create a poll that the remote network owns. */
   native_polls: boolean;
+  /**
+   * Whether creating a native poll is supported. When absent, clients should
+   * fall back to `native_polls` (older servers). Instagram user sessions can
+   * read and vote in native polls but return `false` here.
+   */
+  native_poll_create?: boolean;
   /** Create a ppipac-owned poll card. */
   local_polls: boolean;
+  /**
+   * Whether media and text travel in one network message. When false the
+   * server splits a media+caption send into two linked message rows.
+   */
+  media_captions?: boolean;
   /** Receive read receipts from other participants. */
   read_receipts: boolean;
   /** Send and receive live typing state. */
@@ -1475,18 +1486,34 @@ export interface InstagramFeedPage {
   next_cursor: string | null;
 }
 
+export interface InstagramPostMedia {
+  type: "image" | "video";
+  url: string;
+  thumbnail_url?: string | null;
+  width: number;
+  height: number;
+  duration_ms?: number | null;
+}
+
 export interface InstagramReelItem {
   id: string;
+  /** `reel` for video posts/reels, `post` for photos and carousels. */
+  kind?: "post" | "reel";
+  shortcode?: string;
+  media_id?: string;
   caption: string | null;
   author: InstagramAuthor;
   taken_at: number;
   play_count: number | null;
   like_count: number | null;
+  /** First video URL (or `""` for a photo-only post). */
   video_url: string;
   thumbnail_url: string | null;
   width: number;
   height: number;
   duration_ms: number;
+  /** Ordered photos/videos of a post or carousel. */
+  media?: InstagramPostMedia[];
 }
 
 export interface InstagramReelsPage {

@@ -822,7 +822,15 @@ pub struct Capabilities {
     pub edits: bool,
     pub deletes: bool,
     pub native_polls: bool,
+    /// Whether the network accepts creating a native poll. Instagram user
+    /// sessions can read and vote in native polls but cannot create one yet.
+    #[serde(default = "default_true")]
+    pub native_poll_create: bool,
     pub local_polls: bool,
+    /// Whether media and text can travel as one network message. Sources that
+    /// cannot (Instagram private API) get a linked media+caption row pair.
+    #[serde(default = "default_true")]
+    pub media_captions: bool,
     pub read_receipts: bool,
     pub typing: bool,
     pub presence: bool,
@@ -832,6 +840,10 @@ pub struct Capabilities {
     /// Open a 1:1 direct chat with a group message's sender.
     #[serde(default)]
     pub private_reply: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 impl Capabilities {
@@ -853,7 +865,9 @@ impl Capabilities {
         edits: false,
         deletes: false,
         native_polls: false,
+        native_poll_create: false,
         local_polls: false,
+        media_captions: true,
         read_receipts: false,
         typing: false,
         presence: false,
@@ -892,7 +906,9 @@ impl Capabilities {
         edits: true,
         deletes: true,
         native_polls: true,
+        native_poll_create: true,
         local_polls: true,
+        media_captions: true,
         read_receipts: true,
         typing: true,
         presence: true,
@@ -905,6 +921,14 @@ impl Capabilities {
     #[must_use]
     pub const fn supports_polls(self) -> bool {
         self.native_polls || self.local_polls
+    }
+
+    /// Whether `POST /chats/:id/polls` can create a poll here. Native polls
+    /// that the API can only display/vote on (Instagram user sessions) do not
+    /// count, and neither does a source without local poll support.
+    #[must_use]
+    pub const fn supports_poll_creation(self) -> bool {
+        (self.native_polls && self.native_poll_create) || self.local_polls
     }
 }
 
@@ -991,6 +1015,8 @@ impl Source {
                 threads: false,
                 edits: false,
                 native_polls: false,
+                native_poll_create: false,
+                media_captions: true,
                 presence: false,
                 stickers: false,
                 mentions: false,
