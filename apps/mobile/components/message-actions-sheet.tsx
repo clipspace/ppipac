@@ -204,7 +204,10 @@ export function MessageActionsSheet({
   onDelete: (message: BetaMessage, forEveryone: boolean) => Promise<void>;
   onReveal: (message: BetaMessage) => Promise<void>;
   onThread?: (message: BetaMessage) => void;
-  onReact?: (message: BetaMessage, emoji: string) => Promise<void>;
+  onReact?: (
+    message: BetaMessage,
+    emoji: string,
+  ) => Promise<boolean> | boolean | void;
   onStar?: (message: BetaMessage, starred: boolean) => Promise<void>;
   /** Opens the time picker; the caller owns reminder creation. */
   onRemind?: (message: BetaMessage) => void;
@@ -383,20 +386,39 @@ export function MessageActionsSheet({
     const anchor = reactionBubbleRect(target.id);
     tapLight();
     // Optimistic toggle runs in the parent; do not block the close on HTTP.
-    // The parent owns rollback + the error notice if the request fails.
+    // The parent owns rollback + the error notice if the request fails. A
+    // synchronous/early false (offline, unsupported, missing auth) skips the
+    // burst instead of celebrating a reaction that never landed.
+    let rejected = false;
     try {
-      void Promise.resolve(onReact(target, emoji)).catch(() => {});
+      const outcome = onReact(target, emoji);
+      if (outcome === false) {
+        rejected = true;
+      } else if (
+        outcome !== null &&
+        typeof outcome === "object" &&
+        typeof (outcome as Promise<boolean>).then === "function"
+      ) {
+        void (outcome as Promise<boolean>).then(
+          (ok) => {
+            if (ok === false) rejected = true;
+          },
+          () => {
+            rejected = true;
+          },
+        );
+      }
     } catch {
-      // Keep the sheet closing even if a caller throws synchronously.
+      rejected = true;
     }
     onClose();
-    if (removing || reduced || !anchor) return;
+    if (rejected || removing || reduced || !anchor) return;
     const bounds = { width: window.width, height: window.height };
     if (!isBurstRectVisible(anchor, bounds)) return;
     if (burstTimer.current) clearTimeout(burstTimer.current);
     burstTimer.current = setTimeout(() => {
       burstTimer.current = null;
-      if (isBurstRectVisible(anchor, bounds)) {
+      if (!rejected && isBurstRectVisible(anchor, bounds)) {
         fireReactionBurstFromRect(anchor, emoji);
       }
     }, SHEET_CLOSE_BURST_DELAY_MS);

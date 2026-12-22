@@ -2052,17 +2052,17 @@ export default function ConversationScreen() {
   );
 
   const toggleReactionFor = useCallback(
-    (message: BetaMessage, emoji: string): Promise<void> => {
-      if (!auth.user) return Promise.resolve();
+    (message: BetaMessage, emoji: string): Promise<boolean> => {
+      if (!auth.user) return Promise.resolve(false);
       if (!capabilities.reactions) {
         setError(t("chat.reactionsUnavailable"));
-        return Promise.resolve();
+        return Promise.resolve(false);
       }
       // Before the optimistic chip: a reaction that visibly lands and then
       // rolls back is worse than one line saying it needs a connection.
       if (offline) {
         setError(offlineCopy("react"));
-        return Promise.resolve();
+        return Promise.resolve(false);
       }
       const userId = auth.user.id;
       const machine = reactionMachineRef.current!;
@@ -2083,7 +2083,7 @@ export default function ConversationScreen() {
           : t("chat.reactionAdded", { emoji }),
       );
 
-      const runStep = async (step: ReactionStep): Promise<void> => {
+      const runStep = async (step: ReactionStep): Promise<boolean> => {
         try {
           const saved =
             step.kind === "react"
@@ -2105,15 +2105,13 @@ export default function ConversationScreen() {
                 savedReactions,
               ),
             });
-          } else if (result.next) {
-            await runStep(result.next);
+            return true;
           }
+          if (result.next) return runStep(result.next);
+          return true;
         } catch (cause) {
           const result = machine.settle(message.id, { ok: false });
-          if (result.next) {
-            await runStep(result.next);
-            return;
-          }
+          if (result.next) return runStep(result.next);
           if (result.rollback) {
             const local = findCachedMessage(message.id);
             if (local) {
@@ -2133,11 +2131,13 @@ export default function ConversationScreen() {
                 ? t("chat.reactionsUnsupported")
                 : describeError(cause),
             );
+            return false;
           }
+          return true;
         }
       };
 
-      return plan.step ? runStep(plan.step) : Promise.resolve();
+      return plan.step ? runStep(plan.step) : Promise.resolve(true);
     },
     [
       auth.user,

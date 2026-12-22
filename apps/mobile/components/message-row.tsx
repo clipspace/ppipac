@@ -21,6 +21,7 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
+  LayoutAnimationConfig,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
@@ -123,7 +124,12 @@ import {
 } from "@/components/reaction-burst";
 import { PollCard } from "./poll-card";
 import { LinkPreviewCard } from "./link-preview-card";
+import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
+import {
+  instagramPostUrlFromMetadata,
+  isInstagramReelUrl,
+} from "@/lib/instagram-reel-link";
 
 interface MessageRowProps {
   message: BetaMessage;
@@ -190,6 +196,8 @@ const REACTION_EXIT = ZoomOut.duration(motion.duration.press);
 const NO_NEW_REACTION_KEYS: ReadonlySet<string> = new Set();
 /** Extra bottom padding a text bubble reserves for the overlapping chip band. */
 const REACTION_BUBBLE_PADDING = 16;
+/** One row of reaction chips; used as the pre-measure estimate on recycle. */
+const REACTION_CHIP_ROW_HEIGHT = 24;
 
 /** Where the time/tick row sits relative to the text. */
 type TimePlacement = BubbleTimePlacement;
@@ -697,6 +705,7 @@ export const MessageRow = memo(function MessageRow({
   const emojiOnlyEnabled = useEmojiOnlyBackground();
   const { state: genZState, loaded: genZLoaded } = useGenZState();
   const wallpaper = useChatWallpaper(message.chat_id);
+  const [instagramLink, setInstagramLink] = useState<string | null>(null);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const canReply = supports(capabilities, "replies") && Boolean(onReply);
@@ -844,10 +853,18 @@ export const MessageRow = memo(function MessageRow({
   );
 
   const showPoll = Boolean(message.poll) && !message.deleted;
-  // First URL of an eligible text message, unless this chat stays quiet.
-  const linkPreviewUrl = previewUrlForMessage(message, {
+  // First URL of an eligible text message, unless this chat stays quiet. A
+  // shared Instagram item whose text has no URL falls back to the target
+  // stamped into raw_metadata by ingest.
+  const previewUrl = previewUrlForMessage(message, {
     disabled: linkPreviewsDisabled,
   });
+  const linkPreviewUrl = linkPreviewsDisabled
+    ? null
+    : (previewUrl ??
+      (message.kind === "text"
+        ? instagramPostUrlFromMetadata(message.raw_metadata)
+        : null));
   /**
    * A poll is a card, not a line of text: WhatsApp gives it the whole bubble
    * column. Same width as a media/text bubble gets from the mode's max-width
@@ -1042,10 +1059,28 @@ export const MessageRow = memo(function MessageRow({
   // driving the outer band with a shared value keeps the row's layout stable:
   // the inner content cannot change the column height directly, so there is no
   // one-frame jump and no measure loop (onLayout only runs when chips change).
-  const reactionBandHeight = useSharedValue(0);
-  const reactionBandOverlap = useSharedValue(0);
+  const initialBandLayout = reactionBandLayout(
+    reactionGroups.length > 0 ? REACTION_CHIP_ROW_HEIGHT : 0,
+  );
+  const reactionBandHeight = useSharedValue(initialBandLayout.height);
+  const reactionBandOverlap = useSharedValue(initialBandLayout.overlap);
   const reactionBandOwner = useRef<string | null>(null);
-  const reactionBandTarget = useRef({ height: 0, overlap: 0 });
+  const reactionBandTarget = useRef(initialBandLayout);
+  const reactionGroupCountRef = useRef(reactionGroups.length);
+  reactionGroupCountRef.current = reactionGroups.length;
+  // A recycled cell gets fresh band values for its new message before paint;
+  // the keyed inner row below always reports its real height next.
+  useLayoutEffect(() => {
+    const estimate = reactionBandLayout(
+      reactionGroupCountRef.current > 0 ? REACTION_CHIP_ROW_HEIGHT : 0,
+    );
+    cancelAnimation(reactionBandHeight);
+    cancelAnimation(reactionBandOverlap);
+    reactionBandHeight.value = estimate.height;
+    reactionBandOverlap.value = estimate.overlap;
+    reactionBandTarget.current = estimate;
+    reactionBandOwner.current = null;
+  }, [measureKey, reactionBandHeight, reactionBandOverlap]);
   const onReactionsLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const next = reactionBandLayout(event.nativeEvent.layout.height);
@@ -1697,6 +1732,10 @@ export const MessageRow = memo(function MessageRow({
                       color={linkInk}
                       style={styles.link}
                       onPress={() => {
+                        if (part.href && isInstagramReelUrl(part.href)) {
+                          setInstagramLink(part.href);
+                          return;
+                        }
                         if (part.href) void Linking.openURL(part.href);
                       }}
                       accessibilityRole="link"
@@ -1787,8 +1826,9 @@ export const MessageRow = memo(function MessageRow({
         </Pressable>
 
         <Animated.View style={[styles.reactionBand, reactionBandStyle]}>
-          <View style={styles.reactions} onLayout={onReactionsLayout}>
-            {reactionGroups.map((group) => {
+          <LayoutAnimationConfig key={measureKey} skipExiting>
+            <View style={styles.reactions} onLayout={onReactionsLayout}>
+              {reactionGroups.map((group) => {
               const chipKey = reactionEmojiKey(group.emoji);
               const interactive =
                 supports(capabilities, "reactions") && Boolean(onToggleReaction);
@@ -1854,7 +1894,8 @@ export const MessageRow = memo(function MessageRow({
                 </Animated.View>
               );
             })}
-          </View>
+            </View>
+          </LayoutAnimationConfig>
         </Animated.View>
 
         {seenByLine ? (
@@ -1969,6 +2010,13 @@ export const MessageRow = memo(function MessageRow({
           <Animated.View style={rowStyle}>{body}</Animated.View>
         </View>
       </GestureDetector>
+      {instagramLink ? (
+        <InstagramPostViewer
+          visible
+          url={instagramLink}
+          onClose={() => setInstagramLink(null)}
+        />
+      ) : null}
     </Animated.View>
   );
 });
@@ -2010,6 +2058,26 @@ export function AlbumRow({
   const { width: screenWidth } = useWindowDimensions();
   const oldest = messages[0]!;
   const newest = messages[messages.length - 1]!;
+  const bubbleRef = useRef<ReactionBurstViewHandle>(null);
+  const openAlbumActions = useCallback(
+    (target: BetaMessage) => {
+      const view = bubbleRef.current;
+      if (view) {
+        view.measureInWindow((x, y, width, height) => {
+          if (width <= 0 || height <= 0) return;
+          rememberReactionBubbleRect(target.id, { x, y, width, height });
+        });
+      }
+      onActions(target);
+    },
+    [onActions],
+  );
+  useEffect(
+    () => () => {
+      for (const item of messages) forgetReactionBubbleRect(item.id);
+    },
+    [messages],
+  );
   const outgoing = oldest.direction === "outgoing";
   const gutter = !direct && !outgoing ? GROUP_GUTTER : 0;
   const boxWidth = mediaBoxWidth(
@@ -2075,13 +2143,15 @@ export function AlbumRow({
             </AppText>
           ) : null}
           <Pressable
-            onLongPress={() => onActions(newest)}
+            onLongPress={() => openAlbumActions(newest)}
             delayLongPress={350}
             // Each photo keeps its own viewer and label; the wrapper is only
             // the long-press target for actions.
             accessible={false}
           >
             <View
+              ref={bubbleRef}
+              collapsable={false}
               style={[
                 styles.bubble,
                 outgoing ? styles.bubbleOut : styles.bubbleIn,
@@ -2102,7 +2172,7 @@ export function AlbumRow({
                       onViewed={onViewed}
                       width={cell}
                       fixedHeight={tileHeight}
-                      onLongPress={() => onActions(item)}
+                      onLongPress={() => openAlbumActions(item)}
                     />
                   </View>
                 ))}
