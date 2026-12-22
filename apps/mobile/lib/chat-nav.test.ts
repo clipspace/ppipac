@@ -9,6 +9,7 @@ import {
   dismissToChat,
   openChat,
   openChatFromNotification,
+  openNoticeChat,
   openTab,
   tabHref,
 } from "./chat-nav";
@@ -131,6 +132,36 @@ describe("openChatFromNotification", () => {
       },
       options: { dangerouslySingular: true, withAnchor: true },
     });
+  });
+});
+
+describe("openNoticeChat", () => {
+  it("dismisses the banner without navigating when the notice is for the active chat", () => {
+    const { calls, router } = fakeRouter();
+    openNoticeChat(router, "chat-1", "chat-1");
+    expect(calls).toEqual([]);
+  });
+
+  it("uses the inbox-anchored open when the notice is for another chat", () => {
+    const { calls, router } = fakeRouter();
+    openNoticeChat(router, "chat-2", "chat-1");
+    expect(calls).toEqual([
+      { kind: "dismissTo", href: "/(app)", options: undefined },
+      {
+        kind: "navigate",
+        href: {
+          pathname: "/(app)/chat/[id]",
+          params: { id: "chat-2" },
+        },
+        options: { dangerouslySingular: true, withAnchor: true },
+      },
+    ]);
+  });
+
+  it("opens the chat when nothing is active", () => {
+    const { calls, router } = fakeRouter();
+    openNoticeChat(router, "chat-2", null);
+    expect(calls.map((call) => call.kind)).toEqual(["dismissTo", "navigate"]);
   });
 });
 

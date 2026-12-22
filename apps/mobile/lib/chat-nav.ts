@@ -86,6 +86,22 @@ export function openChatFromNotification(
   router.navigate(chatHref(chatId, params), NOTIFICATION_CHAT_OPTIONS);
 }
 
+/**
+ * Tapping a foreground notice: a notice for the conversation already on
+ * screen has nowhere to go, so only the banner is dismissed. Rebuilding the
+ * stack for the same chat would reset the reader's scroll/back history.
+ * Notices for another chat still go through the inbox-anchored open.
+ */
+export function openNoticeChat(
+  router: ChatNavRouter,
+  chatId: string,
+  activeChatId: string | null,
+  params?: ChatNavParams,
+): void {
+  if (activeChatId === chatId) return;
+  openChatFromNotification(router, chatId, params);
+}
+
 /** Pop back to a conversation already in the stack, or replace the current screen. */
 export function dismissToChat(
   router: ChatNavRouter,
