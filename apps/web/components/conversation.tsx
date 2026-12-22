@@ -21,6 +21,7 @@ import {
   groupMessages,
 } from "@/lib/format";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { isEmojiOnly } from "@/lib/appearance-choices";
 import { isApiError } from "@/lib/api";
 import type {
   BridgeAccount,
@@ -380,7 +381,7 @@ export function Conversation({
         aria-live={loading ? "off" : "polite"}
         aria-relevant="additions"
         aria-label={`Messages with ${chat.title}`}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+        className="chat-wallpaper-surface min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
       >
         <div className="mx-auto w-full max-w-[72ch]">
           {loading ? (
@@ -465,6 +466,9 @@ export function Conversation({
                     const firstMessage =
                       group.messages[0] ?? group.messages[lastIndex]!;
                     const sender = senderName(firstMessage, chat);
+                    const emojiOnlyGroup =
+                      group.messages.some((message) => message.text) &&
+                      group.messages.every((message) => isEmojiOnly(message.text));
                     const showSenderAvatar =
                       !outgoing &&
                       (chat.kind === "group" || chat.kind === "channel") &&
@@ -472,11 +476,11 @@ export function Conversation({
                     return (
                       <div
                         key={group.key}
-                        className={
+                        className={`${
                           outgoing
                             ? "msg-group msg-group-out my-2 border-l-2 border-edge bg-wash px-3 py-1.5"
                             : "msg-group msg-group-in my-2 px-0.5 py-1.5"
-                        }
+                        }${emojiOnlyGroup ? " msg-emoji-only" : ""}`}
                       >
                         <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
                           {showSenderAvatar ? (

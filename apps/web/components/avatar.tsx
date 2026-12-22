@@ -244,7 +244,7 @@ export function Avatar({
       aria-hidden={decorative ? true : undefined}
       role={!decorative && !showImage ? "img" : undefined}
       aria-label={!decorative && !showImage ? label : undefined}
-      className={`relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full border font-semibold uppercase ${toneClass} ${className}`}
+      className={`avatar relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full border font-semibold uppercase ${toneClass} ${className}`}
       style={{
         width: size,
         height: size,

@@ -368,10 +368,17 @@ export const cs: Record<TranslationKey, string> = {
 
   "appearance.modeLabel": "Barevný režim",
   "appearance.scheme": "Světlý nebo tmavý",
+  "appearance.schemeLabel": "Barevné schéma",
+  "appearance.schemeSystem": "Systém",
+  "appearance.schemeLight": "Světlý",
+  "appearance.schemeDark": "Tmavý",
+  "appearance.schemeFollows": "Řídí se tématem systému (nyní {scheme}).",
   "appearance.dark": "Tmavý",
   "appearance.light": "Světlý",
   "appearance.disclaimer":
     "Barevné studie jiných desktopových aplikací. ppipac s nimi není nijak spojený a nepoužívá jejich logo, ikony ani slovní značku.",
+  "appearance.note.yord":
+    "Černé studio, tmavé karty, zářivě růžový akcent. Vzhled YORD.",
   "appearance.note.ppipac": "Závodní zelená, krémová a mosaz. Domácí vzhled.",
   "appearance.note.whatsapp":
     "Tmavě tyrkysové pozadí, zelené bubliny. Podle WhatsApp Desktop.",
@@ -379,6 +386,55 @@ export const cs: Record<TranslationKey, string> = {
     "Neutrální šedá, jeden modrý akcent, kompaktní řádky. Podle Beeper Desktop.",
   "appearance.note.instagram":
     "Bílá nebo černá, šedé a modré bubliny. Podle Instagramu v desktopovém prohlížeči.",
+  "appearance.paletteLabel": "Barevná paleta",
+  "appearance.paletteHint":
+    "Přebarví jen ppipac; ostatní vzhledy mají vlastní barvy.",
+  "appearance.paletteOwnColours": "Tento vzhled má vlastní barvy.",
+  "appearance.paletteHouse": "Použít domácí barvy",
+  "appearance.palette.graphite": "Grafit",
+  "appearance.palette.moss": "Mech",
+  "appearance.palette.cobalt": "Kobalt",
+  "appearance.palette.violet": "Fialka",
+  "appearance.palette.clay": "Hlína",
+  "appearance.palette.custom": "Vlastní",
+  "appearance.customPaletteTitle": "Vlastní paleta",
+  "appearance.customPaletteBody":
+    "Začněte některou z pěti a pak vyberte čtyři barvy. Bubliny, odkazy, časová razítka a odznaky se odvodí tak, aby text zůstal čitelný.",
+  "appearance.customPaletteOpen": "Vytvořit vlastní paletu",
+  "appearance.customPaletteEdit": "Upravit paletu",
+  "appearance.storageSaveFailed":
+    "Toto se nepodařilo uložit v prohlížeči. Úložiště může být plné.",
+  "appearance.customPaletteBase": "Základní paleta",
+  "appearance.customPaletteStartFrom": "Začít od {name}",
+  "appearance.customRole.ground": "Základ",
+  "appearance.customRole.surface": "Plocha",
+  "appearance.customRole.ink": "Text",
+  "appearance.customRole.accent": "Akcent",
+  "appearance.customRole.groundHint": "Tapeta chatu a každá obrazovka za ní.",
+  "appearance.customRole.surfaceHint": "Karty, řádky schránky a pole pro psaní.",
+  "appearance.customRole.inkHint": "Text zpráv; upravený tak, aby zůstal čitelný na základu.",
+  "appearance.customRole.accentHint": "Jedna signální barva: odeslání, odznaky, odkazy.",
+  "appearance.customPaletteSave": "Uložit paletu",
+  "appearance.wallpaperLabel": "Tapeta chatu",
+  "appearance.wallpaperHint": "Za každou konverzací, která nemá vlastní obrázek.",
+  "appearance.wallpaperOwnBackground":
+    "YORD maluje vlastní pozadí; tapeta je během něj pozastavená.",
+  "appearance.wallpaperChoose": "Vybrat obrázek",
+  "appearance.wallpaperChange": "Změnit obrázek",
+  "appearance.wallpaperRemove": "Odstranit tapetu",
+  "appearance.wallpaperTooLarge":
+    "Obrázek je příliš velký na uložení v tomto prohlížeči (max. 2 MB).",
+  "appearance.wallpaperTypeError": "Vyberte obrázkový soubor.",
+  "appearance.wallpaperReadFailed": "Obrázek se nepodařilo přečíst.",
+  "appearance.avatarShape": "Tvar avataru",
+  "appearance.avatarCircle": "Kruh",
+  "appearance.avatarRounded": "Zaoblený",
+  "appearance.avatarSquare": "Čtverec",
+  "appearance.avatarShapeHint":
+    "Řídí se jím každá profilová fotka; výchozí jsou kruhy.",
+  "appearance.emojiOnlyBackground": "Pozadí pro zprávy jen s emoji",
+  "appearance.emojiOnlyBackgroundHint":
+    "Vypnuto ponechá bublinu za každým emoji.",
 
   "settings.appearance.title": "Vzhled",
   "settings.appearance.lede":

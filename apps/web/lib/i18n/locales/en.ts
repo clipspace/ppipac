@@ -375,10 +375,17 @@ export const en = {
   "connections.login.abandoned": "Account saved. Sign-in was not finished; reconnect when you are ready.",
   "appearance.modeLabel": "Colour mode",
   "appearance.scheme": "Light or dark",
+  "appearance.schemeLabel": "Colour scheme",
+  "appearance.schemeSystem": "System",
+  "appearance.schemeLight": "Light",
+  "appearance.schemeDark": "Dark",
+  "appearance.schemeFollows": "Follows the system theme (now {scheme}).",
   "appearance.dark": "Dark",
   "appearance.light": "Light",
   "appearance.disclaimer":
     "Colour studies of other desktop apps. ppipac is not affiliated with them and uses no logo, icon or wordmark of theirs.",
+  "appearance.note.yord":
+    "Black studio canvas, dark cards, hot pink accent. The YORD look.",
   "appearance.note.ppipac": "Racing green, cream and brass. The house look.",
   "appearance.note.whatsapp":
     "Deep teal canvas, green bubbles. From WhatsApp Desktop.",
@@ -386,6 +393,55 @@ export const en = {
     "Neutral greys, one blue accent, compact rows. From Beeper Desktop.",
   "appearance.note.instagram":
     "White or black, grey and blue bubbles. From Instagram's desktop DMs.",
+  "appearance.paletteLabel": "Colour palette",
+  "appearance.paletteHint":
+    "Repaints ppipac only; other looks keep their own colours.",
+  "appearance.paletteOwnColours": "This look brings its own colours.",
+  "appearance.paletteHouse": "Use house colours",
+  "appearance.palette.graphite": "Graphite",
+  "appearance.palette.moss": "Moss",
+  "appearance.palette.cobalt": "Cobalt",
+  "appearance.palette.violet": "Violet",
+  "appearance.palette.clay": "Clay",
+  "appearance.palette.custom": "Custom",
+  "appearance.customPaletteTitle": "Custom palette",
+  "appearance.customPaletteBody":
+    "Start from one of the five, then pick four colours. Bubbles, links, timestamps and badges are derived so the text stays readable.",
+  "appearance.customPaletteOpen": "Build a custom palette",
+  "appearance.customPaletteEdit": "Edit palette",
+  "appearance.storageSaveFailed":
+    "Could not save this in the browser. Storage may be full.",
+  "appearance.customPaletteBase": "Base palette",
+  "appearance.customPaletteStartFrom": "Start from {name}",
+  "appearance.customRole.ground": "Ground",
+  "appearance.customRole.surface": "Surface",
+  "appearance.customRole.ink": "Ink",
+  "appearance.customRole.accent": "Accent",
+  "appearance.customRole.groundHint": "The chat wall and every screen behind it.",
+  "appearance.customRole.surfaceHint": "Cards, inbox rows and the composer.",
+  "appearance.customRole.inkHint": "Body text; pushed to stay readable on the ground.",
+  "appearance.customRole.accentHint": "One signal colour: send, badges, links.",
+  "appearance.customPaletteSave": "Save palette",
+  "appearance.wallpaperLabel": "Chat wallpaper",
+  "appearance.wallpaperHint": "Behind every chat that has no image of its own.",
+  "appearance.wallpaperOwnBackground":
+    "YORD paints its own background; wallpaper is paused while it is active.",
+  "appearance.wallpaperChoose": "Choose image",
+  "appearance.wallpaperChange": "Change image",
+  "appearance.wallpaperRemove": "Remove wallpaper",
+  "appearance.wallpaperTooLarge":
+    "That image is too large to store in this browser (max 2 MB).",
+  "appearance.wallpaperTypeError": "Choose an image file.",
+  "appearance.wallpaperReadFailed": "The image could not be read.",
+  "appearance.avatarShape": "Avatar shape",
+  "appearance.avatarCircle": "Circle",
+  "appearance.avatarRounded": "Rounded",
+  "appearance.avatarSquare": "Square",
+  "appearance.avatarShapeHint":
+    "Every profile photo follows it; circles by default.",
+  "appearance.emojiOnlyBackground": "Background for emoji-only messages",
+  "appearance.emojiOnlyBackgroundHint":
+    "Off keeps a bubble behind every emoji.",
 
   "settings.appearance.title": "Appearance",
   "settings.appearance.lede":

@@ -1,23 +1,40 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
+//Co-created by ai DeepSeek V4.1 Flash 1214
 
 /**
  * Appearance modes for the web client.
  *
- * The ids and the honest notes mirror `apps/mobile/lib/appearance.ts`; the
- * palette values here are taken from the **desktop** clients, not the phones:
- * WhatsApp Desktop, Beeper Desktop and Instagram's desktop DMs. All three are
- * closed source and none publishes a design-token file, so the numbers below
- * are their publicly shipped brand and interface colours as they appear in the
- * desktop web builds, not extracted tokens; each one is cross-checked for
- * contrast in `lib/appearance.test.ts`. Each mode carries a note that says what
- * it is: a colour study, with no logo, icon or wordmark from the other app.
+ * YORD is the default look, ported token-for-token from
+ * `apps/mobile/lib/yord.ts` (`YORD_DARK` / `YORD_LIGHT`). The four older
+ * modes are colour studies of the desktop clients and keep their exact values.
  *
  * This module is pure: no DOM, no storage. The provider writes the values into
  * CSS custom properties on `<html>` before the first paint (see
  * `components/appearance-provider.tsx` and the boot script in `app/layout.tsx`).
  */
 
+import {
+  AVATAR_SHAPES,
+  DEFAULT_AVATAR_SHAPE,
+  DEFAULT_APPEARANCE_EXTRAS,
+  APPEARANCE_EXTRAS_STORAGE_KEY,
+  MAX_WALLPAPER_DATA_URL_LENGTH,
+  type AppearanceExtras,
+} from "./appearance-choices";
+import {
+  cssColorToHex,
+  readableAcross,
+  readableOn,
+  type PaletteColors,
+} from "./palette-color";
+import {
+  paletteForPpipac,
+  type CustomPaletteChoice,
+  type PaletteSelection,
+} from "./palettes";
+
 export const APPEARANCE_MODES = [
+  "yord",
   "ppipac",
   "whatsapp",
   "beeper",
@@ -30,12 +47,24 @@ export const APPEARANCE_SCHEMES = ["dark", "light"] as const;
 
 export type AppearanceScheme = (typeof APPEARANCE_SCHEMES)[number];
 
-export const DEFAULT_APPEARANCE: AppearanceMode = "ppipac";
+/** The System / Light / Dark preference (default follows the OS). */
+export const SCHEME_PREFERENCES = ["system", "light", "dark"] as const;
+
+export type SchemePreference = (typeof SCHEME_PREFERENCES)[number];
+
+export const DEFAULT_APPEARANCE: AppearanceMode = "yord";
 export const DEFAULT_SCHEME: AppearanceScheme = "dark";
+export const DEFAULT_SCHEME_PREFERENCE: SchemePreference = "system";
 
 /** localStorage keys; read by the pre-paint script in `app/layout.tsx`. */
-export const APPEARANCE_STORAGE_KEY = "ppipac.appearance.v1";
-export const APPEARANCE_SCHEME_STORAGE_KEY = "ppipac.appearance.scheme.v1";
+export const APPEARANCE_STORAGE_KEY = "ppipac.appearance.v2";
+/** Old mode key; migrated once (the old default `ppipac` becomes `yord`). */
+export const LEGACY_APPEARANCE_STORAGE_KEY = "ppipac.appearance.v1";
+/** Stores the System / Light / Dark preference. */
+export const APPEARANCE_SCHEME_STORAGE_KEY = "ppipac.appearance.scheme.v2";
+/** Old concrete scheme key (`dark` / `light`). */
+export const LEGACY_APPEARANCE_SCHEME_STORAGE_KEY =
+  "ppipac.appearance.scheme.v1";
 
 export interface AppearanceTokens {
   /** Main canvas behind the reading column. */
@@ -100,6 +129,210 @@ export interface AppearancePreset {
   noteKey: string;
   palettes: Record<AppearanceScheme, AppearanceTokens>;
 }
+
+/* ------------------------------------------------------------------------- *
+ * YORD — the default look, yotim's yordDark / yordLight.
+ *
+ * The raw token objects keep yotim's field names and exact values so the port
+ * can be checked against `apps/mobile/lib/yord.ts` token for token. The web
+ * semantic mapping below uses canvas/surface/ink/accent verbatim and picks
+ * readable derived steps only where the web tokens need one:
+ * - light `paperSunk` uses `canvas` (#f5f4f5) instead of `fill` (#ededed)
+ *   because the identity accent #d4174a on #ededed is 4.46:1, just under the
+ *   4.5:1 text invariant; mobile YORD's list is `canvas` as well;
+ * - light `spineSignal` uses YORD's accentHover #f04a72 from the dark set
+ *   because #d4174a is 3.86:1 on the #070707 shell (dark keeps #ec2555, 4.76:1);
+ * - `backdrop` is reduced from rgba to opaque hex because web tokens are hex;
+ *   `dialog::backdrop` applies its own alpha via color-mix.
+ * ------------------------------------------------------------------------- */
+export interface YordTokens {
+  canvas: string;
+  fill: string;
+  surface: string;
+  line: string;
+  lineSoft: string;
+  stroke: string;
+  ink: string;
+  ink2: string;
+  muted: string;
+  faint: string;
+  accent: string;
+  accentHover: string;
+  accentTint6: string;
+  accentTint10: string;
+  accentTint15: string;
+  accentTint90: string;
+  shell: string;
+  shell2: string;
+  shell3: string;
+  shellLine: string;
+  shellText: string;
+  shellStrong: string;
+  ok: string;
+  okSolid: string;
+  badSolid: string;
+  warn: string;
+  warnText: string;
+  warnBg: string;
+  warnBorder: string;
+  bad: string;
+  badBg: string;
+  badBorder: string;
+  skeleton: string;
+  shimmer: string;
+  onSolid: string;
+  backdrop: string;
+  pressOverlay: string;
+}
+
+/** yotim `yordLight` — exact copy of `apps/mobile/lib/yord.ts`. */
+export const YORD_LIGHT: YordTokens = {
+  canvas: "#f5f4f5",
+  fill: "#ededed",
+  surface: "#ffffff",
+  line: "#e3e1e2",
+  lineSoft: "#eeeced",
+  stroke: "#d6d3d5",
+  ink: "#161519",
+  ink2: "#3a3639",
+  muted: "#6b6669",
+  faint: "#8a8588",
+  accent: "#d4174a",
+  accentHover: "#971738",
+  accentTint6: "#d4174a0f",
+  accentTint10: "#d4174a1a",
+  accentTint15: "#d4174a26",
+  accentTint90: "#d4174ae6",
+  shell: "#070707",
+  shell2: "#1f1f1f",
+  shell3: "#0b0b0b",
+  shellLine: "#212121",
+  shellText: "#c0b9bb",
+  shellStrong: "#ffffff",
+  ok: "#1f7a33",
+  okSolid: "#1f7a33",
+  badSolid: "#b8193f",
+  warn: "#d4174a",
+  warnText: "#3a3639",
+  warnBg: "#f5f4f5",
+  warnBorder: "#e3e1e2",
+  bad: "#b8193f",
+  badBg: "#fde6ec",
+  badBorder: "#f6bccb",
+  skeleton: "#ededed",
+  shimmer: "rgba(255,255,255,0.85)",
+  onSolid: "#ffffff",
+  backdrop: "rgba(0,0,0,0.5)",
+  pressOverlay: "rgba(255,255,255,0.1)",
+};
+
+/** yotim `yordDark` — exact copy of `apps/mobile/lib/yord.ts`. */
+export const YORD_DARK: YordTokens = {
+  canvas: "#000000",
+  fill: "#0b0b0b",
+  surface: "#100f11",
+  line: "#212121",
+  lineSoft: "#18171a",
+  stroke: "#3a383b",
+  ink: "#ffffff",
+  ink2: "#c0b9bb",
+  muted: "#a4a3a6",
+  faint: "#939393",
+  accent: "#ec2555",
+  accentHover: "#f04a72",
+  accentTint6: "#ec25550f",
+  accentTint10: "#ec25551a",
+  accentTint15: "#ec255526",
+  accentTint90: "#ec2555e6",
+  shell: "#070707",
+  shell2: "#1f1f1f",
+  shell3: "#0b0b0b",
+  shellLine: "#212121",
+  shellText: "#c0b9bb",
+  shellStrong: "#ffffff",
+  ok: "#38ba51",
+  okSolid: "#1f7a33",
+  badSolid: "#b8193f",
+  warn: "#ec2555",
+  warnText: "#e6dfe1",
+  warnBg: "#161417",
+  warnBorder: "#2e2a2f",
+  bad: "#ff6b81",
+  badBg: "#2a0a12",
+  badBorder: "#5a1426",
+  skeleton: "#161519",
+  shimmer: "rgba(255,255,255,0.08)",
+  onSolid: "#ffffff",
+  backdrop: "rgba(0,0,0,0.68)",
+  pressOverlay: "rgba(255,255,255,0.1)",
+};
+
+export const YORD_PALETTE_TOKENS: Record<AppearanceScheme, YordTokens> = {
+  dark: YORD_DARK,
+  light: YORD_LIGHT,
+};
+
+/** ppipac font roles re-cast to YORD's Jost body + Unbounded display. */
+export const YORD_APP_FONTS = {
+  display: "Unbounded_700Bold",
+  displayBold: "Unbounded_700Bold",
+  displayRegular: "Unbounded_700Bold",
+  ui: "Jost_400Regular",
+  uiMedium: "Jost_500Medium",
+  uiSemibold: "Jost_600SemiBold",
+  uiBold: "Jost_600SemiBold",
+  reading: "Jost_400Regular",
+  readingItalic: "Jost_400Regular",
+  readingMedium: "Jost_500Medium",
+} as const;
+
+const YORD_DARK_TOKENS: AppearanceTokens = {
+  paper: YORD_DARK.canvas,
+  paperSunk: YORD_DARK.fill,
+  paperRaised: YORD_DARK.surface,
+  ink: YORD_DARK.ink,
+  moss: YORD_DARK.muted,
+  rule: YORD_DARK.line,
+  edge: YORD_DARK.stroke,
+  signal: YORD_DARK.accent,
+  wash: YORD_DARK.warnBg,
+  danger: YORD_DARK.bad,
+  spine: YORD_DARK.shell,
+  spineInk: YORD_DARK.shellStrong,
+  spineSoft: YORD_DARK.shellText,
+  spineSignal: YORD_DARK.accent,
+  bubbleIn: YORD_DARK.surface,
+  bubbleInInk: YORD_DARK.ink,
+  bubbleInSoft: YORD_DARK.muted,
+  bubbleOut: YORD_DARK.accent,
+  bubbleOutInk: "#000000",
+  bubbleOutSoft: YORD_DARK.onSolid,
+  backdrop: "#000000",
+};
+
+const YORD_LIGHT_TOKENS: AppearanceTokens = {
+  paper: YORD_LIGHT.canvas,
+  paperSunk: YORD_LIGHT.canvas,
+  paperRaised: YORD_LIGHT.surface,
+  ink: YORD_LIGHT.ink,
+  moss: YORD_LIGHT.muted,
+  rule: YORD_LIGHT.line,
+  edge: YORD_LIGHT.stroke,
+  signal: YORD_LIGHT.accent,
+  wash: YORD_LIGHT.warnBg,
+  danger: YORD_LIGHT.bad,
+  spine: YORD_LIGHT.shell,
+  spineInk: YORD_LIGHT.shellStrong,
+  spineSoft: YORD_LIGHT.shellText,
+  spineSignal: YORD_DARK.accentHover,
+  bubbleIn: YORD_LIGHT.surface,
+  bubbleInInk: YORD_LIGHT.ink,
+  bubbleInSoft: YORD_LIGHT.muted,
+  bubbleOut: YORD_LIGHT.accent,
+  bubbleOutInk: YORD_LIGHT.onSolid,
+  bubbleOutSoft: YORD_LIGHT.onSolid,
+  backdrop: "#000000",
+};
 
 /* ------------------------------------------------------------------------- *
  * ppipac — the house look. Racing green, cream and brass, same desk as the
@@ -338,6 +571,12 @@ const INSTAGRAM_LIGHT: AppearanceTokens = {
 
 export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
   {
+    id: "yord",
+    label: "YORD",
+    noteKey: "appearance.note.yord",
+    palettes: { dark: YORD_DARK_TOKENS, light: YORD_LIGHT_TOKENS },
+  },
+  {
     id: "ppipac",
     label: "ppipac",
     noteKey: "appearance.note.ppipac",
@@ -365,6 +604,7 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
 
 const MODE_SET = new Set<string>(APPEARANCE_MODES);
 const SCHEME_SET = new Set<string>(APPEARANCE_SCHEMES);
+const SCHEME_PREFERENCE_SET = new Set<string>(SCHEME_PREFERENCES);
 
 export function isAppearanceMode(value: unknown): value is AppearanceMode {
   return typeof value === "string" && MODE_SET.has(value);
@@ -374,9 +614,13 @@ export function isAppearanceScheme(value: unknown): value is AppearanceScheme {
   return typeof value === "string" && SCHEME_SET.has(value);
 }
 
+export function isSchemePreference(value: unknown): value is SchemePreference {
+  return typeof value === "string" && SCHEME_PREFERENCE_SET.has(value);
+}
+
 /**
  * Accepts anything from localStorage or a URL, including values written by an
- * older build, and falls back to the house look. Never throws.
+ * older build, and falls back to the YORD default. Never throws.
  */
 export function resolveAppearance(value: unknown): AppearanceMode {
   if (isAppearanceMode(value)) return value;
@@ -390,15 +634,104 @@ export function resolveAppearance(value: unknown): AppearanceMode {
   return DEFAULT_APPEARANCE;
 }
 
-export function resolveAppearanceScheme(value: unknown): AppearanceScheme {
-  if (isAppearanceScheme(value)) return value;
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase();
-    if (isAppearanceScheme(normalized)) return normalized;
-    if (normalized === "night") return "dark";
-    if (normalized === "day") return "light";
+export interface StoredAppearanceMigration {
+  mode: AppearanceMode;
+  /** True when the caller (provider/boot script) should write v2. */
+  writeV2: boolean;
+}
+
+function legacyAppearanceMode(value: unknown): AppearanceMode {
+  if (typeof value !== "string") return DEFAULT_APPEARANCE;
+  const normalized = value.trim().toLowerCase();
+  const aliased =
+    normalized === "wa"
+      ? "whatsapp"
+      : normalized === "ig" || normalized === "instagram-dm"
+        ? "instagram"
+        : normalized;
+  if (isAppearanceMode(aliased)) {
+    // In v1 `ppipac` was the implicit/default look, not an explicit choice:
+    // the new default is YORD, so an old stored `ppipac` migrates once.
+    if (aliased === "ppipac") return "yord";
+    return aliased;
   }
-  return DEFAULT_SCHEME;
+  return DEFAULT_APPEARANCE;
+}
+
+/**
+ * One-time mode migration: v2 wins whenever it exists (an explicit `ppipac`
+ * stays `ppipac`); only a missing v2 with a legacy v1 key is migrated, and the
+ * old default `ppipac` / anything unknown maps to YORD.
+ */
+export function migrateStoredAppearance(
+  v2: unknown,
+  v1: unknown,
+): StoredAppearanceMigration {
+  if (v2 === null || v2 === undefined) {
+    if (v1 !== null && v1 !== undefined) {
+      return { mode: legacyAppearanceMode(v1), writeV2: true };
+    }
+    return { mode: DEFAULT_APPEARANCE, writeV2: false };
+  }
+  return { mode: resolveAppearance(v2), writeV2: false };
+}
+
+/** Parse a stored System / Light / Dark preference (legacy aliases kept). */
+export function parseSchemePreference(value: unknown): SchemePreference {
+  if (typeof value !== "string") return DEFAULT_SCHEME_PREFERENCE;
+  const normalized = value.trim().toLowerCase();
+  if (isSchemePreference(normalized)) return normalized;
+  if (normalized === "night") return "dark";
+  if (normalized === "day") return "light";
+  if (normalized === "auto") return "system";
+  return DEFAULT_SCHEME_PREFERENCE;
+}
+
+/** `system` follows the OS scheme; explicit Light / Dark always wins. */
+export function resolveSchemePreference(
+  preference: SchemePreference,
+  systemScheme: AppearanceScheme | null | undefined,
+): AppearanceScheme {
+  if (preference === "light" || preference === "dark") return preference;
+  return systemScheme === "light" ? "light" : "dark";
+}
+
+/**
+ * Resolves a stored scheme/preference value. The second argument is the
+ * injected OS scheme used when the preference is `system`; when unavailable
+ * it resolves to dark, the old web default.
+ */
+export function resolveAppearanceScheme(
+  value: unknown,
+  systemScheme: AppearanceScheme | null = null,
+): AppearanceScheme {
+  return resolveSchemePreference(
+    parseSchemePreference(value),
+    systemScheme,
+  );
+}
+
+export interface StoredSchemeMigration {
+  preference: SchemePreference;
+  writeV2: boolean;
+}
+
+/**
+ * Migrates the old concrete `dark` / `light` key into the new preference key;
+ * both legacy values are preserved as explicit preferences, while a missing
+ * key means `system`. v2 always wins when present.
+ */
+export function migrateStoredSchemePreference(
+  v2: unknown,
+  v1: unknown,
+): StoredSchemeMigration {
+  if (v2 === null || v2 === undefined) {
+    if (v1 !== null && v1 !== undefined) {
+      return { preference: parseSchemePreference(v1), writeV2: true };
+    }
+    return { preference: DEFAULT_SCHEME_PREFERENCE, writeV2: false };
+  }
+  return { preference: parseSchemePreference(v2), writeV2: false };
 }
 
 export function appearancePreset(mode: AppearanceMode): AppearancePreset {
@@ -415,6 +748,72 @@ export function appearanceTokens(
   return appearancePreset(mode).palettes[scheme];
 }
 
+/** Non-ppipac modes pin their own colours; the palette row is disabled. */
+export function appearanceOverridesPalette(mode: AppearanceMode): boolean {
+  return mode !== "ppipac";
+}
+
+/** YORD paints its own background, so a stored wallpaper is paused. */
+export function appearanceOwnsBackground(mode: AppearanceMode): boolean {
+  return mode === "yord";
+}
+
+/** Map a user palette's semantic colours onto the web token set. */
+export function paletteColorsToAppearanceTokens(
+  colors: PaletteColors,
+): AppearanceTokens {
+  const spine = colors.ground;
+  const signal = readableAcross(
+    colors.accent,
+    [colors.wall, colors.sunk, colors.raised, colors.bubbleIn, colors.bubbleOut],
+    4.5,
+  );
+  return {
+    paper: colors.wall,
+    paperSunk: colors.sunk,
+    paperRaised: colors.raised,
+    ink: colors.text,
+    moss: colors.muted,
+    rule: colors.rule,
+    edge: colors.edge,
+    signal,
+    wash: colors.raised,
+    danger: colors.danger,
+    spine,
+    spineInk: readableOn(colors.text, spine, 7),
+    spineSoft: readableOn(colors.muted, spine, 4.5),
+    spineSignal: readableOn(signal, spine, 4.5),
+    bubbleIn: colors.bubbleIn,
+    bubbleInInk: colors.bubbleInText,
+    bubbleInSoft: readableOn(colors.meta, colors.bubbleIn, 3),
+    bubbleOut: colors.bubbleOut,
+    bubbleOutInk: colors.bubbleOutText,
+    bubbleOutSoft: readableOn(
+      colors.metaOut ?? colors.meta,
+      colors.bubbleOut,
+      3,
+    ),
+    backdrop: cssColorToHex(colors.scrim),
+  };
+}
+
+/**
+ * Tokens actually painted for a mode/scheme, taking a selected ppipac palette
+ * into account. Other modes keep their measured look.
+ */
+export function effectiveAppearanceTokens(
+  mode: AppearanceMode,
+  scheme: AppearanceScheme,
+  paletteSelection: PaletteSelection = null,
+  customPalette: CustomPaletteChoice | null = null,
+): AppearanceTokens {
+  if (mode === "ppipac" && paletteSelection) {
+    const palette = paletteForPpipac(paletteSelection, scheme, customPalette);
+    if (palette) return paletteColorsToAppearanceTokens(palette.colors);
+  }
+  return appearanceTokens(mode, scheme);
+}
+
 /** Attributes the boot script and the provider put on `<html>`. */
 export function appearanceAttributes(
   mode: AppearanceMode,
@@ -426,12 +825,23 @@ export function appearanceAttributes(
   };
 }
 
-/** CSS custom properties for one mode, ready for `style.setProperty`. */
-export function appearanceCssVariables(
+/** Attributes for the extras (avatar shape, emoji bubbles, wallpaper). */
+export function appearanceExtraAttributes(
+  extras: AppearanceExtras,
   mode: AppearanceMode,
-  scheme: AppearanceScheme,
 ): Record<string, string> {
-  const tokens = appearanceTokens(mode, scheme);
+  return {
+    "data-avatar-shape": extras.avatarShape,
+    "data-emoji-background": extras.emojiOnlyBackground ? "on" : "off",
+    "data-wallpaper":
+      extras.wallpaper && !appearanceOwnsBackground(mode) ? "on" : "off",
+  };
+}
+
+/** CSS custom properties for a token set, ready for `style.setProperty`. */
+export function tokensToCssVariables(
+  tokens: AppearanceTokens,
+): Record<string, string> {
   const variables: Record<string, string> = {};
   for (const [name, variable] of Object.entries(APPEARANCE_CSS_VARS) as [
     AppearanceTokenName,
@@ -442,6 +852,14 @@ export function appearanceCssVariables(
   return variables;
 }
 
+/** CSS custom properties for one mode, ready for `style.setProperty`. */
+export function appearanceCssVariables(
+  mode: AppearanceMode,
+  scheme: AppearanceScheme,
+): Record<string, string> {
+  return tokensToCssVariables(appearanceTokens(mode, scheme));
+}
+
 /** Browser chrome colour for `<meta name="theme-color">`. */
 export function appearanceThemeColor(
   mode: AppearanceMode,
@@ -450,17 +868,27 @@ export function appearanceThemeColor(
   return appearanceTokens(mode, scheme).paperSunk;
 }
 
+/** Browser chrome colour for the effective look (palette aware). */
+export function effectiveAppearanceThemeColor(
+  mode: AppearanceMode,
+  scheme: AppearanceScheme,
+  paletteSelection: PaletteSelection = null,
+  customPalette: CustomPaletteChoice | null = null,
+): string {
+  return effectiveAppearanceTokens(mode, scheme, paletteSelection, customPalette)
+    .paperSunk;
+}
+
 /** Rounded preview swatch pair for the picker (no logos, just colour). */
 export interface AppearanceSwatch {
   background: string;
   foreground: string;
 }
 
-export function appearancePreview(
-  mode: AppearanceMode,
-  scheme: AppearanceScheme,
-): { incoming: AppearanceSwatch; outgoing: AppearanceSwatch } {
-  const tokens = appearanceTokens(mode, scheme);
+export function appearancePreviewFromTokens(tokens: AppearanceTokens): {
+  incoming: AppearanceSwatch;
+  outgoing: AppearanceSwatch;
+} {
   return {
     incoming: {
       background: tokens.bubbleIn,
@@ -473,20 +901,49 @@ export function appearancePreview(
   };
 }
 
+export function appearancePreview(
+  mode: AppearanceMode,
+  scheme: AppearanceScheme,
+): { incoming: AppearanceSwatch; outgoing: AppearanceSwatch } {
+  return appearancePreviewFromTokens(appearanceTokens(mode, scheme));
+}
+
+/** Preview for the effective look (a ppipac palette included). */
+export function effectiveAppearancePreview(
+  mode: AppearanceMode,
+  scheme: AppearanceScheme,
+  paletteSelection: PaletteSelection = null,
+  customPalette: CustomPaletteChoice | null = null,
+): { incoming: AppearanceSwatch; outgoing: AppearanceSwatch } {
+  return appearancePreviewFromTokens(
+    effectiveAppearanceTokens(mode, scheme, paletteSelection, customPalette),
+  );
+}
+
 /**
  * The inline script that runs before the first paint. Kept as a string so the
  * browser and the tests can read exactly the same code path.
  */
 export function appearanceBootScript(): string {
-  return `(function(){try{var d=document.documentElement;var m=localStorage.getItem(${JSON.stringify(
-    APPEARANCE_STORAGE_KEY,
-  )});var s=localStorage.getItem(${JSON.stringify(
-    APPEARANCE_SCHEME_STORAGE_KEY,
-  )});var modes=${JSON.stringify(APPEARANCE_MODES)};var schemes=${JSON.stringify(
-    APPEARANCE_SCHEMES,
-  )};if(modes.indexOf(m)<0){m=${JSON.stringify(
-    DEFAULT_APPEARANCE,
-  )}}if(schemes.indexOf(s)<0){s=${JSON.stringify(
-    DEFAULT_SCHEME,
-  )}}d.setAttribute("data-appearance",m);d.setAttribute("data-appearance-scheme",s);}catch(e){}})();`;
+  const modeKey = JSON.stringify(APPEARANCE_STORAGE_KEY);
+  const legacyModeKey = JSON.stringify(LEGACY_APPEARANCE_STORAGE_KEY);
+  const schemeKey = JSON.stringify(APPEARANCE_SCHEME_STORAGE_KEY);
+  const legacySchemeKey = JSON.stringify(LEGACY_APPEARANCE_SCHEME_STORAGE_KEY);
+  const extrasKey = JSON.stringify(APPEARANCE_EXTRAS_STORAGE_KEY);
+  const yord = JSON.stringify("yord");
+  const defaultMode = JSON.stringify(DEFAULT_APPEARANCE);
+  const defaultShape = JSON.stringify(DEFAULT_AVATAR_SHAPE);
+  const defaultEmoji = JSON.stringify(DEFAULT_APPEARANCE_EXTRAS.emojiOnlyBackground);
+  const maxWallpaper = JSON.stringify(MAX_WALLPAPER_DATA_URL_LENGTH);
+  const themeColors: Record<string, string> = {};
+  for (const mode of APPEARANCE_MODES) {
+    for (const scheme of APPEARANCE_SCHEMES) {
+      themeColors[`${mode}:${scheme}`] = appearanceTokens(mode, scheme).paperSunk;
+    }
+  }
+  return `(function(){try{var d=document.documentElement;var ls=null;try{ls=window.localStorage}catch(e){}function g(k){try{return ls?ls.getItem(k):null}catch(e){return null}}function p(k,v){try{if(ls)ls.setItem(k,v)}catch(e){}}var modes=${JSON.stringify(
+    APPEARANCE_MODES,
+  )};function nm(v){if(typeof v!=="string")return null;var n=v.trim().toLowerCase();if(n==="wa")n="whatsapp";else if(n==="ig"||n==="instagram-dm")n="instagram";return modes.indexOf(n)>=0?n:null}function np(v){if(typeof v!=="string")return null;var n=v.trim().toLowerCase();if(n==="night")n="dark";else if(n==="day")n="light";else if(n==="auto")n="system";return n==="system"||n==="light"||n==="dark"?n:null}var m=g(${modeKey});if(m===null||m===undefined){var old=g(${legacyModeKey});if(old!==null&&old!==undefined){var n=nm(""+old);if(n===null||n==="ppipac")n=${defaultMode};m=n;p(${modeKey},m)}}if(m===null||m===undefined)m=${defaultMode};var m2=nm(m);if(m2===null)m2=${defaultMode};m=m2;var sp=g(${schemeKey});if(sp===null||sp===undefined){var olds=g(${legacySchemeKey});if(olds!==null&&olds!==undefined){var ps=np(""+olds);if(ps===null)ps="system";sp=ps;p(${schemeKey},sp)}}if(sp===null||sp===undefined)sp="system";var sp2=np(sp);if(sp2===null)sp2="system";sp=sp2;var sys="dark";try{if(window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches)sys="light"}catch(e){}var s=sp==="light"||sp==="dark"?sp:sys;d.setAttribute("data-appearance",m);d.setAttribute("data-appearance-scheme",s);var ex=null;try{ex=JSON.parse(g(${extrasKey})||"null")}catch(e){}var shapes=${JSON.stringify(
+    AVATAR_SHAPES,
+  )};var shape=${defaultShape};if(ex&&typeof ex.avatarShape==="string"){var sh=ex.avatarShape.trim();if(shapes.indexOf(sh)>=0)shape=sh}var emoji=ex&&typeof ex.emojiOnlyBackground==="boolean"?ex.emojiOnlyBackground:${defaultEmoji};var wp=false;if(ex&&typeof ex.wallpaper==="string"){var w=ex.wallpaper.trim();if(ex.wallpaper.length>0&&ex.wallpaper.length<=${maxWallpaper}&&/^data:image\\/[a-z0-9.+-]+;base64,/i.test(w))wp=true}d.setAttribute("data-avatar-shape",shape);d.setAttribute("data-emoji-background",emoji?"on":"off");d.setAttribute("data-wallpaper",wp&&m!==${yord}?"on":"off");try{var tc=${JSON.stringify(themeColors)};var meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=tc[m+":"+s]||tc["yord:"+s]||""}catch(e){}}catch(e){}})();`;
 }
