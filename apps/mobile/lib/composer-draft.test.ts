@@ -5,6 +5,7 @@ import {
   composerOwner,
   draftSeed,
   insertMentionText,
+  mentionAllMatches,
   restoredDraft,
   sendText,
   storedDraft,
@@ -157,5 +158,31 @@ describe("mention insertion", () => {
 
   it("trims the participant name, not the user's text", () => {
     expect(insertMentionText("@an", " Anna ")).toBe("@Anna ");
+  });
+});
+
+describe("mention all matching", () => {
+  it("offers the whole group before anything is typed after the @", () => {
+    expect(mentionAllMatches("")).toBe(true);
+    expect(mentionAllMatches("   ")).toBe(true);
+  });
+
+  it("matches a prefix of any synonym", () => {
+    expect(mentionAllMatches("all")).toBe(true);
+    expect(mentionAllMatches("every")).toBe(true);
+    expect(mentionAllMatches("ev")).toBe(true);
+    expect(mentionAllMatches("alle")).toBe(true);
+    expect(mentionAllMatches("vs")).toBe(true);
+  });
+
+  it("folds case and Czech diacritics", () => {
+    expect(mentionAllMatches("vš")).toBe(true);
+    expect(mentionAllMatches("VŠICH")).toBe(true);
+    expect(mentionAllMatches("všem")).toBe(true);
+  });
+
+  it("rejects queries that name nobody", () => {
+    expect(mentionAllMatches("ann")).toBe(false);
+    expect(mentionAllMatches("všichnix")).toBe(false);
   });
 });

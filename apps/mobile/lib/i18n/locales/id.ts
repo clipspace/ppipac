@@ -913,6 +913,8 @@ export const id: Record<TranslationKey, string> = {
   "composer.yourMessage": "pesanmu",
   "composer.editingMessage": "Mengubah pesan",
   "composer.mentionLabel": "Sebut {name}",
+  "composer.mentionAll": "Sebut semua orang",
+  "composer.mentionAllHint": "Semua orang di grup mendapat notifikasi",
   "composer.sendViewOnce": "Kirim sebagai sekali lihat",
   "composer.viewOnceKept": "Sekali lihat · server menyimpan salinan arsip",
   "composer.viewOnceDeleted": "Sekali lihat · server menghapusnya setelah dibuka",

@@ -913,6 +913,8 @@ export const sk: Record<TranslationKey, string> = {
   "composer.yourMessage": "vaša správa",
   "composer.editingMessage": "Upravuje sa správa",
   "composer.mentionLabel": "Spomenúť {name}",
+  "composer.mentionAll": "Označiť všetkých",
+  "composer.mentionAllHint": "Upozornenie dostanú všetci v skupine",
   "composer.sendViewOnce": "Odoslať ako jednorazové zobrazenie",
   "composer.viewOnceKept": "Jednorazové zobrazenie · server uchováva archivovanú kópiu",
   "composer.viewOnceDeleted": "Jednorazové zobrazenie · server ho po otvorení vymaže",

@@ -913,6 +913,8 @@ export const tr: Record<TranslationKey, string> = {
   "composer.yourMessage": "mesajınız",
   "composer.editingMessage": "Mesaj düzenleniyor",
   "composer.mentionLabel": "{name} kişisinden bahset",
+  "composer.mentionAll": "Herkesten bahset",
+  "composer.mentionAllHint": "Gruptaki herkes bildirim alır",
   "composer.sendViewOnce": "Tek seferlik olarak gönder",
   "composer.viewOnceKept": "Tek seferlik · sunucu arşivlenmiş bir kopya tutar",
   "composer.viewOnceDeleted": "Tek seferlik · açıldıktan sonra sunucu onu siler",

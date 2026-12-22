@@ -45,6 +45,7 @@ import {
   composerOwner,
   draftSeed,
   insertMentionText,
+  mentionAllMatches,
   sendText,
 } from "@/lib/composer-draft";
 import {
@@ -122,6 +123,8 @@ interface ComposerProps {
   capabilities: Capabilities;
   /** Group members; empty for direct chats and sources without mentions. */
   participants?: ChatParticipant[];
+  /** Offer the "tag everyone" row; only sources that expand `@all` (WhatsApp groups). */
+  mentionAllAllowed?: boolean;
   viewOnceAllowed: boolean;
   /** True for the instance-local ppipac room. */
   serverLocal?: boolean;
@@ -246,6 +249,7 @@ export const Composer = memo(function Composer({
   chatTitle,
   capabilities,
   participants = [],
+  mentionAllAllowed = false,
   viewOnceAllowed,
   serverLocal = false,
   onCancelReply,
@@ -461,6 +465,12 @@ export const Composer = memo(function Composer({
     (participant): participant is ChatParticipant & { name: string } =>
       Boolean(participant.name && participant.name.trim()),
   );
+  /** One extra row above the people: WhatsApp expands a standalone `@all`. */
+  const mentionAllVisible =
+    canMention &&
+    mentionQuery !== null &&
+    mentionAllAllowed &&
+    mentionAllMatches(mentionQuery);
 
   // The address book is read (and its permission requested) only when the
   // picker actually opens, never on mount.
@@ -544,6 +554,19 @@ export const Composer = memo(function Composer({
     setMentions((current) =>
       current.includes(participant.id) ? current : [...current, participant.id],
     );
+    setMentionQuery(null);
+  }
+
+  /**
+   * Insert the literal `@all`: the server expands it for every group member, so
+   * there is no participant id to track in `mentions`.
+   */
+  function insertMentionAll() {
+    const next = insertMentionText(text, "all");
+    if (next === null) return;
+    typedSinceSeed.current = true;
+    setText(next);
+    if (!editing) onTextChange?.(next);
     setMentionQuery(null);
   }
 
@@ -1409,7 +1432,7 @@ export const Composer = memo(function Composer({
         </View>
       </Sheet>
 
-      {mentionSuggestions.length > 0 ? (
+      {mentionAllVisible || mentionSuggestions.length > 0 ? (
         <View style={styles.mentions}>
           <ScrollView
             style={styles.mentionScroll}
@@ -1417,6 +1440,46 @@ export const Composer = memo(function Composer({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
+            {mentionAllVisible ? (
+              <Pressable
+                onPress={() => {
+                  tapLight();
+                  insertMentionAll();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t("composer.mentionAll")}
+                style={({ pressed }) => [
+                  styles.mentionRow,
+                  styles.mentionRowActive,
+                  pressed ? styles.mentionRowPressed : null,
+                ]}
+              >
+                <View style={[styles.mentionAvatar, styles.mentionAvatarAll]}>
+                  <Icon
+                    name="users"
+                    size={20}
+                    color={colors.accentInk}
+                  />
+                </View>
+                <View style={styles.mentionText}>
+                  <AppText
+                    variant="body"
+                    style={styles.mentionName}
+                    numberOfLines={1}
+                  >
+                    {t("composer.mentionAll")}
+                  </AppText>
+                  <AppText
+                    variant="micro"
+                    color={colors.muted}
+                    style={styles.mentionSecondary}
+                    numberOfLines={1}
+                  >
+                    {t("composer.mentionAllHint")}
+                  </AppText>
+                </View>
+              </Pressable>
+            ) : null}
             {mentionSuggestions.map((suggestion, index) => (
               <Pressable
                 key={suggestion.participant.id}
@@ -1430,7 +1493,9 @@ export const Composer = memo(function Composer({
                 })}
                 style={({ pressed }) => [
                   styles.mentionRow,
-                  index === 0 ? styles.mentionRowActive : null,
+                  index === 0 && !mentionAllVisible
+                    ? styles.mentionRowActive
+                    : null,
                   pressed ? styles.mentionRowPressed : null,
                 ]}
               >
@@ -1840,6 +1905,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  mentionAvatarAll: { backgroundColor: colors.accent },
   mentionAvatarText: {
     fontFamily: fonts.uiMedium,
     fontSize: 15,

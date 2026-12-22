@@ -856,6 +856,8 @@ export const ko: Record<TranslationKey, string> = {
   "composer.yourMessage": "메시지",
   "composer.editingMessage": "메시지 수정 중",
   "composer.mentionLabel": "{name} 멘션",
+  "composer.mentionAll": "모두 멘션",
+  "composer.mentionAllHint": "그룹의 모든 사람에게 알림이 전송됩니다",
   "composer.sendViewOnce": "1회 보기로 보내기",
   "composer.viewOnceKept": "1회 보기 · 서버에 보관 사본이 남습니다",
   "composer.viewOnceDeleted": "1회 보기 · 열람 후 서버에서 삭제됩니다",

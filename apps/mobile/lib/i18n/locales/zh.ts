@@ -856,6 +856,8 @@ export const zh: Record<TranslationKey, string> = {
   "composer.yourMessage": "你的消息",
   "composer.editingMessage": "正在编辑消息",
   "composer.mentionLabel": "提及 {name}",
+  "composer.mentionAll": "提及所有人",
+  "composer.mentionAllHint": "群组中的所有人都会收到通知",
   "composer.sendViewOnce": "以一次性查看方式发送",
   "composer.viewOnceKept": "一次性查看 · 服务器会保留归档副本",
   "composer.viewOnceDeleted": "一次性查看 · 服务器会在打开后将其删除",

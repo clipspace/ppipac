@@ -911,6 +911,8 @@ export const cs: Record<TranslationKey, string> = {
   "composer.yourMessage": "vaše zpráva",
   "composer.editingMessage": "Úprava zprávy",
   "composer.mentionLabel": "Zmínit {name}",
+  "composer.mentionAll": "Označit všechny",
+  "composer.mentionAllHint": "Upozornění dostanou všichni ve skupině",
   "composer.sendViewOnce": "Odeslat jako na jedno zhlédnutí",
   "composer.viewOnceKept": "Na jedno zhlédnutí · server uchovává archivovanou kopii",
   "composer.viewOnceDeleted": "Na jedno zhlédnutí · server ji po otevření smaže",

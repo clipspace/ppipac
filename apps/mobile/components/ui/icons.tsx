@@ -41,6 +41,7 @@ export type IconName =
   | "settings"
   | "server"
   | "user"
+  | "users"
   | "logout"
   | "alert"
   | "copy"
@@ -287,6 +288,14 @@ export function Icon({
         <>
           <Circle cx={12} cy={8} r={4} {...stroke} />
           <Path d="M4 21a8 8 0 0 1 16 0" {...stroke} />
+        </>
+      ) : null}
+      {name === "users" ? (
+        <>
+          <Circle cx={9} cy={7.5} r={3.5} {...stroke} />
+          <Path d="M2.5 20a6.5 6.5 0 0 1 13 0" {...stroke} />
+          <Path d="M16 3.6a3.5 3.5 0 0 1 0 6.8" {...stroke} />
+          <Path d="M17.5 14.2a5.5 5.5 0 0 1 4 5.8" {...stroke} />
         </>
       ) : null}
       {name === "logout" ? (

@@ -927,6 +927,8 @@ export const uk: Record<TranslationKey, string> = {
   "composer.yourMessage": "ваше повідомлення",
   "composer.editingMessage": "Редагування повідомлення",
   "composer.mentionLabel": "Згадати {name}",
+  "composer.mentionAll": "Згадати всіх",
+  "composer.mentionAllHint": "Усі учасники групи отримають сповіщення",
   "composer.sendViewOnce": "Надіслати як одноразове",
   "composer.viewOnceKept": "Одноразове · сервер зберігає архівну копію",
   "composer.viewOnceDeleted": "Одноразове · сервер видаляє його після відкриття",

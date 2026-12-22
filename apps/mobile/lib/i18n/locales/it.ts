@@ -930,6 +930,8 @@ export const it: Record<TranslationKey, string> = {
   "composer.yourMessage": "il tuo messaggio",
   "composer.editingMessage": "Modifica messaggio",
   "composer.mentionLabel": "Menziona {name}",
+  "composer.mentionAll": "Menziona tutti",
+  "composer.mentionAllHint": "Tutti nel gruppo ricevono una notifica",
   "composer.sendViewOnce": "Invia come visualizzazione singola",
   "composer.viewOnceKept": "Visualizzazione singola · il server ne conserva una copia archiviata",
   "composer.viewOnceDeleted": "Visualizzazione singola · il server lo elimina dopo l'apertura",

@@ -2531,6 +2531,9 @@ export default function ConversationScreen() {
               chatTitle={chatTitle}
               capabilities={capabilities}
               participants={participants}
+              mentionAllAllowed={
+                chat?.kind === "group" && chat?.source === "whatsapp"
+              }
               viewOnceAllowed={chat?.source === "whatsapp"}
               serverLocal={chat?.source === "local"}
               onCancelReply={cancelReply}

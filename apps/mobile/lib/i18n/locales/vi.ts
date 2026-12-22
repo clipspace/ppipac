@@ -913,6 +913,8 @@ export const vi: Record<TranslationKey, string> = {
   "composer.yourMessage": "tin nhắn của bạn",
   "composer.editingMessage": "Đang chỉnh sửa tin nhắn",
   "composer.mentionLabel": "Nhắc đến {name}",
+  "composer.mentionAll": "Nhắc đến mọi người",
+  "composer.mentionAllHint": "Mọi người trong nhóm sẽ nhận được thông báo",
   "composer.sendViewOnce": "Gửi dạng xem một lần",
   "composer.viewOnceKept": "Xem một lần · máy chủ giữ một bản sao lưu trữ",
   "composer.viewOnceDeleted": "Xem một lần · máy chủ sẽ xóa sau khi mở",

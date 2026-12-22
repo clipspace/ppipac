@@ -913,6 +913,8 @@ export const ja: Record<TranslationKey, string> = {
   "composer.yourMessage": "あなたのメッセージ",
   "composer.editingMessage": "メッセージを編集しています",
   "composer.mentionLabel": "{name} をメンション",
+  "composer.mentionAll": "全員にメンション",
+  "composer.mentionAllHint": "グループ全員に通知が届きます",
   "composer.sendViewOnce": "1 回限り表示として送信",
   "composer.viewOnceKept": "1 回限り表示 · サーバーにアーカイブのコピーが残ります",
   "composer.viewOnceDeleted": "1 回限り表示 · 開かれるとサーバーから削除されます",

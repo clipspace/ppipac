@@ -845,6 +845,8 @@ export const genz: Record<TranslationKey, string> = {
   "composer.yourMessage": "your message 💬",
   "composer.editingMessage": "Editing message ✏️",
   "composer.mentionLabel": "Mention {name} 👋",
+  "composer.mentionAll": "Tag everyone 👀",
+  "composer.mentionAllHint": "Everyone in the group gets pinged",
   "composer.sendViewOnce": "Send as view once 👀",
   "composer.viewOnceKept": "View once · the server keeps an archived copy 🗄️",
   "composer.viewOnceDeleted": "View once · the server deletes it after it's opened 🗑️",

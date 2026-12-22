@@ -926,6 +926,8 @@ export const ru: Record<TranslationKey, string> = {
   "composer.yourMessage": "ваше сообщение",
   "composer.editingMessage": "Редактирование сообщения",
   "composer.mentionLabel": "Упомянуть {name}",
+  "composer.mentionAll": "Упомянуть всех",
+  "composer.mentionAllHint": "Все участники группы получат уведомление",
   "composer.sendViewOnce": "Отправить как одноразовое",
   "composer.viewOnceKept": "Одноразовое · сервер хранит архивную копию",
   "composer.viewOnceDeleted": "Одноразовое · сервер удаляет его после открытия",

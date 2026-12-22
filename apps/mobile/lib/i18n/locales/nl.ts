@@ -913,6 +913,8 @@ export const nl: Record<TranslationKey, string> = {
   "composer.yourMessage": "je bericht",
   "composer.editingMessage": "Bericht bewerken",
   "composer.mentionLabel": "{name} vermelden",
+  "composer.mentionAll": "Iedereen vermelden",
+  "composer.mentionAllHint": "Iedereen in de groep krijgt een melding",
   "composer.sendViewOnce": "Verzenden als eenmalig te bekijken",
   "composer.viewOnceKept": "Eenmalig te bekijken · de server bewaart een gearchiveerde kopie",
   "composer.viewOnceDeleted": "Eenmalig te bekijken · de server verwijdert het nadat het is geopend",

@@ -92,3 +92,56 @@ export function insertMentionText(text: string, name: string): string | null {
   // never doubled and never removed when the field already has one there.
   return `${text.slice(0, at)}@${name.trim()}${tail === "" ? " " : ""}${tail}`;
 }
+
+/**
+ * Lowercase and strip Latin diacritics so `@vš` and `@vs` match the same row.
+ * Mirrors `foldEmojiText` (lib/emoji-search.ts) without pulling the emoji
+ * catalog into the composer's module graph.
+ */
+function foldMentionText(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[áàâäãå]/g, "a")
+    .replace(/[čçć]/g, "c")
+    .replace(/ď/g, "d")
+    .replace(/[éèêëě]/g, "e")
+    .replace(/[íìîï]/g, "i")
+    .replace(/[ĺľ]/g, "l")
+    .replace(/[ńňñ]/g, "n")
+    .replace(/[óòôöõ]/g, "o")
+    .replace(/[ŕř]/g, "r")
+    .replace(/[śš]/g, "s")
+    .replace(/ť/g, "t")
+    .replace(/[úùûüů]/g, "u")
+    .replace(/[ýÿ]/g, "y")
+    .replace(/[źž]/g, "z")
+    .replace(/æ/g, "ae")
+    .replace(/œ/g, "oe")
+    .replace(/ß/g, "ss");
+}
+
+/**
+ * Words that stand for the whole group, already folded. The row is offered
+ * while the typed query is a prefix of any of them, so `@all`, `@every` and
+ * `@vš` all reach it.
+ */
+const MENTION_ALL_WORDS = [
+  "all",
+  "everyone",
+  "everybody",
+  "alle",
+  "todos",
+  "tous",
+  "tutti",
+  "wszyscy",
+  "vsichni",
+  "vsem",
+];
+
+/** True when the `@` query should offer the "tag everyone" row. */
+export function mentionAllMatches(query: string): boolean {
+  const folded = foldMentionText(query);
+  if (folded === "") return true;
+  return MENTION_ALL_WORDS.some((word) => word.startsWith(folded));
+}

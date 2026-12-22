@@ -927,6 +927,8 @@ export const pl: Record<TranslationKey, string> = {
   "composer.yourMessage": "Twoja wiadomość",
   "composer.editingMessage": "Edytowanie wiadomości",
   "composer.mentionLabel": "Wspomnij {name}",
+  "composer.mentionAll": "Oznacz wszystkich",
+  "composer.mentionAllHint": "Wszyscy w grupie dostaną powiadomienie",
   "composer.sendViewOnce": "Wyślij jako jednorazowe",
   "composer.viewOnceKept": "Jednorazowe · serwer zachowuje zarchiwizowaną kopię",
   "composer.viewOnceDeleted": "Jednorazowe · serwer usuwa je po otwarciu",
