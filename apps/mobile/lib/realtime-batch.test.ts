@@ -5,6 +5,7 @@ import {
   coalesceRealtimeEvents,
   REALTIME_BATCH_MAX,
   REALTIME_BATCH_MS,
+  runRealtimeEvents,
   shouldFlushRealtimeEvent,
   type NoticeOp,
   type RealtimeEvent,
@@ -73,6 +74,27 @@ describe("realtime event coalescing", () => {
     expect(shouldFlushRealtimeEvent("message.new", REALTIME_BATCH_MAX)).toBe(true);
     expect(REALTIME_BATCH_MS).toBeGreaterThan(0);
     expect(REALTIME_BATCH_MS).toBeLessThanOrEqual(150);
+  });
+});
+
+describe("realtime event isolation", () => {
+  it("keeps running the batch when one handler throws", () => {
+    const seen: string[] = [];
+    const errors: string[] = [];
+    runRealtimeEvents(
+      [
+        { type: "message.new", data: { id: "m1" } },
+        { type: "message.updated", data: { id: "bad" } },
+        { type: "chat.updated", data: { id: "c1" } },
+      ],
+      (event) => {
+        if (event.type === "message.updated") throw new Error("bad payload");
+        seen.push(event.type);
+      },
+      (_error, event) => errors.push(event.type),
+    );
+    expect(seen).toEqual(["message.new", "chat.updated"]);
+    expect(errors).toEqual(["message.updated"]);
   });
 });
 

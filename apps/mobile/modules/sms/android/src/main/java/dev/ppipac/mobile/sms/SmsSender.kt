@@ -28,6 +28,9 @@ internal object SmsSender {
   ): SendOutcome {
     val destination = to.trim()
     if (destination.isEmpty()) return SendOutcome(false, "missing_destination")
+    if (!SmsLogic.isReplyableAddress(destination)) {
+      return SendOutcome(false, "unreplyable_destination")
+    }
     if (body.isEmpty()) return SendOutcome(false, "missing_body")
 
     val manager = try {
@@ -107,8 +110,11 @@ internal object SmsSender {
 
   private fun pendingFlags(): Int {
     var flags = PendingIntent.FLAG_UPDATE_CURRENT
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      flags = flags or PendingIntent.FLAG_MUTABLE
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      // The telephony stack only reports a result code; it never rewrites the
+      // intent, so immutable is both correct and what Android recommends for
+      // sent/delivered intents. (Android 12+ merely requires an explicit flag.)
+      flags = flags or PendingIntent.FLAG_IMMUTABLE
     }
     return flags
   }

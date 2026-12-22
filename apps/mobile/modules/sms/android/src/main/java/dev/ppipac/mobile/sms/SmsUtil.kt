@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.telephony.PhoneNumberUtils
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
-import java.security.MessageDigest
 
 /** Small helpers shared by the module, the receivers and the history import. */
 internal object SmsUtil {
@@ -44,22 +43,9 @@ internal object SmsUtil {
       PhoneNumberUtils.formatNumberToE164(trimmed, iso)
     }.getOrNull()
     if (!e164.isNullOrEmpty()) return e164
-
-    val digits = trimmed.filter { it.isDigit() }
-    if (digits.isEmpty()) return trimmed
-    return if (trimmed.startsWith("+")) "+$digits" else digits
-  }
-
-  fun sha1(value: String): String {
-    val digest = MessageDigest.getInstance("SHA-1")
-    val bytes = digest.digest(value.toByteArray(Charsets.UTF_8))
-    val out = StringBuilder(bytes.size * 2)
-    for (byte in bytes) {
-      val number = byte.toInt() and 0xff
-      if (number < 0x10) out.append('0')
-      out.append(Integer.toHexString(number))
-    }
-    return out.toString()
+    // No network country or an unparseable number: never guess a country
+    // code from the leading digits.
+    return SmsLogic.fallbackAddress(trimmed)
   }
 
   fun asLong(value: Any?): Long? = when (value) {

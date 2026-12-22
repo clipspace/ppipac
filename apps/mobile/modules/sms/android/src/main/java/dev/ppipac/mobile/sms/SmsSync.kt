@@ -30,21 +30,33 @@ object SmsSync {
   /** Serialises command drains, inbound uploads and ack drains across JS/FCM/receivers. */
   private val LOCK = Any()
 
+  /**
+   * History import gets its own lock. It can run for minutes over a large
+   * provider cursor; sharing [LOCK] would block the SMS receiver and its
+   * short goAsync window, losing acks. The queue itself is still protected by
+   * [SmsStore.LOCK] per operation.
+   */
+  private val IMPORT_LOCK = Any()
+
   fun drainCommands(context: Context): Map<String, Any?> = synchronized(LOCK) {
     drainCommandsLocked(context.applicationContext)
   }
 
-  fun drainPendingInbound(context: Context): Map<String, Any?> = synchronized(LOCK) {
-    drainPendingInboundLocked(context.applicationContext)
+  fun drainPendingInbound(
+    context: Context,
+    maxBatches: Int = 8,
+  ): Map<String, Any?> = synchronized(LOCK) {
+    drainPendingInboundLocked(context.applicationContext, maxBatches)
   }
 
-  fun drainPendingAcks(context: Context): Int = synchronized(LOCK) {
-    drainPendingAcksLocked(context.applicationContext)
+  fun drainPendingAcks(context: Context, maxAcks: Int = 50): Int = synchronized(LOCK) {
+    drainPendingAcksLocked(context.applicationContext, maxAcks)
   }
 
-  fun importHistory(context: Context, sinceMs: Long?): Map<String, Any?> = synchronized(LOCK) {
-    SmsImport.importHistory(context.applicationContext, sinceMs)
-  }
+  fun importHistory(context: Context, sinceMs: Long?): Map<String, Any?> =
+    synchronized(IMPORT_LOCK) {
+      SmsImport.importHistory(context.applicationContext, sinceMs)
+    }
 
   fun retryPending(context: Context): Boolean = synchronized(LOCK) {
     val app = context.applicationContext
@@ -175,16 +187,23 @@ object SmsSync {
     return mapOf("attempted" to attempted, "sent" to sent, "failed" to failed)
   }
 
-  private fun drainPendingInboundLocked(context: Context): Map<String, Any?> {
+  private fun drainPendingInboundLocked(
+    context: Context,
+    maxBatches: Int = 8,
+  ): Map<String, Any?> {
     val config = SmsStore.readConfig(context)
       ?: return mapOf("uploaded" to 0, "remaining" to SmsStore.inboundQueueSize(context))
 
     var uploaded = 0
-    while (true) {
+    var batches = 0
+    // Bounded per invocation: a receiver's goAsync window is short, and the
+    // persisted queue plus the retry alarm continue where this stopped.
+    while (batches < maxBatches.coerceAtLeast(1)) {
       val queue = SmsStore.inboundQueue(context)
       if (queue.isEmpty()) break
       val batch = queue.take(200)
       if (!SmsHttp.postInbound(config, batch)) break
+      batches++
       val removed = SmsStore.removeQueuedInbound(context, batch.mapNotNull {
         it.optString("provider_id").takeIf { id -> id.isNotEmpty() }
       }.toSet())
@@ -198,10 +217,11 @@ object SmsSync {
     return mapOf("uploaded" to uploaded, "remaining" to remaining)
   }
 
-  private fun drainPendingAcksLocked(context: Context): Int {
+  private fun drainPendingAcksLocked(context: Context, maxAcks: Int = 50): Int {
     val config = SmsStore.readConfig(context) ?: return 0
     var posted = 0
     for (ack in SmsStore.pendingAcks(context)) {
+      if (posted >= maxAcks.coerceAtLeast(1)) break
       val code = SmsHttp.ack(config, ack.commandId, ack.outcome, ack.error)
       val done = code in 200..299 || code == 404 || code == 409
       if (done) {
@@ -223,6 +243,7 @@ internal fun inboundMessage(
   dateMs: Long,
   direction: String,
   status: String? = null,
+  import: Boolean = false,
 ): JSONObject = JSONObject()
   .put("provider_id", providerId)
   .put("address", address)
@@ -230,3 +251,5 @@ internal fun inboundMessage(
   .put("date_ms", dateMs)
   .put("direction", direction)
   .apply { if (!status.isNullOrEmpty()) put("status", status) }
+  // Survives in the persisted queue, so a retried import stays quiet.
+  .apply { if (import) put("import", true) }

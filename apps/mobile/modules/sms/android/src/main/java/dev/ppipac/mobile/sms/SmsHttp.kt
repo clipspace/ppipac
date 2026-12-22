@@ -11,6 +11,11 @@ import java.net.URLEncoder
 private const val TAG = "ppipac-sms"
 private const val CONNECT_TIMEOUT_MS = 8_000
 private const val READ_TIMEOUT_MS = 15_000
+// Broadcast receivers only have a short goAsync window; one request must fit.
+private const val SHORT_CONNECT_TIMEOUT_MS = 3_000
+private const val SHORT_READ_TIMEOUT_MS = 6_000
+
+private val shortTimeouts = ThreadLocal<Boolean>()
 
 internal data class SmsHttpResponse(val code: Int, val body: String?)
 
@@ -19,6 +24,18 @@ internal data class SmsHttpResponse(val code: Int, val body: String?)
  * cannot use fetch or any React Native networking; only the JDK and org.json.
  */
 internal object SmsHttp {
+  /** Run [block] with receiver-sized HTTP timeouts on this thread. */
+  fun <T> withShortTimeouts(block: () -> T): T {
+    shortTimeouts.set(true)
+    return try {
+      block()
+    } finally {
+      shortTimeouts.remove()
+    }
+  }
+
+  private fun shortTimeout(): Boolean = shortTimeouts.get() == true
+
   private fun endpoint(config: SmsStore.Config, path: String): URL {
     val base = config.baseUrl.trim().trimEnd('/')
     return URL("$base/api/v1$path")
@@ -34,9 +51,11 @@ internal object SmsHttp {
     return try {
       connection = endpoint(config, path).openConnection() as HttpURLConnection
       connection.requestMethod = method
-      connection.connectTimeout = CONNECT_TIMEOUT_MS
-      connection.readTimeout = READ_TIMEOUT_MS
-      connection.instanceFollowRedirects = true
+      val short = shortTimeout()
+      connection.connectTimeout = if (short) SHORT_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
+      connection.readTimeout = if (short) SHORT_READ_TIMEOUT_MS else READ_TIMEOUT_MS
+      // Never follow a redirect with the device bearer token attached.
+      connection.instanceFollowRedirects = false
       connection.setRequestProperty("Accept", "application/json")
       connection.setRequestProperty("Authorization", "Bearer ${config.deviceToken}")
       if (body != null) {
@@ -124,6 +143,9 @@ internal object SmsHttp {
     val body = JSONObject()
       .put("device_id", config.deviceId)
       .put("messages", array)
+    if (messages.all { it.optBoolean("import", false) }) {
+      body.put("import", true)
+    }
     val response = request(config, "POST", "/sms/inbound", body)
     return response.code in 200..299
   }

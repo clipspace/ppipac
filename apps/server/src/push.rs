@@ -349,6 +349,11 @@ struct PushCoalescer {
     chats: Mutex<HashMap<PushKey, ChatPushState>>,
 }
 
+/// Once the map grows this large, drop entries whose window closed with
+/// nothing pending. Without it an idle conversation's entry (only a
+/// `last_sent_at`) would stay forever: nothing ever touches that key again.
+const PUSH_COALESCER_PRUNE_AT: usize = 1024;
+
 impl PushCoalescer {
     #[must_use]
     pub fn new(window: Duration) -> Self {
@@ -358,11 +363,25 @@ impl PushCoalescer {
         }
     }
 
+    fn prune_idle(&self, chats: &mut HashMap<PushKey, ChatPushState>, now: Instant) {
+        if chats.len() < PUSH_COALESCER_PRUNE_AT {
+            return;
+        }
+        chats.retain(|_, state| {
+            state.pending.is_some()
+                || state.flusher_scheduled
+                || state
+                    .last_sent_at
+                    .is_none_or(|last| now.saturating_duration_since(last) < self.window)
+        });
+    }
+
     pub fn admit(&self, key: PushKey, job: PushJob, now: Instant) -> PushAdmit {
         let mut chats = self
             .chats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.prune_idle(&mut chats, now);
         let state = chats.entry(key).or_insert_with(|| ChatPushState {
             last_sent_at: None,
             pending: None,
@@ -962,6 +981,37 @@ mod tests {
             ),
             PushAdmit::SendNow(_)
         ));
+    }
+
+    #[test]
+    fn push_coalescer_prunes_idle_conversations() {
+        let user_id = Uuid::new_v4();
+        let window = Duration::from_secs(10);
+        let coalescer = PushCoalescer::new(window);
+        let t0 = Instant::now();
+        for _ in 0..PUSH_COALESCER_PRUNE_AT {
+            let key = PushKey {
+                user_id,
+                chat_id: Some(Uuid::new_v4()),
+            };
+            let _ = coalescer.admit(key, push_job(user_id, "burst"), t0);
+        }
+        assert_eq!(
+            coalescer.chats.lock().expect("chats").len(),
+            PUSH_COALESCER_PRUNE_AT
+        );
+        // A later push touches the map again: every idle entry whose window
+        // closed is dropped, so it cannot grow forever.
+        let key = PushKey {
+            user_id,
+            chat_id: Some(Uuid::new_v4()),
+        };
+        let _ = coalescer.admit(
+            key,
+            push_job(user_id, "later"),
+            t0 + window + Duration::from_secs(1),
+        );
+        assert_eq!(coalescer.chats.lock().expect("chats").len(), 1);
     }
 
     #[test]

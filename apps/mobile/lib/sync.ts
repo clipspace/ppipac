@@ -12,6 +12,7 @@ import {
   normalizeChatRows,
   readMessagePages,
   upsertChatRow,
+  withoutDeletedChats,
 } from "./message-cache";
 import { queryClient, queryKeys } from "./query";
 import { readSyncCursor, writeSyncCursor } from "./settings";
@@ -38,6 +39,20 @@ function mergeChats(incoming: ChatRow[]): void {
     next = upsertChatRow(next, row.chat, row.last_message ?? null);
   }
   queryClient.setQueryData(queryKeys.chats, next);
+}
+
+/** Drop chats the server tombstoned (merged LID aliases, deleted accounts). */
+function dropDeletedChats(deletedIds: string[] | undefined): void {
+  if (!deletedIds || deletedIds.length === 0) return;
+  const current = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+  queryClient.setQueryData(
+    queryKeys.chats,
+    withoutDeletedChats(current, deletedIds),
+  );
+  for (const id of deletedIds) {
+    queryClient.removeQueries({ queryKey: queryKeys.messages(id) });
+    queryClient.removeQueries({ queryKey: queryKeys.chat(id) });
+  }
 }
 
 function mergeDeltaMessages(payload: SyncPayload): void {
@@ -117,6 +132,9 @@ export async function syncDelta(): Promise<boolean> {
       return false;
     }
 
+    // Drop tombstones first: a row that also appears in `chats` (server keeps
+    // the sets disjoint, but an older server may not) is re-added below.
+    dropDeletedChats(payload.deleted_chat_ids);
     mergeChats(normalizeChatRows(payload.chats));
     mergeDeltaMessages(payload);
     setContacts(payload.contacts);

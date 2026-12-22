@@ -27,6 +27,10 @@ use crate::models::{
 /// Fallback public URL used by `connect_path` (tests and local tooling).
 const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:8080";
 
+/// A rotated SMS device token keeps authenticating this long so a late ack for
+/// a command the old phone already sent is not lost. Matches the command TTL.
+const SMS_DEVICE_ROTATION_GRACE_MS: i64 = 10 * 60 * 1000;
+
 /// Handle to the server database.
 #[derive(Clone)]
 pub struct Database {
@@ -440,8 +444,14 @@ impl Database {
     }
 
     /// Register (or rotate) an SMS gateway device token. The account has one
-    /// active phone lease: every older token of this user is revoked in the
+    /// active phone lease: every older token of this user stops working in the
     /// same transaction.
+    ///
+    /// Rotation keeps the old token valid for a short grace window instead of
+    /// revoking it at once. A command claimed by the old phone may already be
+    /// in the radio; its late sent/delivered ack must still authenticate or the
+    /// outcome is lost (and the message looks unsent). Explicit revoke
+    /// (unlink/logout) stays immediate.
     pub async fn register_sms_device_token(
         &self,
         user_id: Uuid,
@@ -455,7 +465,7 @@ impl Database {
         sqlx::query(
             "UPDATE sms_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
         )
-        .bind(now)
+        .bind(now + SMS_DEVICE_ROTATION_GRACE_MS)
         .bind(&user)
         .execute(&mut *tx)
         .await?;
@@ -477,7 +487,8 @@ impl Database {
 
     /// Look up an SMS gateway token without opening the encrypted vault. A
     /// missing row and a revoked row both authenticate as `None`; the caller
-    /// returns 401 either way.
+    /// returns 401 either way. `revoked_at` in the future is the rotation
+    /// grace window and still authenticates until it passes.
     pub async fn find_sms_device_auth(
         &self,
         token_hash: &[u8; 32],
@@ -492,7 +503,7 @@ impl Database {
             return Ok(None);
         };
         let revoked_at: Option<i64> = row.try_get("revoked_at")?;
-        if revoked_at.is_some() {
+        if revoked_at.is_some_and(|at| at <= now_ms()) {
             return Ok(None);
         }
         let user_id: String = row.try_get("user_id")?;
@@ -539,13 +550,17 @@ impl Database {
         user_id: Uuid,
         device_id: &str,
     ) -> Result<u64, AppError> {
+        // Overwrite a future rotation-grace timestamp too: an explicit revoke
+        // must win over the grace window.
         let result = sqlx::query(
             "UPDATE sms_devices SET revoked_at = ? \
-             WHERE user_id = ? AND device_id = ? AND revoked_at IS NULL",
+             WHERE user_id = ? AND device_id = ? \
+               AND (revoked_at IS NULL OR revoked_at > ?)",
         )
         .bind(now_ms())
         .bind(user_id.to_string())
         .bind(device_id)
+        .bind(now_ms())
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

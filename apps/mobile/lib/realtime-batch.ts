@@ -80,6 +80,25 @@ export function coalesceRealtimeEvents(
   return slots.filter((event): event is RealtimeEvent => event !== null);
 }
 
+/**
+ * Run a flushed batch through `handle`, isolating a throwing handler: one
+ * malformed payload must not drop the events after it. Errors are reported to
+ * `onError` (the provider logs them) and never rethrown.
+ */
+export function runRealtimeEvents(
+  events: readonly RealtimeEvent[],
+  handle: (event: RealtimeEvent) => void,
+  onError?: (error: unknown, event: RealtimeEvent) => void,
+): void {
+  for (const event of events) {
+    try {
+      handle(event);
+    } catch (error) {
+      onError?.(error, event);
+    }
+  }
+}
+
 /** Whether an incoming event should flush the queue synchronously. */
 export function shouldFlushRealtimeEvent(
   type: string,

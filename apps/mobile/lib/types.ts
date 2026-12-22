@@ -348,6 +348,8 @@ export interface SyncPayload {
   accounts?: BridgeAccount[];
   cursor: string | null;
   has_more: boolean;
+  /** Chats merged/deleted since the cursor; drop them from every cache. */
+  deleted_chat_ids?: string[];
 }
 
 export interface SourcesResponse {

@@ -147,7 +147,9 @@ class SmsModule : Module() {
       val ctx = context.applicationContext
       executor.execute {
         try {
-          SmsStore.clearConfig(ctx)
+          // Unlink/logout wipes everything, not just the credentials: queued
+          // SMS bodies and acks must not survive an account switch.
+          SmsStore.clearAll(ctx)
           SmsScheduler.cancel(ctx)
           promise.resolve(null)
         } catch (error: Throwable) {

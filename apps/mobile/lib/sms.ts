@@ -33,6 +33,14 @@ const ENABLED_KEY = "ppipac.sms.enabled";
 const HISTORY_SINCE_KEY = "ppipac.sms.historySince";
 const LAST_SYNC_KEY = "ppipac.sms.lastSyncAt";
 
+/** JS-side keys that must not survive an unlink, logout or server change. */
+export const SMS_LOCAL_KEYS = [
+  DEVICE_ID_KEY,
+  ENABLED_KEY,
+  HISTORY_SINCE_KEY,
+  LAST_SYNC_KEY,
+] as const;
+
 /** One app-open sync per window; a WS `ready` and a foreground can both fire. */
 export const SMS_SYNC_INTERVAL_MS = 30_000;
 /** Re-import the last few minutes so a message delivered during import is not lost. */
@@ -190,25 +198,69 @@ export async function enableSms(
   return { ok: true, imported };
 }
 
-/** Turn SMS off on this phone and drop its gateway registration. */
+/**
+ * Revoke first (the caller still has a session), then always wipe local state.
+ *
+ * Exported with injected steps so the ordering guarantee - server revoke
+ * before anything is cleared, local wipe even when the network fails - is
+ * unit-testable. A deadlock is impossible: none of the steps touch auth.
+ */
+export async function teardownSms(deps: {
+  revoke: () => Promise<boolean>;
+  clearNative: () => Promise<unknown>;
+  clearLocal: () => Promise<unknown>;
+}): Promise<{ revoked: boolean; error?: unknown }> {
+  let revoked = false;
+  let error: unknown;
+  try {
+    revoked = await deps.revoke();
+  } catch (cause) {
+    error = cause;
+  } finally {
+    await deps.clearNative().catch(() => undefined);
+    await deps.clearLocal().catch(() => undefined);
+  }
+  return error === undefined ? { revoked } : { revoked, error };
+}
+
+/** The id this install already registered, without generating a new one. */
+async function storedSmsDeviceId(): Promise<string | null> {
+  try {
+    const stored = await kv.getItem(DEVICE_ID_KEY);
+    return stored || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turn SMS off on this phone and drop its gateway registration.
+ *
+ * Call this while the session that enabled the gateway is still valid
+ * (logout/server change), not after it was cleared.
+ */
 export async function disableSms(): Promise<{
   revoked: boolean;
   error?: unknown;
 }> {
+  lastSyncAt = 0;
   const native = smsNative();
-  if (native) {
-    await native.clearConfigAsync().catch(() => {});
-  }
-  await kv.removeItem(ENABLED_KEY).catch(() => {});
-  try {
-    const deviceId = await smsDeviceId();
-    await api.revokeSmsDevice(deviceId);
-    return { revoked: true };
-  } catch (error) {
-    // The phone is already off; the server registration is cleaned up by the
-    // next enable (which rotates the token) or by the owner.
-    return { revoked: false, error };
-  }
+  return teardownSms({
+    revoke: async () => {
+      const deviceId = await storedSmsDeviceId();
+      if (!deviceId) return false;
+      await api.revokeSmsDevice(deviceId);
+      return true;
+    },
+    clearNative: async () => {
+      if (native) await native.clearConfigAsync();
+    },
+    clearLocal: async () => {
+      for (const key of SMS_LOCAL_KEYS) {
+        await kv.removeItem(key).catch(() => undefined);
+      }
+    },
+  });
 }
 
 /* ------------------------------------------------------------------ sync */

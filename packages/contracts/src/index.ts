@@ -867,6 +867,12 @@ export interface SyncResponse {
   cursor: string;
   /** True when the 500-message cap was hit; page with `cursor`. */
   has_more: boolean;
+  /**
+   * Chats that no longer exist (merged LID aliases, deleted accounts). They
+   * cannot be represented as a row update, so clients drop them locally.
+   * Absent on older servers.
+   */
+  deleted_chat_ids?: string[];
 }
 
 export interface SyncQuery {
@@ -1604,7 +1610,14 @@ export interface ChatUpdatedEvent {
 
 export interface ChatDeletedEvent {
   type: "chat.deleted";
-  data: { chat_id: string };
+  data: {
+    chat_id: string;
+    /**
+     * The surviving chat when `chat_id` was merged into another (LID alias),
+     * so an open client can move to it instead of falling back to the inbox.
+     */
+    canonical_chat_id?: string;
+  };
 }
 
 export interface AccountUpdatedEvent {

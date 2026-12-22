@@ -54,6 +54,18 @@ describe("avatar failure cache", () => {
     expect(cache.isMissing("c", 5)).toBe(true);
   });
 
+  it("backs off exponentially on repeated failures, capped at the maximum", () => {
+    const cache = new AvatarFailureCache(60_000, 10, 5 * 60_000);
+    cache.mark("chat:1", 0);
+    expect(cache.retryAfter("chat:1", 0)).toBe(60_000);
+    cache.mark("chat:1", 60_000); // second failure: 2 min
+    expect(cache.retryAfter("chat:1", 60_000)).toBe(120_000);
+    cache.mark("chat:1", 180_000); // third: 4 min
+    expect(cache.retryAfter("chat:1", 180_000)).toBe(240_000);
+    cache.mark("chat:1", 420_000); // fourth: capped at 5 min
+    expect(cache.retryAfter("chat:1", 420_000)).toBe(300_000);
+  });
+
   it("clears all failures so avatars can retry after invalidation", () => {
     const cache = new AvatarFailureCache();
     cache.mark("chat:1", 100);

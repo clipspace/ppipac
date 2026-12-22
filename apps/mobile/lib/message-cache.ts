@@ -33,6 +33,20 @@ export function isOptimisticId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_PREFIX);
 }
 
+/**
+ * Drop chat ids the server reported deleted from an inbox list. Callers
+ * apply this before merging upserts, so an id that appears in both keeps its
+ * row (the server already filters the sets, this is defensive).
+ */
+export function withoutDeletedChats(
+  rows: ChatRow[],
+  deletedIds: readonly string[] | undefined,
+): ChatRow[] {
+  if (!deletedIds || deletedIds.length === 0) return rows;
+  const deleted = new Set(deletedIds);
+  return rows.filter((row) => !deleted.has(row.chat.id));
+}
+
 /** The client idempotency key on a message, when it has a usable one. */
 export function messageClientId(
   message: Pick<BetaMessage, "client_id">,

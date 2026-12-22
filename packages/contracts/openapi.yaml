@@ -2794,8 +2794,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SmsDeviceRegistration"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /api/v1/sms/status:
     get:
@@ -2811,6 +2817,8 @@ paths:
                 $ref: "#/components/schemas/SmsStatus"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /api/v1/sms/devices/revoke:
     post:
@@ -2834,8 +2842,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /api/v1/sms/chats:
     post:
@@ -2868,6 +2880,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /api/v1/sms/heartbeat:
     post:
@@ -2889,6 +2903,8 @@ paths:
                 $ref: "#/components/schemas/OkResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /api/v1/sms/commands:
     get:
@@ -2918,6 +2934,10 @@ paths:
                       $ref: "#/components/schemas/SmsCommand"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /api/v1/sms/commands/{id}/claim:
     post:
@@ -2954,6 +2974,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /api/v1/sms/commands/{id}/ack:
     post:
@@ -2996,10 +3020,16 @@ paths:
                     type: boolean
                   command:
                     $ref: "#/components/schemas/SmsCommand"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /api/v1/sms/inbound:
     post:
@@ -3030,8 +3060,16 @@ paths:
                     type: integer
                   skipped:
                     type: integer
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
 components:
   securitySchemes:
@@ -3184,7 +3222,8 @@ components:
 
     SmsCommand:
       type: object
-      required: [id, chat_id, message_id, to, body, status]
+      required:
+        [id, device_id, chat_id, message_id, to, body, status, created_at, updated_at]
       properties:
         id:
           type: string
@@ -3212,6 +3251,21 @@ components:
           type: [string, "null"]
         provider_id:
           type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        claimed_at:
+          type: [string, "null"]
+          format: date-time
+        lease_expires_at:
+          type: [string, "null"]
+          format: date-time
+        acked_at:
+          type: [string, "null"]
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
 
     SmsInboundMessage:
       type: object
@@ -3223,6 +3277,7 @@ components:
           type: string
         body:
           type: string
+          maxLength: 20000
         date_ms:
           type: integer
         direction:
@@ -3231,6 +3286,11 @@ components:
         status:
           type: string
           enum: [sent, delivered, failed]
+        import:
+          type: boolean
+          description: |
+            History import, not live traffic: the row is stored quietly (no
+            unread badge, no push, no per-message `message.new`).
 
     SmsInboundBatch:
       type: object
@@ -3238,6 +3298,9 @@ components:
       properties:
         device_id:
           type: string
+        import:
+          type: boolean
+          description: Batch-level shorthand for a pure history import.
         messages:
           type: array
           maxItems: 500
@@ -4356,6 +4419,15 @@ components:
         has_more:
           type: boolean
           description: True when the 500-message cap was hit; page with `cursor`.
+        deleted_chat_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: |
+            Chats that no longer exist (merged LID aliases, deleted accounts).
+            Upserts win over deletions if an id ever appears in both sets.
+            Absent on older servers.
 
     Direction:
       type: string
@@ -5523,6 +5595,13 @@ components:
             chat_id:
               type: string
               format: uuid
+            canonical_chat_id:
+              type: string
+              format: uuid
+              description: |
+                The surviving chat when `chat_id` was merged into another
+                (LID alias), so an open client can move to it instead of the
+                inbox.
 
     ReceiptEvent:
       type: object

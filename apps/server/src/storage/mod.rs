@@ -554,6 +554,9 @@ const MESSAGES_INDEXES: &[&str] = &[
         ON messages(chat_id, updated_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_chat_client_id \
         ON messages(chat_id, client_id) WHERE client_id IS NOT NULL",
+    // Inbound SMS dedupe and reconcile lookups match one chat plus a network id.
+    "CREATE INDEX IF NOT EXISTS idx_messages_chat_remote_id \
+        ON messages(chat_id, remote_id) WHERE remote_id IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_messages_updated ON messages(updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_chats_last_message_at ON chats(last_message_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at)",
@@ -716,6 +719,38 @@ fn harden_sqlite_permissions(path: &Path) {
 
 #[cfg(not(unix))]
 fn harden_sqlite_permissions(_path: &Path) {}
+
+/// How many pre-merge message database backups to keep. Each is a full copy,
+/// so unbounded retries of a failing merge would otherwise fill the disk.
+const MESSAGES_BACKUPS_KEPT: usize = 3;
+
+/// Keep only the newest [`MESSAGES_BACKUPS_KEPT`] `messages.db.bak-*` files.
+fn prune_messages_backups(path: &Path, keep: usize) {
+    let (Some(dir), Some(name)) = (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return;
+    };
+    let prefix = format!("{name}.bak-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let file_name = entry.file_name();
+            let file_name = file_name.to_str()?;
+            file_name.starts_with(&prefix).then(|| entry.path())
+        })
+        .collect();
+    // The suffix is a millisecond timestamp: lexicographic order is age order.
+    backups.sort();
+    let excess = backups.len().saturating_sub(keep);
+    for old in backups.into_iter().take(excess) {
+        let _ = std::fs::remove_file(old);
+    }
+}
 
 /* ------------------------------------------------------------------------- */
 /* Paths                                                                     */
@@ -1133,7 +1168,15 @@ pub struct UserStorage {
     /// pages/filters/reopens used to decrypt the whole chat on every request;
     /// the index is cleared whenever a message/media mutation can change it.
     chat_media_cache: std::sync::Mutex<ChatMediaCache>,
+    /// Short-lived SMS number -> saved contact name. Every inbound SMS asks
+    /// for it, and the contacts match is a full scan of the table, so cache it
+    /// briefly instead of rescanning per message. Entries expire so a renamed
+    /// or newly saved contact appears without a restart.
+    sms_contact_cache: std::sync::Mutex<HashMap<String, (i64, Option<String>)>>,
 }
+
+/// How long an SMS contact-name lookup is reused.
+const SMS_CONTACT_CACHE_TTL_MS: i64 = 60_000;
 
 /// How many chats keep a decoded Media-tab index before the least-recently-used
 /// entry is evicted. Bounds memory on long-lived multi-chat accounts.
@@ -1212,6 +1255,7 @@ impl UserStorage {
                 tick: 0,
                 entries: HashMap::new(),
             }),
+            sms_contact_cache: std::sync::Mutex::new(HashMap::new()),
         };
         // Rewrite legacy Instagram `[type message]` placeholders before the
         // account is handed out. The helper decrypts and re-encrypts rows with
@@ -4732,6 +4776,11 @@ impl UserStorage {
         )
         .fetch_all(&self.pool)
         .await?;
+        // Without an alias or a LID contact there is nothing this repair can
+        // resolve; skip the full direct-chat scan on a fresh/ordinary account.
+        if aliases.is_empty() && lid_contacts.is_empty() {
+            return Ok(());
+        }
         for lid in lid_contacts {
             self.cleanup_lid_contact_row(&lid, aliases.get(&lid).map(String::as_str))
                 .await?;
@@ -4821,9 +4870,9 @@ impl UserStorage {
                     "INSERT INTO contacts (id, remote_id, name, phone_number, avatar_url, updated_at) \
                      VALUES (?, ?, ?, ?, ?, ?) \
                      ON CONFLICT(remote_id) DO UPDATE SET \
-                       name = excluded.name, \
-                       phone_number = excluded.phone_number, \
-                       avatar_url = excluded.avatar_url, \
+                       name = COALESCE(NULLIF(excluded.name, ''), contacts.name), \
+                       phone_number = COALESCE(NULLIF(excluded.phone_number, ''), contacts.phone_number), \
+                       avatar_url = COALESCE(NULLIF(excluded.avatar_url, ''), contacts.avatar_url), \
                        updated_at = excluded.updated_at",
                 )
                 .bind(&id)
@@ -5910,8 +5959,19 @@ impl UserStorage {
         .await;
         match inserted {
             Ok(_) => Ok(true),
-            // A concurrent event wrote the same alias first: same outcome.
-            Err(error) if is_unique_violation(&error) => Ok(true),
+            // A concurrent event wrote the alias first: report whether it
+            // actually points where this caller wanted, not a blind success.
+            Err(error) if is_unique_violation(&error) => {
+                let existing: Option<String> = sqlx::query_scalar(
+                    "SELECT canonical_remote_id FROM chat_aliases \
+                     WHERE COALESCE(account_id, '') = COALESCE(?, '') AND remote_id = ?",
+                )
+                .bind(account.as_deref())
+                .bind(remote_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                Ok(existing.as_deref() == Some(canonical_remote_id))
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -5969,8 +6029,35 @@ impl UserStorage {
 
     /// Merge one pair and report `(alias_chat_id, canonical_chat_id)` so the
     /// API layer can broadcast the removal and canonical update.
-    #[allow(clippy::too_many_lines)]
+    ///
+    /// The transaction starts deferred and upgrades to a writer after its
+    /// first reads. Under concurrent writers SQLite can then return
+    /// `BUSY_SNAPSHOT`, which no busy timeout can wait out: retry the whole
+    /// pair, which is idempotent (a second run finds no alias chat).
     pub async fn merge_lid_chat_tracked(
+        &self,
+        alias_remote: &str,
+        canon_remote: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<(Uuid, Uuid)>, AppError> {
+        let mut delay = std::time::Duration::from_millis(20);
+        for attempt in 0..4 {
+            match self
+                .merge_lid_chat_once(alias_remote, canon_remote, account_id)
+                .await
+            {
+                Err(error) if attempt < 3 && error.is_busy() => {
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                }
+                result => return result,
+            }
+        }
+        unreachable!("the last attempt always returns")
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn merge_lid_chat_once(
         &self,
         alias_remote: &str,
         canon_remote: &str,
@@ -6051,6 +6138,7 @@ impl UserStorage {
 
         // 1. Union the mutable state of messages that exist under both chats.
         let mut duplicates = 0_usize;
+        let mut duplicate_ids: Vec<(Uuid, Uuid)> = Vec::new();
         for message in &alias_messages {
             let Some(remote) = message.remote_id.as_deref() else {
                 continue;
@@ -6059,7 +6147,9 @@ impl UserStorage {
                 continue;
             };
             duplicates += 1;
-            self.merge_duplicate_message(&mut tx, &canon_messages[canon_index], message)
+            let canon = &canon_messages[canon_index];
+            duplicate_ids.push((message.id, canon.id));
+            self.merge_duplicate_message(&mut tx, canon, message)
                 .await?;
         }
 
@@ -6093,6 +6183,16 @@ impl UserStorage {
             .bind(alias.id.to_string())
             .execute(&mut *tx)
             .await?;
+        // A reply that pointed at the dropped LID copy now dangles: repoint it
+        // at the surviving canonical message (reply_to is a plain id, not FK).
+        for (alias_message, canon_message) in duplicate_ids {
+            sqlx::query("UPDATE messages SET reply_to = ?, updated_at = ? WHERE reply_to = ?")
+                .bind(canon_message.to_string())
+                .bind(now)
+                .bind(alias_message.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
         let alias_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = ?")
             .bind(alias.id.to_string())
             .fetch_one(&mut *tx)
@@ -6484,6 +6584,7 @@ impl UserStorage {
             .execute(&self.pool)
             .await?;
         harden_sqlite_permissions(&backup);
+        prune_messages_backups(&path, MESSAGES_BACKUPS_KEPT);
         Ok(backup)
     }
 
@@ -6618,14 +6719,13 @@ impl UserStorage {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // Only unclaimed commands move to the new phone. A claimed command may
+        // already be in the radio on the old phone; reassigning it would send
+        // the same SMS twice. It stays with the old device (whose token keeps a
+        // short ack grace window) and expires normally if that phone is gone.
         sqlx::query(
-            "UPDATE sms_commands SET \
-               device_id = ?, \
-               status = CASE WHEN status = 'claimed' THEN 'pending' ELSE status END, \
-               claimed_at = CASE WHEN status = 'claimed' THEN NULL ELSE claimed_at END, \
-               lease_expires_at = CASE WHEN status = 'claimed' THEN NULL ELSE lease_expires_at END, \
-               updated_at = ? \
-             WHERE device_id <> ? AND status IN ('pending', 'claimed')",
+            "UPDATE sms_commands SET device_id = ?, updated_at = ? \
+             WHERE device_id <> ? AND status = 'pending'",
         )
         .bind(device_id)
         .bind(now)
@@ -6736,6 +6836,7 @@ impl UserStorage {
         let query = format!(
             "SELECT {SMS_COMMAND_COLUMNS} FROM sms_commands \
              WHERE device_id = ? AND (status = 'pending' OR (status = 'claimed' \
+               AND provider_id IS NULL \
                AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) \
              ORDER BY created_at ASC, id ASC LIMIT ?"
         );
@@ -6765,6 +6866,7 @@ impl UserStorage {
                status = 'claimed', claimed_at = ?, lease_expires_at = ?, \
                error = NULL, updated_at = ? \
              WHERE id = ? AND device_id = ? AND (status = 'pending' OR (status = 'claimed' \
+               AND provider_id IS NULL \
                AND (lease_expires_at IS NULL OR lease_expires_at <= ?)))",
         )
         .bind(now_ms)
@@ -6800,7 +6902,7 @@ impl UserStorage {
                acked_at = COALESCE(acked_at, ?), \
                updated_at = ? \
              WHERE id = ? AND device_id = ? AND ( \
-               (? = 'failed' AND status <> 'failed') \
+               (? = 'failed' AND status IN ('pending', 'claimed')) \
                OR (status = 'failed' AND ? IN ('sent', 'delivered')) \
                OR (? <> 'failed' AND status <> 'failed' AND ( \
                  CASE status \
@@ -6819,7 +6921,6 @@ impl UserStorage {
         .bind(status.as_str())
         .bind(status.as_str())
         .bind(status.as_str())
-        .bind(status.as_str())
         .bind(status.rank())
         .execute(&self.pool)
         .await?;
@@ -6832,9 +6933,12 @@ impl UserStorage {
         error: &str,
         now_ms: i64,
     ) -> Result<u64, AppError> {
+        // A claimed command may already be in the radio; a retry must not
+        // supersede it and send the same SMS twice. The caller checks
+        // `active_sms_command_for_message` first and refuses the retry.
         let result = sqlx::query(
             "UPDATE sms_commands SET status = 'expired', error = ?, updated_at = ? \
-             WHERE message_id = ? AND status IN ('pending', 'claimed')",
+             WHERE message_id = ? AND status = 'pending'",
         )
         .bind(error)
         .bind(now_ms)
@@ -6842,6 +6946,28 @@ impl UserStorage {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
+    }
+
+    /// A claimed command for this message whose lease has not expired yet.
+    pub async fn active_sms_command_for_message(
+        &self,
+        message_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<SmsCommand>, AppError> {
+        let query = format!(
+            "SELECT {SMS_COMMAND_COLUMNS} FROM sms_commands \
+             WHERE message_id = ? AND status = 'claimed' \
+               AND (lease_expires_at IS NULL OR lease_expires_at > ?) \
+             ORDER BY created_at DESC LIMIT 1"
+        );
+        let row = sqlx::query(&query)
+            .bind(message_id.to_string())
+            .bind(now_ms)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(|row| sms_command_from_row(self, row))
+            .transpose()
     }
 
     /// Expire commands whose phone never claimed/sent them before the deadline.
@@ -6907,6 +7033,44 @@ impl UserStorage {
         Ok(None)
     }
 
+    /// Find an already-stored incoming SMS that a second upload path is
+    /// echoing: the live receiver derives `rcv:<hash>` while history import
+    /// uses the provider row id, so the same text can arrive under two ids.
+    /// Matching needs the exact timestamp and body, so two identical texts
+    /// sent at different times are never merged.
+    pub async fn reconcile_sms_incoming(
+        &self,
+        chat_id: Uuid,
+        body: &str,
+        timestamp_ms: i64,
+    ) -> Result<Option<Message>, AppError> {
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.source = 'sms' \
+             AND m.direction = 'incoming' AND m.deleted_at IS NULL \
+             AND m.timestamp = ? \
+             ORDER BY m.created_at ASC LIMIT 8"
+        );
+        let rows = sqlx::query(&query)
+            .bind(chat_id.to_string())
+            .bind(timestamp_ms)
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &rows {
+            let message = self.message_from_row(row)?;
+            if message.text.as_deref() != Some(body) {
+                continue;
+            }
+            let remote_id = self.get_remote_id(message.id).await?;
+            let compatible = remote_id
+                .as_deref()
+                .is_none_or(|remote| remote.starts_with("sms:") || remote.starts_with("rcv:"));
+            if compatible {
+                return Ok(Some(message));
+            }
+        }
+        Ok(None)
+    }
+
     #[cfg(test)]
     pub async fn set_sms_command_lease_for_test(
         &self,
@@ -6941,12 +7105,21 @@ impl UserStorage {
         if target.is_empty() {
             return Ok(None);
         }
+        let now = now_ms();
+        if let Ok(cache) = self.sms_contact_cache.lock() {
+            if let Some((at, name)) = cache.get(&target) {
+                if now.saturating_sub(*at) < SMS_CONTACT_CACHE_TTL_MS {
+                    return Ok(name.clone());
+                }
+            }
+        }
         let rows = sqlx::query(
             "SELECT name, phone_number, remote_id FROM contacts \
              WHERE name IS NOT NULL AND TRIM(name) <> '' ORDER BY updated_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
+        let mut found = None;
         for row in &rows {
             let matches = ["phone_number", "remote_id"].into_iter().any(|column| {
                 row.try_get::<Option<String>, _>(column)
@@ -6958,11 +7131,18 @@ impl UserStorage {
                 let name: String = row.try_get("name")?;
                 let name = name.trim();
                 if !name.is_empty() {
-                    return Ok(Some(name.to_owned()));
+                    found = Some(name.to_owned());
+                    break;
                 }
             }
         }
-        Ok(None)
+        if let Ok(mut cache) = self.sms_contact_cache.lock() {
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(target, (now, found.clone()));
+        }
+        Ok(found)
     }
 }
 
@@ -7793,6 +7973,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         // Client-generated idempotency key, echoed so the sender reconciles
         // its optimistic bubble with the saved row and the WS echo.
         ("client_id", "TEXT"),
+        // The network id; pre-SMS databases predate it and the explicit
+        // (chat_id, remote_id) index needs the column to exist.
+        ("remote_id", "TEXT"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
@@ -8024,6 +8207,43 @@ mod tests {
         assert_ne!(
             UserPaths::sender_avatar_key("1@lid"),
             UserPaths::sender_avatar_key("2@lid")
+        );
+    }
+
+    #[tokio::test]
+    async fn message_remote_id_lookup_uses_its_index() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE chat_id = ? AND remote_id = ?",
+        )
+        .bind("chat-id")
+        .bind("sms:1")
+        .fetch_all(&storage.pool)
+        .await
+        .expect("query plan");
+        let detail = rows
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("detail").ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Fresh databases also carry the UNIQUE(chat_id, remote_id) autoindex;
+        // the explicit partial index is the safety net for older files. Either
+        // way the lookup must be an index search on both columns, not a scan.
+        assert!(
+            detail.contains("SEARCH messages USING")
+                && detail.contains("chat_id=?")
+                && detail.contains("remote_id=?"),
+            "the remote-id lookup must not scan the chat: {detail}"
+        );
+        let indexes = sqlx::query("PRAGMA index_list(messages)")
+            .fetch_all(&storage.pool)
+            .await
+            .expect("index list");
+        assert!(
+            indexes.iter().any(|row| row
+                .try_get::<String, _>("name")
+                .is_ok_and(|name| name == "idx_messages_chat_remote_id")),
+            "the explicit remote-id index must exist"
         );
     }
 
@@ -9215,6 +9435,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_lid_contact_event_keeps_canonical_contact_fields() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let canonical = "420123@s.whatsapp.net";
+        let lid = "123@lid";
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some(canonical.to_owned()),
+                name: Some("Alice".to_owned()),
+                phone_number: Some("+420123".to_owned()),
+                avatar_url: Some("https://cdn.test/alice.png".to_owned()),
+            }])
+            .await
+            .expect("canonical contact");
+        storage
+            .upsert_chat_alias(lid, canonical, None)
+            .await
+            .expect("alias");
+        // A LID event usually carries no name/avatar: it must not erase the
+        // values learned from the phone-number contact.
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some(lid.to_owned()),
+                name: None,
+                phone_number: None,
+                avatar_url: None,
+            }])
+            .await
+            .expect("lid event");
+
+        let contacts = storage.list_contacts().await.expect("list");
+        let contact = contacts
+            .iter()
+            .find(|contact| contact.id == canonical)
+            .expect("canonical contact");
+        assert_eq!(contact.name.as_deref(), Some("Alice"));
+        assert_eq!(contact.phone_number.as_deref(), Some("+420123"));
+        assert_eq!(
+            contact.avatar_url.as_deref(),
+            Some("https://cdn.test/alice.png")
+        );
+    }
+
+    #[tokio::test]
     async fn notification_sender_name_prefers_the_saved_contact_name() {
         let (_dir, _manager, _user, storage) = plain_storage().await;
         let chat = make_chat(&storage, "group@g.us", "Team").await;
@@ -10162,6 +10425,65 @@ mod tests {
         }
         let remaining = storage.poll_locks.lock().await.len();
         assert!(remaining <= 1, "poll lock map grew to {remaining}");
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_repoints_replies_to_the_surviving_message() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        let alias_message = storage
+            .insert_message(message_with(lid.id, "wa-dup", "copy", 1_000))
+            .await
+            .expect("alias message");
+        let canon_message = storage
+            .insert_message(message_with(pn.id, "wa-dup", "copy", 1_000))
+            .await
+            .expect("canonical message");
+        let replier = storage
+            .insert_message(NewMessage {
+                reply_to: Some(alias_message.id),
+                ..message_with(pn.id, "wa-reply", "answering the lid copy", 2_000)
+            })
+            .await
+            .expect("reply");
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let stored = storage
+            .get_message(replier.id)
+            .await
+            .expect("get")
+            .expect("stored");
+        assert_eq!(stored.reply_to, Some(canon_message.id));
+    }
+
+    #[tokio::test]
+    async fn old_message_backups_are_pruned_to_a_bounded_set() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let path = storage.paths.messages_db();
+        for stamp in 1..=5 {
+            std::fs::write(
+                path.with_file_name(format!("messages.db.bak-{stamp}")),
+                b"old",
+            )
+            .expect("fake backup");
+        }
+        storage.backup_messages_db().await.expect("backup");
+        let backups: Vec<String> = std::fs::read_dir(path.parent().expect("dir"))
+            .expect("read")
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+            .filter(|name| name.starts_with("messages.db.bak-"))
+            .collect();
+        assert_eq!(backups.len(), MESSAGES_BACKUPS_KEPT, "{backups:?}");
+        assert!(
+            !backups.contains(&"messages.db.bak-1".to_owned()),
+            "the oldest backup was removed: {backups:?}"
+        );
     }
 
     #[tokio::test]

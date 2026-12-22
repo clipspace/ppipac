@@ -390,7 +390,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     label: "SMS",
     capabilities: caps({}),
     credential_fields: [],
-    docs_url: null,
+    docs_url: "https://ppipac.dev/docs/sms",
     limit:
       "Uses this Android phone as the gateway. Plain SMS only: no MMS, RCS, media or reactions.",
     partial: [],

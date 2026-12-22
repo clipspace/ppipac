@@ -12,6 +12,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
+import { api } from "./api";
+import { disableSms } from "./sms";
+
 const cacheMocks = vi.hoisted(() => ({
   clearLinkPreviewCaches: vi.fn(),
   purgeMediaCache: vi.fn(async () => undefined),
@@ -98,6 +101,10 @@ vi.mock("./offline", () => ({
 }));
 
 vi.mock("./push", () => ({ unregisterPushToken: vi.fn() }));
+
+vi.mock("./sms", () => ({
+  disableSms: vi.fn(async () => ({ revoked: true })),
+}));
 
 vi.mock("./quick-unlock", () => ({
   MAX_PIN_ATTEMPTS: 5,
@@ -228,6 +235,8 @@ beforeEach(() => {
   cacheMocks.clearLinkPreviewCaches.mockClear();
   cacheMocks.purgeMediaCache.mockClear();
   cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
+  vi.mocked(api.logout).mockClear();
+  vi.mocked(disableSms).mockClear();
 });
 
 describe("signIn on a fresh device", () => {
@@ -382,6 +391,12 @@ describe("session teardown caches", () => {
     expect(
       cacheMocks.resetCustomEmojiPaletteForAccountChange,
     ).toHaveBeenCalled();
+    // The SMS gateway is revoked while the session still exists (before the
+    // server logout), so the phone cannot keep sending for a signed-out user.
+    expect(disableSms).toHaveBeenCalled();
+    expect(vi.mocked(disableSms).mock.invocationCallOrder[0]!).toBeLessThan(
+      vi.mocked(api.logout).mock.invocationCallOrder[0]!,
+    );
   });
 
   it("clears link previews, cached media and the local emoji palette when the server changes", async () => {

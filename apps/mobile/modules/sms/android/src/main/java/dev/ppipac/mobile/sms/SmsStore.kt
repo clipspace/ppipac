@@ -65,30 +65,43 @@ internal object SmsStore {
   fun readConfig(context: Context): Config? {
     val prefs = prefs(context)
     val baseUrl = prefs.getString(KEY_BASE_URL, null)?.trim()?.trimEnd('/').orEmpty()
-    val token = prefs.getString(KEY_DEVICE_TOKEN, null)?.trim().orEmpty()
+    val storedToken = prefs.getString(KEY_DEVICE_TOKEN, null)?.trim().orEmpty()
     val deviceId = prefs.getString(KEY_DEVICE_ID, null)?.trim().orEmpty()
+    val token = if (storedToken.isEmpty()) {
+      ""
+    } else {
+      SmsSecrets.decrypt(storedToken) ?: storedToken
+        // An install from before the keystore stored the token in clear:
+        // keep it working and rewrite it encrypted once.
+        .takeIf { it.startsWith("pp_sms_") && baseUrl.isNotEmpty() && deviceId.isNotEmpty() }
+        ?.also { saveConfig(context, baseUrl, it, deviceId) }
+        .orEmpty()
+    }
     if (baseUrl.isEmpty() || token.isEmpty() || deviceId.isEmpty()) return null
     return Config(baseUrl, token, deviceId)
   }
 
   fun saveConfig(context: Context, baseUrl: String, deviceToken: String, deviceId: String) {
+    val encrypted = SmsSecrets.encrypt(deviceToken.trim())
     synchronized(LOCK) {
       prefs(context).edit()
         .putString(KEY_BASE_URL, baseUrl.trim().trimEnd('/'))
-        .putString(KEY_DEVICE_TOKEN, deviceToken.trim())
+        .putString(KEY_DEVICE_TOKEN, encrypted)
         .putString(KEY_DEVICE_ID, deviceId.trim())
         .commit()
     }
   }
 
-  /** Drops the server credentials only; queued SMS stay for a later login. */
-  fun clearConfig(context: Context) {
+  /**
+   * Unlink or logout: wipe everything this gateway kept - config, queued
+   * inbound bodies, seen ids, acks, command dedupe, import watermark. Nothing
+   * may survive an account switch, and a queued message for a removed config
+   * must not upload later under a new account.
+   */
+  fun clearAll(context: Context) {
     synchronized(LOCK) {
-      prefs(context).edit()
-        .remove(KEY_BASE_URL)
-        .remove(KEY_DEVICE_TOKEN)
-        .remove(KEY_DEVICE_ID)
-        .commit()
+      SmsSecrets.clear()
+      prefs(context).edit().clear().commit()
     }
   }
 
@@ -202,12 +215,6 @@ internal object SmsStore {
     }
   }
 
-  private fun ackPriority(outcome: String): Int = when (outcome) {
-    "failed" -> 3
-    "delivered" -> 2
-    else -> 1 // "sent"
-  }
-
   /**
    * Stores the strongest known outcome for one command. A late `failed` can
    * replace an earlier `sent`; a stale `sent` can never hide a `failed` or a
@@ -224,8 +231,8 @@ internal object SmsStore {
         if (item.optString("command_id") != commandId) continue
         found = true
         val existing = item.optString("outcome", "sent")
-        if (ackPriority(outcome) >= ackPriority(existing)) {
-          item.put("outcome", outcome)
+        if (SmsLogic.ackPriority(outcome) >= SmsLogic.ackPriority(existing)) {
+          item.put("outcome", SmsLogic.mergeAckOutcome(existing, outcome))
           if (error.isNullOrEmpty()) item.remove("error") else item.put("error", error)
         }
         break
@@ -364,7 +371,7 @@ internal object SmsStore {
       val prefs = prefs(context)
       val (currentDate, currentId) = prefs.getLong(KEY_IMPORT_DATE, 0L) to
         prefs.getLong(KEY_IMPORT_ID, 0L)
-      if (dateMs > currentDate || (dateMs == currentDate && providerId > currentId)) {
+      if (SmsLogic.watermarkAdvances(currentDate, currentId, dateMs, providerId)) {
         commit(
           prefs.edit()
             .putLong(KEY_IMPORT_DATE, dateMs)

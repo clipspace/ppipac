@@ -15,6 +15,7 @@ import {
   replaceOptimistic,
   sortChats,
   type MessagePages,
+  withoutDeletedChats,
 } from "./message-cache";
 import type { BetaChat, BetaMessage, ChatRow } from "./types";
 
@@ -286,6 +287,28 @@ describe("sortChats", () => {
       "Stale row",
       "Row only",
     ]);
+  });
+});
+
+describe("withoutDeletedChats", () => {
+  const chatRow = (id: string): ChatRow =>
+    ({
+      chat: { id, title: id, kind: "direct", last_message_at: null },
+      last_message: null,
+    }) as unknown as ChatRow;
+
+  it("drops every tombstoned id and keeps the rest in order", () => {
+    const rows = [chatRow("a"), chatRow("b"), chatRow("c")];
+    expect(withoutDeletedChats(rows, ["b", "gone"]).map((row) => row.chat.id)).toEqual([
+      "a",
+      "c",
+    ]);
+  });
+
+  it("is a no-op for an empty or absent list", () => {
+    const rows = [chatRow("a")];
+    expect(withoutDeletedChats(rows, undefined)).toBe(rows);
+    expect(withoutDeletedChats(rows, [])).toBe(rows);
   });
 });
 

@@ -20,6 +20,7 @@ import {
   shouldSyncSms,
   smsHistorySince,
   smsPhoneToE164,
+  teardownSms,
 } from "./sms";
 
 describe("SMS permissions", () => {
@@ -51,6 +52,36 @@ describe("SMS phone numbers", () => {
   it("rejects a number that is too short or has no country code", () => {
     expect(smsPhoneToE164("", "CZ")).toBeNull();
     expect(smsPhoneToE164("123", "CZ")).toBeNull();
+  });
+});
+
+describe("SMS teardown", () => {
+  it("revokes before wiping, and still wipes when the network fails", async () => {
+    const order: string[] = [];
+    const result = await teardownSms({
+      revoke: async () => {
+        order.push("revoke");
+        throw new Error("offline");
+      },
+      clearNative: async () => {
+        order.push("native");
+      },
+      clearLocal: async () => {
+        order.push("local");
+      },
+    });
+    expect(order).toEqual(["revoke", "native", "local"]);
+    expect(result.revoked).toBe(false);
+    expect(result.error).toBeInstanceOf(Error);
+  });
+
+  it("reports a successful revoke", async () => {
+    const result = await teardownSms({
+      revoke: async () => true,
+      clearNative: async () => undefined,
+      clearLocal: async () => undefined,
+    });
+    expect(result).toEqual({ revoked: true });
   });
 });
 

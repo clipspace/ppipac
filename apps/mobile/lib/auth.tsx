@@ -68,6 +68,7 @@ import {
   type QuickUnlockState,
 } from "./quick-unlock";
 import { clearQueryCache, purgeMessageCache } from "./query";
+import { disableSms } from "./sms";
 import { signInError, type SignInStep } from "./sign-in";
 import {
   clearSession,
@@ -484,6 +485,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (statusRef.current === "booting" || statusRef.current === "signed_out") {
           return;
         }
+        // The session is already gone, so the revoke may fail; the native SMS
+        // state is still wiped in teardown's finally.
+        void disableSms().catch(() => undefined);
         dropSession();
         setAuthStatus("signed_out");
       },
@@ -925,6 +929,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [lockLocally]);
 
   const logout = useCallback(async () => {
+    // Revoke the SMS gateway while this session still exists, then wipe the
+    // phone's native SMS state; the phone must not keep uploading or sending
+    // for an account that is signed out.
+    await disableSms().catch(() => undefined);
     try {
       await unregisterPushToken();
     } catch {
@@ -995,6 +1003,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const changeServer = useCallback(
     async (rawUrl: string) => {
+      // The old server owns the SMS registration; revoke it before the URL
+      // (and then the session) changes.
+      await disableSms().catch(() => undefined);
       const normalized = await saveServerUrl(rawUrl);
       setApiBaseUrl(normalized);
       setServerUrl(normalized);

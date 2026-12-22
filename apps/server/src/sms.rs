@@ -25,24 +25,79 @@ use crate::storage::UserStorage;
 /// How long a queued command may wait for the phone before the message fails.
 pub const SMS_COMMAND_TTL_MS: i64 = 10 * 60 * 1000;
 /// How long a claim lease lasts before another poll may reclaim the command.
-pub const SMS_CLAIM_LEASE_MS: i64 = 120 * 1000;
+/// Generous on purpose: once the phone may have handed the SMS to the radio,
+/// reclaiming it would send it twice, so a dead claimant blocks it for minutes
+/// rather than seconds. Reclaim also requires that no provider id was acked.
+pub const SMS_CLAIM_LEASE_MS: i64 = 5 * 60 * 1000;
 /// Imported outgoing history reconciles against ppipac sends inside this window.
 pub const SMS_RECONCILE_WINDOW_MS: i64 = 15 * 60 * 1000;
 /// Plain SMS is concatenated by Android; keep a sane upper bound.
 pub const SMS_MAX_CHARS: usize = 1600;
 /// Native history import posts batches of 200; allow a little headroom.
 pub const SMS_INBOUND_BATCH_MAX: usize = 500;
+/// A concatenated SMS is small; this only stops a gateway from storing a
+/// multi-megabyte blob per row.
+pub const SMS_INBOUND_BODY_MAX: usize = 20_000;
+/// Total character budget for one inbound batch (provider ids, bodies,
+/// addresses). Sits under the router's 2 MiB body limit so the check is
+/// actually reachable.
+pub const SMS_INBOUND_PAYLOAD_MAX: usize = 1024 * 1024;
 
 const SMS_DEVICE_TOKEN_PREFIX: &str = "pp_sms_";
+
+/* ------------------------------------------------------------------------- */
+/* Device rate limiting                                                      */
+/* ------------------------------------------------------------------------- */
+
+struct RateBucket {
+    tokens: f64,
+    updated: std::time::Instant,
+}
+
+/// In-memory token buckets for the device-token routes, keyed by device and
+/// route group. A paired phone is the only caller, so this is a cheap guard
+/// against a runaway receiver loop, not a security boundary.
+static SMS_RATE_BUCKETS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, RateBucket>>> =
+    std::sync::OnceLock::new();
+
+/// Refill `capacity` tokens over a minute; returns 429 when the bucket is dry.
+pub fn check_device_rate_limit(
+    key: &str,
+    capacity: f64,
+    refill_per_second: f64,
+) -> Result<(), AppError> {
+    let buckets = SMS_RATE_BUCKETS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let now = std::time::Instant::now();
+    let mut buckets = buckets.lock().unwrap_or_else(|error| error.into_inner());
+    if buckets.len() > 4096 {
+        buckets.retain(|_, bucket| now.duration_since(bucket.updated).as_secs() < 600);
+    }
+    let bucket = buckets.entry(key.to_owned()).or_insert(RateBucket {
+        tokens: capacity,
+        updated: now,
+    });
+    let elapsed = now.duration_since(bucket.updated).as_secs_f64();
+    bucket.tokens = (bucket.tokens + elapsed * refill_per_second).min(capacity);
+    bucket.updated = now;
+    if bucket.tokens < 1.0 {
+        return Err(AppError::too_many_requests(
+            "too many SMS gateway requests; retry shortly",
+        ));
+    }
+    bucket.tokens -= 1.0;
+    Ok(())
+}
 
 /* ------------------------------------------------------------------------- */
 /* Phone normalization                                                       */
 /* ------------------------------------------------------------------------- */
 
 /// Canonical E.164-ish spelling for an SMS address. Phone numbers lose spaces,
-/// dashes and parentheses; `00` international prefixes become `+`; a bare
-/// number of normal length gets a leading `+`. Alphanumeric sender ids stay
-/// as trimmed uppercase text so a shortcode/name never gets mangled.
+/// dashes and parentheses; `00` and an explicit `+` international prefix are
+/// kept as `+`. A bare national number is never given a made-up country code
+/// (leading digits are not a country code); it stays digits-only until the
+/// caller has a network country. Alphanumeric sender ids stay as trimmed
+/// uppercase text so a shortcode/name never gets mangled.
 #[must_use]
 pub fn normalize_sms_address(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -57,6 +112,7 @@ pub fn normalize_sms_address(raw: &str) -> Option<String> {
         if digits.is_empty() || digits.len() > 15 {
             return None;
         }
+        let international = trimmed.starts_with('+') || trimmed.starts_with("00");
         let digits = if trimmed.starts_with("00") {
             digits.strip_prefix("00").unwrap_or(&digits).to_owned()
         } else {
@@ -65,8 +121,9 @@ pub fn normalize_sms_address(raw: &str) -> Option<String> {
         if digits.is_empty() || digits.len() > 15 {
             return None;
         }
-        if trimmed.starts_with('+') || trimmed.starts_with("00") || digits.len() >= 7 {
+        if international {
             if digits.starts_with('0') {
+                // A malformed international prefix: keep the digits, no `+`.
                 return Some(digits);
             }
             return Some(format!("+{digits}"));
@@ -81,6 +138,16 @@ pub fn normalize_sms_address(raw: &str) -> Option<String> {
         return Some(trimmed.to_ascii_uppercase());
     }
     None
+}
+
+/// Alphanumeric sender ids (shortcodes, brand names) cannot receive a reply.
+#[must_use]
+pub fn sms_address_is_replyable(raw: &str) -> bool {
+    normalize_sms_address(raw).is_some_and(|address| {
+        !address
+            .chars()
+            .any(|character| character.is_ascii_alphabetic())
+    })
 }
 
 /// Strict E.164 validation for opening an SMS chat: `+` followed by 7-15
@@ -268,6 +335,11 @@ pub async fn queue_outgoing_command(
             "SMS messages are limited to {SMS_MAX_CHARS} characters"
         )));
     }
+    if !sms_address_is_replyable(phone) {
+        return Err(AppError::bad_request(
+            "this SMS sender cannot receive replies",
+        ));
+    }
     let active = storage.active_sms_device().await?.ok_or_else(|| {
         AppError::conflict_code(
             "sms_not_configured",
@@ -275,6 +347,18 @@ pub async fn queue_outgoing_command(
         )
     })?;
     let now = now_ms();
+    // A claimed command may already be in the radio. Retrying now would send
+    // the same text twice; wait for its ack or lease expiry.
+    if storage
+        .active_sms_command_for_message(message.id, now)
+        .await?
+        .is_some()
+    {
+        return Err(AppError::conflict_code(
+            "sms_send_in_progress",
+            "the SMS phone is still sending this message",
+        ));
+    }
     storage
         .supersede_sms_commands_for_message(message.id, "replaced_by_retry", now)
         .await?;
@@ -402,14 +486,23 @@ pub async fn handle_ack(
         .unwrap_or(existing);
 
     if let Some(message) = storage.get_message(command.message_id).await? {
-        let delivery_status = match command_status {
+        // Use the stored command status, not the ack's: a late `failed` after
+        // `sent`/`delivered` was ignored above and must not downgrade the
+        // message either.
+        let effective_status = command.status;
+        let delivery_status = match effective_status {
             SmsCommandStatus::Sent => DeliveryStatus::Sent,
             SmsCommandStatus::Delivered => DeliveryStatus::Delivered,
             SmsCommandStatus::Failed => DeliveryStatus::Failed,
             _ => DeliveryStatus::Sent,
         };
-        if storage.promote_status(message.id, delivery_status).await? {
-            let updated = if command_status == SmsCommandStatus::Failed {
+        let late_failure = effective_status == SmsCommandStatus::Failed
+            && matches!(
+                message.status,
+                DeliveryStatus::Sent | DeliveryStatus::Delivered | DeliveryStatus::Read
+            );
+        if !late_failure && storage.promote_status(message.id, delivery_status).await? {
+            let updated = if effective_status == SmsCommandStatus::Failed {
                 let text = error.as_deref().unwrap_or("send_failed");
                 let current = storage.get_message(message.id).await?.unwrap_or(message);
                 set_message_sms_error(storage, &current, Some(text)).await?
@@ -473,6 +566,11 @@ pub struct SmsInboundMessage {
     pub direction: String,
     #[serde(default)]
     pub status: Option<String>,
+    /// History import, not live traffic: store quietly (no unread, no push,
+    /// no per-message `message.new`). Kept per row so a queued import row that
+    /// uploads later is still treated as history.
+    #[serde(default, rename = "import")]
+    pub is_import: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -481,6 +579,9 @@ pub struct SmsInboundBatch {
     pub device_id: String,
     #[serde(default)]
     pub messages: Vec<SmsInboundMessage>,
+    /// Batch-level shorthand for a pure history import.
+    #[serde(default, rename = "import")]
+    pub is_import: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -546,13 +647,32 @@ pub async fn process_inbound(
             "at most {SMS_INBOUND_BATCH_MAX} SMS messages per request"
         )));
     }
+    let payload_chars: usize = batch
+        .messages
+        .iter()
+        .map(|item| {
+            item.provider_id.chars().count()
+                + item.address.chars().count()
+                + item.body.chars().count()
+        })
+        .sum();
+    if payload_chars > SMS_INBOUND_PAYLOAD_MAX {
+        return Err(AppError::payload_too_large(format!(
+            "SMS batch is larger than {SMS_INBOUND_PAYLOAD_MAX} characters"
+        )));
+    }
     let mut outcome = SmsInboundOutcome {
         received: batch.messages.len(),
         ..SmsInboundOutcome::default()
     };
     let mut chats: HashMap<String, Chat> = HashMap::new();
     let mut dirty_chats: HashSet<Uuid> = HashSet::new();
+    let mut imported_any = false;
     for item in batch.messages {
+        // History import is not live traffic. The flag may arrive on the batch
+        // or on a single row (queued import rows upload later, mixed with live
+        // ones), so honour both.
+        let is_import = batch.is_import || item.is_import;
         let provider_id = item.provider_id.trim().to_owned();
         if provider_id.is_empty() || provider_id.chars().count() > 256 {
             outcome.skipped += 1;
@@ -592,6 +712,27 @@ pub async fn process_inbound(
         {
             outcome.duplicates += 1;
             continue;
+        }
+        if item.body.chars().count() > SMS_INBOUND_BODY_MAX {
+            outcome.skipped += 1;
+            continue;
+        }
+        // The live receiver ids a message by its content hash; history import
+        // ids it by the provider row. An imported inbound row that matches a
+        // stored live one (same chat, body and exact timestamp) is the same
+        // message: tag it with the import id instead of duplicating it.
+        if direction == Direction::Incoming && is_import {
+            if let Some(existing) = storage
+                .reconcile_sms_incoming(chat.id, &item.body, timestamp_ms)
+                .await?
+            {
+                if storage.get_remote_id(existing.id).await?.is_none() {
+                    storage.set_remote_id(existing.id, &provider_id).await?;
+                }
+                dirty_chats.insert(chat.id);
+                outcome.duplicates += 1;
+                continue;
+            }
         }
         let body = item.body;
         if direction == Direction::Outgoing {
@@ -652,7 +793,11 @@ pub async fn process_inbound(
                 continue;
             }
             crate::api::index_message(state, user.id, storage, &message).await;
-            crate::api::broadcast_message_event(state, user.id, "message.new", &message);
+            if is_import {
+                imported_any = true;
+            } else {
+                crate::api::broadcast_message_event(state, user.id, "message.new", &message);
+            }
             dirty_chats.insert(chat.id);
             outcome.inserted += 1;
         } else {
@@ -684,12 +829,19 @@ pub async fn process_inbound(
                 outcome.duplicates += 1;
                 continue;
             }
-            storage.increment_unread(chat.id).await?;
             crate::api::index_message(state, user.id, storage, &message).await;
-            crate::api::broadcast_message_event(state, user.id, "message.new", &message);
+            if is_import {
+                // Imported history keeps the badge quiet and never pushes; a
+                // coalesced sync hint below refreshes open clients instead.
+                imported_any = true;
+            } else {
+                storage.increment_unread(chat.id).await?;
+                crate::api::broadcast_message_event(state, user.id, "message.new", &message);
+                crate::api::notify_incoming(state, user, chat.id, &message, &chat.title, None)
+                    .await;
+            }
             dirty_chats.insert(chat.id);
             outcome.inserted += 1;
-            crate::api::notify_incoming(state, user, chat.id, &message, &chat.title, None).await;
         }
     }
     for chat_id in dirty_chats {
@@ -703,6 +855,14 @@ pub async fn process_inbound(
                 );
             }
         }
+    }
+    if imported_any {
+        // One delta-sync hint per imported batch instead of a message.new per
+        // row: the same shape the bridge history import uses.
+        state.ws.broadcast(
+            user.id,
+            json!({"type": "sync", "data": {"reason": "history"}}),
+        );
     }
     Ok(outcome)
 }
@@ -721,17 +881,22 @@ mod tests {
             normalize_sms_address("00420 777 123 456").as_deref(),
             Some("+420777123456")
         );
+        // Leading digits are not a country code: no `+` is invented.
         assert_eq!(
             normalize_sms_address("420777123456").as_deref(),
-            Some("+420777123456")
+            Some("420777123456")
         );
         assert_eq!(
             normalize_sms_address("(420) 777-123-456").as_deref(),
-            Some("+420777123456")
+            Some("420777123456")
         );
         assert_eq!(normalize_sms_address("  "), None);
         assert_eq!(normalize_sms_address("+12345678901234567"), None);
         assert_eq!(normalize_sms_address("Google").as_deref(), Some("GOOGLE"));
+        assert!(sms_address_is_replyable("+420777123456"));
+        assert!(sms_address_is_replyable("420777123456"));
+        assert!(!sms_address_is_replyable("Google"));
+        assert!(!sms_address_is_replyable(""));
         assert_eq!(
             validate_sms_e164("+420 777 123 456").expect("valid"),
             "+420777123456"

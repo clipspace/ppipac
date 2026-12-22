@@ -27,6 +27,8 @@ export function canFetchSenderAvatar(
 
 /** How long a failed avatar request is remembered before trying again. */
 export const AVATAR_FAILURE_TTL_MS = 60_000;
+/** Repeated failures back off exponentially up to this ceiling. */
+export const AVATAR_FAILURE_MAX_TTL_MS = 30 * 60_000;
 /** Upper bound on remembered failures; oldest entries are evicted first. */
 export const AVATAR_FAILURE_LIMIT = 500;
 
@@ -35,27 +37,41 @@ export const AVATAR_FAILURE_LIMIT = 500;
  *
  * A transient 404 (bridge not connected yet, server still showing its
  * `.none` marker, ...) must not pin an avatar to initials forever, but it
- * must also not retry on every remount. Each key is remembered for `ttlMs`
- * and the map is capped so a large group cannot grow it without bound.
+ * must also not retry on every remount. Each key is remembered for `ttlMs`,
+ * doubled on every repeated failure up to `maxTtlMs`, so a photo that stays
+ * absent is retried every 60 s, then 2 min, 4 min, ... instead of hammering
+ * the bridge forever. The map is capped so a large group cannot grow it
+ * without bound.
  */
 export class AvatarFailureCache {
-  private readonly entries = new Map<string, number>();
+  private readonly entries = new Map<
+    string,
+    { at: number; failures: number }
+  >();
 
   constructor(
     private readonly ttlMs: number = AVATAR_FAILURE_TTL_MS,
     private readonly limit: number = AVATAR_FAILURE_LIMIT,
+    private readonly maxTtlMs: number = AVATAR_FAILURE_MAX_TTL_MS,
   ) {}
 
   /** Remember that `key` just failed, refreshing its place in eviction order. */
   mark(key: string, now: number = Date.now()): void {
+    const failures = (this.entries.get(key)?.failures ?? 0) + 1;
     this.entries.delete(key);
-    this.entries.set(key, now);
+    this.entries.set(key, { at: now, failures });
     const cap = Math.max(1, Math.floor(this.limit));
     while (this.entries.size > cap) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
       this.entries.delete(oldest);
     }
+  }
+
+  /** The current backoff for an entry: TTL doubled per repeat failure. */
+  private ttlFor(failures: number): number {
+    const exponent = Math.min(Math.max(0, failures - 1), 16);
+    return Math.min(this.ttlMs * 2 ** exponent, Math.max(this.ttlMs, this.maxTtlMs));
   }
 
   /** True while the failure is still fresh. Expired entries are pruned. */
@@ -65,9 +81,9 @@ export class AvatarFailureCache {
 
   /** Milliseconds until `key` may be retried; 0 when it is not missing. */
   retryAfter(key: string, now: number = Date.now()): number {
-    const at = this.entries.get(key);
-    if (at === undefined) return 0;
-    const remaining = at + this.ttlMs - now;
+    const entry = this.entries.get(key);
+    if (entry === undefined) return 0;
+    const remaining = entry.at + this.ttlFor(entry.failures) - now;
     if (remaining <= 0) {
       this.entries.delete(key);
       return 0;

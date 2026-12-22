@@ -659,11 +659,22 @@ async fn broadcast_chat(
     Ok(dto)
 }
 
-fn broadcast_chat_deleted(state: &AppState, user_id: Uuid, chat_id: Uuid) {
-    state.ws.broadcast(
-        user_id,
-        json!({"type": "chat.deleted", "data": {"chat_id": chat_id}}),
-    );
+fn broadcast_chat_deleted(
+    state: &AppState,
+    user_id: Uuid,
+    chat_id: Uuid,
+    canonical_chat_id: Option<Uuid>,
+) {
+    // A merged LID row is deleted because its messages moved to the canonical
+    // chat. Tell the client where they went so an open conversation can follow
+    // instead of dropping to the inbox.
+    let mut data = json!({"chat_id": chat_id});
+    if let (Some(canonical), Some(object)) = (canonical_chat_id, data.as_object_mut()) {
+        object.insert("canonical_chat_id".to_owned(), json!(canonical));
+    }
+    state
+        .ws
+        .broadcast(user_id, json!({"type": "chat.deleted", "data": data}));
 }
 
 /// Scheduler-facing wrapper: broadcasts the same `chat.updated` payload as the
@@ -1576,6 +1587,7 @@ async fn register_sms_device(
     AuthUser(session): AuthUser,
     Json(input): Json<SmsRegisterInput>,
 ) -> Result<Json<SmsRegisterResponse>, AppError> {
+    crate::sms::check_device_rate_limit(&format!("register:{}", session.user.id), 10.0, 0.2)?;
     let storage = state.storage_for(&session.user).await?;
     let (device_token, device_id) = crate::sms::register_device(
         &state,
@@ -1714,6 +1726,7 @@ async fn sms_heartbeat(
     Json(input): Json<SmsDeviceIdInput>,
 ) -> Result<Json<Value>, AppError> {
     ensure_sms_device_matches(&device, &input.device_id)?;
+    crate::sms::check_device_rate_limit(&format!("heartbeat:{}", device.device_id), 60.0, 1.0)?;
     let at = crate::models::now_ms();
     state
         .db
@@ -1739,6 +1752,7 @@ async fn list_sms_commands(
     device: SmsDeviceUser,
     Query(query): Query<SmsCommandsQuery>,
 ) -> Result<Json<Value>, AppError> {
+    crate::sms::check_device_rate_limit(&format!("list:{}", device.device_id), 120.0, 2.0)?;
     let storage = state.storage_for(&device.user).await?;
     let now = crate::models::now_ms();
     if let Err(error) =
@@ -1760,6 +1774,7 @@ async fn claim_sms_command(
     Json(input): Json<SmsDeviceIdInput>,
 ) -> Result<Json<Value>, AppError> {
     ensure_sms_device_matches(&device, &input.device_id)?;
+    crate::sms::check_device_rate_limit(&format!("claim:{}", device.device_id), 60.0, 1.0)?;
     let id =
         Uuid::parse_str(id.trim()).map_err(|_| AppError::not_found("SMS command not found"))?;
     let storage = state.storage_for(&device.user).await?;
@@ -1806,6 +1821,7 @@ async fn ack_sms_command(
     Json(input): Json<SmsAckInput>,
 ) -> Result<Json<Value>, AppError> {
     ensure_sms_device_matches(&device, &input.device_id)?;
+    crate::sms::check_device_rate_limit(&format!("ack:{}", device.device_id), 120.0, 2.0)?;
     let id =
         Uuid::parse_str(id.trim()).map_err(|_| AppError::not_found("SMS command not found"))?;
     let storage = state.storage_for(&device.user).await?;
@@ -1832,6 +1848,7 @@ async fn sms_inbound(
     Json(input): Json<crate::sms::SmsInboundBatch>,
 ) -> Result<Json<crate::sms::SmsInboundOutcome>, AppError> {
     ensure_sms_device_matches(&device, &input.device_id)?;
+    crate::sms::check_device_rate_limit(&format!("inbound:{}", device.device_id), 60.0, 1.0)?;
     let storage = state.storage_for(&device.user).await?;
     let at = crate::models::now_ms();
     state
@@ -3629,7 +3646,12 @@ async fn send_message(
                     .await?;
                 if let Some(alias_id) = outcome.merged_chat_id {
                     state.search.drop_user(session.user.id).await;
-                    broadcast_chat_deleted(&state, session.user.id, alias_id);
+                    broadcast_chat_deleted(
+                        &state,
+                        session.user.id,
+                        alias_id,
+                        outcome.canonical_chat_id,
+                    );
                 }
                 if let Some(canonical_id) = outcome.canonical_chat_id {
                     if let Some(canonical_chat) = storage.get_chat(canonical_id).await? {
@@ -7787,13 +7809,16 @@ async fn chat_avatar(
     ))
 }
 
-/// Clients append `v=N` (or `refresh=1`) to retry an avatar after a failure.
-/// That request invalidates a cached negative marker and refreshes the bytes.
+/// Clients append `v=N` to bust their own image cache, or `refresh=1` for an
+/// explicit user refresh. Only the explicit refresh may clear the server's
+/// negative marker: a component that retries on a timer with `v=` must not
+/// turn a confirmed "no avatar" into a bridge/download attempt every minute.
+/// (`v=` therefore changes nothing server-side; the URL is a new client cache
+/// key while a cached miss still answers cheaply.)
 fn avatar_refresh_requested(query: &HashMap<String, String>) -> bool {
-    query.contains_key("v")
-        || query
-            .get("refresh")
-            .is_some_and(|value| parse_flag(value) || value == "1")
+    query
+        .get("refresh")
+        .is_some_and(|value| parse_flag(value) || value == "1")
 }
 
 /// The bytes behind [`chat_avatar`], cached on disk for a week.
@@ -9388,7 +9413,7 @@ async fn upsert_chat_event(
             .await?;
         if let Some(alias_id) = outcome.merged_chat_id {
             state.search.drop_user(user_id).await;
-            broadcast_chat_deleted(state, user_id, alias_id);
+            broadcast_chat_deleted(state, user_id, alias_id, outcome.canonical_chat_id);
         }
         if let Some(canonical_id) = outcome.canonical_chat_id {
             if let Some(canonical) = storage.get_chat(canonical_id).await? {
@@ -9446,7 +9471,7 @@ async fn upsert_contacts_event(
             state.search.drop_user(user_id).await;
             dropped_search = true;
         }
-        broadcast_chat_deleted(state, user_id, alias_id);
+        broadcast_chat_deleted(state, user_id, alias_id, Some(canonical_id));
         if let Some(canonical) = storage.get_chat(canonical_id).await? {
             broadcast_chat(state, storage, user_id, canonical).await?;
         }
@@ -9943,6 +9968,13 @@ struct ConnectionEvent {
 const STALE_MESSAGE_AFTER: chrono::Duration = chrono::Duration::minutes(10);
 
 /// Defence-in-depth staleness check for incoming bridge messages.
+///
+/// The bridge protocol has no separate receipt time, so this compares the
+/// sender's timestamp with the server clock. A sender clock more than the
+/// grace interval slow therefore makes a live message look like backlog
+/// (quiet, no push): that is the known cost of catching reconnect bursts that
+/// omit `historical: true`. If the bridge ever reports an authoritative
+/// envelope/message time, prefer it here over the payload timestamp.
 fn is_stale_incoming_message(
     timestamp: DateTime<Utc>,
     received_at: DateTime<Utc>,
@@ -30589,8 +30621,9 @@ mod tests {
                 *user_id == user.id
                     && event["type"] == "chat.deleted"
                     && event["data"]["chat_id"] == lid.id.to_string()
+                    && event["data"]["canonical_chat_id"] == pn.id.to_string()
             }),
-            "chat.deleted for the merged LID chat: {events:?}"
+            "chat.deleted for the merged LID chat names the survivor: {events:?}"
         );
 
         // The search index was dropped and rebuilt, so the moved message now
@@ -30669,8 +30702,9 @@ mod tests {
                 *user_id == user.id
                     && event["type"] == "chat.deleted"
                     && event["data"]["chat_id"] == lid.id.to_string()
+                    && event["data"]["canonical_chat_id"] == pn.id.to_string()
             }),
-            "chat.deleted for the merged LID chat: {events:?}"
+            "chat.deleted for the merged LID chat names the survivor: {events:?}"
         );
         let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -32709,12 +32743,33 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
-        // Rotating the lease revokes the old token and replaces the device.
+        // Rotating the lease replaces the active device. The old token keeps a
+        // short ack grace window: a command claimed by the old phone may
+        // already be in the radio, and its late outcome must not be lost.
         let registration_b = sms_register(&server, &token, "phone-b", None).await;
         let token_b = registration_b["device_token"]
             .as_str()
             .expect("token b")
             .to_owned();
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/heartbeat",
+                &json!({"device_id": "phone-a"}),
+                Some(&token_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        // An explicit revoke still wins over the grace window.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/devices/revoke",
+                &json!({"device_id": "phone-a"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
         let (status, _body) = server
             .json(json_request(
                 Method::POST,
@@ -32951,6 +33006,35 @@ mod tests {
                 .expect("stored")
                 .status,
             DeliveryStatus::Delivered
+        );
+        // A late `failed` (e.g. a stale part report after delivery) must not
+        // downgrade the delivered command or its message.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &ack_uri,
+                &json!({"device_id": "phone-a", "outcome": "failed", "error": "late"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            storage
+                .get_message(message_uuid)
+                .await
+                .expect("message")
+                .expect("stored")
+                .status,
+            DeliveryStatus::Delivered
+        );
+        assert_eq!(
+            storage
+                .get_sms_command(command.id)
+                .await
+                .expect("command")
+                .expect("stored")
+                .status,
+            crate::models::SmsCommandStatus::Delivered
         );
 
         // Second message: failure stores sms_error, a later sent upgrades it.
@@ -33203,7 +33287,7 @@ mod tests {
                 },
                 {
                     "provider_id": "sms:2",
-                    "address": "420777123456",
+                    "address": "+420777123456",
                     "body": "Older sent",
                     "date_ms": now - 60_000,
                     "direction": "out",
@@ -33353,6 +33437,320 @@ mod tests {
             ))
             .await;
         assert_eq!(page["messages"].as_array().expect("messages").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn sms_rotation_keeps_claimed_command_with_old_device_and_grace_ack() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sms-rotate-claimed").await;
+        let registration = sms_register(&server, &token, "phone-a", None).await;
+        let device_token = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        let chat = sms_create_chat(&server, &token, "+420777000111").await;
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "claimed then rotated"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let message_id = Uuid::parse_str(sent["id"].as_str().expect("id")).expect("uuid");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let command = storage
+            .list_sms_commands_for_device("phone-a", crate::models::now_ms(), 20)
+            .await
+            .expect("commands")[0]
+            .clone();
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/claim", command.id),
+                &json!({"device_id": "phone-a"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Rotating the lease must not reassign a claimed command: the old
+        // phone may already have handed it to the radio.
+        let rotated = sms_register(&server, &token, "phone-b", None).await;
+        let rotated_token = rotated["device_token"].as_str().expect("token").to_owned();
+        let stored = storage
+            .get_sms_command(command.id)
+            .await
+            .expect("command")
+            .expect("stored");
+        assert_eq!(stored.device_id, "phone-a");
+        assert_eq!(stored.status, crate::models::SmsCommandStatus::Claimed);
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands", &rotated_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["commands"].as_array().expect("commands").is_empty());
+
+        // The old token keeps its ack grace window, so the outcome is kept.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/ack", command.id),
+                &json!({"device_id": "phone-a", "outcome": "sent"}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage
+                .get_message(message_id)
+                .await
+                .expect("message")
+                .expect("stored")
+                .status,
+            DeliveryStatus::Sent
+        );
+    }
+
+    #[tokio::test]
+    async fn sms_cross_user_isolation_and_revoked_token_rejected_everywhere() {
+        let server = TestServer::new().await;
+        let (token_a, _user_a) = register_plain(&server, "sms-iso-a").await;
+        let (token_b, user_b) = register_plain(&server, "sms-iso-b").await;
+        let registration_a = sms_register(&server, &token_a, "phone-a", None).await;
+        let device_a = registration_a["device_token"]
+            .as_str()
+            .expect("device a")
+            .to_owned();
+        let registration_b = sms_register(&server, &token_b, "phone-b", None).await;
+        let device_b = registration_b["device_token"]
+            .as_str()
+            .expect("device b")
+            .to_owned();
+        let _ = device_b;
+
+        // B has a queued command; A's gateway can neither see nor touch it.
+        let chat_b = sms_create_chat(&server, &token_b, "+420777000222").await;
+        let chat_b_id = chat_b["id"].as_str().expect("chat id").to_owned();
+        let (status, _sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_b_id}/messages"),
+                &json!({"text": "belongs to B"}),
+                Some(&token_b),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let storage_b = server.state.storage_for(&user_b).await.expect("storage b");
+        let command_b = storage_b
+            .list_sms_commands_for_device("phone-b", crate::models::now_ms(), 20)
+            .await
+            .expect("commands b")[0]
+            .clone();
+
+        // A device token may not act as B's device id.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({
+                    "device_id": "phone-b",
+                    "messages": [{
+                        "provider_id": "rcv:cross",
+                        "address": "+420777000222",
+                        "body": "spoof",
+                        "date_ms": crate::models::now_ms(),
+                        "direction": "in"
+                    }]
+                }),
+                Some(&device_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/sms/commands", &device_a))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["commands"].as_array().expect("commands").is_empty());
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/claim", command_b.id),
+                &json!({"device_id": "phone-a"}),
+                Some(&device_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/sms/commands/{}/ack", command_b.id),
+                &json!({"device_id": "phone-a", "outcome": "sent"}),
+                Some(&device_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // An explicit revoke rejects the token on every device route, not
+        // just heartbeat.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/devices/revoke",
+                &json!({"device_id": "phone-a"}),
+                Some(&token_a),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        for (method, path, payload) in [
+            (Method::GET, "/api/v1/sms/commands".to_owned(), None),
+            (
+                Method::POST,
+                "/api/v1/sms/inbound".to_owned(),
+                Some(json!({"device_id": "phone-a", "messages": []})),
+            ),
+            (
+                Method::POST,
+                format!("/api/v1/sms/commands/{}/ack", command_b.id),
+                Some(json!({"device_id": "phone-a", "outcome": "sent"})),
+            ),
+        ] {
+            let request = match payload {
+                Some(payload) => json_request(method, &path, &payload, Some(&device_a)),
+                None => get_request(&path, &device_a),
+            };
+            let (status, body) = server.json(request).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sms_inbound_import_is_quiet_dedupes_live_rows_and_caps_batches() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "sms-import").await;
+        let registration = sms_register(&server, &token, "phone-a", None).await;
+        let device_token = registration["device_token"]
+            .as_str()
+            .expect("device token")
+            .to_owned();
+        let now = crate::models::now_ms();
+        let mut ws = server.state.ws.subscribe();
+
+        // Live inbound: unread badge and a message.new.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({
+                    "device_id": "phone-a",
+                    "messages": [{
+                        "provider_id": "rcv:live-1",
+                        "address": "+420777000333",
+                        "body": "same text",
+                        "date_ms": now,
+                        "direction": "in"
+                    }]
+                }),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["inserted"], 1);
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 1, "{chats}");
+        let events = drain_ws_events(&mut ws);
+        assert!(events
+            .iter()
+            .any(|(_, event)| event["type"] == "message.new"));
+
+        // The history import sees the same message under the provider row id:
+        // same chat/body/exact timestamp, so it dedupes instead of doubling.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({
+                    "device_id": "phone-a",
+                    "import": true,
+                    "messages": [{
+                        "provider_id": "sms:42",
+                        "address": "+420777000333",
+                        "body": "same text",
+                        "date_ms": now,
+                        "direction": "in"
+                    }]
+                }),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["inserted"], 0);
+        assert_eq!(body["duplicates"], 1);
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 1, "{chats}");
+
+        // A genuinely new imported row is stored quietly: no unread, no
+        // per-message message.new, one coalesced history sync.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({
+                    "device_id": "phone-a",
+                    "import": true,
+                    "messages": [{
+                        "provider_id": "sms:43",
+                        "address": "+420777000333",
+                        "body": "old history",
+                        "date_ms": now - 3_600_000,
+                        "direction": "in"
+                    }]
+                }),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["inserted"], 1);
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(chats["chats"][0]["unread_count"], 1, "{chats}");
+        let events = drain_ws_events(&mut ws);
+        assert!(
+            events
+                .iter()
+                .any(|(_, event)| event["type"] == "sync" && event["data"]["reason"] == "history"),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|(_, event)| event["type"] != "message.new"),
+            "{events:?}"
+        );
+
+        // Oversized batches are rejected before any storage work.
+        let messages: Vec<Value> = (0..501)
+            .map(|index| {
+                json!({
+                    "provider_id": format!("sms:{index}"),
+                    "address": "+420777000333",
+                    "body": "x",
+                    "date_ms": now,
+                    "direction": "in"
+                })
+            })
+            .collect();
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/inbound",
+                &json!({"device_id": "phone-a", "messages": messages}),
+                Some(&device_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -33864,12 +34262,23 @@ mod tests {
         assert!(!storage.avatar_known_missing(chat.id));
         assert!(!storage.sender_avatar_known_missing("7"));
 
-        // A cache-busting `v=` query bypasses a freshly set miss marker and
-        // downloads the photo again (mobile's retry URL).
+        // A cache-busting `v=` only changes the client cache key: the
+        // server's negative marker still answers, so a timed retry cannot
+        // hammer the bridge and the CDN every minute.
         storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
-        let (status, _headers, bytes) = server
+        let (status, _headers, _bytes) = server
             .raw(get_request(
                 &format!("/api/v1/chats/{}/avatar?v=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // An explicit refresh is a user action: it clears the marker and
+        // downloads the photo again.
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", chat.id),
                 &token,
             ))
             .await;

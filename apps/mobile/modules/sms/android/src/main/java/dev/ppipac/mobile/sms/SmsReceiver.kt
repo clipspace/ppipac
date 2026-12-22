@@ -20,6 +20,9 @@ private const val TAG = "ppipac-sms"
 class SmsReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+    // No gateway config (never enabled, unlinked or logged out): nothing may
+    // be queued, or it would upload under the next account.
+    if (SmsStore.readConfig(context) == null) return
     val parts = try {
       Telephony.Sms.Intents.getMessagesFromIntent(intent)
     } catch (error: Exception) {
@@ -41,7 +44,7 @@ class SmsReceiver : BroadcastReceiver() {
     Thread {
       try {
         val address = SmsUtil.normalizeAddress(context, addressRaw)
-        val providerId = "rcv:" + SmsUtil.sha1("$dateMs|$address|$body")
+        val providerId = SmsLogic.receivedProviderId(dateMs, address, body)
         val message = inboundMessage(providerId, address, body, dateMs, "in")
         val added = SmsStore.enqueueInbound(context, listOf(message))
         // Arm the retry alarm before any network call: even if this receiver is
@@ -50,8 +53,12 @@ class SmsReceiver : BroadcastReceiver() {
         if (added > 0) SmsEvents.emitIncoming(address, body, dateMs)
 
         // Upload immediately when the server is reachable; otherwise the row
-        // stays in the persisted queue and the retry alarm takes over.
-        val result = SmsSync.drainPendingInbound(context)
+        // stays in the persisted queue and the retry alarm takes over. A
+        // receiver has a short goAsync window, so one batch and short
+        // timeouts only; the next wake continues from the persisted queue.
+        val result = SmsHttp.withShortTimeouts {
+          SmsSync.drainPendingInbound(context, maxBatches = 1)
+        }
         val remaining = (result["remaining"] as? Number)?.toInt() ?: 0
         if (remaining > 0) SmsScheduler.scheduleIfPending(context)
       } catch (error: Throwable) {
@@ -67,6 +74,7 @@ class SmsReceiver : BroadcastReceiver() {
 class SmsSentReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val commandId = intent.getStringExtra(EXTRA_COMMAND_ID) ?: return
+    if (SmsStore.readConfig(context) == null) return
     val ok = resultCode == android.app.Activity.RESULT_OK
     val error = if (ok) null else SmsSender.sentError(resultCode)
     val pending = goAsync()
@@ -74,7 +82,9 @@ class SmsSentReceiver : BroadcastReceiver() {
       try {
         SmsStore.enqueueAck(context, commandId, if (ok) "sent" else "failed", error)
         SmsScheduler.scheduleIfPending(context)
-        SmsSync.drainPendingAcks(context)
+        SmsHttp.withShortTimeouts {
+          SmsSync.drainPendingAcks(context, maxAcks = 5)
+        }
         SmsScheduler.scheduleIfPending(context)
       } catch (error: Throwable) {
         Log.w(TAG, "could not flush the SMS sent ack", error)
@@ -95,12 +105,15 @@ class SmsSentReceiver : BroadcastReceiver() {
 class SmsDeliveredReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val commandId = intent.getStringExtra(EXTRA_COMMAND_ID) ?: return
+    if (SmsStore.readConfig(context) == null) return
     val pending = goAsync()
     Thread {
       try {
         SmsStore.enqueueAck(context, commandId, "delivered", null)
         SmsScheduler.scheduleIfPending(context)
-        SmsSync.drainPendingAcks(context)
+        SmsHttp.withShortTimeouts {
+          SmsSync.drainPendingAcks(context, maxAcks = 5)
+        }
         SmsScheduler.scheduleIfPending(context)
       } catch (error: Throwable) {
         Log.w(TAG, "could not flush the SMS delivery ack", error)
@@ -120,6 +133,13 @@ class SmsDeliveredReceiver : BroadcastReceiver() {
 /** Alarm retry for the persisted inbound queue and unsent command acks. */
 class SmsRetryReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (SmsStore.readConfig(context) == null) {
+      // Unlinked/logged out: drop the alarm and the stale queue instead of
+      // retrying forever without credentials.
+      SmsStore.clearAll(context)
+      SmsScheduler.cancel(context)
+      return
+    }
     // Re-arm before starting I/O so a process death mid-drain does not drop
     // the only pending retry.
     SmsScheduler.scheduleIfPending(context)
@@ -150,6 +170,10 @@ class SmsBootReceiver : BroadcastReceiver() {
       Intent.ACTION_MY_PACKAGE_REPLACED,
       -> Unit
       else -> return
+    }
+    if (SmsStore.readConfig(context) == null) {
+      SmsScheduler.cancel(context)
+      return
     }
     // Re-arm before starting I/O so a process death mid-sync does not drop
     // the only pending retry.

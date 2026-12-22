@@ -116,17 +116,26 @@ internal object SmsImport {
           else -> continue
         }
 
-        val smsId = "sms:$providerId"
-        // The row may already be waiting in the queue from an earlier failed
-        // import; posting it again would duplicate the message.
-        if (smsId in knownInbound) continue
-
         val address = SmsUtil.normalizeAddress(
           app,
           if (addressIndex >= 0) cursor.getString(addressIndex) else null,
         )
         val body = if (bodyIndex >= 0) cursor.getString(bodyIndex).orEmpty() else ""
-        batch.add(inboundMessage(smsId, address, body, dateMs, direction, status))
+        // Inbound rows use the same content-hash id as the live receiver, so a
+        // message that arrived live and is imported later dedupes by id. Sent
+        // rows keep the stable provider row id (they reconcile with the
+        // ppipac-sent message by body/timestamp on the server).
+        val smsId = if (direction == "in") {
+          SmsLogic.receivedProviderId(dateMs, address, body)
+        } else {
+          SmsLogic.importProviderId(providerId)
+        }
+        // The row may already be waiting in the queue from an earlier failed
+        // import; posting it again would duplicate the message.
+        if (smsId in knownInbound) continue
+
+        batch.add(inboundMessage(smsId, address, body, dateMs, direction, status, import = true))
+        knownInbound.add(smsId)
         imported++
         if (dateMs > batchMaxDate || (dateMs == batchMaxDate && providerId > batchMaxId)) {
           batchMaxDate = dateMs

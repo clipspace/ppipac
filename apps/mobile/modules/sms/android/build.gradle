@@ -16,3 +16,8 @@ android {
     versionName "1.0.0"
   }
 }
+
+dependencies {
+  // Plain JVM tests for the pure bookkeeping in SmsLogic (no Android deps).
+  testImplementation "junit:junit:4.13.2"
+}

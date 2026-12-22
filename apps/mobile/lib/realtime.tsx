@@ -26,6 +26,7 @@ import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { useAuth } from "./auth";
 import { clearAvatarFailures } from "./avatars";
+import { openChat } from "./chat-nav";
 import {
   mergePollUpdate,
   normalizeAccount,
@@ -50,6 +51,7 @@ import {
   applyNoticeOps,
   coalesceRealtimeEvents,
   REALTIME_BATCH_MS,
+  runRealtimeEvents,
   shouldFlushRealtimeEvent,
   type NoticeOp,
   type RealtimeEvent,
@@ -386,7 +388,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
         }
         case "chat.deleted": {
-          const removedId = (data as { chat_id?: string } | null)?.chat_id;
+          const event = data as {
+            chat_id?: string;
+            canonical_chat_id?: string;
+          } | null;
+          const removedId = event?.chat_id;
           if (!removedId) return;
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
           queryClient.setQueryData(
@@ -396,8 +402,15 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           queryClient.removeQueries({ queryKey: queryKeys.messages(removedId) });
           scheduleQueryCacheSave();
           if (pathnameRef.current?.endsWith(`/chat/${removedId}`)) {
-            // The open conversation no longer exists; return to the inbox.
-            router.replace("/(app)");
+            const canonical = event?.canonical_chat_id;
+            if (canonical && canonical !== removedId) {
+              // The chat was merged into a surviving one (LID alias): follow
+              // the messages instead of dropping the reader in the inbox.
+              openChat(router, canonical);
+            } else {
+              // The open conversation no longer exists; return to the inbox.
+              router.replace("/(app)");
+            }
           }
           return;
         }
@@ -758,9 +771,13 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     const batch = coalesceRealtimeEvents(eventQueue.current);
     eventQueue.current = [];
     const notices: NoticeOp<MessageNotice>[] = [];
-    for (const event of batch) {
-      handleEventRef.current(event.type, event.data, notices);
-    }
+    runRealtimeEvents(
+      batch,
+      (event) => handleEventRef.current(event.type, event.data, notices),
+      (error, event) => {
+        console.warn("realtime handler failed", event.type, error);
+      },
+    );
     if (notices.length > 0) {
       setNotice((current) => applyNoticeOps(current, notices));
     }
