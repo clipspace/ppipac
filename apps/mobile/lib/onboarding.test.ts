@@ -33,11 +33,15 @@ vi.mock("expo-file-system", () => ({
       if (store.readOnly) throw new Error(`read-only ${this.name}`);
       store.files.set(this.name, text);
     }
+    delete() {
+      store.files.delete(this.name);
+    }
   },
 }));
 
 import {
   APPEARANCE_MODES,
+  hasStoredAppearanceMode,
   readAppearanceMode,
   writeAppearanceMode,
 } from "./appearance";
@@ -95,9 +99,12 @@ describe("the onboarding-needed predicate", () => {
     store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
     const { shouldShowOnboarding } = await onboarding();
     expect(shouldShowOnboarding()).toBe(false);
-    // Reading migrates the legacy default to yord and writes v2 once.
+    // Reading migrates the legacy default to yord, writes v2 once and removes
+    // the legacy file; the gate still sees a stored mode.
     expect(readAppearanceMode()).toBe("yord");
     expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+    expect(hasStoredAppearanceMode()).toBe(true);
   });
 
   it("keeps the step open after a card tap, so the picker comes back", async () => {

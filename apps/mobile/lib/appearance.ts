@@ -425,9 +425,11 @@ function fileByName(name: string): File | null {
 
 /**
  * Read a pre-v2 file once: `"ppipac"` was the legacy default, so it becomes
- * YORD like an unknown/unreadable value; any other valid mode is kept. The
- * result is written to v2 so the migration happens exactly once and an
- * explicit `"ppipac"` chosen later in v2 is never re-migrated.
+ * YORD like an unknown/unreadable/corrupt value; any other valid mode is kept.
+ * The result is written to v2 so the migration happens exactly once and an
+ * explicit `"ppipac"` chosen later in v2 is never re-migrated. The legacy file
+ * is only deleted after v2 was written, so `hasStoredAppearanceMode` reflects
+ * the v2 store and a failed write can retry on the next read.
  */
 function migrateLegacyAppearance(): AppearanceMode {
   let legacy: File | null = null;
@@ -443,28 +445,49 @@ function migrateLegacyAppearance(): AppearanceMode {
     const stored = legacy.textSync().trim();
     if (isAppearanceMode(stored) && stored !== "ppipac") migrated = stored;
   } catch {
+    // Unreadable or corrupt legacy file: keep the default instead of guessing
+    // (never overwriting an explicit v2 value, which is checked before this).
     migrated = DEFAULT_APPEARANCE;
   }
   try {
     const file = fileByName(APPEARANCE_FILE);
-    if (file) file.writeSync(migrated);
+    if (!file) return migrated;
+    file.writeSync(migrated);
   } catch {
-    // The migration still applies for this run; the next write retries v2.
+    // The migration still applies for this run; keeping the legacy file lets
+    // the next read retry writing v2.
+    return migrated;
   }
+  removeLegacyAppearanceFile(legacy);
   return migrated;
+}
+
+/** Drop the pre-v2 file once v2 is authoritative. */
+function removeLegacyAppearanceFile(known?: File): void {
+  try {
+    const legacy = known ?? fileByName(LEGACY_APPEARANCE_FILE);
+    if (legacy?.exists) legacy.delete();
+  } catch {
+    // A stray legacy file cannot override v2; leaving it is harmless.
+  }
 }
 
 /**
  * Read at module load; a missing or unreadable file falls back to YORD.
  *
  * A pre-v2 file is migrated once (see `migrateLegacyAppearance`). An existing
- * v2 file is authoritative: an explicit `"ppipac"` in v2 stays ppipac.
+ * v2 file is authoritative: an explicit `"ppipac"` in v2 stays ppipac, and any
+ * leftover legacy file is cleaned up.
  */
 export function readAppearanceMode(): AppearanceMode {
   try {
     const file = fileByName(APPEARANCE_FILE);
     if (!file) return DEFAULT_APPEARANCE;
-    if (file.exists) return parseAppearanceMode(file.textSync());
+    if (file.exists) {
+      const mode = parseAppearanceMode(file.textSync());
+      removeLegacyAppearanceFile();
+      return mode;
+    }
   } catch {
     return DEFAULT_APPEARANCE;
   }

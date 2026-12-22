@@ -31,6 +31,9 @@ vi.mock("expo-file-system", () => ({
     writeSync(text: string) {
       store.files.set(this.name, text);
     }
+    delete() {
+      store.files.delete(this.name);
+    }
   },
 }));
 
@@ -206,45 +209,85 @@ describe("appearance persistence", () => {
     store.unreadable = false;
   });
 
-  it("migrates the legacy default ppipac to yord and writes v2", () => {
+  it("migrates the legacy default ppipac to yord, writes v2 and removes legacy", () => {
     store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
     expect(readAppearanceMode()).toBe("yord");
     expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
-    // The old file is left alone; v2 is the only thing new code writes.
-    expect(store.files.get(LEGACY_APPEARANCE_FILE)).toBe("ppipac");
+    // One-time migration: the old file is gone, so the v2 store decides.
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+    expect(hasStoredAppearanceMode()).toBe(true);
   });
 
-  it("keeps an explicit non-default legacy choice and migrates it", () => {
+  it("keeps an explicit non-default legacy choice and migrates it once", () => {
     for (const id of ["whatsapp", "beeper", "instagram", "yord"] as const) {
       store.files.clear();
       store.files.set(LEGACY_APPEARANCE_FILE, ` ${id} \n`);
       expect(readAppearanceMode(), id).toBe(id);
       expect(store.files.get(APPEARANCE_FILE), id).toBe(id);
+      expect(store.files.has(LEGACY_APPEARANCE_FILE), id).toBe(false);
+      expect(hasStoredAppearanceMode(), id).toBe(true);
     }
   });
 
-  it("migrates an unknown or unreadable legacy value to yord", () => {
+  it("migrates an unknown or unreadable legacy value to yord and cleans it up", () => {
     store.files.set(LEGACY_APPEARANCE_FILE, "myspace");
     expect(readAppearanceMode()).toBe("yord");
     expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+    expect(hasStoredAppearanceMode()).toBe(true);
 
+    // Corrupt / unreadable legacy content: keep the default YORD but still
+    // finish the one-time migration so the legacy key is not left behind.
     store.files.clear();
     store.files.set(LEGACY_APPEARANCE_FILE, "beeper");
     store.unreadable = true;
     expect(readAppearanceMode()).toBe("yord");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
     store.unreadable = false;
+    expect(hasStoredAppearanceMode()).toBe(true);
   });
 
-  it("never re-migrates an explicit ppipac stored in v2", () => {
-    store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
-    store.files.set(APPEARANCE_FILE, "ppipac");
+  it("retries the migration when writing v2 fails, keeping the legacy file", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "instagram");
+    const write = vi.spyOn(store.files, "set").mockImplementation(() => {
+      throw new Error("read-only");
+    });
+    expect(readAppearanceMode()).toBe("instagram");
+    expect(store.files.has(APPEARANCE_FILE)).toBe(false);
+    expect(store.files.get(LEGACY_APPEARANCE_FILE)).toBe("instagram");
+    write.mockRestore();
+
+    expect(readAppearanceMode()).toBe("instagram");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("instagram");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+  });
+
+  it("is idempotent and never lets a legacy file override an explicit v2 choice", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "whatsapp");
+    expect(readAppearanceMode()).toBe("whatsapp");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("whatsapp");
+    // Re-running the read keeps the migrated value and writes nothing new.
+    expect(readAppearanceMode()).toBe("whatsapp");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+
+    // An explicit v2 choice (ppipac is no longer the legacy default) stays.
+    writeAppearanceMode("ppipac");
     expect(readAppearanceMode()).toBe("ppipac");
     expect(store.files.get(APPEARANCE_FILE)).toBe("ppipac");
 
-    // Even a legacy file written later cannot override an existing v2 choice.
+    // Even a legacy file that reappears cannot override v2; v2 stays and the
+    // stale legacy file is cleaned up.
+    store.files.set(LEGACY_APPEARANCE_FILE, "beeper");
+    expect(readAppearanceMode()).toBe("ppipac");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("ppipac");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+
+    store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
     store.files.set(APPEARANCE_FILE, "instagram");
     expect(readAppearanceMode()).toBe("instagram");
     expect(store.files.get(APPEARANCE_FILE)).toBe("instagram");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
   });
 
   it("never writes the palette file, and vice versa", () => {

@@ -44,6 +44,7 @@ import {
 } from "@/lib/palettes";
 import type { SchemePreference } from "@/lib/scheme";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { appearanceTag } from "@/lib/onboarding";
 import { colors, scheme as activeScheme } from "@/lib/theme";
 
 const APPEARANCE_NOTE_KEYS: Record<AppearanceMode, TranslationKey> = {
@@ -188,6 +189,7 @@ export function AppearanceSection() {
               <AppearanceCard
                 name={entry.name}
                 note={t(APPEARANCE_NOTE_KEYS[entry.id])}
+                tag={appearanceTag(entry.id) || undefined}
                 active={entry.id === mode}
                 tokens={appearancePreviewTokens(
                   entry.id,

@@ -156,6 +156,13 @@ export interface OnboardingChoice {
   original: boolean;
 }
 
+/** Short chip next to a card title, shared by the pickers. */
+export function appearanceTag(id: AppearanceMode): string {
+  if (id === "yord") return "Default";
+  if (id === "ppipac") return "Original";
+  return "";
+}
+
 /**
  * The five cards, in a fixed order with YORD first as the default and ppipac
  * as the original. ppipac's note is built from the palette the user actually
@@ -169,7 +176,7 @@ export function onboardingChoices(palette: Palette): OnboardingChoice[] {
         id: mode.id,
         name: mode.name,
         note: mode.note,
-        tag: "Default",
+        tag: appearanceTag(mode.id),
         original: false,
       };
     }
@@ -178,7 +185,7 @@ export function onboardingChoices(palette: Palette): OnboardingChoice[] {
         id: mode.id,
         name: mode.name,
         note: mode.note,
-        tag: "",
+        tag: appearanceTag(mode.id),
         original: false,
       };
     }
@@ -186,7 +193,7 @@ export function onboardingChoices(palette: Palette): OnboardingChoice[] {
       id: mode.id,
       name: `${mode.name} — the original`,
       note: `The original ppipac look — ${palette.name.toLowerCase()}: ${palette.note.toLowerCase()}. Follows your palette.`,
-      tag: "Original",
+      tag: appearanceTag(mode.id),
       original: true,
     };
   });

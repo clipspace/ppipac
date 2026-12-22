@@ -93,6 +93,24 @@ describe("dictionary completeness", () => {
   });
 });
 
+describe("welcome copy", () => {
+  it("does not hard-code the number of looks in any locale", () => {
+    const counts =
+      /four|quatre|cuatro|vier|quattro|cztery|quatro|dört|четыре|чотири|čtyři|štyri|4 つ|네 가지|四种|bốn/i;
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(dictionaries[locale]["welcome.lede"], locale).not.toMatch(counts);
+    }
+  });
+
+  it("separates YORD from the imitation looks in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(dictionaries[locale]["welcome.originalNote"], locale).toContain(
+        "YORD",
+      );
+    }
+  });
+});
+
 describe("registration limit copy", () => {
   it("describes unlimited accounts in every locale", () => {
     for (const locale of SUPPORTED_LOCALES) {
