@@ -568,6 +568,13 @@ async fn broadcast_chat(
     Ok(dto)
 }
 
+fn broadcast_chat_deleted(state: &AppState, user_id: Uuid, chat_id: Uuid) {
+    state.ws.broadcast(
+        user_id,
+        json!({"type": "chat.deleted", "data": {"chat_id": chat_id}}),
+    );
+}
+
 /// Scheduler-facing wrapper: broadcasts the same `chat.updated` payload as the
 /// HTTP handlers without exposing `ChatDto` outside this module.
 pub(crate) async fn broadcast_chat_update(
@@ -2286,6 +2293,11 @@ struct SyncResponse {
     whatsapp: WhatsAppStatus,
     cursor: String,
     has_more: bool,
+    /// Chats merged away since the cursor. Kept separate from `chats` because
+    /// a deletion has no row to upsert; clients drop these ids after applying
+    /// the upserts above.
+    #[serde(default)]
+    deleted_chat_ids: Vec<String>,
 }
 
 fn rfc3339_ms(timestamp: DateTime<Utc>) -> String {
@@ -2388,6 +2400,9 @@ async fn sync(
     }
 
     let changed_chats = storage.chats_since(since_ms, SYNC_MESSAGE_LIMIT).await?;
+    let deleted_chats = storage
+        .deleted_chats_since(since_ms, SYNC_MESSAGE_LIMIT)
+        .await?;
     let contacts = storage.contacts_since(since_ms, SYNC_MESSAGE_LIMIT).await?;
     let whatsapp = current_whatsapp_status(&state, session.user.id).await?;
 
@@ -2399,10 +2414,16 @@ async fn sync(
     // When the message cap is hit, the cursor must stay on the newest message
     // we actually returned so the next page does not skip changes.
     let message_cursor = messages.iter().map(|message| message.updated_at).max();
+    let deletion_cursor = deleted_chats
+        .iter()
+        .map(|(_, deleted_at)| *deleted_at)
+        .max()
+        .and_then(DateTime::from_timestamp_millis);
     let other_cursor = chats
         .iter()
         .map(|chat| chat.chat.updated_at)
         .chain(contacts.iter().map(|contact| contact.updated_at))
+        .chain(deletion_cursor)
         .max();
     let cursor_at = if has_more {
         message_cursor
@@ -2411,6 +2432,18 @@ async fn sync(
     }
     .unwrap_or(since);
 
+    // Upserts win over deletions if an id ever appears in both sets: a live
+    // chat must never be dropped by a stale tombstone.
+    let deleted_chat_ids = deleted_chats
+        .into_iter()
+        .map(|(chat_id, _)| chat_id)
+        .filter(|chat_id| {
+            !chats
+                .iter()
+                .any(|chat| chat.chat.id.to_string() == *chat_id)
+        })
+        .collect();
+
     Ok(Json(SyncResponse {
         chats,
         messages,
@@ -2418,6 +2451,7 @@ async fn sync(
         whatsapp,
         cursor: rfc3339_ms(cursor_at),
         has_more,
+        deleted_chat_ids,
     }))
 }
 
@@ -3185,7 +3219,33 @@ async fn send_message(
     Json(input): Json<SendMessageInput>,
 ) -> Result<(StatusCode, Json<Message>), AppError> {
     let storage = state.storage_for(&session.user).await?;
-    let chat = load_chat(&storage, id).await?;
+    let mut chat = load_chat(&storage, id).await?;
+    // A chat row may still be keyed by a LID even though an alias already names
+    // its phone JID. Route the send (and the optimistic row) through the
+    // canonical chat so the bridge echo lands on the same row.
+    if let Some(remote_id) = chat.remote_id.clone() {
+        if let Some(canonical) = storage
+            .canonical_remote_id(&remote_id, chat.account_id)
+            .await?
+        {
+            if canonical != remote_id {
+                let outcome = storage
+                    .learn_lid_alias(&remote_id, &canonical, chat.account_id)
+                    .await?;
+                if let Some(alias_id) = outcome.merged_chat_id {
+                    state.search.drop_user(session.user.id).await;
+                    broadcast_chat_deleted(&state, session.user.id, alias_id);
+                }
+                if let Some(canonical_id) = outcome.canonical_chat_id {
+                    if let Some(canonical_chat) = storage.get_chat(canonical_id).await? {
+                        if canonical_chat.id != chat.id {
+                            chat = canonical_chat;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
 
     if input.media_ids.len() > 1 {
@@ -8761,17 +8821,12 @@ async fn resolve_message_for_event(
 }
 
 async fn upsert_chat_event(
+    state: &AppState,
     storage: &UserStorage,
+    user_id: Uuid,
     event: &ChatEvent,
     context: EventContext,
 ) -> Result<Chat, AppError> {
-    // A bridge that knows both spellings hands us the LID alias; keep it so a
-    // late LID event finds this chat even after the original row is gone.
-    if let Some(lid) = event.lid_remote_id.as_deref() {
-        storage
-            .upsert_chat_alias(lid, &event.remote_id, context.account_id)
-            .await?;
-    }
     // Route through an existing alias: a LID chat event must update the merged
     // chat, not recreate the row the merge just deleted.
     let remote_id = match storage
@@ -8808,24 +8863,50 @@ async fn upsert_chat_event(
             chat = storage.set_chat_muted_until(chat.id, until).await?;
         }
     }
+    // A bridge that knows both spellings hands us the LID alias. Learn it after
+    // the chat upsert so a LID-only event creates the canonical row first and
+    // the merge can fold the old LID row into it immediately.
+    if let Some(lid) = event.lid_remote_id.as_deref() {
+        let outcome = storage
+            .learn_lid_alias(lid, &event.remote_id, context.account_id)
+            .await?;
+        if let Some(alias_id) = outcome.merged_chat_id {
+            state.search.drop_user(user_id).await;
+            broadcast_chat_deleted(state, user_id, alias_id);
+        }
+        if let Some(canonical_id) = outcome.canonical_chat_id {
+            if let Some(canonical) = storage.get_chat(canonical_id).await? {
+                chat = canonical;
+            }
+        }
+    }
     Ok(chat)
 }
 
 async fn upsert_contacts_event(
+    state: &AppState,
     storage: &UserStorage,
+    user_id: Uuid,
     contacts: Vec<ContactEvent>,
     context: EventContext,
 ) -> Result<(), AppError> {
     // A contact event often carries the address-book name before the chat
     // metadata does; use it to repair a direct chat stuck on a phone number.
+    let mut merges = Vec::new();
+    let mut renames = Vec::new();
     for contact in &contacts {
         if let Some(lid) = contact.lid_remote_id.as_deref() {
-            storage
-                .upsert_chat_alias(lid, &contact.remote_id, context.account_id)
+            let outcome = storage
+                .learn_lid_alias(lid, &contact.remote_id, context.account_id)
                 .await?;
+            if let (Some(alias_id), Some(canonical_id)) =
+                (outcome.merged_chat_id, outcome.canonical_chat_id)
+            {
+                merges.push((alias_id, canonical_id));
+            }
         }
         if let Some(name) = contact.name.as_deref() {
-            storage.rename_direct_chat(&contact.remote_id, name).await?;
+            renames.push((contact.remote_id.clone(), name.to_owned()));
         }
     }
     let contacts = contacts
@@ -8837,7 +8918,24 @@ async fn upsert_contacts_event(
             avatar_url: contact.avatar_url,
         })
         .collect();
-    storage.upsert_contacts(contacts).await
+    storage.upsert_contacts(contacts).await?;
+    for (remote_id, name) in renames {
+        storage.rename_direct_chat(&remote_id, &name).await?;
+    }
+    // Apply the removal after the contact upserts so a client never loses the
+    // surviving chat while the canonical row is still being written.
+    let mut dropped_search = false;
+    for (alias_id, canonical_id) in merges {
+        if !dropped_search {
+            state.search.drop_user(user_id).await;
+            dropped_search = true;
+        }
+        broadcast_chat_deleted(state, user_id, alias_id);
+        if let Some(canonical) = storage.get_chat(canonical_id).await? {
+            broadcast_chat(state, storage, user_id, canonical).await?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_event_id(event_id: &str) -> Result<(), AppError> {
@@ -9081,7 +9179,7 @@ async fn bridge_events(
         }
         "chat" => {
             let data = parse_event_data::<ChatEvent>(envelope.data, "chat")?;
-            let mut chat = upsert_chat_event(&storage, &data, context).await?;
+            let mut chat = upsert_chat_event(&state, &storage, user_id, &data, context).await?;
             // Reading elsewhere clears the badge here, but only a zero is
             // trusted: a positive count is the phone's own counter (ppipac
             // tracks its own unread) and `-1` means "marked unread". History
@@ -9166,7 +9264,7 @@ async fn bridge_events(
         }
         "contacts" => {
             let data = parse_event_data::<ContactsEvent>(envelope.data, "contacts")?;
-            upsert_contacts_event(&storage, data.contacts, context).await?;
+            upsert_contacts_event(&state, &storage, user_id, data.contacts, context).await?;
         }
         "group" => {
             let data = parse_event_data::<GroupEvent>(envelope.data, "group")?;
@@ -9223,10 +9321,11 @@ async fn bridge_events(
         "history" => {
             let data = parse_event_data::<HistoryEvent>(envelope.data, "history")?;
             for chat_event in &data.chats {
-                let chat = upsert_chat_event(&storage, chat_event, context).await?;
+                let chat =
+                    upsert_chat_event(&state, &storage, user_id, chat_event, context).await?;
                 broadcast_chat(&state, &storage, user_id, chat).await?;
             }
-            upsert_contacts_event(&storage, data.contacts, context).await?;
+            upsert_contacts_event(&state, &storage, user_id, data.contacts, context).await?;
         }
         other => {
             // Kinds the bridge can emit that this build does not model yet
@@ -9311,7 +9410,7 @@ async fn handle_bridge_message(
     notify: bool,
 ) -> Result<(), AppError> {
     let user_id = user.id;
-    let chat = upsert_chat_event(storage, &event.chat, context).await?;
+    let chat = upsert_chat_event(state, storage, user_id, &event.chat, context).await?;
     // A left group is tombstoned: backlog/replay events must neither store new
     // messages nor wake clients, or a reconnect would resurrect the chat.
     if chat.left_at.is_some() {
@@ -9984,7 +10083,7 @@ async fn handle_call_event(
         unread_count: None,
         historical: false,
     };
-    let chat = upsert_chat_event(storage, &chat_event, context).await?;
+    let chat = upsert_chat_event(state, storage, user.id, &chat_event, context).await?;
     if chat.left_at.is_some() {
         return Ok(());
     }
@@ -17610,6 +17709,75 @@ mod tests {
             .iter()
             .any(|changed| changed["id"] == chat.id.to_string()));
         assert_eq!(body["contacts"].as_array().expect("contacts").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn sync_reports_and_advances_over_merged_away_chat_ids() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "syncdel").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let direct = |remote_id: &str| NewChat {
+            id: None,
+            remote_id: Some(remote_id.to_owned()),
+            title: "Peer".to_owned(),
+            kind: ChatKind::Direct,
+            avatar_url: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        let lid = storage
+            .upsert_chat(direct("123@lid"))
+            .await
+            .expect("lid chat");
+        let pn = storage
+            .upsert_chat(direct("420123@s.whatsapp.net"))
+            .await
+            .expect("pn chat");
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let deleted = body["deleted_chat_ids"]
+            .as_array()
+            .expect("deleted_chat_ids");
+        assert!(
+            deleted.iter().any(|id| id == &lid.id.to_string()),
+            "the merged-away chat id is reported: {body}"
+        );
+        assert!(
+            !deleted.iter().any(|id| id == &pn.id.to_string()),
+            "the surviving chat is never reported deleted: {body}"
+        );
+        let cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        let after_cursor = DateTime::parse_from_rfc3339(&cursor).expect("cursor time")
+            + chrono::Duration::milliseconds(1);
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/sync?since={}",
+                    after_cursor.to_rfc3339_opts(SecondsFormat::Millis, true)
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["deleted_chat_ids"]
+                .as_array()
+                .expect("deleted_chat_ids")
+                .len(),
+            0,
+            "the deletion is not re-sent past the cursor: {body}"
+        );
     }
 
     #[tokio::test]
@@ -29739,7 +29907,7 @@ mod tests {
             source: Source::Whatsapp,
             account_id: None,
         };
-        let chat = upsert_chat_event(&storage, &event, context)
+        let chat = upsert_chat_event(&server.state, &storage, user.id, &event, context)
             .await
             .expect("upsert");
         assert_eq!(chat.id, canonical.id, "the alias routes to the merged chat");
@@ -29752,6 +29920,169 @@ mod tests {
             1,
             "no second chat row is created"
         );
+    }
+
+    #[tokio::test]
+    async fn bridge_chat_event_merges_lid_chat_broadcasts_delete_and_reindexes() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "lid-event-merge").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let lid = storage
+            .upsert_chat(direct_chat("123@lid", "123"))
+            .await
+            .expect("lid chat");
+        let message =
+            seed_message(&storage, lid.id, "wa-lid-merge-1", "needle in the haystack").await;
+        sqlx::query("UPDATE chats SET unread_count = 1 WHERE id = ?")
+            .bind(lid.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("unread");
+
+        // Build the in-memory search index on the LID chat before the merge.
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"][0]["id"], message.id.to_string());
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-lid-chat-merge",
+                json!({
+                    "remote_id": "420123@s.whatsapp.net",
+                    "lid_remote_id": "123@lid",
+                    "title": "+420123",
+                    "kind": "direct",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let pn = storage
+            .get_chat_by_remote_id_scoped("420123@s.whatsapp.net", None)
+            .await
+            .expect("pn lookup")
+            .expect("canonical chat");
+        assert!(storage.get_chat(lid.id).await.expect("chat").is_none());
+        assert!(storage
+            .find_message_by_remote_id(pn.id, "wa-lid-merge-1")
+            .await
+            .expect("message")
+            .is_some());
+        assert_eq!(
+            storage
+                .get_chat(pn.id)
+                .await
+                .expect("chat")
+                .expect("some")
+                .unread_count,
+            1
+        );
+        assert_eq!(
+            storage
+                .canonical_remote_id("123@lid", None)
+                .await
+                .expect("alias"),
+            Some("420123@s.whatsapp.net".to_owned())
+        );
+
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events.iter().any(|(user_id, event)| {
+                *user_id == user.id
+                    && event["type"] == "chat.deleted"
+                    && event["data"]["chat_id"] == lid.id.to_string()
+            }),
+            "chat.deleted for the merged LID chat: {events:?}"
+        );
+
+        // The search index was dropped and rebuilt, so the moved message now
+        // belongs to the canonical chat.
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"][0]["id"], message.id.to_string());
+        assert!(
+            body["chat_refs"][pn.id.to_string()].is_object(),
+            "search chat ref points at the canonical chat: {body}"
+        );
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1, "{body}");
+    }
+
+    #[tokio::test]
+    async fn bridge_contacts_event_merges_lid_chat_and_resolves_contact() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "lid-contact-merge").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let lid = storage
+            .upsert_chat(direct_chat("123@lid", "123"))
+            .await
+            .expect("lid chat");
+        let pn = storage
+            .upsert_chat(direct_chat("420123@s.whatsapp.net", "420123"))
+            .await
+            .expect("pn chat");
+        seed_message(&storage, lid.id, "wa-lid-contact-1", "hello").await;
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-lid-contact-merge",
+                json!({
+                    "contacts": [{
+                        "remote_id": "420123@s.whatsapp.net",
+                        "lid_remote_id": "123@lid",
+                        "name": "Alice",
+                        "phone_number": "+420123",
+                    }]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        assert!(storage.get_chat(lid.id).await.expect("chat").is_none());
+        let merged = storage.get_chat(pn.id).await.expect("chat").expect("some");
+        assert_eq!(merged.title, "Alice");
+        assert_eq!(
+            storage
+                .direct_participant_identity(merged.id, "123@lid", None)
+                .await
+                .expect("identity"),
+            (Some("Alice".to_owned()), Some("+420123".to_owned()))
+        );
+        let contacts = storage.list_contacts().await.expect("contacts");
+        assert!(
+            contacts.iter().all(|contact| {
+                !contact
+                    .phone_number
+                    .as_deref()
+                    .is_some_and(|phone| phone.starts_with("+123"))
+            }),
+            "the LID digit phone never survives: {contacts:?}"
+        );
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events.iter().any(|(user_id, event)| {
+                *user_id == user.id
+                    && event["type"] == "chat.deleted"
+                    && event["data"]["chat_id"] == lid.id.to_string()
+            }),
+            "chat.deleted for the merged LID chat: {events:?}"
+        );
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1, "{body}");
     }
 
     #[tokio::test]
