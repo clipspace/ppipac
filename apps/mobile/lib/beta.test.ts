@@ -276,9 +276,9 @@ describe("normalisation", () => {
       { id: "u2@s.whatsapp.net", name: undefined, options: ["b"] },
     ]);
     expect(votersForOption(parsed!, "a").map((voter) => voter.name)).toEqual(["Ada"]);
-    // The same payload with hidden voters yields counts but no names.
+    // The anonymous flag is data only: voters the bridge sent are still shown.
     const anonymous = { ...parsed!, anonymous: true };
-    expect(votersForOption(anonymous, "a")).toEqual([]);
+    expect(votersForOption(anonymous, "a").map((voter) => voter.name)).toEqual(["Ada"]);
   });
 
   it("keeps voters on screen when an update reports none", () => {
@@ -293,10 +293,30 @@ describe("normalisation", () => {
       totals: [{ option_id: "a", count: 1 }],
     });
     expect(mergePollUpdate(current, incoming).voters).toEqual(current.voters);
-    // A poll that hides voters never keeps names.
+    // An anonymous update keeps the voters it carries instead of blanking them.
+    const anonymous = poll({
+      native: true,
+      anonymous: true,
+      voters: [{ id: "u1", name: "Ada", options: ["a"] }],
+      totals: [
+        { option_id: "a", count: 1 },
+        { option_id: "b", count: 0 },
+      ],
+    });
+    const mergedAnonymous = mergePollUpdate(current, anonymous);
+    expect(mergedAnonymous.voters).toEqual(anonymous.voters);
+    expect(mergedAnonymous.anonymous).toBe(true);
+    // A complete anonymous snapshot with no voter list keeps the known names.
     expect(
-      mergePollUpdate(current, { ...incoming, anonymous: true }).voters,
-    ).toEqual([]);
+      mergePollUpdate(current, {
+        ...incoming,
+        anonymous: true,
+        totals: [
+          { option_id: "a", count: 1 },
+          { option_id: "b", count: 0 },
+        ],
+      }).voters,
+    ).toEqual(current.voters);
   });
 
   it("keeps counts, names and partial state when an incoming update saw no ballots", () => {
@@ -381,8 +401,12 @@ describe("normalisation", () => {
     expect(lowered.voters?.map((voter) => voter.id)).toEqual(["u1"]);
     expect(lowered.counts_partial).toBe(false);
 
-    // Hidden-voter polls still never expose names.
-    expect(mergePollUpdate(current, { ...partial, anonymous: true }).voters).toEqual([]);
+    // An anonymous partial update still keeps and unions the known voters.
+    expect(
+      mergePollUpdate(current, { ...partial, anonymous: true }).voters?.map(
+        (voter) => voter.id,
+      ),
+    ).toEqual(["u1", "u2", "u3"]);
   });
 
   it("falls back to the source when a chat has no source", () => {
@@ -626,8 +650,40 @@ describe("poll helpers", () => {
       "Dee",
     ]);
     expect(votersForOption(p, "b").map((voter) => voter.name)).toEqual(["Cy"]);
-    // A hidden-voter poll keeps its counts but never exposes a voter list.
-    expect(votersForOption({ ...p, anonymous: true }, "a")).toEqual([]);
+    // An anonymous poll still exposes the voters the bridge supplied.
+    expect(
+      votersForOption({ ...p, anonymous: true }, "a").map((voter) => voter.name),
+    ).toEqual(["Ada", "Bob", "Dee"]);
+  });
+
+  it("keeps nameless voters when falling back to vote records", () => {
+    const p = poll({
+      anonymous: true,
+      votes: [
+        {
+          option_id: "a",
+          voter_id: "u1",
+          voter_name: "Ada",
+          at: "2026-01-01T10:00:00Z",
+        },
+        {
+          option_id: "a",
+          voter_id: "u2",
+          at: "2026-01-01T10:01:00Z",
+        },
+        {
+          option_id: "a",
+          voter_id: "u3",
+          voter_name: "  ",
+          at: "2026-01-01T10:02:00Z",
+        },
+      ],
+    });
+    expect(votersForOption(p, "a")).toEqual([
+      { id: "u1", name: "Ada", options: ["a"] },
+      { id: "u2", name: undefined, options: ["a"] },
+      { id: "u3", name: undefined, options: ["a"] },
+    ]);
   });
 
   it("shows real bridge totals instead of dashes once any vote was seen", () => {
@@ -643,11 +699,15 @@ describe("poll helpers", () => {
     expect(pollVoteCount(p)).toBe(11);
   });
 
-  it("shows anonymous totals while hiding who voted", () => {
+  it("shows anonymous totals and the voters the bridge supplied", () => {
     const p = poll({
       anonymous: true,
       native: true,
       votes: [],
+      voters: [
+        { id: "u1", name: "Ada", options: ["a"] },
+        { id: "u2", options: ["b"] },
+      ],
       totals: [
         { option_id: "a", count: 3 },
         { option_id: "b", count: 1 },
@@ -655,7 +715,14 @@ describe("poll helpers", () => {
     });
     expect(pollTotals(p).map((total) => total.count)).toEqual([3, 1]);
     expect(pollVoteCount(p)).toBe(4);
-    expect(votersForOption(p, "a")).toEqual([]);
+    expect(votersForOption(p, "a")).toEqual([
+      { id: "u1", name: "Ada", options: ["a"] },
+    ]);
+    expect(votersForOption(p, "b")).toEqual([
+      { id: "u2", options: ["b"] },
+    ]);
+    // No voters seen still yields an empty list, not a crash.
+    expect(votersForOption(poll({ anonymous: true }), "a")).toEqual([]);
     // The same poll with names still yields totals for everybody.
     expect(pollTotals(poll({
       votes: [

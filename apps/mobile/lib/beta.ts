@@ -1415,7 +1415,8 @@ export function pollVoteCount(poll: Poll): number {
  * sparse update is merged monotonically instead — per-option counts never
  * decrease, voters are unioned by identity, and the result stays marked
  * `counts_partial` as a lower bound. This instance's own ballot is never in
- * the network update, so `votes` is always kept.
+ * the network update, so `votes` is always kept. The `anonymous` flag is kept
+ * as data, but never hides voters: whoever the bridge can name is shown.
  */
 export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   if (!current.native || !incoming.native) return incoming;
@@ -1467,12 +1468,10 @@ export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   };
 
   let voters: PollVoter[];
-  if (incoming.anonymous) {
-    voters = [];
-  } else if (completeSnapshot) {
+  if (completeSnapshot) {
     const positive = totals.some((total) => total.count > 0);
-    // A public snapshot with positive counts but no voter list is an older
-    // bridge that reported totals only — keep the identities already shown.
+    // A snapshot with positive counts but no voter list is an older bridge
+    // that reported totals only — keep the identities already shown.
     voters =
       incomingVoters.length === 0 && positive && currentVoters.length > 0
         ? currentVoters
@@ -1505,7 +1504,7 @@ export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
     anonymous: current.anonymous || incoming.anonymous,
     totals,
     votes: current.votes,
-    voters: current.anonymous || incoming.anonymous ? [] : voters,
+    voters,
     counts_partial: !completeSnapshot,
   };
 }
@@ -1636,27 +1635,30 @@ export function applyPollVote(
 /**
  * The people a poll shows as having picked one option.
  *
- * A native poll now carries `voters` (only when WhatsApp does not hide them);
- * a local poll, or a server that predates the field, keeps identities on
- * `votes` instead. An anonymous poll always answers with nobody: the counts
- * stay, the names do not.
+ * A native poll carries `voters` as far as the bridge could see them —
+ * anonymous polls included; a local poll, or a server that predates the field,
+ * keeps identities on `votes` instead. A voter the server never named is still
+ * returned with their id and no name rather than dropped.
  */
 export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
-  if (poll.anonymous) return [];
   const voters = poll.voters ?? [];
   if (voters.length > 0) {
     return voters.filter((voter) => voter.options.includes(optionId));
   }
   const fromVotes = new Map<string, PollVoter>();
   for (const vote of poll.votes) {
-    if (vote.option_id !== optionId || !vote.voter_name) continue;
-    const entry = fromVotes.get(vote.voter_id) ?? {
+    if (vote.option_id !== optionId) continue;
+    const entry = fromVotes.get(vote.voter_id);
+    if (entry) {
+      const incomingName = vote.voter_name?.trim();
+      if (!entry.name && incomingName) entry.name = incomingName;
+      continue;
+    }
+    fromVotes.set(vote.voter_id, {
       id: vote.voter_id,
-      name: vote.voter_name,
-      options: [],
-    };
-    entry.options.push(optionId);
-    fromVotes.set(vote.voter_id, entry);
+      name: vote.voter_name?.trim() || undefined,
+      options: [optionId],
+    });
   }
   return [...fromVotes.values()];
 }

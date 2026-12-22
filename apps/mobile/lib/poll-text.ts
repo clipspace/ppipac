@@ -15,7 +15,13 @@ import {
   pollVoteCount,
 } from "./beta";
 import { translateCurrent } from "./i18n/locales";
-import type { Capabilities, ChatSource, Poll, PollTotal } from "./types";
+import type {
+  Capabilities,
+  ChatSource,
+  Poll,
+  PollTotal,
+  PollVoter,
+} from "./types";
 
 /**
  * What the ballot looks like this render:
@@ -105,6 +111,35 @@ export function pollFooter(
     : translateCurrent("poll.noVotesSeen");
   const expiry = poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
   return expiry ? `${votes} · ${expiry}` : votes;
+}
+
+/** One voter's display label, falling back when the bridge never named them. */
+export function pollVoterLabel(
+  voter: PollVoter,
+  unknownLabel: string,
+): string {
+  const name = voter.name?.trim();
+  return name ? name : unknownLabel;
+}
+
+export interface PollVoterSummary {
+  /** Labels for the first `limit` voters, in order. */
+  labels: string[];
+  /** Voters left off the inline summary. */
+  extra: number;
+}
+
+/** The inline list under an option: names, with the fallback for unnamed voters. */
+export function pollVoterSummary(
+  voters: readonly PollVoter[],
+  unknownLabel: string,
+  limit = 4,
+): PollVoterSummary {
+  const shown = voters.slice(0, Math.max(0, limit));
+  return {
+    labels: shown.map((voter) => pollVoterLabel(voter, unknownLabel)),
+    extra: Math.max(0, voters.length - shown.length),
+  };
 }
 
 /**
