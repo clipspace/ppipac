@@ -11376,7 +11376,21 @@ async fn handle_receipt(
                 if gate.gated() {
                     // All-members promotion happens after readers are stored
                     // and accumulated across receipts. Never clear partial
-                    // readers here.
+                    // readers here, but a real named read still proves a
+                    // rejected send reached someone: recover `failed` to
+                    // `delivered` without claiming the whole group read it.
+                    if target.status == DeliveryStatus::Failed
+                        && messages_with_event_readers.contains(&target.message_id)
+                        && storage
+                            .promote_status(target.message_id, DeliveryStatus::Delivered)
+                            .await?
+                    {
+                        applied.push((
+                            target.chat_id,
+                            target.message_id,
+                            DeliveryStatus::Delivered,
+                        ));
+                    }
                     continue;
                 }
                 // Member list has not synced (zero participant rows): keep the
@@ -11519,9 +11533,23 @@ async fn handle_receipt(
 
     // Broadcast per chat and honest status so clients receive the shape they
     // already expect, plus the readers so the bubble can show "Seen by"
-    // without a refetch. A partial group read keeps the prior status.
+    // without a refetch. A partial group read keeps the prior status. Collapse
+    // applied transitions per message so a failed -> delivered -> read receipt
+    // broadcasts only the final status.
     let mut grouped: Vec<(Uuid, DeliveryStatus, Vec<Uuid>, Vec<Value>)> = Vec::new();
-    for (chat_id, message_id, applied_status) in applied {
+    let mut changed_messages: Vec<(Uuid, Uuid)> = Vec::new();
+    for (chat_id, message_id, _) in &applied {
+        if !changed_messages
+            .iter()
+            .any(|(_, existing)| existing == message_id)
+        {
+            changed_messages.push((*chat_id, *message_id));
+        }
+    }
+    for (chat_id, message_id) in changed_messages {
+        let Some(&applied_status) = effective_status.get(&message_id) else {
+            continue;
+        };
         match grouped
             .iter_mut()
             .find(|(id, status, _, _)| *id == chat_id && *status == applied_status)
@@ -31168,6 +31196,113 @@ mod tests {
             body["messages"][0].get("reads").is_none(),
             "no readers were stored: {body}"
         );
+    }
+
+    /// A named partial group read still proves a rejected send reached someone:
+    /// it recovers `failed` to `delivered` without claiming the whole group read.
+    #[tokio::test]
+    async fn bridge_group_partial_read_recovers_failed_to_delivered() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "group-failed-partial").await;
+        let chat_remote = "120363042000000014@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-group-failed-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Failed", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-group-failed-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "rejected then delivered",
+                        "view_once": false,
+                        "status": "failed",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-group-failed-members",
+                json!({
+                    "remote_id": chat_remote,
+                    "participants": [
+                        {"remote_id": "111@s.whatsapp.net", "name": "Ina"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+
+        // One of two reads: failed -> delivered, still not read.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-group-failed-partial",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-group-failed-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": [{
+                        "message_remote_id": "wa-group-failed-1",
+                        "user_remote_id": "111@s.whatsapp.net",
+                        "timestamp": "2026-12-14T09:34:36Z",
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        assert_eq!(
+            body["messages"][0]["reads"]
+                .as_array()
+                .expect("reads")
+                .len(),
+            1
+        );
+
+        // Second of two reads: now read.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-group-failed-complete",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-group-failed-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:37Z",
+                    "readers": [{
+                        "message_remote_id": "wa-group-failed-1",
+                        "user_remote_id": "222@lid",
+                        "timestamp": "2026-12-14T09:34:37Z",
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
     }
 
     /// LID/PN twins count as one person and the own account never counts as a
