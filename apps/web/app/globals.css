@@ -110,7 +110,7 @@ html[data-appearance="yord"][data-appearance-scheme="dark"] {
   --color-bubble-in-soft: #a4a3a6;
   --color-bubble-out: #ec2555;
   --color-bubble-out-ink: #000000;
-  --color-bubble-out-soft: #ffffff;
+  --color-bubble-out-soft: #000000;
   --color-backdrop: #000000;
 }
 
@@ -710,6 +710,11 @@ html[data-appearance="yord"] .qr-frame {
   border-radius: 0;
 }
 
+/* The YORD display face ships as Unbounded 700; align .font-display headings. */
+html[data-appearance="yord"] .font-display {
+  font-weight: 700;
+}
+
 /* Beeper extras: avatar shape, emoji-only bubbles and the chat wallpaper. */
 .avatar {
   border-radius: 9999px;
@@ -781,6 +786,10 @@ html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .msg-sender 
 
 html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-sender {
   color: var(--color-bubble-out-ink);
+}
+
+html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-sender {
+  color: var(--color-ink);
 }
 
 html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote {

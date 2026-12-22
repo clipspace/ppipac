@@ -21,7 +21,7 @@ import {
   groupMessages,
 } from "@/lib/format";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
-import { isEmojiOnly } from "@/lib/appearance-choices";
+import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
 import { isApiError } from "@/lib/api";
 import type {
   BridgeAccount,
@@ -467,8 +467,10 @@ export function Conversation({
                       group.messages[0] ?? group.messages[lastIndex]!;
                     const sender = senderName(firstMessage, chat);
                     const emojiOnlyGroup =
-                      group.messages.some((message) => message.text) &&
-                      group.messages.every((message) => isEmojiOnly(message.text));
+                      group.messages.length > 0 &&
+                      group.messages.every((message) =>
+                        isPlainEmojiOnlyMessage(message),
+                      );
                     const showSenderAvatar =
                       !outgoing &&
                       (chat.kind === "group" || chat.kind === "channel") &&

@@ -28,6 +28,11 @@ import {
   type CustomPaletteChoice,
   type CustomRole,
 } from "@/lib/palette-custom";
+import {
+  customDraftAfterCancel,
+  customDraftFor,
+  customTilePalette,
+} from "@/lib/appearance-picker-state";
 import { schemePalette } from "@/lib/palette-color";
 import {
   paletteById,
@@ -132,37 +137,24 @@ export function AppearancePicker() {
 
   const [customOpen, setCustomOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState<CustomPaletteChoice>(() =>
-    customPalette ??
-    customChoiceFrom(
-      paletteById(
-        paletteSelection && paletteSelection !== "custom"
-          ? paletteSelection
-          : "graphite",
-      ),
-    ),
+    customDraftFor(customPalette, paletteSelection),
   );
   const [wallpaperError, setWallpaperError] = useState<string | null>(null);
   const [paletteError, setPaletteError] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!customOpen) return;
-    setCustomDraft(
-      customPalette ??
-        customChoiceFrom(
-          paletteById(
-            paletteSelection && paletteSelection !== "custom"
-              ? paletteSelection
-              : "graphite",
-          ),
-        ),
-    );
-    // Only reseed when the editor is opened; edits stay in local draft.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customOpen]);
+    setCustomDraft(customDraftFor(customPalette, paletteSelection));
+  }, [customOpen, customPalette, paletteSelection]);
 
   const customDerived = deriveCustomPalette(customDraft);
-  const customPreview = paletteById("custom", customDraft);
+  const customPreview = customTilePalette(customPalette);
+
+  function applySetting(saved: boolean): boolean {
+    setSettingsError(saved ? null : t("appearance.storageSaveFailed"));
+    return saved;
+  }
 
   function choosePalette(selection: PaletteSelection) {
     setPaletteError(null);
@@ -198,6 +190,11 @@ export function AppearancePicker() {
 
   return (
     <div className="mt-4 space-y-6">
+      {settingsError ? (
+        <p className="text-xs text-danger" role="alert">
+          {settingsError}
+        </p>
+      ) : null}
       <div>
         <div
           role="radiogroup"
@@ -218,7 +215,7 @@ export function AppearancePicker() {
                 type="button"
                 role="radio"
                 aria-checked={active}
-                onClick={() => setMode(preset.id as AppearanceMode)}
+                onClick={() => applySetting(setMode(preset.id as AppearanceMode))}
                 className={`rounded-card border p-2.5 text-left transition-colors ${
                   active
                     ? "border-signal bg-paper-raised"
@@ -280,7 +277,7 @@ export function AppearancePicker() {
               key={option}
               type="button"
               aria-pressed={schemePreference === option}
-              onClick={() => setSchemePreference(option)}
+              onClick={() => applySetting(setSchemePreference(option))}
               className={`min-h-8 px-3 text-xs font-medium ${
                 schemePreference === option
                   ? "bg-ink text-paper"
@@ -368,7 +365,7 @@ export function AppearancePicker() {
                 : "border-rule hover:border-edge"
             }`}
           >
-            {customPalette ? (
+            {customPalette && customPreview ? (
               <PaletteSwatch palette={schemePalette(customPreview, scheme)} />
             ) : (
               <span className="grid h-11 w-full place-items-center rounded-control bg-paper-sunk text-xs text-moss">
@@ -541,7 +538,12 @@ export function AppearancePicker() {
               </button>
               <button
                 type="button"
-                onClick={() => setCustomOpen(false)}
+                onClick={() => {
+                  setCustomDraft(
+                    customDraftAfterCancel(customPalette, paletteSelection),
+                  );
+                  setCustomOpen(false);
+                }}
                 className="min-h-8 rounded-control border border-rule px-3 text-xs font-medium text-moss hover:text-ink"
               >
                 {t("common.cancel")}
@@ -627,7 +629,7 @@ export function AppearancePicker() {
               key={shape}
               type="button"
               aria-pressed={extras.avatarShape === shape}
-              onClick={() => setAvatarShape(shape)}
+              onClick={() => applySetting(setAvatarShape(shape))}
               className={`min-h-8 px-3 text-xs font-medium ${
                 extras.avatarShape === shape
                   ? "bg-ink text-paper"
@@ -657,7 +659,9 @@ export function AppearancePicker() {
           role="switch"
           aria-checked={extras.emojiOnlyBackground}
           aria-labelledby="appearance-emoji-label"
-          onClick={() => setEmojiOnlyBackground(!extras.emojiOnlyBackground)}
+          onClick={() =>
+            applySetting(setEmojiOnlyBackground(!extras.emojiOnlyBackground))
+          }
           className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
             extras.emojiOnlyBackground
               ? "border-signal bg-signal"

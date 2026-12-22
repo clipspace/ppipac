@@ -201,6 +201,31 @@ export function isEmojiOnly(text: string | null | undefined): boolean {
   return parseEmoji(text).emojiOnly;
 }
 
+/** The fields needed to decide whether a message is plain emoji-only text. */
+export interface EmojiCandidateMessage {
+  kind?: string | null;
+  text?: string | null;
+  media?: unknown;
+  poll?: unknown;
+  deleted?: boolean;
+  reply_to?: string | null;
+}
+
+/**
+ * True only for a plain text message whose whole body is emoji. Media, polls,
+ * deleted/revealed rows, replies and system/notice rows always keep a bubble.
+ */
+export function isPlainEmojiOnlyMessage(
+  message: EmojiCandidateMessage,
+): boolean {
+  if (message.kind !== "text") return false;
+  if (message.deleted) return false;
+  if (message.media) return false;
+  if (message.poll) return false;
+  if (message.reply_to) return false;
+  return isEmojiOnly(message.text);
+}
+
 export function countEmoji(text: string | null | undefined): number {
   return parseEmoji(text).count;
 }

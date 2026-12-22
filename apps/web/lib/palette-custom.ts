@@ -226,11 +226,34 @@ function tintedBubbleOut(
   return surface;
 }
 
+/**
+ * Move a surface away from an overly close ink until the pair clears
+ * `target`. Used only when the user's ground/surface pair cannot share any
+ * single ink at `target` (for example mid-grey ground + near-black surface).
+ */
+function pushSurfaceForInk(
+  surface: string,
+  ink: string,
+  target = 4.5,
+): string {
+  if (contrastRatio(ink, surface) >= target) return surface;
+  const away = relativeLuminance(ink) > 0.5 ? "#000000" : "#FFFFFF";
+  for (let step = 1; step <= 20; step += 1) {
+    const candidate = mixColors(surface, away, step * 0.05);
+    if (contrastRatio(ink, candidate) >= target) return candidate;
+  }
+  return mixColors(surface, away, 1);
+}
+
+function clearsAll(ink: string, surfaces: readonly string[]): boolean {
+  return surfaces.every((surface) => contrastRatio(ink, surface) >= 4.5);
+}
+
 export function customColors(choice: CustomPaletteChoice): PaletteColors {
   const scheme = customScheme(choice.colors.ground);
   const dark = scheme === "dark";
   const ground = normaliseHex(choice.colors.ground, "#141312");
-  const surface = normaliseHex(choice.colors.surface, ground);
+  const rawSurface = normaliseHex(choice.colors.surface, ground);
   const seedInk = normaliseHex(choice.colors.ink, dark ? "#F2EDE4" : "#111111");
   const seedAccent = normaliseHex(
     choice.colors.accent,
@@ -239,17 +262,40 @@ export function customColors(choice: CustomPaletteChoice): PaletteColors {
   const up = dark ? "#FFFFFF" : "#000000";
   const down = dark ? "#000000" : "#FFFFFF";
 
-  const raised = mixColors(surface, up, 0.09);
-  const sunk = mixColors(ground, down, 0.25);
-  const bubbleIn = raised;
+  const rawRaised = mixColors(rawSurface, up, 0.09);
+  const rawSunk = mixColors(ground, down, 0.25);
+  const rawSurfaces = [ground, rawSunk, rawSurface, rawRaised, rawRaised];
+  let text = readableAcross(seedInk, rawSurfaces);
+
+  let sunk = rawSunk;
+  let surface = rawSurface;
+  let raised = rawRaised;
+  let bubbleIn = rawRaised;
+  if (!clearsAll(text, rawSurfaces)) {
+    // No single ink can clear the requested ground and surface together.
+    // Keep the ground (the main background), pick whichever pure ink is most
+    // legible on it (at least sqrt(21) ≈ 4.58:1), then push the derived
+    // surfaces into the accessible band for that ink.
+    text =
+      contrastRatio("#000000", ground) >= contrastRatio("#FFFFFF", ground)
+        ? "#000000"
+        : "#FFFFFF";
+    surface = pushSurfaceForInk(rawSurface, text);
+    raised = pushSurfaceForInk(mixColors(surface, up, 0.09), text);
+    bubbleIn = raised;
+    sunk = pushSurfaceForInk(rawSunk, text);
+  }
   const surfaces = [ground, sunk, surface, raised, bubbleIn];
-  const text = readableAcross(seedInk, surfaces);
   const accent = readableAcross(seedAccent, surfaces);
   const bubbleOut = tintedBubbleOut(surface, accent, text, dark);
   const muted = readableAcross(mixColors(text, ground, 0.42), surfaces);
   const mutedStrong = readableAcross(mixColors(text, ground, 0.24), surfaces);
   const bubbleInText = readableOn(text, bubbleIn);
   const bubbleOutText = readableOn(text, bubbleOut);
+  const accentInk =
+    contrastRatio("#FFFFFF", accent) >= contrastRatio("#000000", accent)
+      ? "#FFFFFF"
+      : "#000000";
 
   return {
     ground,
@@ -265,12 +311,7 @@ export function customColors(choice: CustomPaletteChoice): PaletteColors {
     ruleStrong: dark ? "#FFFFFF29" : "#00000033",
     edge: mixColors(ground, up, 0.28),
     accent,
-    accentInk:
-      contrastRatio("#FFFFFF", accent) >= 4.5
-        ? "#FFFFFF"
-        : dark
-          ? "#0B0B0B"
-          : "#111111",
+    accentInk,
     accentDim: mixColors(accent, ground, 0.45),
     danger: readableAcross(dark ? "#E8897D" : "#B3261E", surfaces),
     success: readableAcross(dark ? "#93C0A3" : "#0F6B3F", surfaces),

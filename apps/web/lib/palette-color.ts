@@ -134,6 +134,14 @@ export function readableAcross(
       if (clears(blend)) return blend;
     }
   }
+  // Some surface pairs (e.g. pure black and white) are only cleared by a mid
+  // grey rather than by blending the ink toward either endpoint. Contrast
+  // depends only on luminance, so a neutral ramp covers every feasible level.
+  for (let channel = 0; channel <= 255; channel += 1) {
+    const gray = channel.toString(16).padStart(2, "0").toUpperCase();
+    const candidate = `#${gray}${gray}${gray}`;
+    if (clears(candidate)) return candidate;
+  }
   const minimum = (color: string) =>
     Math.min(...surfaces.map((surface) => contrastRatio(color, surface)));
   return minimum("#FFFFFF") >= minimum("#000000") ? "#FFFFFF" : "#000000";

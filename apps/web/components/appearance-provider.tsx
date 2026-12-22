@@ -65,15 +65,15 @@ interface StoredAppearanceState {
 interface AppearanceContextValue extends StoredAppearanceState {
   /** Concrete resolved scheme (`system` follows the OS preference). */
   scheme: AppearanceScheme;
-  setMode: (mode: AppearanceMode) => void;
-  setSchemePreference: (preference: SchemePreference) => void;
+  setMode: (mode: AppearanceMode) => boolean;
+  setSchemePreference: (preference: SchemePreference) => boolean;
   /** Backwards-compatible alias for the preference setter. */
-  setScheme: (preference: SchemePreference) => void;
+  setScheme: (preference: SchemePreference) => boolean;
   setPaletteSelection: (selection: PaletteSelection) => boolean;
   saveCustomPalette: (choice: CustomPaletteChoice) => boolean;
   setWallpaper: (wallpaper: string | null) => boolean;
-  setAvatarShape: (shape: AvatarShape) => void;
-  setEmojiOnlyBackground: (enabled: boolean) => void;
+  setAvatarShape: (shape: AvatarShape) => boolean;
+  setEmojiOnlyBackground: (enabled: boolean) => boolean;
 }
 
 const AppearanceContext = createContext<AppearanceContextValue | null>(null);
@@ -337,15 +337,20 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     extras,
   ]);
 
-  const setMode = useCallback((next: AppearanceMode) => {
+  const setMode = useCallback((next: AppearanceMode): boolean => {
+    if (!writeKey(APPEARANCE_STORAGE_KEY, next)) return false;
     setModeState(next);
-    writeKey(APPEARANCE_STORAGE_KEY, next);
+    return true;
   }, []);
 
-  const setSchemePreference = useCallback((next: SchemePreference) => {
-    setSchemePreferenceState(next);
-    writeKey(APPEARANCE_SCHEME_STORAGE_KEY, next);
-  }, []);
+  const setSchemePreference = useCallback(
+    (next: SchemePreference): boolean => {
+      if (!writeKey(APPEARANCE_SCHEME_STORAGE_KEY, next)) return false;
+      setSchemePreferenceState(next);
+      return true;
+    },
+    [],
+  );
 
   const setPaletteSelection = useCallback(
     (next: PaletteSelection): boolean => {
@@ -362,10 +367,18 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       const encoded = encodeCustomPalette(choice);
       const parsed = parseCustomPalette(encoded);
       if (!parsed) return false;
+      const previousCustom = readKey(CUSTOM_PALETTE_STORAGE_KEY);
+      const previousSelection = readKey(PALETTE_STORAGE_KEY);
       const savedCustom = writeKey(CUSTOM_PALETTE_STORAGE_KEY, encoded);
       const savedSelection =
         savedCustom && writeKey(PALETTE_STORAGE_KEY, "custom");
-      if (!savedCustom || !savedSelection) return false;
+      if (!savedCustom || !savedSelection) {
+        // Best-effort rollback so a half-written palette never applies later.
+        if (savedCustom) {
+          writeKey(CUSTOM_PALETTE_STORAGE_KEY, previousCustom);
+        }
+        return false;
+      }
       setCustomPaletteState(parsed);
       setPaletteSelectionState("custom");
       return true;
@@ -390,16 +403,14 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   );
 
   const setAvatarShape = useCallback(
-    (shape: AvatarShape) => {
-      updateExtras({ avatarShape: parseAvatarShape(shape) });
-    },
+    (shape: AvatarShape): boolean =>
+      updateExtras({ avatarShape: parseAvatarShape(shape) }),
     [updateExtras],
   );
 
   const setEmojiOnlyBackground = useCallback(
-    (enabled: boolean) => {
-      updateExtras({ emojiOnlyBackground: enabled });
-    },
+    (enabled: boolean): boolean =>
+      updateExtras({ emojiOnlyBackground: enabled }),
     [updateExtras],
   );
 

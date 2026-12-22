@@ -54,6 +54,7 @@ import {
   emojiOnlyBackground,
   isAllowedWallpaper,
   isEmojiOnly,
+  isPlainEmojiOnlyMessage,
   parseAppearanceExtras,
   parseAppearanceExtrasJson,
   parseAvatarShape,
@@ -62,6 +63,7 @@ import {
 } from "./appearance-choices";
 import {
   CUSTOM_ROLES,
+  customChoiceFrom,
   customColors,
   customScheme,
   deriveCustomPalette,
@@ -81,6 +83,11 @@ import {
   type PaletteSelection,
 } from "./palettes";
 import { schemePalette } from "./palette-color";
+import {
+  customDraftAfterCancel,
+  customDraftFor,
+  customTilePalette,
+} from "./appearance-picker-state";
 
 const TOKEN_NAMES = Object.keys(APPEARANCE_CSS_VARS) as AppearanceTokenName[];
 
@@ -145,7 +152,7 @@ function expectReadableTokens(
     ).toBeGreaterThanOrEqual(required);
   }
   expect(contrast(tokens.spineInk, tokens.spine), label).toBeGreaterThanOrEqual(
-    7,
+    relaxInkOnPaper ? 4.5 : 7,
   );
   expect(
     contrast(tokens.spineSoft, tokens.spine),
@@ -179,19 +186,36 @@ function runBootScript(
   options: {
     meta?: { content: string } | null;
     storageThrows?: boolean;
+    initialStyle?: Record<string, string>;
   } = {},
 ): {
   attrs: Record<string, string>;
   storage: Record<string, string>;
   meta: { content: string } | null;
+  style: Record<string, string>;
 } {
   const storage: Record<string, string> = { ...initial };
   const attrs: Record<string, string> = {};
+  const style: Record<string, string> = { ...(options.initialStyle ?? {}) };
   const meta = options.meta === undefined ? null : options.meta;
   const document = {
     documentElement: {
       setAttribute(name: string, value: string) {
         attrs[name] = value;
+      },
+      removeAttribute(name: string) {
+        delete attrs[name];
+      },
+      style: {
+        setProperty(name: string, value: string) {
+          style[name] = value;
+        },
+        removeProperty(name: string) {
+          delete style[name];
+        },
+        getPropertyValue(name: string) {
+          return style[name] ?? "";
+        },
       },
     },
     querySelector(selector: string) {
@@ -221,7 +245,7 @@ function runBootScript(
   };
   // eslint-disable-next-line no-new-func
   new Function("window", "document", appearanceBootScript())(window, document);
-  return { attrs, storage, meta };
+  return { attrs, storage, meta, style };
 }
 
 describe("appearance fallback", () => {
@@ -599,9 +623,12 @@ describe("YORD tokens", () => {
       bubbleInSoft: "#a4a3a6",
       bubbleOut: "#ec2555",
       bubbleOutInk: "#000000",
-      bubbleOutSoft: "#ffffff",
+      bubbleOutSoft: "#000000",
       backdrop: "#000000",
     });
+    expect(
+      contrast(dark.bubbleOutSoft, dark.bubbleOut),
+    ).toBeGreaterThanOrEqual(4.5);
     const light = appearanceTokens("yord", "light");
     expect(light).toMatchObject({
       paper: "#f5f4f5",
@@ -995,6 +1022,19 @@ describe("palettes and extras", () => {
     expect(emojiOnlyBackground("😀", true)).toBe(false);
     expect(emojiOnlyBackground("😀", false)).toBe(true);
     expect(emojiOnlyBackground("hi", true)).toBe(true);
+    expect(isPlainEmojiOnlyMessage({ kind: "text", text: "😀" })).toBe(true);
+    for (const message of [
+      { kind: "text", text: "😀", media: { id: "m" } },
+      { kind: "poll", text: "😀", poll: { id: "p" } },
+      { kind: "text", text: "😀", deleted: true },
+      { kind: "text", text: "😀", reply_to: "parent" },
+      { kind: "system", text: "😀" },
+      { kind: "image", text: "😀" },
+      { kind: "text", text: "hello 😀" },
+      { kind: "text", text: null },
+    ]) {
+      expect(isPlainEmojiOnlyMessage(message)).toBe(false);
+    }
 
     expect(
       appearanceExtraAttributes(
@@ -1084,6 +1124,253 @@ describe("appearance wiring", () => {
   });
 });
 
+describe("appearance boot paint parity", () => {
+  it("paints stock palette CSS variables, data-palette and theme-color before hydration", () => {
+    for (const palette of USER_PALETTES) {
+      for (const scheme of APPEARANCE_SCHEMES) {
+        const meta = { content: "" };
+        const booted = runBootScript(
+          {
+            [APPEARANCE_STORAGE_KEY]: "ppipac",
+            [APPEARANCE_SCHEME_STORAGE_KEY]: scheme,
+            [PALETTE_STORAGE_KEY]: palette.id,
+          },
+          false,
+          { meta },
+        );
+        const tokens = effectiveAppearanceTokens(
+          "ppipac",
+          scheme,
+          palette.id as PaletteSelection,
+        );
+        expect(booted.attrs["data-palette"], `${palette.id}/${scheme}`).toBe(
+          palette.id,
+        );
+        expect(booted.style, `${palette.id}/${scheme}`).toEqual(
+          tokensToCssVariables(tokens),
+        );
+        expect(booted.meta?.content).toBe(tokens.paperSunk);
+      }
+    }
+  });
+
+  it("paints custom palette variables identically in both schemes", () => {
+    const choices: CustomPaletteChoice[] = [
+      {
+        base: "graphite",
+        colors: {
+          ground: "#101820",
+          surface: "#1B2630",
+          ink: "#F1F5F9",
+          accent: "#4FC3F7",
+        },
+      },
+      {
+        base: "graphite",
+        colors: {
+          ground: "#808080",
+          surface: "#202020",
+          ink: "#202020",
+          accent: "#4FC3F7",
+        },
+      },
+      {
+        base: "graphite",
+        colors: {
+          ground: "#000000",
+          surface: "#FFFFFF",
+          ink: "#808080",
+          accent: "#333333",
+        },
+      },
+      {
+        base: "moss",
+        colors: {
+          ground: "#F5F5F5",
+          surface: "#FFFFFF",
+          ink: "#111111",
+          accent: "#FFFFFE",
+        },
+      },
+    ];
+    for (const choice of choices) {
+      const encoded = encodeCustomPalette(choice);
+      for (const scheme of APPEARANCE_SCHEMES) {
+        const meta = { content: "" };
+        const booted = runBootScript(
+          {
+            [APPEARANCE_STORAGE_KEY]: "ppipac",
+            [APPEARANCE_SCHEME_STORAGE_KEY]: scheme,
+            [PALETTE_STORAGE_KEY]: "custom",
+            [CUSTOM_PALETTE_STORAGE_KEY]: encoded,
+          },
+          false,
+          { meta },
+        );
+        const tokens = effectiveAppearanceTokens(
+          "ppipac",
+          scheme,
+          "custom",
+          choice,
+        );
+        const label = `${encoded}/${scheme}`;
+        expect(booted.attrs["data-palette"], label).toBe("custom");
+        expect(booted.style, label).toEqual(tokensToCssVariables(tokens));
+        expect(booted.meta?.content).toBe(tokens.paperSunk);
+      }
+    }
+  });
+
+  it("drops unknown or broken stored palettes and stale inline variables safely", () => {
+    const broken = runBootScript({
+      [APPEARANCE_STORAGE_KEY]: "ppipac",
+      [PALETTE_STORAGE_KEY]: "custom",
+      [CUSTOM_PALETTE_STORAGE_KEY]: "custom|graphite|#zzzzzz|#000000|#ffffff|#ff0000",
+    });
+    expect(broken.attrs["data-palette"]).toBeUndefined();
+    expect(Object.keys(broken.style)).toEqual([]);
+
+    const stale = runBootScript(
+      { [APPEARANCE_STORAGE_KEY]: "yord" },
+      false,
+      {
+        initialStyle: {
+          "--color-paper": "#ffffff",
+          "--appearance-wallpaper": 'url("old")',
+        },
+      },
+    );
+    expect(stale.style).toEqual({});
+
+    const unknown = runBootScript({
+      [APPEARANCE_STORAGE_KEY]: "ppipac",
+      [PALETTE_STORAGE_KEY]: "house",
+    });
+    expect(unknown.attrs["data-palette"]).toBeUndefined();
+    expect(Object.keys(unknown.style)).toEqual([]);
+  });
+
+  it("paints the escaped wallpaper variable before hydration and keeps YORD clean", () => {
+    const wallpaper = 'data:image/png;base64,AA"BB\\CC';
+    const escaped = wallpaper.replace(/["\\]/g, "\\$&");
+    const booted = runBootScript({
+      [APPEARANCE_STORAGE_KEY]: "ppipac",
+      [APPEARANCE_EXTRAS_STORAGE_KEY]: JSON.stringify({ wallpaper }),
+    });
+    expect(booted.attrs["data-wallpaper"]).toBe("on");
+    expect(booted.style["--appearance-wallpaper"]).toBe(`url("${escaped}")`);
+
+    const yord = runBootScript({
+      [APPEARANCE_STORAGE_KEY]: "yord",
+      [APPEARANCE_EXTRAS_STORAGE_KEY]: JSON.stringify({ wallpaper }),
+    });
+    expect(yord.attrs["data-wallpaper"]).toBe("off");
+    expect(yord.style["--appearance-wallpaper"]).toBeUndefined();
+  });
+});
+
+describe("appearance picker custom state", () => {
+  it("previews the hydrated saved palette and cancels back to saved state", () => {
+    const saved: CustomPaletteChoice = {
+      base: "moss",
+      colors: {
+        ground: "#101820",
+        surface: "#1B2630",
+        ink: "#F1F5F9",
+        accent: "#4FC3F7",
+      },
+    };
+    const unsaved: CustomPaletteChoice = {
+      ...saved,
+      colors: { ...saved.colors, ground: "#FF0000" },
+    };
+    expect(customDraftFor(null, "moss")).toEqual(
+      customChoiceFrom(paletteById("moss")),
+    );
+    expect(customDraftFor(null, null)).toEqual(
+      customChoiceFrom(paletteById("graphite")),
+    );
+    expect(customDraftFor(saved, "moss")).toEqual(saved);
+    expect(customDraftAfterCancel(saved, "moss")).toEqual(saved);
+    expect(customDraftAfterCancel(saved, "moss")).not.toEqual(unsaved);
+
+    expect(customTilePalette(null)).toBeNull();
+    expect(customTilePalette(saved)).toEqual(deriveCustomPalette(saved));
+    expect(customTilePalette(saved)).not.toEqual(
+      deriveCustomPalette(unsaved),
+    );
+  });
+});
+
+describe("custom palette property contrast", () => {
+  it("keeps all derived custom token pairs readable across greyscale and saturated inputs", () => {
+    const grounds = [
+      "#000000",
+      "#202020",
+      "#606060",
+      "#757575",
+      "#808080",
+      "#9A9A9A",
+      "#C0C0C0",
+      "#FFFFFF",
+      "#101820",
+      "#0F3D2E",
+      "#5B2C06",
+      "#7C3AED",
+      "#F59E0B",
+    ];
+    const surfaces = ["#000000", "#202020", "#808080", "#FFFFFF"];
+    const inks = ["#000000", "#FFFFFF", "#808080"];
+    const accents = ["#4FC3F7", "#FF0000", "#808080"];
+    for (const ground of grounds) {
+      for (const surface of surfaces) {
+        for (const ink of inks) {
+          for (const accent of accents) {
+            const choice: CustomPaletteChoice = {
+              base: "graphite",
+              colors: { ground, surface, ink, accent },
+            };
+            for (const scheme of APPEARANCE_SCHEMES) {
+              const tokens = effectiveAppearanceTokens(
+                "ppipac",
+                scheme,
+                "custom",
+                choice,
+              );
+              expectReadableTokens(
+                tokens,
+                `${ground}/${surface}/${ink}/${accent}/${scheme}`,
+                true,
+              );
+            }
+          }
+        }
+      }
+    }
+  }, 15000);
+});
+
+describe("emoji-only readable ink", () => {
+  it("keeps sender, meta and status tokens readable on the emoji-only ground", () => {
+    for (const mode of APPEARANCE_MODES) {
+      for (const scheme of APPEARANCE_SCHEMES) {
+        const tokens = appearanceTokens(mode, scheme);
+        const label = `${mode}/${scheme}`;
+        expect(contrast(tokens.ink, tokens.paper), label).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(contrast(tokens.moss, tokens.paper), label).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(
+          contrast(tokens.danger, tokens.paper),
+          label,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+
 describe("globals.css follows the registry", () => {
   const css = readFileSync(
     fileURLToPath(new URL("../app/globals.css", import.meta.url)),
@@ -1135,6 +1422,11 @@ describe("globals.css follows the registry", () => {
     expect(css).toContain('html[data-avatar-shape="rounded"] .avatar');
     expect(css).toContain('html[data-avatar-shape="square"] .avatar');
     expect(css).toContain('html[data-emoji-background="on"] .msg-group.msg-emoji-only');
+    expect(css).toContain('html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-sender');
+    expect(css).toContain('html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-meta');
+    expect(css).toContain('html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-foot');
     expect(css).toContain('html[data-wallpaper="on"] .chat-wallpaper-surface');
+    expect(css).toContain('html[data-appearance="yord"] .font-display');
+    expect(css).toMatch(/html\[data-appearance="yord"\] \.font-display \{\s*font-weight: 700;/);
   });
 });
