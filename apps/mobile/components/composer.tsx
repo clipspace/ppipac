@@ -55,6 +55,7 @@ import {
   mentionRows,
   queryMentionParticipants,
   sendText,
+  STALE_DRAFT_ECHO_MS,
   type MentionIndexEntry,
   type SentEchoGuard,
 } from "@/lib/composer-draft";
@@ -436,6 +437,22 @@ export const Composer = memo(function Composer({
       input.clear();
     } catch {
       // The controlled `value` still keeps the field empty on web/mocks.
+    }
+  }
+  /** Put native text back in step with the live JS value without a state set. */
+  function syncNativeInput(next: string) {
+    const input = inputRef.current;
+    if (!input) return;
+    try {
+      input.setNativeProps({ text: next });
+    } catch {
+      if (next === "") {
+        try {
+          input.clear();
+        } catch {
+          // The controlled `value` still renders the current state next pass.
+        }
+      }
     }
   }
 
@@ -1692,18 +1709,21 @@ export const Composer = memo(function Composer({
             ref={inputRef}
             value={text}
             onChangeText={(next) => {
-              if (isStaleDraftEcho(next, sentEchoRef.current, Date.now())) {
-                // A late native event carrying the just-sent value: keep the
-                // field empty and swallow the echo instead of resurrecting it.
-                if (latestText.current === "") {
-                  updateText("");
-                  clearNativeInput();
-                }
+              const now = Date.now();
+              if (isStaleDraftEcho(next, sentEchoRef.current, now)) {
+                // A late native event carrying the just-sent value: swallow
+                // the echo and put the native field back on the live JS value
+                // (empty right after send, or a newer draft already typed).
+                syncNativeInput(latestText.current);
                 return;
               }
-              // Any real non-empty input (a different draft, or the same text
-              // retyped after the echo window) ends the echo guard.
-              if (next !== "") sentEchoRef.current = null;
+              // The guard only matters inside its short window; keep it for
+              // the whole window so an echo after the first new character is
+              // still caught, then drop the stale reference.
+              const guard = sentEchoRef.current;
+              if (guard && now - guard.at > STALE_DRAFT_ECHO_MS) {
+                sentEchoRef.current = null;
+              }
               typedSinceSeed.current = true;
               updateText(next);
               if (!editing) onTextChange?.(next);

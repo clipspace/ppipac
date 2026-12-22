@@ -1543,6 +1543,18 @@ describe("missing media placeholder", () => {
       title: "View-once media unavailable",
       detail: "This view-once media could not be opened. It may have already been viewed.",
     });
+    // A view-once message with an unknown kind and any other reason never
+    // falls through to a blank bubble.
+    expect(
+      mediaUnavailableText(
+        "text",
+        { media_unavailable_reason: "fetch_failed(404)" },
+        { viewOnce: true },
+      ),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
   });
 
   it("shows the missing-media placeholder for a view-once stub with no media", () => {

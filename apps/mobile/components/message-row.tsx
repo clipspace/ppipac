@@ -959,6 +959,10 @@ export const MessageRow = memo(function MessageRow({
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   // A view-once stub can also arrive with no media at all, regardless of kind.
   const missingMedia = messageMissingMedia(message);
+  // The bridge stores a synthetic "View-once photo" line on an unavailable
+  // stub; the placeholder card below already says what it was, so do not draw
+  // that line again as a duplicate caption.
+  const unavailableViewOnce = missingMedia && Boolean(message.view_once);
   // The bridge stores why the file is missing; show that instead of a generic
   // "not archived" for every case.
   const unavailableMedia = missingMedia
@@ -1482,7 +1486,7 @@ export const MessageRow = memo(function MessageRow({
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               {t("message.sendingAttachment")}
             </AppText>
-          ) : message.text && !showPoll && emojiAwaitingGenZ ? (
+          ) : unavailableViewOnce ? null : message.text && !showPoll && emojiAwaitingGenZ ? (
             // Gen Z preference read is in flight: reserve the single-emoji box
             // without painting a plain jumbo glyph that would swap to a meme.
             <View

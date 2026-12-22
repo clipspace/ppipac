@@ -446,11 +446,16 @@ export function replaceOptimistic(
     messageClientId(saved) ??
     (temporary ? messageClientId(temporary) : null) ??
     null;
-  // Drop the placeholder first (if the WS echo already replaced it this is a
-  // no-op), then upsert the latest saved payload. `insertMessage` merges with
-  // an existing server row using the forward-only receipt rule, so both event
-  // orders converge to the same row instead of discarding one payload.
-  const withoutTemporary = temporary ? removeMessage(data, temporaryId) : data;
+  // Drop an optimistic placeholder first (if the WS echo already replaced it
+  // this is a no-op), then upsert the latest saved payload. A saved server row
+  // (for example failed-message retry by UUID) is upserted in place so
+  // `insertMessage` merges with the forward-only receipt rule and keeps any
+  // concurrent reads/reactions instead of deleting and reinserting an older
+  // HTTP snapshot.
+  const withoutTemporary =
+    temporary && isOptimisticId(temporaryId)
+      ? removeMessage(data, temporaryId)
+      : data;
   const reconciled: BetaMessage =
     clientId && !messageClientId(saved)
       ? { ...saved, client_id: clientId }

@@ -110,6 +110,46 @@ describe("realtime event coalescing", () => {
     expect(coalesceRealtimeEvents(events)).toEqual(events);
   });
 
+  it("folds statuses with the same forward-only and failed rules as receipts", () => {
+    const receipt = (status: string): RealtimeEvent => ({
+      type: "receipt",
+      data: { chat_id: "c1", message_ids: ["m1"], status },
+    });
+    const only = (events: RealtimeEvent[]) => {
+      const out = coalesceRealtimeEvents(events);
+      expect(out).toHaveLength(1);
+      return (out[0]!.data as { status: string }).status;
+    };
+    expect(only([receipt("read"), receipt("delivered")])).toBe("read");
+    expect(only([receipt("read"), receipt("failed")])).toBe("failed");
+    expect(only([receipt("read"), receipt("failed"), receipt("sent")])).toBe(
+      "sent",
+    );
+  });
+
+  it("keeps read readers on a surviving coalesced receipt with another final status", () => {
+    const read = {
+      type: "receipt",
+      data: {
+        chat_id: "c1",
+        message_ids: ["m1"],
+        status: "read",
+        reads: [{ message_id: "m1", remote_id: "u1", read_at: "t1" }],
+      },
+    } satisfies RealtimeEvent;
+    const failed = {
+      type: "receipt",
+      data: { chat_id: "c1", message_ids: ["m1"], status: "failed" },
+    } satisfies RealtimeEvent;
+    const out = coalesceRealtimeEvents([read, failed]);
+    expect(out).toHaveLength(1);
+    const data = out[0]!.data as { status: string; reads?: unknown[] };
+    expect(data.status).toBe("failed");
+    expect(data.reads).toEqual([
+      { message_id: "m1", remote_id: "u1", read_at: "t1" },
+    ]);
+  });
+
   it("keeps uncovered ids of a multi-message receipt and carries readers forward", () => {
     const events: RealtimeEvent[] = [
       {

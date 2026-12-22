@@ -236,6 +236,10 @@ export type BetaMessage = Omit<Message, "source"> & {
   /** Local-only: media id of an optimistic pending send before the saved
    *  MediaRef arrives. Never serialized by the server. */
   pending_media_id?: string | null;
+  /** Local-only: participant mention ids of an optimistic send, kept for retry. */
+  pending_mentions?: string[];
+  /** Local-only: mention-everyone flag of an optimistic send, kept for retry. */
+  pending_mention_all?: boolean;
 };
 
 export type BetaMessageCreate = MessageCreate & {

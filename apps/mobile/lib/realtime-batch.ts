@@ -67,16 +67,49 @@ function readMessageId(read: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+const RECEIPT_STATUS_RANK: Record<string, number> = {
+  failed: -1,
+  pending: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+};
+
+/**
+ * Fold two receipt statuses with the same forward-only + failed rules the
+ * message cache and server use (`promoteReceiptStatus`). Coalescing must not
+ * pick arrival-last blindly: `read → delivered` stays read, while
+ * `read → failed → sent` ends as sent.
+ */
+function foldReceiptStatus(current: string | null, next: string): string {
+  if (current === null) return next;
+  if (current === next) return current;
+  if (next === "failed") return next;
+  if (current === "failed") {
+    if (next === "pending") return current;
+    return next;
+  }
+  if ((RECEIPT_STATUS_RANK[next] ?? 0) <= (RECEIPT_STATUS_RANK[current] ?? 0)) {
+    return current;
+  }
+  return next;
+}
+
+function receiptStatus(data: unknown): string | null {
+  const status = (data as { status?: unknown } | null)?.status;
+  return typeof status === "string" && status.length > 0 ? status : null;
+}
+
 /**
  * Collapse repeated `message.updated` per message id, `chat.updated` per chat
- * id, and `receipt` batches per message id to their latest payload, at the
- * position of that last occurrence so ordering relative to
- * `message.new` / `message.deleted` stays faithful. An earlier receipt for a
- * message that a later receipt in the same batch covers is dropped; a
- * multi-message receipt keeps its uncovered ids, and reader rows from a
- * dropped read receipt are carried to the surviving one so no "Seen by" name
- * is lost. Everything else — including repeated
- * `message.new`/`message.deleted` — is kept in arrival order.
+ * id, and `receipt` batches per message id to one event at the position of
+ * that message's last occurrence, so ordering relative to `message.new` /
+ * `message.deleted` stays faithful. Statuses are folded with the forward-only
+ * receipt rule, a multi-message receipt keeps its uncovered ids (split by
+ * status when needed), and reader rows from earlier read receipts are carried
+ * to the surviving event so no "Seen by" name is lost. Everything else —
+ * including repeated `message.new`/`message.deleted` — is kept in arrival
+ * order.
  */
 export function coalesceRealtimeEvents(
   events: readonly RealtimeEvent[],
@@ -86,16 +119,28 @@ export function coalesceRealtimeEvents(
   const chatSlots = new Map<string, number>();
 
   const receiptLast = new Map<string, number>();
+  const receiptFinalStatus = new Map<string, string>();
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]!;
     if (event.type !== "receipt") continue;
     const shape = receiptShape(event.data);
     if (!shape) continue;
+    const status = receiptStatus(event.data);
+    const seen = new Set<string>();
     for (const id of shape.messageIds) {
-      receiptLast.set(receiptKey(shape.chatId, id), index);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const key = receiptKey(shape.chatId, id);
+      receiptLast.set(key, index);
+      if (status !== null) {
+        receiptFinalStatus.set(
+          key,
+          foldReceiptStatus(receiptFinalStatus.get(key) ?? null, status),
+        );
+      }
     }
   }
-  const carriedReads = new Map<number, unknown[]>();
+  const carriedReads = new Map<string, unknown[]>();
 
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]!;
@@ -120,53 +165,86 @@ export function coalesceRealtimeEvents(
     } else if (event.type === "receipt") {
       const shape = receiptShape(event.data);
       if (shape) {
-        const kept = shape.messageIds.filter(
-          (id) => receiptLast.get(receiptKey(shape.chatId, id)) === index,
-        );
-        const keptSet = new Set(kept);
         const record = event.data as Record<string, unknown>;
         const existingReads = Array.isArray(record.reads) ? record.reads : [];
-        const retainedReads: unknown[] = [];
+        const keptIds: string[] = [];
+        const keptSet = new Set<string>();
+        for (const id of shape.messageIds) {
+          if (keptSet.has(id)) continue;
+          const key = receiptKey(shape.chatId, id);
+          if (receiptLast.get(key) === index) {
+            keptIds.push(id);
+            keptSet.add(id);
+          }
+        }
+        const currentReads = new Map<string, unknown[]>();
+        const untypedReads: unknown[] = [];
         for (const read of existingReads) {
           const messageId = readMessageId(read);
           if (messageId === null) {
-            retainedReads.push(read);
+            untypedReads.push(read);
             continue;
           }
-          if (keptSet.has(messageId)) {
-            retainedReads.push(read);
+          const key = receiptKey(shape.chatId, messageId);
+          if (receiptLast.get(key) === index && keptSet.has(messageId)) {
+            const list = currentReads.get(messageId) ?? [];
+            list.push(read);
+            currentReads.set(messageId, list);
+          } else {
+            const list = carriedReads.get(key) ?? [];
+            list.push(read);
+            carriedReads.set(key, list);
+          }
+        }
+        if (keptIds.length === 0) continue;
+
+        const eventStatus = receiptStatus(event.data);
+        const groups = new Map<
+          string,
+          { status: string | null; ids: string[]; reads: unknown[] }
+        >();
+        for (const id of keptIds) {
+          const key = receiptKey(shape.chatId, id);
+          const status = receiptFinalStatus.get(key) ?? eventStatus;
+          const groupKey = status ?? "\u0000no-status";
+          let group = groups.get(groupKey);
+          if (!group) {
+            group = { status, ids: [], reads: [] };
+            groups.set(groupKey, group);
+          }
+          group.ids.push(id);
+          const current = currentReads.get(id) ?? [];
+          const carried = carriedReads.get(key) ?? [];
+          carriedReads.delete(key);
+          group.reads.push(...current, ...carried);
+        }
+        if (untypedReads.length > 0) {
+          const first = groups.values().next().value;
+          if (first) first.reads.push(...untypedReads);
+        }
+
+        for (const group of groups.values()) {
+          const sameShape =
+            groups.size === 1 &&
+            group.ids.length === shape.messageIds.length &&
+            group.ids.every((id, at) => id === shape.messageIds[at]) &&
+            group.status === eventStatus &&
+            group.reads.length === existingReads.length &&
+            group.reads.every((read, at) => read === existingReads[at]);
+          if (sameShape) {
+            slots.push(event);
             continue;
           }
-          const target = receiptLast.get(
-            receiptKey(shape.chatId, messageId),
-          );
-          if (target === undefined || target === index) continue;
-          const list = carriedReads.get(target) ?? [];
-          list.push(read);
-          carriedReads.set(target, list);
+          const nextData: Record<string, unknown> = {
+            ...record,
+            message_ids: group.ids,
+          };
+          if (group.status !== null) nextData.status = group.status;
+          if (group.reads.length > 0 || Array.isArray(record.reads)) {
+            nextData.reads = group.reads;
+          }
+          slots.push({ ...event, data: nextData });
         }
-        const extraReads = carriedReads.get(index) ?? [];
-        if (extraReads.length > 0) carriedReads.delete(index);
-        const mergedReads = [...retainedReads, ...extraReads];
-        if (kept.length === 0) continue;
-        if (
-          kept.length === shape.messageIds.length &&
-          mergedReads.length === existingReads.length &&
-          extraReads.length === 0
-        ) {
-          slots.push(event);
-          continue;
-        }
-        const nextData: Record<string, unknown> = {
-          ...record,
-          message_ids: kept,
-        };
-        if (Array.isArray(record.reads)) {
-          nextData.reads = mergedReads;
-        } else if (mergedReads.length > 0) {
-          nextData.reads = mergedReads;
-        }
-        slots.push({ ...event, data: nextData });
         continue;
       }
     }

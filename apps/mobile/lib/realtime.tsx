@@ -433,7 +433,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             );
             queryClient.setQueryData(
               queryKeys.messages(event.chat_id),
-              event.status === "read" && Array.isArray(event.reads)
+              Array.isArray(event.reads) && event.reads.length > 0
                 ? applyReceiptReaders(withStatus, event.reads)
                 : withStatus,
             );

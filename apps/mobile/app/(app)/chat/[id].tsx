@@ -114,6 +114,8 @@ import {
   preserveOptimisticOnPage,
   readMessagePages,
   replaceOptimistic,
+  sortChats,
+  sortNewestFirst,
   type MessagePages,
 } from "@/lib/message-cache";
 import {
@@ -210,6 +212,10 @@ function optimisticMessage(
     source: chat?.source,
     account_id: chat?.account_id ?? null,
     transcript: null,
+    ...(body.mentions && body.mentions.length > 0
+      ? { pending_mentions: [...body.mentions] }
+      : {}),
+    ...(body.mention_all ? { pending_mention_all: true } : {}),
   };
 }
 
@@ -1602,6 +1608,22 @@ export default function ConversationScreen() {
           }),
         );
       }
+      // Mentions: an optimistic row still carries the original participant
+      // ids; a saved failed row only has the localized mention tokens, so map
+      // those back to the current chat participants when possible.
+      const mentionIds =
+        message.pending_mentions && message.pending_mentions.length > 0
+          ? message.pending_mentions
+          : (message.mentions ?? [])
+              .map(
+                (mention) =>
+                  participants.find(
+                    (participant) =>
+                      participant.id === mention.token ||
+                      participant.id.startsWith(`${mention.token}@`),
+                  )?.id ?? null,
+              )
+              .filter((id): id is string => id !== null);
       const body = {
         client_id: clientId,
         ...(message.text ? { text: message.text } : {}),
@@ -1613,6 +1635,8 @@ export default function ConversationScreen() {
         ...(message.reply_to ? { reply_to: message.reply_to } : {}),
         ...(message.thread_id ? { thread_id: message.thread_id } : {}),
         ...(message.view_once ? { view_once: true } : {}),
+        ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+        ...(message.pending_mention_all ? { mention_all: true } : {}),
       } as BetaMessageCreate;
 
       void api
@@ -1642,7 +1666,7 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [chatId, offline, rememberChatMessage],
+    [chatId, offline, participants, rememberChatMessage],
   );
 
   const submitEdit = useCallback(
@@ -1675,6 +1699,43 @@ export default function ConversationScreen() {
         // A failed optimistic bubble only exists on this phone; the server
         // has no UUID to delete, so dropping the cached row is the deletion.
         removeCachedMessage(chatId, message.id);
+        const remaining = readMessagePages(
+          queryClient.getQueryData(queryKeys.messages(chatId)),
+        );
+        const newest = remaining
+          ? (sortNewestFirst(remaining.pages.flatMap((page) => page.messages))[0] ?? null)
+          : null;
+        const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+        if (rows) {
+          queryClient.setQueryData(
+            queryKeys.chats,
+            sortChats(
+              rows.map((row) => {
+                if (row.chat.id !== chatId) return row;
+                if (newest) {
+                  return {
+                    ...row,
+                    last_message: newest,
+                    chat: {
+                      ...row.chat,
+                      last_message_at: newest.timestamp,
+                      last_message_preview: messageSnippet(newest),
+                    },
+                  };
+                }
+                if (row.last_message?.id !== message.id) return row;
+                return {
+                  ...row,
+                  last_message: null,
+                  chat: { ...row.chat, last_message_preview: "" },
+                };
+              }),
+            ),
+          );
+        }
+        // Recover the true inbox row when no older message is cached locally.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) });
         return;
       }
       // The action sheet catches this and shows it beside the delete buttons.

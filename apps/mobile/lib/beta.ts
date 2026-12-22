@@ -2076,9 +2076,10 @@ export function mediaUnavailableText(
       : null;
   const parsed = rawReason === null ? null : parseMediaReason(rawReason);
   const kindLabelKey = MEDIA_KIND_LABELS[kind];
+  const viewOnceMessage = options?.viewOnce === true;
   const viewOnceUnavailable =
     parsed?.reason === "view_once_unavailable" ||
-    (options?.viewOnce === true && parsed === null);
+    (viewOnceMessage && (parsed === null || kindLabelKey === undefined));
   if (kindLabelKey === undefined && !viewOnceUnavailable) return null;
   if (viewOnceUnavailable) {
     // A view-once stub the bridge could not download still deserves an honest

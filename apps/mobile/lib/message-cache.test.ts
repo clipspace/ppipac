@@ -495,6 +495,36 @@ describe("outgoing send reconciliation", () => {
     expect(replayed[0]!.text).toBe("hello edited");
   });
 
+  it("keeps concurrent receipt state when retrying a saved failed row by UUID", () => {
+    const failed = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "failed",
+    });
+    const ahead = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "read",
+      reads: [
+        {
+          remote_id: "u2",
+          name: "Bob",
+          read_at: "2026-12-20T10:00:05.000Z",
+        },
+      ],
+    });
+    const staleHttp = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "hello",
+    });
+    let data = insertMessage(pages(null), failed);
+    data = insertMessage(data, ahead);
+    data = replaceOptimistic(data, "server-1", staleHttp);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("read");
+    expect(rows[0]!.reads).toHaveLength(1);
+  });
+
   it("reconciles an outgoing optimistic row by client_id without duplicates", () => {
     const temp = outgoing("local:1:2", {
       client_id: "cid-1",
