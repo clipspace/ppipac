@@ -174,6 +174,8 @@ const MAX_CLIENT_CONTEXTS = 5_000;
 const MAX_PROFILE_REFRESH_TRACKED = 500;
 /** Minimum time between on-demand inbox refreshes for one remote id. */
 const PROFILE_REFRESH_MIN_INTERVAL_MS = 30_000;
+/** Minimum time between inbox refreshes for different remote ids. */
+const PROFILE_REFRESH_GLOBAL_MIN_INTERVAL_MS = 5_000;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -491,7 +493,12 @@ export class InstagramUserSession implements MetaSession {
   >();
   private readonly knownUserAvatars = new Map<string, string>();
   private readonly profileRefreshAt = new Map<string, number>();
+  private readonly profileRefreshInFlight = new Map<
+    string,
+    Promise<string | null>
+  >();
   private profileRefreshPromise: Promise<void> | null = null;
+  private lastProfileRefreshAt = 0;
   private readonly stateStore: InstagramStateStore;
   private stateLoaded = false;
   private stateInitialized = false;
@@ -591,6 +598,7 @@ export class InstagramUserSession implements MetaSession {
   }
 
   async stop(): Promise<void> {
+    this.persistState();
     this.generation += 1;
     this.running = false;
     this.connected = false;
@@ -1140,6 +1148,7 @@ export class InstagramUserSession implements MetaSession {
     // state) or an explicit backfill (`maxPages`). Regular polls and reconnects
     // with a stored cursor fetch just the recent page.
     const maxPages = options.maxPages ?? (baseline ? MAX_INBOX_PAGES : 1);
+    const backfill = options.maxPages !== undefined;
     const feed = ig.feed.directInbox();
     let pages = 0;
     let completed = false;
@@ -1150,7 +1159,7 @@ export class InstagramUserSession implements MetaSession {
         if (generation !== this.generation || !this.running) return;
         for (const raw of items) {
           if (generation !== this.generation || !this.running) return;
-          await this.ingestThread(asRecord(raw), generation);
+          await this.ingestThread(asRecord(raw), generation, { backfill });
         }
         pages += 1;
         if (pages >= maxPages) break;
@@ -1218,6 +1227,7 @@ export class InstagramUserSession implements MetaSession {
   private async ingestThread(
     raw: Json | null,
     generation: number = this.generation,
+    options: { backfill?: boolean } = {},
   ): Promise<void> {
     if (raw === null) return;
     const id = asId(raw["thread_id"]);
@@ -1234,6 +1244,7 @@ export class InstagramUserSession implements MetaSession {
       .sort((left, right) => igTimestamp(left["timestamp"]) - igTimestamp(right["timestamp"]));
 
     const baseline = !this.stateInitialized;
+    const backfill = options.backfill === true;
     const snapshotCursor = this.threadCursors.get(id);
     const initializedAtUs = this.stateInitializedAt;
 
@@ -1241,9 +1252,9 @@ export class InstagramUserSession implements MetaSession {
       if (!this.isGenerationActive(generation)) return;
       const itemId = asId(item["item_id"]);
       const timestampUs = igTimestampMicros(item["timestamp"]);
-      let historical = baseline;
+      let historical = baseline || backfill;
       let skip = false;
-      if (!baseline && itemId !== null) {
+      if (!baseline && !backfill && itemId !== null) {
         if (snapshotCursor !== undefined) {
           if (
             timestampUs < snapshotCursor.timestampUs ||
@@ -1937,19 +1948,32 @@ export class InstagramUserSession implements MetaSession {
 
   /**
    * Fetch one recent inbox page to refresh cached thread/user avatar URLs.
-   * Bounded to one request per remote id per cooldown and coalesced while a
-   * request is in flight so an avatar proxy burst cannot become an inbox storm.
+   * Bounded to one request per remote id per cooldown, coalesced while the
+   * same id is in flight, and globally rate-limited so an avatar proxy burst
+   * cannot become an inbox storm.
    */
   private async refreshProfile(remoteId: string): Promise<string | null> {
+    const inFlight = this.profileRefreshInFlight.get(remoteId);
+    if (inFlight !== undefined) return inFlight;
     const ig = this.ig;
     if (ig === null || !this.running || !this.connected) return null;
     const now = Date.now();
+    const freshCached = (): string | null => {
+      const lookup = this.profileLookup(remoteId);
+      return lookup.url !== null && !profileUrlExpired(lookup.url)
+        ? lookup.url
+        : null;
+    };
     const previous = this.profileRefreshAt.get(remoteId);
     if (previous !== undefined && now - previous < PROFILE_REFRESH_MIN_INTERVAL_MS) {
-      return null;
+      return freshCached();
+    }
+    if (now - this.lastProfileRefreshAt < PROFILE_REFRESH_GLOBAL_MIN_INTERVAL_MS) {
+      return freshCached();
     }
     this.profileRefreshAt.delete(remoteId);
     this.profileRefreshAt.set(remoteId, now);
+    this.lastProfileRefreshAt = now;
     if (this.profileRefreshAt.size > MAX_PROFILE_REFRESH_TRACKED) {
       for (const id of [...this.profileRefreshAt.keys()].slice(
         0,
@@ -1958,33 +1982,45 @@ export class InstagramUserSession implements MetaSession {
         this.profileRefreshAt.delete(id);
       }
     }
-    try {
-      await this.refreshThreadsFromInbox(ig);
-      const lookup = this.profileLookup(remoteId);
-      if (lookup.url !== null) return lookup.url;
-      if (!lookup.found && /^\d+$/.test(remoteId)) {
-        try {
-          const raw = await ig.user.info(remoteId);
-          const user = asRecord(raw);
-          const avatar = user === null ? null : instagramAvatarUrl(user);
-          if (avatar !== null) {
-            this.rememberUserAvatar(remoteId, avatar);
-            return avatar;
-          }
-        } catch (error) {
-          this.logger.debug(
-            { accountId: this.accountId, error: safeErrorMessage(error) },
-            "Instagram profile info lookup failed",
-          );
+    const task = (async (): Promise<string | null> => {
+      try {
+        await this.refreshThreadsFromInbox(ig);
+        const lookup = this.profileLookup(remoteId);
+        if (lookup.url !== null && !profileUrlExpired(lookup.url)) {
+          return lookup.url;
         }
+        if (/^\d+$/.test(remoteId)) {
+          try {
+            const raw = await ig.user.info(remoteId);
+            const user = asRecord(raw);
+            const avatar = user === null ? null : instagramAvatarUrl(user);
+            if (avatar !== null) {
+              this.rememberUserAvatar(remoteId, avatar);
+              return avatar;
+            }
+          } catch (error) {
+            this.logger.debug(
+              { accountId: this.accountId, error: safeErrorMessage(error) },
+              "Instagram profile info lookup failed",
+            );
+          }
+        }
+        return null;
+      } catch (error) {
+        this.logger.debug(
+          { accountId: this.accountId, error: safeErrorMessage(error) },
+          "Instagram profile refresh failed",
+        );
+        return null;
       }
-      return lookup.url;
-    } catch (error) {
-      this.logger.debug(
-        { accountId: this.accountId, error: safeErrorMessage(error) },
-        "Instagram profile refresh failed",
-      );
-      return null;
+    })();
+    this.profileRefreshInFlight.set(remoteId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.profileRefreshInFlight.get(remoteId) === task) {
+        this.profileRefreshInFlight.delete(remoteId);
+      }
     }
   }
 
@@ -1992,10 +2028,17 @@ export class InstagramUserSession implements MetaSession {
     if (this.profileRefreshPromise !== null) {
       return this.profileRefreshPromise;
     }
+    const generation = this.generation;
     let request: Promise<void>;
     request = (async () => {
       const page = await ig.feed.directInbox().items();
-      if (!this.running || !this.connected) return;
+      if (
+        generation !== this.generation ||
+        !this.running ||
+        !this.connected
+      ) {
+        return;
+      }
       for (const raw of page) {
         const record = asRecord(raw);
         if (record === null) continue;

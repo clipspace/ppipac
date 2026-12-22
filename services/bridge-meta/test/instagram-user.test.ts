@@ -991,6 +991,7 @@ describe("InstagramUserSession", () => {
     expect(data.message.sender_avatar).toBe(
       "https://scontent.example/friend.jpg?stp=dst-jpg_s320x320",
     );
+    await expect(session.profilePicture("g-avatar")).resolves.toBeNull();
     await session.stop();
   });
 
@@ -1188,6 +1189,64 @@ describe("InstagramUserSession", () => {
     await session.stop();
   });
 
+  it("emits historical messages for an explicit backfill page", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("newest", "newest", "1700000002000000")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    events = [];
+
+    client.pages = [
+      [thread([item("newest", "newest", "1700000002000000"), item("old1", "old", "1700000001000000")])],
+      [thread([item("old2", "oldest", "1700000000000000")])],
+    ];
+    await (
+      session as unknown as {
+        syncInbox(generation?: number, options?: { maxPages?: number }): Promise<void>;
+      }
+    ).syncInbox(undefined, { maxPages: 2 });
+
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { remote_id: string; historical?: boolean } }).message);
+    expect(messages).toEqual([
+      expect.objectContaining({ remote_id: "old1", historical: true }),
+      expect.objectContaining({ remote_id: "old2", historical: true }),
+    ]);
+    await session.stop();
+  });
+
+  it("skips historical media downloads and emits a placeholder", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const media = {
+      item_id: "ph1",
+      user_id: 7,
+      timestamp: "1700000000000000",
+      item_type: "media",
+      media: {
+        image_versions2: {
+          candidates: [{ url: "https://cdn.example/photo.jpg", width: 10, height: 10 }],
+        },
+      },
+    };
+    client.pages = [[thread([media])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const message = events
+      .filter((event) => event.type === "message")
+      .map((event) => event.data as { message: Record<string, unknown>; raw_metadata?: Json })[0];
+    expect(message?.message).toMatchObject({
+      remote_id: "ph1",
+      kind: "text",
+      text: "📷 Photo",
+      historical: true,
+    });
+    expect(message?.raw_metadata).toMatchObject({ media_skipped: "historical" });
+    await session.stop();
+  });
+
   it("persists the sync cursor across restarts and polls only the recent page", async () => {
     events = [];
     const dir = mkdtempSync(join(tmpdir(), "bridge-meta-state-"));
@@ -1336,6 +1395,26 @@ describe("InstagramUserSession", () => {
 
     await session.send({
       ...base,
+      kind: "video",
+      text: null,
+      media: {
+        id: "media-video",
+        kind: "video",
+        mime_type: "video/mp4",
+        file_name: "clip.mp4",
+        view_once: false,
+      },
+    });
+    expect(client.broadcastCalls.at(-1)).toMatchObject({
+      item: "configure_video",
+      form: expect.objectContaining({
+        replied_to_item_id: "m1",
+        replied_to_client_context: "ctx-1",
+      }),
+    });
+
+    await session.send({
+      ...base,
       kind: "voice",
       text: null,
       media: {
@@ -1392,6 +1471,29 @@ describe("InstagramUserSession", () => {
     await expect(session.profilePicture("t-avatar")).resolves.toBe(fresh);
     expect(client.pageCalls).toBe(callsBefore + 1);
     await session.stop();
+
+    // Concurrent lookups for the same stale id await the same refresh.
+    events = [];
+    const concurrent = new FakeInstagram();
+    concurrent.pages = [[withAvatar(expired)]];
+    const concurrentSession = new InstagramUserSession(
+      context({}),
+      () => concurrent.asClient(),
+    );
+    await startSynced(concurrentSession);
+    const callsBeforeConcurrent = concurrent.pageCalls;
+    concurrent.pages = [[withAvatar(fresh)]];
+    let release!: () => void;
+    concurrent.feedGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = concurrentSession.profilePicture("t-avatar");
+    const second = concurrentSession.profilePicture("t-avatar");
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([fresh, fresh]);
+    expect(concurrent.pageCalls).toBe(callsBeforeConcurrent + 1);
+    concurrent.feedGate = null;
+    await concurrentSession.stop();
 
     events = [];
     const failing = new FakeInstagram();
