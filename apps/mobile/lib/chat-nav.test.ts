@@ -4,9 +4,11 @@ import type { Href } from "expo-router";
 
 import {
   CHAT_SINGULAR,
+  NOTIFICATION_CHAT_OPTIONS,
   chatHref,
   dismissToChat,
   openChat,
+  openChatFromNotification,
   openTab,
   tabHref,
 } from "./chat-nav";
@@ -20,10 +22,16 @@ function fakeRouter() {
   return {
     calls,
     router: {
-      navigate(href: Href, options?: { dangerouslySingular?: boolean }) {
+      navigate(
+        href: Href,
+        options?: { dangerouslySingular?: boolean; withAnchor?: boolean },
+      ) {
         calls.push({ kind: "navigate", href, options });
       },
-      dismissTo(href: Href, options?: { dangerouslySingular?: boolean }) {
+      dismissTo(
+        href: Href,
+        options?: { dangerouslySingular?: boolean; withAnchor?: boolean },
+      ) {
         calls.push({ kind: "dismissTo", href, options });
       },
     },
@@ -87,6 +95,42 @@ describe("openChat", () => {
       params: { id: "chat-1", message: "msg-2", tabSwipe: "1" },
     });
     expect(calls[0]?.options).toEqual({ dangerouslySingular: true });
+  });
+});
+
+describe("openChatFromNotification", () => {
+  it("collapses to the inbox before navigating with the anchor", () => {
+    const { calls, router } = fakeRouter();
+    openChatFromNotification(router, "chat-2");
+
+    expect(calls).toEqual([
+      { kind: "dismissTo", href: "/(app)", options: undefined },
+      {
+        kind: "navigate",
+        href: {
+          pathname: "/(app)/chat/[id]",
+          params: { id: "chat-2" },
+        },
+        options: { dangerouslySingular: true, withAnchor: true },
+      },
+    ]);
+    expect(NOTIFICATION_CHAT_OPTIONS).toEqual({
+      dangerouslySingular: true,
+      withAnchor: true,
+    });
+  });
+
+  it("forwards message jump params", () => {
+    const { calls, router } = fakeRouter();
+    openChatFromNotification(router, "chat-2", { message: "msg-5" });
+    expect(calls[1]).toEqual({
+      kind: "navigate",
+      href: {
+        pathname: "/(app)/chat/[id]",
+        params: { id: "chat-2", message: "msg-5" },
+      },
+      options: { dangerouslySingular: true, withAnchor: true },
+    });
   });
 });
 

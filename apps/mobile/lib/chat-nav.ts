@@ -40,11 +40,25 @@ export function chatHref(
 
 export const CHAT_SINGULAR = { dangerouslySingular: true } as const;
 
+export const NOTIFICATION_CHAT_OPTIONS = {
+  dangerouslySingular: true,
+  withAnchor: true,
+} as const;
+
 /** Structural router slice used by these helpers (keeps tests expo-free). */
 export interface ChatNavRouter {
-  navigate: (href: Href, options?: { dangerouslySingular?: boolean }) => void;
-  dismissTo: (href: Href, options?: { dangerouslySingular?: boolean }) => void;
+  navigate: (
+    href: Href,
+    options?: { dangerouslySingular?: boolean; withAnchor?: boolean },
+  ) => void;
+  dismissTo: (
+    href: Href,
+    options?: { dangerouslySingular?: boolean; withAnchor?: boolean },
+  ) => void;
 }
+
+/** The stack root: the inbox every conversation is opened above. */
+const ROOT_TAB: TabPath = "/(app)";
 
 /** Open a conversation, reusing an existing screen for the same chat id. */
 export function openChat(
@@ -53,6 +67,23 @@ export function openChat(
   params?: ChatNavParams,
 ): void {
   router.navigate(chatHref(chatId, params), CHAT_SINGULAR);
+}
+
+/**
+ * Open a conversation from a notification tap.
+ *
+ * First collapse the stack to the inbox so nothing from the previous stack
+ * (another chat, settings...) sits below the chat, then navigate with the
+ * anchor so a cold start also seeds the inbox under the chat. Back from the
+ * chat always lands on the inbox, never on an older chat and never exits.
+ */
+export function openChatFromNotification(
+  router: ChatNavRouter,
+  chatId: string,
+  params?: ChatNavParams,
+): void {
+  router.dismissTo(ROOT_TAB);
+  router.navigate(chatHref(chatId, params), NOTIFICATION_CHAT_OPTIONS);
 }
 
 /** Pop back to a conversation already in the stack, or replace the current screen. */
@@ -74,9 +105,6 @@ export interface TabHref {
 export function tabHref(pathname: TabPath, tabSwipe = false): Href {
   return tabSwipe ? { pathname, params: { tabSwipe: "1" } } : pathname;
 }
-
-/** The stack root: the inbox every conversation is opened above. */
-const ROOT_TAB: TabPath = "/(app)";
 
 /**
  * Switch primary destination.

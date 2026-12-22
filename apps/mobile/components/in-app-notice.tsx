@@ -14,7 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { openChat } from "@/lib/chat-nav";
+import { openChatFromNotification } from "@/lib/chat-nav";
 import { formatTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
@@ -109,7 +109,7 @@ export function InAppNotice() {
 
   const open = () => {
     dismiss();
-    openChat(router, notice.chatId);
+    openChatFromNotification(router, notice.chatId);
   };
 
   return (

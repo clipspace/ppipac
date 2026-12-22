@@ -4,7 +4,7 @@ import { Platform, ToastAndroid } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
-import { openChat as openChatRoute } from "@/lib/chat-nav";
+import { openChatFromNotification } from "@/lib/chat-nav";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
@@ -158,7 +158,7 @@ export function PushBridge() {
             // The reader may have opened that conversation between planning
             // and running the steps; never stack a copy of it on top.
             if (getActiveChatForNotifications() === step.chatId) break;
-            openChatRoute(router, step.chatId);
+            openChatFromNotification(router, step.chatId);
             break;
           case "open-updates":
             openUpdates();
@@ -241,7 +241,7 @@ export function PushBridge() {
       for (const step of steps) {
         if (step.type === "queue-open-chat") {
           if (getActiveChatForNotifications() !== step.chatId) {
-            openChatRoute(router, step.chatId);
+            openChatFromNotification(router, step.chatId);
           }
         } else if (step.type === "queue-chat-action") {
           await applyChatAction(step.chatId, step.action);

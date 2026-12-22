@@ -14,6 +14,13 @@ import { shouldShowOnboarding } from "@/lib/onboarding";
 import { useShareIntentValue } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 
+/**
+ * The inbox is the anchor: a cold start directly into a conversation (e.g. a
+ * notification tap) still seeds the inbox underneath, so back returns there
+ * instead of closing the app.
+ */
+export const unstable_settings = { anchor: "index" };
+
 export default function WorkspaceLayout() {
   const { t } = useI18n();
   const { status } = useAuth();
