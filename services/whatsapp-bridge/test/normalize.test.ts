@@ -26,6 +26,7 @@ import {
   normalizeContent,
   normalizeUserJid,
   phoneFromJid,
+  pnJidFromPhone,
   timestampToMs,
   timestampToRfc3339,
   toE164,
@@ -197,10 +198,28 @@ describe("timestamp and JID helpers", () => {
     expect(toE164("15551234567@s.whatsapp.net")).toBe("+15551234567");
     expect(toE164("1203630@g.us")).toBe("+1203630");
     expect(toE164(undefined)).toBeNull();
+    // A LID is an opaque identity, not a phone number; both LID domains count.
+    expect(phoneFromJid("28183659290703@lid")).toBe("");
+    expect(phoneFromJid("28183659290703:4@hosted.lid")).toBe("");
+    expect(toE164("28183659290703@lid")).toBeNull();
+    expect(toE164("28183659290703@hosted.lid")).toBeNull();
     expect(chatKindFromJid("15551234567@s.whatsapp.net")).toBe("direct");
     expect(chatKindFromJid("1203630@g.us")).toBe("group");
     expect(chatKindFromJid("1203630@newsletter")).toBe("channel");
     expect(chatKindFromJid("status@broadcast")).toBe("unknown");
+  });
+
+  it("never turns a LID into a phone JID", () => {
+    expect(pnJidFromPhone("28183659290703@lid")).toBeNull();
+    expect(pnJidFromPhone("28183659290703:4@lid")).toBeNull();
+    expect(pnJidFromPhone("28183659290703@hosted.lid")).toBeNull();
+    expect(pnJidFromPhone("+420735232768")).toBe(
+      "420735232768@s.whatsapp.net",
+    );
+    expect(pnJidFromPhone("420735232768:3@s.whatsapp.net")).toBe(
+      "420735232768@s.whatsapp.net",
+    );
+    expect(pnJidFromPhone(null)).toBeNull();
   });
 
   it("keeps group JIDs out of the title fallback", () => {
@@ -209,6 +228,12 @@ describe("timestamp and JID helpers", () => {
     expect(chatTitleFallback("1203630@g.us", "group", "Rodina")).toBe("Rodina");
     expect(chatTitleFallback("15551234567@s.whatsapp.net", "direct")).toBe(
       "+15551234567",
+    );
+    // A LID has neither a display name nor a phone number.
+    expect(chatTitleFallback("28183659290703@lid", "direct")).toBe("");
+    expect(chatTitleFallback("28183659290703@hosted.lid", "direct")).toBe("");
+    expect(chatTitleFallback("28183659290703@lid", "direct", "Daniel")).toBe(
+      "Daniel",
     );
     // A direct chat without a phone keeps a stable label instead of going blank.
     expect(chatTitleFallback("abc@s.whatsapp.net", "direct")).toBe(

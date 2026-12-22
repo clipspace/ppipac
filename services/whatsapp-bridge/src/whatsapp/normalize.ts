@@ -605,6 +605,9 @@ export function nowRfc3339(): string {
 
 export function phoneFromJid(jid: string | null | undefined): string {
   if (typeof jid !== "string" || jid.length === 0) return "";
+  // A LID is an opaque identity, not a phone number: its digits must never be
+  // formatted as `+<digits>`.
+  if (isLidJid(jid)) return "";
   const user = jid.split("@")[0]?.split(":")[0] ?? "";
   return /^\d+$/.test(user) ? user : "";
 }
@@ -625,6 +628,9 @@ export function pnJidFromPhone(value: string | null | undefined): string | null 
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed === "") return null;
+  // A LID must never become a fake `@s.whatsapp.net` JID and pollute the
+  // LID↔PN mapping store.
+  if (isLidJid(trimmed)) return null;
   if (trimmed.endsWith("@s.whatsapp.net")) return normalizeUserJid(trimmed);
   const digits = trimmed.replace(/\D/g, "");
   return digits === "" ? null : `${digits}@s.whatsapp.net`;
@@ -645,6 +651,7 @@ export function chatTitleFallback(
 ): string {
   if (typeof name === "string" && name !== "") return name;
   if (kind === "group" || kind === "channel") return "";
+  if (isLidJid(jid)) return "";
   return toE164(jid) ?? jid;
 }
 
