@@ -8,6 +8,16 @@
 //! Palette sources, read from the clients' own design values (no assets, logos,
 //! wordmarks or code were copied):
 //!
+//! * `yord` — yordstudio.com's theme, ported token for token from
+//!   `apps/mobile/lib/yord.ts` (`YORD_DARK`, `YORD_LIGHT` and the
+//!   `yordPaletteColors` semantic mapping): black canvas `#000000`, dark cards
+//!   `#100F11` on a `#212121` hairline, hot pink accent `#EC2555` (hover
+//!   `#F04A72`), and a derived light palette with canvas `#F5F4F5` and accent
+//!   `#D4174A`. Outgoing bubbles are the flat accent with the mobile
+//!   `bubbleOutText`/`metaOut`/`linkOut` ink (black on dark accent, white on
+//!   light accent). Fonts are the one exception: desktop still bundles
+//!   Familjen Grotesk and Literata, so YORD changes the palette only; its
+//!   Jost/Unbounded fonts are not bundled here.
 //! * `ppipac` — the racing green / cream / brass palette from
 //!   `apps/web/app/globals.css`, unchanged for dark and extended to light.
 //! * `whatsapp` — WhatsApp Desktop is closed source (an Electron shell around
@@ -71,16 +81,33 @@ pub struct Palette {
     pub spine_signal: Color,
     /// A received (incoming) message surface.
     pub bubble_in: Color,
-    /// A sent (outgoing) message surface. Translucent in `instagram` so the
-    /// shared ink stays readable over the tint.
+    /// A sent (outgoing) message surface. Translucent in `instagram` and
+    /// `beeper` so the shared ink stays readable over the tint; YORD uses the
+    /// flat accent fill with a per-bubble readable ink instead.
     pub bubble_out: Color,
+    /// Body text drawn on `bubble_out`. Matches `ink` in the legacy modes;
+    /// YORD uses black on its dark accent and white on its light accent.
+    pub bubble_out_ink: Color,
+    /// Muted/meta text drawn on `bubble_out`. Matches `moss` in the legacy
+    /// modes; YORD uses its outgoing accent ink (mobile's `metaOut`).
+    pub bubble_out_muted: Color,
+    /// Accent/link text drawn on `bubble_out`. Matches `signal_text` in the
+    /// legacy modes; YORD uses its outgoing accent ink (mobile's `linkOut`).
+    pub bubble_out_link: Color,
+    /// Hover plate for ghost controls on `bubble_out`. Legacy modes keep their
+    /// `wash`; YORD uses `accentHover` so the outgoing ink stays readable.
+    pub bubble_out_hover: Color,
+    /// Pressed plate for ghost controls on `bubble_out`. Legacy modes keep
+    /// their `rule_strong`; YORD uses a deeper accent hover shade.
+    pub bubble_out_pressed: Color,
 }
 
 pub const RADIUS_CONTROL: u32 = 6;
 
-/// The desktop bundle still ships Familjen Grotesk and Literata; swapping in
-/// Bricolage Grotesque + Instrument Sans needs the matching TTF assets and is
-/// left for the desktop font pass. The palette is unified now.
+/// The desktop bundle still ships Familjen Grotesk and Literata. YORD's Jost +
+/// Unbounded assets are not bundled either, so YORD (like the other modes)
+/// mirrors colours only; swapping fonts needs the matching TTF assets and is
+/// left for the desktop font pass.
 pub const FONT_UI: &str = "Familjen Grotesk";
 pub const FONT_READING: &str = "Literata";
 
@@ -92,6 +119,71 @@ const fn rgba(r: u8, g: u8, b: u8, alpha: f32) -> Color {
         a: alpha,
     }
 }
+
+/// YORD dark, ported token for token from `YORD_DARK` /
+/// `yordPaletteColors(YORD_DARK)` in `apps/mobile/lib/yord.ts`.
+/// Outgoing bubble ink is black on `#EC2555` (4.96:1), matching mobile's
+/// `onAccent`: white on the dark accent is only 4.2:1.
+const YORD_DARK: Palette = Palette {
+    paper: Color::from_rgb8(0x00, 0x00, 0x00),        // canvas
+    paper_sunk: Color::from_rgb8(0x0B, 0x0B, 0x0B),   // fill
+    paper_raised: Color::from_rgb8(0x10, 0x0F, 0x11), // surface
+    ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),          // ink
+    moss: Color::from_rgb8(0xA4, 0xA3, 0xA6),         // muted
+    rule: Color::from_rgb8(0x21, 0x21, 0x21),         // line
+    rule_strong: Color::from_rgb8(0x3A, 0x38, 0x3B),  // stroke
+    edge: Color::from_rgb8(0x3A, 0x38, 0x3B),         // stroke
+    signal: Color::from_rgb8(0xEC, 0x25, 0x55),       // accent
+    // accentHover #f04a72 reads at 5.93:1 on paper; the fill stays #ec2555.
+    signal_text: Color::from_rgb8(0xF0, 0x4A, 0x72),
+    signal_ink: Color::from_rgb8(0x00, 0x00, 0x00), // onAccent
+    wash: Color::from_rgb8(0x16, 0x14, 0x17),       // warnBg
+    danger: Color::from_rgb8(0xFF, 0x6B, 0x81),     // bad
+    spine: Color::from_rgb8(0x07, 0x07, 0x07),      // shell
+    spine_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),  // shellStrong
+    spine_soft: Color::from_rgb8(0xC0, 0xB9, 0xBB), // shellText
+    // #f04a72 reads at 5.69:1 on shell #070707; flat #ec2555 is 4.76:1.
+    spine_signal: Color::from_rgb8(0xF0, 0x4A, 0x72),
+    bubble_in: Color::from_rgb8(0x10, 0x0F, 0x11), // surface
+    bubble_out: Color::from_rgb8(0xEC, 0x25, 0x55), // accent
+    bubble_out_ink: Color::from_rgb8(0x00, 0x00, 0x00), // onAccent / bubbleOutText
+    bubble_out_muted: Color::from_rgb8(0x00, 0x00, 0x00), // metaOut = onAccent
+    bubble_out_link: Color::from_rgb8(0x00, 0x00, 0x00), // linkOut = onAccent
+    bubble_out_hover: Color::from_rgb8(0xF0, 0x4A, 0x72), // accentHover
+    bubble_out_pressed: Color::from_rgb8(0xF5, 0x6B, 0x8D), // accentHover toward white
+};
+
+/// YORD light, ported from `YORD_LIGHT` / `yordPaletteColors(YORD_LIGHT)` in
+/// `apps/mobile/lib/yord.ts`. Outgoing bubble ink is white on `#D4174A`
+/// (5.22:1), matching mobile's `onAccent`.
+const YORD_LIGHT: Palette = Palette {
+    paper: Color::from_rgb8(0xF5, 0xF4, 0xF5),        // canvas
+    paper_sunk: Color::from_rgb8(0xED, 0xED, 0xED),   // fill
+    paper_raised: Color::from_rgb8(0xFF, 0xFF, 0xFF), // surface
+    ink: Color::from_rgb8(0x16, 0x15, 0x19),          // ink
+    moss: Color::from_rgb8(0x6B, 0x66, 0x69),         // muted
+    rule: Color::from_rgb8(0xE3, 0xE1, 0xE2),         // line
+    rule_strong: Color::from_rgb8(0xD6, 0xD3, 0xD5),  // stroke
+    edge: Color::from_rgb8(0xD6, 0xD3, 0xD5),         // stroke
+    signal: Color::from_rgb8(0xD4, 0x17, 0x4A),       // accent
+    // The darkened light accent itself reads at 4.76:1 on paper.
+    signal_text: Color::from_rgb8(0xD4, 0x17, 0x4A),
+    signal_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF), // onAccent
+    wash: Color::from_rgb8(0xED, 0xED, 0xED),       // fill
+    danger: Color::from_rgb8(0xB8, 0x19, 0x3F),     // bad
+    spine: Color::from_rgb8(0x07, 0x07, 0x07),      // shell
+    spine_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),  // shellStrong
+    spine_soft: Color::from_rgb8(0xC0, 0xB9, 0xBB), // shellText
+    // #f04a72 is 5.69:1 on the shared black shell; #d4174a is only 3.86:1.
+    spine_signal: Color::from_rgb8(0xF0, 0x4A, 0x72),
+    bubble_in: Color::from_rgb8(0xFF, 0xFF, 0xFF), // surface
+    bubble_out: Color::from_rgb8(0xD4, 0x17, 0x4A), // accent
+    bubble_out_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF), // onAccent / bubbleOutText
+    bubble_out_muted: Color::from_rgb8(0xFF, 0xFF, 0xFF), // metaOut = onAccent
+    bubble_out_link: Color::from_rgb8(0xFF, 0xFF, 0xFF), // linkOut = onAccent
+    bubble_out_hover: Color::from_rgb8(0x97, 0x17, 0x38), // accentHover
+    bubble_out_pressed: Color::from_rgb8(0x7A, 0x12, 0x30), // accentHover toward ink
+};
 
 const PPI_PAC_DARK: Palette = Palette {
     paper: Color::from_rgb8(0x13, 0x1F, 0x1A),
@@ -113,6 +205,11 @@ const PPI_PAC_DARK: Palette = Palette {
     spine_signal: Color::from_rgb8(0xE5, 0xB4, 0x55),
     bubble_in: Color::from_rgb8(0x1B, 0x2A, 0x23),
     bubble_out: Color::from_rgb8(0x22, 0x33, 0x2B),
+    bubble_out_ink: Color::from_rgb8(0xF2, 0xED, 0xE0),
+    bubble_out_muted: Color::from_rgb8(0x9D, 0xAA, 0x9F),
+    bubble_out_link: Color::from_rgb8(0xE5, 0xB4, 0x55),
+    bubble_out_hover: Color::from_rgb8(0x22, 0x33, 0x2B),
+    bubble_out_pressed: rgba(242, 237, 224, 51.0 / 255.0),
 };
 
 /// ppipac has no light client yet; this is the same cream paper as the web
@@ -137,6 +234,11 @@ const PPI_PAC_LIGHT: Palette = Palette {
     spine_signal: Color::from_rgb8(0xE5, 0xB4, 0x55),
     bubble_in: Color::from_rgb8(0xFF, 0xFC, 0xF3),
     bubble_out: Color::from_rgb8(0xE4, 0xDC, 0xC7),
+    bubble_out_ink: Color::from_rgb8(0x16, 0x23, 0x1D),
+    bubble_out_muted: Color::from_rgb8(0x55, 0x67, 0x5B),
+    bubble_out_link: Color::from_rgb8(0x7A, 0x53, 0x10),
+    bubble_out_hover: Color::from_rgb8(0xE8, 0xE1, 0xCF),
+    bubble_out_pressed: rgba(22, 35, 29, 61.0 / 255.0),
 };
 
 const WHATSAPP_DARK: Palette = Palette {
@@ -162,6 +264,11 @@ const WHATSAPP_DARK: Palette = Palette {
     spine_signal: Color::from_rgb8(0x00, 0xA8, 0x84),
     bubble_in: Color::from_rgb8(0x20, 0x2C, 0x33),
     bubble_out: Color::from_rgb8(0x00, 0x5C, 0x4B),
+    bubble_out_ink: Color::from_rgb8(0xE9, 0xED, 0xEF),
+    bubble_out_muted: Color::from_rgb8(0x86, 0x96, 0xA0),
+    bubble_out_link: Color::from_rgb8(0x00, 0xC2, 0x98),
+    bubble_out_hover: Color::from_rgb8(0x2A, 0x39, 0x42),
+    bubble_out_pressed: rgba(233, 237, 239, 51.0 / 255.0),
 };
 
 const WHATSAPP_LIGHT: Palette = Palette {
@@ -187,6 +294,11 @@ const WHATSAPP_LIGHT: Palette = Palette {
     spine_signal: Color::from_rgb8(0x00, 0x70, 0x63),
     bubble_in: Color::from_rgb8(0xFF, 0xFF, 0xFF),
     bubble_out: Color::from_rgb8(0xD9, 0xFD, 0xD3),
+    bubble_out_ink: Color::from_rgb8(0x11, 0x1B, 0x21),
+    bubble_out_muted: Color::from_rgb8(0x56, 0x68, 0x71),
+    bubble_out_link: Color::from_rgb8(0x00, 0x70, 0x63),
+    bubble_out_hover: Color::from_rgb8(0xD9, 0xF2, 0xEC),
+    bubble_out_pressed: rgba(17, 27, 33, 46.0 / 255.0),
 };
 
 const BEEPER_DARK: Palette = Palette {
@@ -212,6 +324,11 @@ const BEEPER_DARK: Palette = Palette {
     // readable (the flat #1B6FC0 needs white text, which the shell does not
     // switch per bubble).
     bubble_out: rgba(0x1B, 0x6F, 0xC0, 0.45),
+    bubble_out_ink: Color::from_rgb8(0xED, 0xED, 0xED),
+    bubble_out_muted: Color::from_rgb8(0xAD, 0xAD, 0xAD),
+    bubble_out_link: Color::from_rgb8(0x4C, 0xA2, 0xFF),
+    bubble_out_hover: Color::from_rgb8(0x2A, 0x2A, 0x2A),
+    bubble_out_pressed: rgba(255, 255, 255, 41.0 / 255.0),
 };
 
 const BEEPER_LIGHT: Palette = Palette {
@@ -234,6 +351,11 @@ const BEEPER_LIGHT: Palette = Palette {
     spine_signal: Color::from_rgb8(0x00, 0x7A, 0xFF),
     bubble_in: Color::from_rgb8(0xED, 0xED, 0xED),
     bubble_out: Color::from_rgb8(0xE4, 0xE4, 0xE4),
+    bubble_out_ink: Color::from_rgb8(0x17, 0x17, 0x17),
+    bubble_out_muted: Color::from_rgb8(0x59, 0x59, 0x59),
+    bubble_out_link: Color::from_rgb8(0x00, 0x62, 0xCC),
+    bubble_out_hover: Color::from_rgb8(0xED, 0xED, 0xED),
+    bubble_out_pressed: rgba(0, 0, 0, 46.0 / 255.0),
 };
 
 const INSTAGRAM_DARK: Palette = Palette {
@@ -258,6 +380,11 @@ const INSTAGRAM_DARK: Palette = Palette {
     // A tint of #3797F0: flat blue would force white bubble text, and the body
     // text colour is shared across the shell.
     bubble_out: rgba(0x37, 0x97, 0xF0, 0.30),
+    bubble_out_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),
+    bubble_out_muted: Color::from_rgb8(0xA8, 0xA8, 0xA8),
+    bubble_out_link: Color::from_rgb8(0x5A, 0xA9, 0xF5),
+    bubble_out_hover: Color::from_rgb8(0x1C, 0x1C, 0x1C),
+    bubble_out_pressed: Color::from_rgb8(0x36, 0x36, 0x36),
 };
 
 const INSTAGRAM_LIGHT: Palette = Palette {
@@ -280,13 +407,19 @@ const INSTAGRAM_LIGHT: Palette = Palette {
     spine_signal: Color::from_rgb8(0x1B, 0x6F, 0xC0),
     bubble_in: Color::from_rgb8(0xEF, 0xEF, 0xEF),
     bubble_out: rgba(0x37, 0x97, 0xF0, 0.18),
+    bubble_out_ink: Color::from_rgb8(0x26, 0x26, 0x26),
+    bubble_out_muted: Color::from_rgb8(0x73, 0x73, 0x73),
+    bubble_out_link: Color::from_rgb8(0x1B, 0x6F, 0xC0),
+    bubble_out_hover: Color::from_rgb8(0xEF, 0xEF, 0xEF),
+    bubble_out_pressed: Color::from_rgb8(0xC7, 0xC7, 0xC7),
 };
 
 /* ------------------------------------------------------------------------- */
 /* Active appearance                                                         */
 /* ------------------------------------------------------------------------- */
 
-static ACTIVE_MODE: AtomicU8 = AtomicU8::new(0);
+// Index 4 is Yord, the default look (see `set_appearance`).
+static ACTIVE_MODE: AtomicU8 = AtomicU8::new(4);
 static ACTIVE_DARK: AtomicBool = AtomicBool::new(true);
 
 /// Select the palette for the next render. Cheap and lock-free; safe to call
@@ -297,6 +430,7 @@ pub fn set_appearance(mode: AppearanceMode, dark: bool) {
         AppearanceMode::WhatsApp => 1,
         AppearanceMode::Beeper => 2,
         AppearanceMode::Instagram => 3,
+        AppearanceMode::Yord => 4,
     };
     ACTIVE_MODE.store(index, Ordering::Relaxed);
     ACTIVE_DARK.store(dark, Ordering::Relaxed);
@@ -305,10 +439,11 @@ pub fn set_appearance(mode: AppearanceMode, dark: bool) {
 #[must_use]
 pub fn active_mode() -> AppearanceMode {
     match ACTIVE_MODE.load(Ordering::Relaxed) {
+        0 => AppearanceMode::Ppipac,
         1 => AppearanceMode::WhatsApp,
         2 => AppearanceMode::Beeper,
         3 => AppearanceMode::Instagram,
-        _ => AppearanceMode::Ppipac,
+        _ => AppearanceMode::Yord,
     }
 }
 
@@ -327,6 +462,8 @@ pub fn palette() -> &'static Palette {
 #[must_use]
 pub fn palette_for(mode: AppearanceMode, dark: bool) -> &'static Palette {
     match (mode, dark) {
+        (AppearanceMode::Yord, true) => &YORD_DARK,
+        (AppearanceMode::Yord, false) => &YORD_LIGHT,
         (AppearanceMode::Ppipac, true) => &PPI_PAC_DARK,
         (AppearanceMode::Ppipac, false) => &PPI_PAC_LIGHT,
         (AppearanceMode::WhatsApp, true) => &WHATSAPP_DARK,
@@ -341,6 +478,7 @@ pub fn palette_for(mode: AppearanceMode, dark: bool) -> &'static Palette {
 #[must_use]
 pub fn mode_label(mode: AppearanceMode) -> &'static str {
     match mode {
+        AppearanceMode::Yord => "YORD",
         AppearanceMode::Ppipac => "ppipac",
         AppearanceMode::WhatsApp => "WhatsApp",
         AppearanceMode::Beeper => "Beeper",
@@ -353,6 +491,7 @@ pub fn mode_label(mode: AppearanceMode) -> &'static str {
 #[must_use]
 pub fn mode_note(mode: AppearanceMode) -> &'static str {
     match mode {
+        AppearanceMode::Yord => "Black studio canvas, dark cards, hot pink accent — the YORD look",
         AppearanceMode::Ppipac => {
             "Your palette: warm ground, one signal colour, stacked timestamps"
         }
@@ -440,6 +579,26 @@ pub fn bubble_in() -> Color {
 
 pub fn bubble_out() -> Color {
     palette().bubble_out
+}
+
+pub fn bubble_out_ink() -> Color {
+    palette().bubble_out_ink
+}
+
+pub fn bubble_out_muted() -> Color {
+    palette().bubble_out_muted
+}
+
+pub fn bubble_out_link() -> Color {
+    palette().bubble_out_link
+}
+
+pub fn bubble_out_hover() -> Color {
+    palette().bubble_out_hover
+}
+
+pub fn bubble_out_pressed() -> Color {
+    palette().bubble_out_pressed
 }
 
 #[must_use]
@@ -553,6 +712,27 @@ pub fn ghost(_theme: &Theme, status: button::Status) -> button::Style {
             button_surface(None, with_alpha(moss(), 0.6), Border::default())
         }
         button::Status::Active => button_surface(None, ink(), Border::default()),
+    }
+}
+
+/// Ghost controls drawn on an outgoing bubble, whose explicit label ink is
+/// `bubble_out_ink`/`bubble_out_muted` rather than the shell `ink`.
+pub fn ghost_on_bubble(_theme: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Hovered => button_surface(
+            Some(bubble_out_hover()),
+            bubble_out_ink(),
+            Border::default(),
+        ),
+        button::Status::Pressed => button_surface(
+            Some(bubble_out_pressed()),
+            bubble_out_ink(),
+            Border::default(),
+        ),
+        button::Status::Disabled => {
+            button_surface(None, with_alpha(bubble_out_muted(), 0.6), Border::default())
+        }
+        button::Status::Active => button_surface(None, bubble_out_ink(), Border::default()),
     }
 }
 
@@ -854,6 +1034,8 @@ mod tests {
 
     fn all_palettes() -> Vec<(&'static str, Palette)> {
         vec![
+            ("yord dark", YORD_DARK),
+            ("yord light", YORD_LIGHT),
             ("ppipac dark", PPI_PAC_DARK),
             ("ppipac light", PPI_PAC_LIGHT),
             ("whatsapp dark", WHATSAPP_DARK),
@@ -882,9 +1064,9 @@ mod tests {
                     palette.ink,
                 ),
                 (
-                    "bubble_out/ink",
+                    "bubble_out/bubble_out_ink",
                     over(palette.bubble_out, palette.paper),
-                    palette.ink,
+                    palette.bubble_out_ink,
                 ),
             ] {
                 let ratio = contrast(a, b);
@@ -932,6 +1114,59 @@ mod tests {
     }
 
     #[test]
+    fn yord_matches_the_mobile_tokens_and_outgoing_ink() {
+        assert_eq!(YORD_DARK.paper, Color::from_rgb8(0x00, 0x00, 0x00));
+        assert_eq!(YORD_DARK.paper_raised, Color::from_rgb8(0x10, 0x0F, 0x11));
+        assert_eq!(YORD_DARK.signal, Color::from_rgb8(0xEC, 0x25, 0x55));
+        assert_eq!(YORD_DARK.signal_ink, Color::from_rgb8(0x00, 0x00, 0x00));
+        assert_eq!(YORD_DARK.bubble_out, YORD_DARK.signal);
+        assert_eq!(YORD_DARK.bubble_out_ink, Color::from_rgb8(0x00, 0x00, 0x00));
+        assert_eq!(YORD_DARK.bubble_out_muted, YORD_DARK.bubble_out_ink);
+        assert_eq!(YORD_DARK.bubble_out_link, YORD_DARK.bubble_out_ink);
+        assert_eq!(YORD_LIGHT.paper, Color::from_rgb8(0xF5, 0xF4, 0xF5));
+        assert_eq!(YORD_LIGHT.signal, Color::from_rgb8(0xD4, 0x17, 0x4A));
+        assert_eq!(YORD_LIGHT.bubble_out, YORD_LIGHT.signal);
+        assert_eq!(
+            YORD_LIGHT.bubble_out_ink,
+            Color::from_rgb8(0xFF, 0xFF, 0xFF)
+        );
+        assert_eq!(YORD_LIGHT.bubble_out_muted, YORD_LIGHT.bubble_out_ink);
+        assert_eq!(YORD_LIGHT.bubble_out_link, YORD_LIGHT.bubble_out_ink);
+        for (name, palette) in [("yord dark", YORD_DARK), ("yord light", YORD_LIGHT)] {
+            for (pair, ink) in [
+                ("outgoing ink", palette.bubble_out_ink),
+                ("outgoing muted", palette.bubble_out_muted),
+                ("outgoing link", palette.bubble_out_link),
+            ] {
+                for (plate, background) in [
+                    ("bubble_out", palette.bubble_out),
+                    ("bubble_out_hover", palette.bubble_out_hover),
+                    ("bubble_out_pressed", palette.bubble_out_pressed),
+                ] {
+                    let ratio = contrast(background, ink);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name}: {pair} on {plate} is {ratio:.2} : 1, below AA 4.5"
+                    );
+                }
+            }
+        }
+        assert_eq!(mode_label(AppearanceMode::Yord), "YORD");
+        assert_eq!(
+            mode_note(AppearanceMode::Yord),
+            "Black studio canvas, dark cards, hot pink accent — the YORD look"
+        );
+        assert_eq!(
+            palette_for(AppearanceMode::Yord, true).paper,
+            YORD_DARK.paper
+        );
+        assert_eq!(
+            palette_for(AppearanceMode::Yord, false).paper,
+            YORD_LIGHT.paper
+        );
+    }
+
+    #[test]
     fn switching_modes_changes_the_active_palette() {
         set_appearance(AppearanceMode::Instagram, false);
         assert_eq!(active_mode(), AppearanceMode::Instagram);
@@ -939,7 +1174,10 @@ mod tests {
         assert_eq!(ink(), INSTAGRAM_LIGHT.ink);
         set_appearance(AppearanceMode::WhatsApp, true);
         assert_eq!(paper_color(), WHATSAPP_DARK.paper);
+        set_appearance(AppearanceMode::Yord, true);
+        assert_eq!(active_mode(), AppearanceMode::Yord);
+        assert_eq!(paper_color(), YORD_DARK.paper);
         // Leave the global in the default state for other tests.
-        set_appearance(AppearanceMode::Ppipac, true);
+        set_appearance(AppearanceMode::Yord, true);
     }
 }

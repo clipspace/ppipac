@@ -18,16 +18,17 @@ pub const DEFAULT_SERVER_URL: &str = "https://ppipac.solta.tech";
 pub const CONFIG_FILE: &str = "desktop.json";
 pub const CACHE_FILE: &str = "cache.sqlite3";
 
-/// Which desktop client the shell borrows its palette from.
+/// Which palette the shell mirrors.
 ///
-/// The mode ids and names mirror `apps/mobile/lib/appearance.ts`: `ppipac`,
-/// `whatsapp`, `beeper`, `instagram`. Unknown ids fall back to `ppipac` instead
-/// of failing the whole config load — a config written by a newer build must
-/// never cost the user their session token.
+/// The mode ids and names mirror `apps/mobile/lib/appearance.ts`: `yord`,
+/// `ppipac`, `beeper`, `whatsapp`, `instagram`. YORD is the default look;
+/// unknown ids fall back to YORD instead of failing the whole config load — a
+/// config written by a newer build must never cost the user their session token.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AppearanceMode {
     #[default]
+    Yord,
     Ppipac,
     WhatsApp,
     Beeper,
@@ -35,13 +36,20 @@ pub enum AppearanceMode {
 }
 
 impl AppearanceMode {
-    /// Same order as `APPEARANCES` in `apps/mobile/lib/appearance.ts`, so the
-    /// two clients list the modes identically.
-    pub const ALL: [Self; 4] = [Self::Ppipac, Self::Beeper, Self::WhatsApp, Self::Instagram];
+    /// Picker order: the default YORD look first, then the older palettes. The
+    /// settings screen lists `ALL` in this order.
+    pub const ALL: [Self; 5] = [
+        Self::Yord,
+        Self::Ppipac,
+        Self::Beeper,
+        Self::WhatsApp,
+        Self::Instagram,
+    ];
 
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
+            Self::Yord => "yord",
             Self::Ppipac => "ppipac",
             Self::WhatsApp => "whatsapp",
             Self::Beeper => "beeper",
@@ -52,10 +60,12 @@ impl AppearanceMode {
     #[must_use]
     pub fn from_id(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
+            "ppipac" => Self::Ppipac,
             "whatsapp" => Self::WhatsApp,
             "beeper" => Self::Beeper,
             "instagram" => Self::Instagram,
-            _ => Self::Ppipac,
+            "yord" => Self::Yord,
+            _ => Self::Yord,
         }
     }
 }
@@ -97,11 +107,18 @@ pub struct DesktopConfig {
     pub user: Option<User>,
     #[serde(default)]
     pub reduce_motion: bool,
-    /// Local appearance: which desktop client's palette the shell mirrors.
+    /// Local appearance: which palette the shell mirrors.
     /// Theme choice is per machine, so it stays beside `reduce_motion` instead
     /// of travelling with the account preferences.
     #[serde(default)]
     pub appearance: AppearanceMode,
+    /// Schema version of the appearance fields. Configs written before YORD
+    /// existed have no marker and deserialize as version 1; at load time a
+    /// stored legacy default `ppipac` migrates to `yord` once and the marker
+    /// becomes [`CURRENT_APPEARANCE_VERSION`], so an explicit `ppipac` chosen
+    /// afterwards is preserved.
+    #[serde(default = "default_appearance_version")]
+    pub appearance_version: u8,
     /// Dark or light variant of the selected appearance. Dark keeps the
     /// pre-appearance look, so it is the default for existing configs.
     #[serde(default = "default_true")]
@@ -122,6 +139,7 @@ impl std::fmt::Debug for DesktopConfig {
             .field("user", &self.user.as_ref().map(|user| &user.username))
             .field("reduce_motion", &self.reduce_motion)
             .field("appearance", &self.appearance)
+            .field("appearance_version", &self.appearance_version)
             .field("appearance_dark", &self.appearance_dark)
             .field("check_updates", &self.check_updates)
             .finish()
@@ -138,10 +156,19 @@ impl Default for DesktopConfig {
             user: None,
             reduce_motion: false,
             appearance: AppearanceMode::default(),
+            appearance_version: CURRENT_APPEARANCE_VERSION,
             appearance_dark: true,
             check_updates: true,
         }
     }
+}
+
+/// Version written by this build. Version 1 is the implicit schema of configs
+/// saved before YORD became the default (no `appearance_version` field).
+pub const CURRENT_APPEARANCE_VERSION: u8 = 2;
+
+const fn default_appearance_version() -> u8 {
+    1
 }
 
 const fn default_true() -> bool {
@@ -204,7 +231,10 @@ impl ConfigStore {
             return Ok(DesktopConfig::default());
         }
         let bytes = fs::read(&self.path).map_err(|error| CoreError::Io(error.to_string()))?;
-        serde_json::from_slice(&bytes).map_err(|error| CoreError::Decode(error.to_string()))
+        let mut config: DesktopConfig =
+            serde_json::from_slice(&bytes).map_err(|error| CoreError::Decode(error.to_string()))?;
+        migrate_appearance(&mut config);
+        Ok(config)
     }
 
     pub fn save(&self, config: &DesktopConfig) -> Result<()> {
@@ -230,6 +260,21 @@ impl ConfigStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(CoreError::Io(error.to_string())),
         }
+    }
+}
+
+/// One-time appearance migration for configs written before YORD existed.
+///
+/// The old default was `ppipac`; a legacy config that still says `ppipac` was
+/// almost always the untouched default, so it moves to `yord`. Any explicit
+/// non-default choice (`whatsapp`, `beeper`, `instagram`) is kept, and once the
+/// version marker is written, an explicit `ppipac` is kept too.
+fn migrate_appearance(config: &mut DesktopConfig) {
+    if config.appearance_version < CURRENT_APPEARANCE_VERSION {
+        if config.appearance == AppearanceMode::Ppipac {
+            config.appearance = AppearanceMode::Yord;
+        }
+        config.appearance_version = CURRENT_APPEARANCE_VERSION;
     }
 }
 
@@ -294,6 +339,7 @@ mod tests {
         assert_eq!(loaded.username.as_deref(), Some("alice"));
         assert!(loaded.reduce_motion);
         assert_eq!(loaded.appearance, AppearanceMode::Beeper);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
         assert!(!loaded.appearance_dark);
 
         store.clear().expect("clear");
@@ -339,6 +385,8 @@ mod tests {
 
     #[test]
     fn appearance_ids_round_trip() {
+        assert_eq!(AppearanceMode::ALL.len(), 5);
+        assert_eq!(AppearanceMode::ALL[0], AppearanceMode::Yord);
         for mode in AppearanceMode::ALL {
             assert_eq!(AppearanceMode::from_id(mode.id()), mode);
         }
@@ -346,15 +394,29 @@ mod tests {
             AppearanceMode::from_id(" WhatsApp "),
             AppearanceMode::WhatsApp
         );
-        assert_eq!(AppearanceMode::from_id("nope"), AppearanceMode::Ppipac);
+        assert_eq!(AppearanceMode::from_id("ppipac"), AppearanceMode::Ppipac);
+        assert_eq!(AppearanceMode::from_id("yord"), AppearanceMode::Yord);
+        assert_eq!(AppearanceMode::from_id("nope"), AppearanceMode::Yord);
         assert_eq!(
             serde_json::to_string(&AppearanceMode::Instagram).expect("serialize"),
             "\"instagram\""
         );
+        assert_eq!(
+            serde_json::to_string(&AppearanceMode::Yord).expect("serialize"),
+            "\"yord\""
+        );
     }
 
     #[test]
-    fn legacy_config_keeps_default_appearance() {
+    fn default_config_is_yord_at_the_current_version() {
+        let config = DesktopConfig::default();
+        assert_eq!(config.appearance, AppearanceMode::Yord);
+        assert_eq!(config.appearance_version, CURRENT_APPEARANCE_VERSION);
+        assert!(config.appearance_dark);
+    }
+
+    #[test]
+    fn legacy_config_keeps_token_and_gets_yord() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("desktop.json");
         // A config written before appearances existed must still load its token.
@@ -365,8 +427,66 @@ mod tests {
         .expect("write");
         let loaded = ConfigStore::new(&path).load().expect("load");
         assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
-        assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
+        assert_eq!(loaded.appearance, AppearanceMode::Yord);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
         assert!(loaded.appearance_dark);
+    }
+
+    #[test]
+    fn legacy_ppipac_default_migrates_to_yord_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        std::fs::write(
+            &path,
+            r#"{"token":"pp_secret","appearance":"ppipac","appearance_dark":true}"#,
+        )
+        .expect("write");
+        let store = ConfigStore::new(&path);
+        let migrated = store.load().expect("load");
+        assert_eq!(migrated.token.as_deref(), Some("pp_secret"));
+        assert_eq!(migrated.appearance, AppearanceMode::Yord);
+        assert_eq!(migrated.appearance_version, CURRENT_APPEARANCE_VERSION);
+
+        // Saving persists the marker, so a later explicit ppipac choice sticks.
+        store.save(&migrated).expect("save");
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(saved.contains(r#""appearance": "yord""#));
+        assert!(saved.contains(r#""appearance_version": 2"#));
+
+        let explicit_pipac = DesktopConfig {
+            appearance: AppearanceMode::Ppipac,
+            ..DesktopConfig::default()
+        };
+        store.save(&explicit_pipac).expect("save");
+        let reloaded = store.load().expect("load");
+        assert_eq!(reloaded.appearance, AppearanceMode::Ppipac);
+        assert_eq!(reloaded.appearance_version, CURRENT_APPEARANCE_VERSION);
+    }
+
+    #[test]
+    fn explicit_ppipac_at_version_two_is_preserved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join("desktop.json"));
+        let config = DesktopConfig {
+            appearance: AppearanceMode::Ppipac,
+            appearance_version: CURRENT_APPEARANCE_VERSION,
+            ..DesktopConfig::default()
+        };
+        store.save(&config).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
+    }
+
+    #[test]
+    fn legacy_explicit_modes_are_preserved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        std::fs::write(&path, r#"{"token":"pp_secret","appearance":"whatsapp"}"#).expect("write");
+        let loaded = ConfigStore::new(&path).load().expect("load");
+        assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
+        assert_eq!(loaded.appearance, AppearanceMode::WhatsApp);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
     }
 
     #[test]
@@ -380,7 +500,8 @@ mod tests {
         .expect("write");
         let loaded = ConfigStore::new(&path).load().expect("load");
         assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
-        assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
+        assert_eq!(loaded.appearance, AppearanceMode::Yord);
+        assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
         assert!(!loaded.appearance_dark);
     }
 }

@@ -96,10 +96,25 @@ fn chip(value: impl Into<String>, color: Color, background: Color) -> Element<'s
         .into()
 }
 
-fn quiet_action(value: &'static str, message: Message) -> Element<'static, Message> {
-    button(label(value, 11, theme::moss()))
+fn bubble_ghost(outgoing: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |t, status| {
+        if outgoing {
+            theme::ghost_on_bubble(t, status)
+        } else {
+            theme::ghost(t, status)
+        }
+    }
+}
+
+fn quiet_action(
+    value: &'static str,
+    color: Color,
+    outgoing: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    button(label(value, 11, color))
         .padding(Padding::from([2, 4]))
-        .style(theme::ghost)
+        .style(bubble_ghost(outgoing))
         .on_press(message)
         .into()
 }
@@ -1555,6 +1570,24 @@ impl App {
 
     fn message_view(&self, message: &WireMessage, show_meta: bool) -> Element<'static, Message> {
         let outgoing = message.is_outgoing();
+        // Legacy modes keep using the shared ink/moss/link colours inside both
+        // bubbles; YORD's outgoing accent fill gets its own readable ink
+        // (mobile's bubbleOutText/metaOut/linkOut).
+        let bubble_ink = if outgoing {
+            theme::bubble_out_ink()
+        } else {
+            theme::ink()
+        };
+        let bubble_muted = if outgoing {
+            theme::bubble_out_muted()
+        } else {
+            theme::moss()
+        };
+        let bubble_link = if outgoing {
+            theme::bubble_out_link()
+        } else {
+            theme::signal_text()
+        };
         let revealed = self.revealed.contains(&message.id);
         let opened = self.view_once_open.contains(&message.id)
             || self.view_once_opened.contains(&message.id);
@@ -1590,7 +1623,7 @@ impl App {
                     row![
                         rule::vertical(2.0).style(theme::rule_line),
                         gap(6),
-                        label(reply, 11, theme::moss()),
+                        label(reply, 11, bubble_muted),
                     ]
                     .align_y(Alignment::Center),
                 )
@@ -1603,9 +1636,9 @@ impl App {
                 row![
                     chip("Thread reply", theme::moss(), theme::paper_color()),
                     gap(5),
-                    button(label("Open thread", 10, theme::moss()))
+                    button(label("Open thread", 10, bubble_muted))
                         .padding(Padding::from([2, 5]))
-                        .style(theme::ghost)
+                        .style(bubble_ghost(outgoing))
                         .on_press(Message::OpenThread(thread_id.clone())),
                 ]
                 .align_y(Alignment::Center),
@@ -1621,10 +1654,10 @@ impl App {
                     button(label(
                         format!("Thread · {replies} replies"),
                         10,
-                        theme::signal_text(),
+                        bubble_link,
                     ))
                     .padding(Padding::from([2, 5]))
-                    .style(theme::ghost)
+                    .style(bubble_ghost(outgoing))
                     .on_press(Message::OpenThread(message.id.clone())),
                 );
             }
@@ -1651,13 +1684,13 @@ impl App {
             let starred = if starred { " · starred" } else { "" };
             body = body.push(
                 row![
-                    medium(name, 12, theme::ink()),
+                    medium(name, 12, bubble_ink),
                     label(
                         format!("  {}", format_time(&message.timestamp)),
                         11,
-                        theme::moss()
+                        bubble_muted
                     ),
-                    label(format!("{status}{edited}{starred}"), 11, theme::moss()),
+                    label(format!("{status}{edited}{starred}"), 11, bubble_muted),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -1667,7 +1700,7 @@ impl App {
                 body = body.push(label(
                     format!("Disappears · {}", expiry_label(expires_at)),
                     10,
-                    theme::signal_text(),
+                    bubble_link,
                 ));
             }
         }
@@ -1689,12 +1722,12 @@ impl App {
                 if message.view_once && self.view_once_open.contains(&message.id) {
                     body = body.push(
                         row![
-                            button(label("Close once", 10, theme::moss()))
+                            button(label("Close once", 10, bubble_muted))
                                 .padding(Padding::from([2, 5]))
-                                .style(theme::ghost)
+                                .style(bubble_ghost(outgoing))
                                 .on_press(Message::CloseOnce(message.id.clone())),
                             gap(6),
-                            label("Closing hides the one-time render.", 10, theme::moss()),
+                            label("Closing hides the one-time render.", 10, bubble_muted),
                         ]
                         .align_y(Alignment::Center),
                     );
@@ -1708,14 +1741,14 @@ impl App {
                     text(value.clone())
                         .size(17.0)
                         .font(reading_font())
-                        .color(theme::ink())
+                        .color(bubble_ink)
                         .line_height(1.55)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 );
             }
             if message.deleted && revealed {
-                body = body.push(label("Revealed from the archived copy.", 10, theme::moss()));
+                body = body.push(label("Revealed from the archived copy.", 10, bubble_muted));
             }
         }
 
@@ -1748,20 +1781,34 @@ impl App {
 
         let mut actions = row![].spacing(2).align_y(Alignment::Center);
         if caps.replies {
-            actions = actions.push(quiet_action("Reply", Message::Reply(message.id.clone())));
+            actions = actions.push(quiet_action(
+                "Reply",
+                bubble_muted,
+                outgoing,
+                Message::Reply(message.id.clone()),
+            ));
         }
         if caps.threads && message.thread_id.is_none() {
             actions = actions.push(quiet_action(
                 "Reply in thread",
+                bubble_muted,
+                outgoing,
                 Message::OpenThread(message.id.clone()),
             ));
         }
         if outgoing && !message.deleted && message.text.is_some() && caps.edits {
-            actions = actions.push(quiet_action("Edit", Message::Edit(message.id.clone())));
+            actions = actions.push(quiet_action(
+                "Edit",
+                bubble_muted,
+                outgoing,
+                Message::Edit(message.id.clone()),
+            ));
         }
         if outgoing && !message.deleted && caps.deletes {
             actions = actions.push(quiet_action(
                 "Delete",
+                bubble_muted,
+                outgoing,
                 Message::RequestConfirm(Confirm::DeleteMessage {
                     message_id: message.id.clone(),
                     view_once: message.view_once,
@@ -1771,18 +1818,24 @@ impl App {
         if message.text.is_some() && !message.deleted {
             actions = actions.push(quiet_action(
                 "Copy",
+                bubble_muted,
+                outgoing,
                 Message::CopyText(message.text.clone().unwrap_or_default()),
             ));
         }
         if !message.deleted {
             actions = actions.push(quiet_action(
                 if starred { "Unstar" } else { "Star" },
+                bubble_muted,
+                outgoing,
                 Message::ToggleStar(message.id.clone()),
             ));
         }
         if caps.reactions && !message.deleted {
             actions = actions.push(quiet_action(
                 "React",
+                bubble_muted,
+                outgoing,
                 Message::ToggleReactionPicker(message.id.clone()),
             ));
         }
@@ -1790,6 +1843,8 @@ impl App {
             if caps.polls() && !poll.closed && !poll.native {
                 actions = actions.push(quiet_action(
                     "Close poll",
+                    bubble_muted,
+                    outgoing,
                     Message::ClosePoll(message.id.clone()),
                 ));
             }
@@ -1797,6 +1852,8 @@ impl App {
         if message.is_failed() {
             actions = actions.push(quiet_action(
                 "Retry",
+                bubble_muted,
+                outgoing,
                 Message::RetrySend(message.id.clone()),
             ));
         }
@@ -1806,16 +1863,16 @@ impl App {
             let mut picker = row![].spacing(3).align_y(Alignment::Center);
             for emoji in ["👍", "❤", "😂", "🎉", "👀", "🙏"] {
                 picker = picker.push(
-                    button(label(emoji, 13, theme::ink()))
+                    button(label(emoji, 13, bubble_ink))
                         .padding(Padding::from([2, 5]))
-                        .style(theme::ghost)
+                        .style(bubble_ghost(outgoing))
                         .on_press(Message::React {
                             message_id: message.id.clone(),
                             emoji: emoji.to_owned(),
                         }),
                 );
             }
-            picker = picker.push(label("Reactions need a server endpoint.", 9, theme::moss()));
+            picker = picker.push(label("Reactions need a server endpoint.", 9, bubble_muted));
             body = body.push(picker);
         }
 
@@ -1824,7 +1881,7 @@ impl App {
         } else {
             Some(theme::bubble_in())
         };
-        let text_color = theme::ink();
+        let text_color = bubble_ink;
         let mentions_me = !outgoing && self.message_mentions_me(message);
         let bubble_border = if mentions_me {
             iced::Border::default()
