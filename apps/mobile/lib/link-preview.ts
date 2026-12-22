@@ -7,6 +7,8 @@
  * `link-preview-client.ts`.
  */
 
+import { instagramPostUrlFromMetadata } from "./instagram-reel-link";
+
 export type LinkPreviewKind = "website" | "video" | "image" | "article";
 
 export interface LinkPreview {
@@ -28,6 +30,7 @@ export interface LinkPreviewMessageLike {
   view_once?: boolean | null;
   ephemeral?: boolean | null;
   poll?: unknown;
+  raw_metadata?: Record<string, unknown> | null;
 }
 
 /** Chat-level flags that keep previews off muted or hidden conversations. */
@@ -157,7 +160,19 @@ function isEligibleForPreview(
   if (message.kind !== "text") return false;
   if (message.deleted || message.view_once || message.ephemeral) return false;
   if (message.poll) return false;
-  return Boolean(message.text && message.text.trim() !== "");
+  if (message.text && message.text.trim() !== "") return true;
+  // Shared Instagram posts/reels can arrive with no URL in the written text
+  // but with the target stamped in raw_metadata by ingest.
+  return instagramPostUrlFromMetadata(message.raw_metadata) !== null;
+}
+
+function previewTargetForMessage(
+  message: LinkPreviewMessageLike,
+): string | null {
+  return (
+    extractUrls(message.text ?? "", 1)[0] ??
+    instagramPostUrlFromMetadata(message.raw_metadata)
+  );
 }
 
 /**
@@ -170,7 +185,7 @@ export function shouldShowLinkPreview(
   context: LinkPreviewContext = {},
 ): boolean {
   if (!isEligibleForPreview(message, context)) return false;
-  return extractUrls(message.text, 1).length > 0;
+  return previewTargetForMessage(message) !== null;
 }
 
 /** The single URL a message's preview card should use, if any. */
@@ -179,7 +194,7 @@ export function previewUrlForMessage(
   context: LinkPreviewContext = {},
 ): string | null {
   if (!isEligibleForPreview(message, context)) return null;
-  return extractUrls(message.text ?? "", 1)[0] ?? null;
+  return previewTargetForMessage(message);
 }
 
 function cleanText(value: unknown): string | null {

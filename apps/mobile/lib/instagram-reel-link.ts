@@ -1,23 +1,44 @@
 /**
  * Pure helpers for shared Instagram reel/post links and inline playback.
  *
- * A reel link arrives as plain message text (with or without a link preview).
- * Detection, response normalization and playback/error decisions live here so
- * the chat card stays thin and the edge cases can be tested without a device.
+ * A reel/post link arrives as plain message text (with or without a link
+ * preview) or as shared-post metadata. Detection, response normalization and
+ * playback/error decisions live here so the chat card and the full-screen post
+ * viewer stay thin and the edge cases can be tested without a device.
  */
 
-import { normalizeInstagramReelItem } from "./experimental-instagram";
+/** One photo or video of a post/carousel, normalized for the viewer. */
+export interface InstagramMediaItem {
+  type: "image" | "video";
+  url: string;
+  thumbnailUrl: string | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+}
 
-/** The compact media shape the inline chat card needs. */
+/**
+ * Compact post model used by the inline card and the full-screen viewer.
+ * Legacy single-video fields are kept alongside the ordered `media` list so
+ * old cards keep working while carousels and photo posts get richer metadata.
+ */
 export interface InlineInstagramMedia {
   id: string;
+  kind: "post" | "reel";
+  shortcode: string | null;
+  mediaId: string | null;
+  author: string;
+  authorFullName: string | null;
+  authorAvatarUrl: string | null;
+  caption: string;
+  /** Legacy primary video URL; empty for photo-only posts. */
   videoUrl: string;
   thumbnailUrl: string | null;
   width: number | null;
   height: number | null;
   durationMs: number | null;
-  author: string;
-  caption: string;
+  /** Ordered slides of the post or carousel (at least one when non-null). */
+  media: InstagramMediaItem[];
 }
 
 export type InstagramReelErrorKind =
@@ -69,9 +90,44 @@ export function instagramReelShortcode(raw: string): string | null {
   return isInstagramShortcode(shortcode) ? shortcode : null;
 }
 
-/** True when a message link should render the inline reel card. */
+/** True when a message link should render the inline reel/post card. */
 export function isInstagramReelUrl(raw: string): boolean {
   return instagramReelShortcode(raw) !== null;
+}
+
+/**
+ * Extract the shared Instagram post URL stamped by ingest into
+ * `raw_metadata.instagram_post_url`, falling back to the shortcode when the
+ * message text carries no URL. Invalid/foreign URLs are ignored.
+ */
+export function instagramPostUrlFromMetadata(raw: unknown): string | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const direct = textValue(record.instagram_post_url);
+  if (direct && instagramReelShortcode(direct) !== null) return direct;
+  const shortcode = textValue(record.instagram_shortcode);
+  if (shortcode && isInstagramShortcode(shortcode)) {
+    return `https://www.instagram.com/p/${shortcode}/`;
+  }
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function textValue(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function idValue(value: unknown): string | null {
+  if (typeof value === "string") return textValue(value);
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
 }
 
 function httpsUrl(value: unknown): string | null {
@@ -87,31 +143,242 @@ function httpsUrl(value: unknown): string | null {
   }
 }
 
+function positiveDimension(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function durationValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+  }
+  return null;
+}
+
+function normalizeAuthor(value: unknown): {
+  username: string;
+  fullName: string | null;
+  avatarUrl: string | null;
+} {
+  if (typeof value === "string") {
+    const username = value.trim().replace(/^@+/, "") || "instagram";
+    return { username, fullName: null, avatarUrl: null };
+  }
+  const record = asRecord(value) ?? {};
+  const username =
+    textValue(record.username)?.replace(/^@+/, "") || "instagram";
+  const fullName = textValue(record.full_name) ?? textValue(record.fullName);
+  const avatarUrl =
+    httpsUrl(record.avatar_url) ?? httpsUrl(record.profile_pic_url);
+  return { username, fullName, avatarUrl };
+}
+
+function normalizeMediaItem(
+  value: unknown,
+  fallback: {
+    width: number | null;
+    height: number | null;
+    durationMs: number | null;
+  } = { width: null, height: null, durationMs: null },
+): InstagramMediaItem | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const rawType =
+    textValue(record.type)?.toLowerCase() ??
+    textValue(record.kind)?.toLowerCase() ??
+    null;
+  if (
+    rawType !== null &&
+    rawType !== "image" &&
+    rawType !== "video" &&
+    rawType !== "photo"
+  ) {
+    return null;
+  }
+  const videoHint =
+    rawType === "video" ||
+    httpsUrl(record.video_url) !== null ||
+    (typeof record.url === "string" && /\.mp4(\?|$)/i.test(record.url));
+  const type: InstagramMediaItem["type"] =
+    rawType === "image" || rawType === "photo"
+      ? "image"
+      : videoHint
+        ? "video"
+        : "image";
+  const url =
+    httpsUrl(record.url) ??
+    (type === "video" ? httpsUrl(record.video_url) : null) ??
+    null;
+  if (!url) return null;
+  const thumbnailUrl =
+    httpsUrl(record.thumbnail_url) ??
+    httpsUrl(record.poster_url) ??
+    (type === "video" ? httpsUrl(record.image_url) : null);
+  return {
+    type,
+    url,
+    thumbnailUrl,
+    width: positiveDimension(record.width) ?? fallback.width,
+    height: positiveDimension(record.height) ?? fallback.height,
+    durationMs:
+      durationValue(record.duration_ms) ??
+      (type === "video" ? fallback.durationMs : null),
+  };
+}
+
 /**
- * Validate `{ items: [InstagramReelItem] }` from
- * `GET /accounts/{id}/instagram/media?url=...` into the inline card shape.
- * Requires an absolute https video URL; a bad thumbnail is dropped.
+ * Normalize one post/reel item from either the new superset shape
+ * (`{ kind, shortcode, media_id, author, caption, video_url, media: [...] }`)
+ * or the legacy reel shape (top-level `video_url` only).
+ */
+export function normalizeInstagramMediaItem(
+  value: unknown,
+): InlineInstagramMedia | null {
+  const record = asRecord(value);
+  if (!record) return null;
+
+  const width = positiveDimension(
+    record.width ?? record.original_width,
+  );
+  const height = positiveDimension(
+    record.height ?? record.original_height,
+  );
+  const durationMs = durationValue(record.duration_ms);
+  const topVideo = httpsUrl(record.video_url);
+  const topThumbnail =
+    httpsUrl(record.thumbnail_url) ??
+    httpsUrl(record.poster_url) ??
+    httpsUrl(record.image_url);
+
+  const rawMedia = Array.isArray(record.media) ? record.media : [];
+  const media: InstagramMediaItem[] = [];
+  rawMedia.forEach((entry) => {
+    const normalized = normalizeMediaItem(entry);
+    if (normalized) media.push(normalized);
+  });
+
+  // Older bridges only return the legacy fields; synthesize a single slide
+  // from them. Photo-only posts often have an empty video_url and only a
+  // thumbnail/image, so a photo fallback is accepted for that case; a
+  // malformed non-empty video_url is still rejected.
+  const rawVideoUrl =
+    typeof record.video_url === "string" ? record.video_url.trim() : "";
+  if (media.length === 0) {
+    if (topVideo) {
+      media.push({
+        type: "video",
+        url: topVideo,
+        thumbnailUrl: topThumbnail,
+        width,
+        height,
+        durationMs,
+      });
+    } else if (rawVideoUrl === "" && topThumbnail) {
+      media.push({
+        type: "image",
+        url: topThumbnail,
+        thumbnailUrl: null,
+        width,
+        height,
+        durationMs: null,
+      });
+    }
+  }
+  if (media.length === 0) return null;
+
+  const firstVideo = media.find((entry) => entry.type === "video") ?? null;
+  const shortcodeRaw = textValue(record.shortcode);
+  const shortcode =
+    shortcodeRaw && isInstagramShortcode(shortcodeRaw) ? shortcodeRaw : null;
+  const mediaId = idValue(record.media_id) ?? idValue(record.id);
+  const id =
+    idValue(record.id) ??
+    mediaId ??
+    shortcode ??
+    `instagram-${media[0]!.url}`;
+  const kindRaw = textValue(record.kind)?.toLowerCase();
+  const kind: InlineInstagramMedia["kind"] =
+    kindRaw === "reel" || kindRaw === "post"
+      ? kindRaw
+      : media.length === 1 && media[0]!.type === "video"
+        ? "reel"
+        : "post";
+  const author = normalizeAuthor(record.author ?? record.user);
+  const caption =
+    textValue(record.caption) ??
+    textValue(record.title) ??
+    "";
+
+  return {
+    id,
+    kind,
+    shortcode,
+    mediaId,
+    author: author.username,
+    authorFullName: author.fullName,
+    authorAvatarUrl: author.avatarUrl,
+    caption,
+    videoUrl: topVideo ?? firstVideo?.url ?? "",
+    thumbnailUrl:
+      topThumbnail ??
+      media[0]!.thumbnailUrl ??
+      (media[0]!.type === "image" ? media[0]!.url : null),
+    width,
+    height,
+    durationMs,
+    media,
+  };
+}
+
+/**
+ * Validate a `GET /accounts/{id}/instagram/media?url=...` response into the
+ * viewer model. Accepts both the current `{ items: [item] }` envelope and a
+ * bare item object (the bridge superset), plus the legacy reel shape.
  */
 export function normalizeInstagramMediaResponse(
   raw: unknown,
 ): InlineInstagramMedia | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  if (!Array.isArray(record.items) || record.items.length === 0) return null;
-  const item = normalizeInstagramReelItem(record.items[0], 0);
-  if (!item) return null;
-  const videoUrl = httpsUrl(item.video_url);
-  if (!videoUrl) return null;
-  return {
-    id: item.id,
-    videoUrl,
-    thumbnailUrl: httpsUrl(item.thumbnail_url),
-    width: item.width,
-    height: item.height,
-    durationMs: item.duration_ms,
-    author: item.author.username,
-    caption: item.caption,
-  };
+  const record = asRecord(raw);
+  if (!record) return null;
+  let itemRaw: unknown = null;
+  if (Array.isArray(record.items)) {
+    if (record.items.length === 0) return null;
+    itemRaw = record.items[0];
+  } else if (Array.isArray(record.media) || record.video_url !== undefined || record.media_id !== undefined || record.shortcode !== undefined) {
+    itemRaw = record;
+  } else {
+    return null;
+  }
+  return normalizeInstagramMediaItem(itemRaw);
+}
+
+/** True when a response is a simple single-video reel the inline card can play. */
+export function instagramMediaIsSingleVideo(
+  media: InlineInstagramMedia | null | undefined,
+): boolean {
+  return (
+    media !== null &&
+    media !== undefined &&
+    media.media.length === 1 &&
+    media.media[0]?.type === "video"
+  );
+}
+
+/** Clamp a carousel page index to `[0, count - 1]`; empty sets settle on 0. */
+export function clampInstagramPage(index: number, count: number): number {
+  if (!Number.isInteger(count) || count <= 0) return 0;
+  if (!Number.isFinite(index)) return 0;
+  return Math.min(count - 1, Math.max(0, Math.trunc(index)));
 }
 
 /** Turn a media-lookup failure into an honest, user-facing error kind. */

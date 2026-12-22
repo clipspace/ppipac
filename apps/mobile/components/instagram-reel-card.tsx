@@ -28,11 +28,13 @@ import { useReducedMotion } from "react-native-reanimated";
 
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
+import { InstagramPostViewer } from "./instagram-post-viewer";
 import { useVideoInViewport } from "./video-visibility";
 import { api } from "@/lib/api";
 import { pickInstagramAccount } from "@/lib/experimental-instagram";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
+  instagramMediaIsSingleVideo,
   instagramReelErrorKind,
   reelInlineShouldPlay,
   type InlineInstagramMedia,
@@ -301,6 +303,7 @@ export function InstagramReelCard({
   );
   const [media, setMedia] = useState<InlineInstagramMedia | null>(null);
   const [playbackFailed, setPlaybackFailed] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -331,12 +334,6 @@ export function InstagramReelCard({
 
   const start = useCallback(() => {
     if (phase === "loading") return;
-    if (!videoModule) {
-      void Linking.openURL(preview?.final_url || preview?.url || url).catch(
-        () => undefined,
-      );
-      return;
-    }
     if (!account) {
       setErrorKind("personal-session");
       setPhase("error");
@@ -354,13 +351,19 @@ export function InstagramReelCard({
         if (controller.signal.aborted) return;
         setMedia(next);
         setPhase("ready");
+        // Single-video reels keep playing inline as before; photo posts and
+        // carousels open the dedicated post viewer (which swipes only through
+        // this post's own media list).
+        if (!(videoModule && instagramMediaIsSingleVideo(next))) {
+          setViewerOpen(true);
+        }
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setErrorKind(instagramReelErrorKind(error));
         setPhase("error");
       });
-  }, [account, phase, preview, url]);
+  }, [account, phase, url]);
 
   const handlePlaybackFailed = useCallback(() => {
     setPlaybackFailed(true);
@@ -383,21 +386,35 @@ export function InstagramReelCard({
   );
 
   const width = Math.max(80, Math.min(CARD_WIDTH, maxWidth));
-  const siteName = preview?.site_name ?? "Instagram";
-  const title = preview?.title ?? siteName;
+  const siteName = media
+    ? `@${media.author}`
+    : (preview?.site_name ?? "Instagram");
+  const title =
+    preview?.title ??
+    (media?.caption.trim() ? media.caption.trim() : siteName);
+  const mediaCaption = media?.caption.trim() ?? "";
   const description =
-    preview?.description && preview.description !== title
-      ? preview.description
-      : null;
+    mediaCaption && mediaCaption !== title
+      ? mediaCaption
+      : preview?.description && preview.description !== title
+        ? preview.description
+        : null;
   const open = preview?.final_url || preview?.url || url;
   const openLink = () => {
     void Linking.openURL(open).catch(() => undefined);
   };
 
+  const isSingleVideo = instagramMediaIsSingleVideo(media);
   const canInlinePlay = videoModule !== null && !playbackFailed;
   const errorText = errorKind ? t(errorCopyKey(errorKind)) : null;
   const showPlayer =
-    phase === "ready" && media !== null && canInlinePlay && videoModule;
+    phase === "ready" &&
+    media !== null &&
+    canInlinePlay &&
+    videoModule !== null &&
+    isSingleVideo;
+  const hasVideoSlide =
+    media?.media.some((entry) => entry.type === "video") ?? true;
 
   let overlayCopy: string | null = null;
   if (phase === "loading") overlayCopy = t("reels.loading");
@@ -412,15 +429,20 @@ export function InstagramReelCard({
 
   const onPosterPress = () => {
     if (phase === "loading") return;
-    if (!canInlinePlay) {
-      openLink();
+    if (phase === "error") {
+      start();
       return;
     }
-    if (phase === "ready") return;
+    if (phase === "ready") {
+      if (showPlayer) return;
+      setViewerOpen(true);
+      return;
+    }
     start();
   };
 
   return (
+    <>
     <View style={[styles.card, { width }]}>
       <View style={styles.imageFrame}>
         {showPlayer && media && videoModule ? (
@@ -481,7 +503,7 @@ export function InstagramReelCard({
                 >
                   {overlayCopy}
                 </AppText>
-                {canInlinePlay && phase === "error" ? (
+                {phase === "error" ? (
                   <AppText
                     variant="micro"
                     color={colors.paper}
@@ -494,7 +516,11 @@ export function InstagramReelCard({
             ) : (
               <View style={styles.centerOverlay} pointerEvents="none">
                 <View style={styles.playBadge}>
-                  <Icon name="play" size={22} color={colors.paper} />
+                  <Icon
+                    name={hasVideoSlide ? "play" : "image"}
+                    size={22}
+                    color={colors.paper}
+                  />
                 </View>
               </View>
             )}
@@ -518,7 +544,14 @@ export function InstagramReelCard({
       </View>
 
       <Pressable
-        onPress={openLink}
+        onPress={() => {
+          if (phase === "loading") return;
+          if (phase === "idle" || phase === "error") {
+            start();
+            return;
+          }
+          if (media) setViewerOpen(true);
+        }}
         onLongPress={onLongPress}
         delayLongPress={350}
         accessibilityRole="link"
@@ -547,7 +580,9 @@ export function InstagramReelCard({
                 color={colors.text}
                 style={styles.faviconLetter}
               >
-                {siteName.trim().slice(0, 1).toUpperCase() || "•"}
+                {(media ? media.author : siteName.trim())
+                  .slice(0, 1)
+                  .toUpperCase() || "•"}
               </AppText>
             </View>
           )}
@@ -580,6 +615,18 @@ export function InstagramReelCard({
         ) : null}
       </Pressable>
     </View>
+    <InstagramPostViewer
+      visible={viewerOpen}
+      url={url}
+      initialMedia={media}
+      onClose={() => {
+        setViewerOpen(false);
+        setMedia(null);
+        setPhase("idle");
+        setErrorKind(null);
+      }}
+    />
+    </>
   );
 }
 

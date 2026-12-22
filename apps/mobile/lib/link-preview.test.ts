@@ -106,6 +106,48 @@ describe("message preview decision", () => {
     expect(shouldShowLinkPreview(textMessage(url, { deleted: true }))).toBe(false);
   });
 
+  it("falls back to shared Instagram metadata when text lacks a URL", () => {
+    const shared = textMessage("Alice shared a post", {
+      raw_metadata: {
+        instagram_post_url: "https://www.instagram.com/reel/DhDxPLFNzUY/",
+        instagram_shortcode: "DhDxPLFNzUY",
+      },
+    });
+    expect(shouldShowLinkPreview(shared)).toBe(true);
+    expect(previewUrlForMessage(shared)).toBe(
+      "https://www.instagram.com/reel/DhDxPLFNzUY/",
+    );
+
+    const shortcodeOnly = textMessage("Shared a post", {
+      raw_metadata: { instagram_shortcode: "DhDxPLFNzUY" },
+    });
+    expect(shouldShowLinkPreview(shortcodeOnly)).toBe(true);
+    expect(previewUrlForMessage(shortcodeOnly)).toBe(
+      "https://www.instagram.com/p/DhDxPLFNzUY/",
+    );
+
+    expect(
+      shouldShowLinkPreview(
+        textMessage("Shared a post", {
+          raw_metadata: {
+            instagram_post_url: "https://example.com/not-instagram",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      previewUrlForMessage(shared, { disabled: true }),
+    ).toBeNull();
+    // Text URL still wins when both are present.
+    expect(
+      previewUrlForMessage(
+        textMessage("see https://example.com/story", {
+          raw_metadata: { instagram_shortcode: "DhDxPLFNzUY" },
+        }),
+      ),
+    ).toBe("https://example.com/story");
+  });
+
   it("rejects muted or hidden chats via context flags", () => {
     const message = textMessage("https://example.com/x");
     expect(shouldShowLinkPreview(message, { muted: true })).toBe(false);

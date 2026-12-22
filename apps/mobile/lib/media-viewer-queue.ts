@@ -12,6 +12,7 @@
  */
 
 import type { BetaMessage } from "./types";
+import { instagramPostUrlFromMetadata } from "./instagram-reel-link";
 import { swipeDirection, swipeDragOffset } from "./tab-swipe";
 
 /** Which neighbour a horizontal swipe moves to. */
@@ -68,6 +69,9 @@ function isViewable(message: BetaMessage): boolean {
   if (!media) return false;
   if (media.kind !== "image" && media.kind !== "video") return false;
   if (isUnopenedViewOnce(message)) return false;
+  // Shared Instagram posts have their own carousel viewer; their archived
+  // preview must not enter the chat-wide swipe queue.
+  if (instagramPostUrlFromMetadata(message.raw_metadata) !== null) return false;
   return true;
 }
 

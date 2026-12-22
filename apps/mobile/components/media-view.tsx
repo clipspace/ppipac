@@ -74,7 +74,9 @@ import { ProgressBar } from "./ui/progress-bar";
 import { ZoomableImage } from "./ui/zoomable-image";
 import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 import { FullscreenVideo, inlineVideoAvailable } from "./video-player";
+import { InstagramPostViewer } from "./instagram-post-viewer";
 import { VoiceNote } from "./voice-note";
+import { instagramPostUrlFromMetadata } from "@/lib/instagram-reel-link";
 
 function mediaKindKey(kind: string): TranslationKey {
   switch (kind) {
@@ -642,6 +644,13 @@ function MediaViewBody({
   const dialog = useDialog();
   const [opened, setOpened] = useState(false);
   const [fullOpen, setFullOpen] = useState(false);
+  const [instagramViewerOpen, setInstagramViewerOpen] = useState(false);
+  // Shared Instagram posts arrive with a preview image plus ingest metadata;
+  // tapping them opens the post's own carousel viewer, never the chat queue.
+  const instagramPostUrl = useMemo(
+    () => instagramPostUrlFromMetadata(message.raw_metadata),
+    [message.raw_metadata],
+  );
   // The request options for the currently opened viewer, frozen at tap time:
   // the first view-once open is a single `open=1` commit and must not change
   // into a reveal (or drop `open=1` and refetch with 410) when `viewed_at`
@@ -1309,6 +1318,11 @@ function MediaViewBody({
   }
 
   function openPoster() {
+    if (instagramPostUrl) {
+      setError(null);
+      setInstagramViewerOpen(true);
+      return;
+    }
     if (posterIsVideo) {
       // Already downloaded once: reopen the viewer without touching the disk.
       if (videoUri) {
@@ -1915,6 +1929,11 @@ function MediaViewBody({
           </GestureHandlerRootView>
         </Modal>
       ) : null}
+      <InstagramPostViewer
+        visible={instagramViewerOpen}
+        url={instagramPostUrl ?? ""}
+        onClose={() => setInstagramViewerOpen(false)}
+      />
     </>
   );
 }

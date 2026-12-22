@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  clampInstagramPage,
+  instagramMediaIsSingleVideo,
+  instagramPostUrlFromMetadata,
   instagramReelErrorKind,
   instagramReelShortcode,
   isInstagramReelUrl,
@@ -108,21 +111,237 @@ describe("isInstagramReelUrl", () => {
 });
 
 describe("normalizeInstagramMediaResponse", () => {
-  it("maps items[0] to the inline card shape", () => {
+  it("maps the legacy items[0] shape and synthesizes one video slide", () => {
     expect(normalizeInstagramMediaResponse({ items: [MEDIA_ITEM] })).toEqual({
       id: "5001_42",
+      kind: "reel",
+      shortcode: null,
+      mediaId: "5001_42",
+      author: "alice",
+      authorFullName: "Alice",
+      authorAvatarUrl: null,
+      caption: "reel one",
       videoUrl: "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4",
       thumbnailUrl:
         "https://scontent-lhr.cdninstagram.com/v/t51/reel_thumb.jpg?stp=dst-jpg",
       width: 1080,
       height: 1920,
       durationMs: 15_200,
-      author: "alice",
-      caption: "reel one",
+      media: [
+        {
+          type: "video",
+          url: "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4",
+          thumbnailUrl:
+            "https://scontent-lhr.cdninstagram.com/v/t51/reel_thumb.jpg?stp=dst-jpg",
+          width: 1080,
+          height: 1920,
+          durationMs: 15_200,
+        },
+      ],
     });
+    expect(
+      instagramMediaIsSingleVideo(
+        normalizeInstagramMediaResponse({ items: [MEDIA_ITEM] }),
+      ),
+    ).toBe(true);
   });
 
-  it("requires an absolute https video URL", () => {
+  it("normalizes the new superset carousel with images and video", () => {
+    const response = normalizeInstagramMediaResponse({
+      items: [
+        {
+          id: "7001_9",
+          kind: "post",
+          shortcode: "Dd4130dzCrh",
+          media_id: "7001_9",
+          caption: "  carousel caption  ",
+          author: {
+            pk: "9",
+            username: "@bob",
+            full_name: "Bob B",
+            avatar_url: "https://cdn.example/avatar.jpg",
+          },
+          video_url: "https://cdn.example/video.mp4",
+          thumbnail_url: "https://cdn.example/cover.jpg",
+          width: 1080,
+          height: 1350,
+          duration_ms: 0,
+          media: [
+            {
+              type: "image",
+              url: "https://cdn.example/img1.jpg",
+              thumbnail_url: null,
+              width: 1080,
+              height: 1350,
+              duration_ms: null,
+            },
+            {
+              type: "image",
+              url: "https://cdn.example/img2.jpg",
+              width: 1080,
+              height: 1350,
+            },
+            {
+              type: "video",
+              url: "https://cdn.example/video.mp4",
+              thumbnail_url: "https://cdn.example/video-poster.jpg",
+              width: 720,
+              height: 1280,
+              duration_ms: 12_345,
+            },
+          ],
+        },
+      ],
+    });
+    expect(response).toMatchObject({
+      id: "7001_9",
+      kind: "post",
+      shortcode: "Dd4130dzCrh",
+      mediaId: "7001_9",
+      author: "bob",
+      authorFullName: "Bob B",
+      authorAvatarUrl: "https://cdn.example/avatar.jpg",
+      caption: "carousel caption",
+      videoUrl: "https://cdn.example/video.mp4",
+      thumbnailUrl: "https://cdn.example/cover.jpg",
+      width: 1080,
+      height: 1350,
+      durationMs: 0,
+    });
+    expect(response?.media).toEqual([
+      {
+        type: "image",
+        url: "https://cdn.example/img1.jpg",
+        thumbnailUrl: null,
+        width: 1080,
+        height: 1350,
+        durationMs: null,
+      },
+      {
+        type: "image",
+        url: "https://cdn.example/img2.jpg",
+        thumbnailUrl: null,
+        width: 1080,
+        height: 1350,
+        durationMs: null,
+      },
+      {
+        type: "video",
+        url: "https://cdn.example/video.mp4",
+        thumbnailUrl: "https://cdn.example/video-poster.jpg",
+        width: 720,
+        height: 1280,
+        durationMs: 12_345,
+      },
+    ]);
+    expect(instagramMediaIsSingleVideo(response)).toBe(false);
+  });
+
+  it("accepts a bare superset item and photo-only posts without video_url", () => {
+    const photo = normalizeInstagramMediaResponse({
+      kind: "post",
+      shortcode: "AbC123xyz",
+      media_id: "8001_1",
+      caption: null,
+      author: { username: "carol" },
+      video_url: "",
+      thumbnail_url: "https://cdn.example/photo.jpg",
+      width: 0,
+      height: 0,
+      media: [
+        {
+          type: "image",
+          url: "https://cdn.example/photo.jpg",
+          width: 1080,
+          height: 1080,
+        },
+      ],
+    });
+    expect(photo).toMatchObject({
+      id: "8001_1",
+      kind: "post",
+      shortcode: "AbC123xyz",
+      mediaId: "8001_1",
+      author: "carol",
+      authorFullName: null,
+      authorAvatarUrl: null,
+      caption: "",
+      videoUrl: "",
+      width: null,
+      height: null,
+      durationMs: null,
+    });
+    expect(photo?.media).toHaveLength(1);
+    expect(photo?.media[0]?.type).toBe("image");
+
+    const legacyPhoto = normalizeInstagramMediaResponse({
+      items: [
+        {
+          id: "8001_2",
+          video_url: "",
+          thumbnail_url: "https://cdn.example/photo2.jpg",
+          author: { username: "dana" },
+          caption: "legacy photo",
+        },
+      ],
+    });
+    expect(legacyPhoto?.videoUrl).toBe("");
+    expect(legacyPhoto?.media).toEqual([
+      {
+        type: "image",
+        url: "https://cdn.example/photo2.jpg",
+        thumbnailUrl: null,
+        width: null,
+        height: null,
+        durationMs: null,
+      },
+    ]);
+  });
+
+  it("filters invalid/unsafe media entries and rejects unsafe legacy URLs", () => {
+    const mixed = normalizeInstagramMediaResponse({
+      items: [
+        {
+          ...MEDIA_ITEM,
+          media: [
+            { type: "image", url: "http://cdn.example/a.jpg" },
+            { type: "image", url: "javascript:alert(1)" },
+            { type: "video", url: "https://cdn.example/ok.mp4" },
+            { type: "audio", url: "https://cdn.example/no.mp3" },
+            "nope",
+          ],
+        },
+      ],
+    });
+    expect(mixed?.media).toEqual([
+      {
+        type: "video",
+        url: "https://cdn.example/ok.mp4",
+        thumbnailUrl: null,
+        width: null,
+        height: null,
+        durationMs: null,
+      },
+    ]);
+    expect(
+      normalizeInstagramMediaResponse({
+        items: [
+          {
+            ...MEDIA_ITEM,
+            video_url: "http://cdn.example/reel.mp4",
+            thumbnail_url: null,
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      normalizeInstagramMediaResponse({
+        items: [{ id: "x", media: [{ type: "image", url: "data:image/png;base64,xx" }] }],
+      }),
+    ).toBeNull();
+  });
+
+  it("requires an absolute https video URL for legacy single reels", () => {
     expect(
       normalizeInstagramMediaResponse({
         items: [{ ...MEDIA_ITEM, video_url: "http://cdn.example/reel.mp4" }],
@@ -146,6 +365,38 @@ describe("normalizeInstagramMediaResponse", () => {
     });
     expect(media?.videoUrl).toBe(MEDIA_ITEM.video_url);
     expect(media?.thumbnailUrl).toBeNull();
+    expect(media?.media[0]?.thumbnailUrl).toBeNull();
+  });
+
+  it("defaults missing or zero dimensions to null instead of NaN/zero", () => {
+    const media = normalizeInstagramMediaResponse({
+      items: [
+        {
+          id: "9001_1",
+          video_url: "https://cdn.example/video.mp4",
+          media: [
+            {
+              type: "video",
+              url: "https://cdn.example/video.mp4",
+              width: "1080",
+              height: 0,
+              duration_ms: 4200.6,
+            },
+          ],
+          width: "",
+          height: -4,
+          duration_ms: "nope",
+        },
+      ],
+    });
+    expect(media?.width).toBeNull();
+    expect(media?.height).toBeNull();
+    expect(media?.durationMs).toBeNull();
+    expect(media?.media[0]).toMatchObject({
+      width: 1080,
+      height: null,
+      durationMs: 4201,
+    });
   });
 
   it("returns null for empty or malformed envelopes", () => {
@@ -154,6 +405,43 @@ describe("normalizeInstagramMediaResponse", () => {
     expect(normalizeInstagramMediaResponse({ items: [] })).toBeNull();
     expect(normalizeInstagramMediaResponse({ items: ["nope"] })).toBeNull();
     expect(normalizeInstagramMediaResponse({})).toBeNull();
+    expect(normalizeInstagramMediaResponse({ foo: "bar" })).toBeNull();
+  });
+});
+
+describe("shared Instagram metadata helpers", () => {
+  it("reads instagram_post_url and falls back to instagram_shortcode", () => {
+    expect(
+      instagramPostUrlFromMetadata({
+        instagram_post_url: "https://www.instagram.com/reel/DhDxPLFNzUY/",
+        instagram_shortcode: "DhDxPLFNzUY",
+      }),
+    ).toBe("https://www.instagram.com/reel/DhDxPLFNzUY/");
+    expect(
+      instagramPostUrlFromMetadata({ instagram_shortcode: "DhDxPLFNzUY" }),
+    ).toBe("https://www.instagram.com/p/DhDxPLFNzUY/");
+    for (const raw of [
+      null,
+      undefined,
+      "nope",
+      {},
+      { instagram_post_url: "https://example.com/reel/DhDxPLFNzUY/" },
+      { instagram_post_url: "javascript:alert(1)" },
+      { instagram_shortcode: "abc" },
+      { instagram_shortcode: "bad code!" },
+    ]) {
+      expect(instagramPostUrlFromMetadata(raw), String(raw)).toBeNull();
+    }
+  });
+
+  it("clamps carousel page indices safely", () => {
+    expect(clampInstagramPage(0, 0)).toBe(0);
+    expect(clampInstagramPage(3, 0)).toBe(0);
+    expect(clampInstagramPage(-2, 3)).toBe(0);
+    expect(clampInstagramPage(2, 3)).toBe(2);
+    expect(clampInstagramPage(9, 3)).toBe(2);
+    expect(clampInstagramPage(1.9, 3)).toBe(1);
+    expect(clampInstagramPage(Number.NaN, 3)).toBe(0);
   });
 });
 
