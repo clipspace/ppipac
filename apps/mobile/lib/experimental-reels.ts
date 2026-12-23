@@ -14,6 +14,9 @@ export const REEL_CAPTION_COLLAPSED_LINES = 3;
 /** Long captions always offer expansion, even on one or two lines. */
 export const REEL_CAPTION_TOGGLE_CHARS = 90;
 
+/** Conservative estimate of characters per visual line on a phone rail. */
+export const REEL_CAPTION_CHARS_PER_LINE = 28;
+
 /** Clamp a reel index into `0..count-1`; any non-finite input becomes 0. */
 export function clampReelIndex(index: number, count: number): number {
   if (!Number.isFinite(count) || count <= 0) return 0;
@@ -60,6 +63,14 @@ export function shouldShowReelCaptionToggle(
   const clean = caption.trim();
   if (!clean) return false;
   if (clean.length > REEL_CAPTION_TOGGLE_CHARS) return true;
-  const lines = clean.split(/\r?\n/).filter((line) => line.trim() !== "");
-  return lines.length > Math.max(1, maxLines);
+  const limit = Math.max(1, maxLines);
+  const rawLines = clean.split(/\r?\n/).filter((line) => line.trim() !== "");
+  let visualLines = 0;
+  for (const line of rawLines) {
+    visualLines += Math.max(
+      1,
+      Math.ceil(line.trim().length / REEL_CAPTION_CHARS_PER_LINE),
+    );
+  }
+  return visualLines > limit;
 }

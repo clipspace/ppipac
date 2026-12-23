@@ -64,6 +64,7 @@ import {
 } from "@/lib/experimental-instagram";
 import {
   clampReelIndex,
+  REEL_CAPTION_COLLAPSED_LINES,
   REEL_VIEWABILITY_PERCENT,
   reelIndexAtOffset,
   reelPageOffset,
@@ -288,6 +289,7 @@ function useReelPress({
   onPress: (event?: GestureResponderEvent) => void;
   onPressIn: () => void;
   onLongPress: () => void;
+  cancelPending: () => void;
 } {
   const detectorRef = useRef(
     createDoubleTapDetector(FEED_DOUBLE_TAP_WINDOW_MS),
@@ -339,7 +341,12 @@ function useReelPress({
     callbacksRef.current.onLongPress();
   }, [cancelPending]);
 
-  return { onPress, onPressIn, onLongPress: handleLongPress };
+  return {
+    onPress,
+    onPressIn,
+    onLongPress: handleLongPress,
+    cancelPending,
+  };
 }
 
 function mediaLabel(post: FeedPost, media: FeedPostMedia | null): string {
@@ -577,7 +584,9 @@ function ReelBottomInfo({
             <AppText
               variant="body"
               color={REEL_INK}
-              numberOfLines={expanded ? undefined : 3}
+              numberOfLines={
+                expanded ? undefined : REEL_CAPTION_COLLAPSED_LINES
+              }
               style={styles.captionText}
             >
               {caption}
@@ -713,8 +722,12 @@ function ReelPage({
     let cancelled = false;
     setResolved(null);
     void Promise.all([
-      rawPoster ? getCachedFeedMedia(rawPoster, "photo") : Promise.resolve(null),
-      rawVideo ? getCachedFeedMedia(rawVideo, "video") : Promise.resolve(null),
+      rawPoster
+        ? getCachedFeedMedia(rawPoster, "photo").catch(() => null)
+        : Promise.resolve(null),
+      rawVideo
+        ? getCachedFeedMedia(rawVideo, "video").catch(() => null)
+        : Promise.resolve(null),
     ])
       .then(([poster, video]) => {
         if (!cancelled) setResolved({ key: pageKey, poster, video });
@@ -920,7 +933,7 @@ function ReelPage({
 
   const press = useReelPress({
     onSingleTap: () => {
-      if (!canTogglePlayback) return;
+      if (!canTogglePlayback || !eligible) return;
       setPaused((value) => !value);
     },
     onDoubleTap: canLike
@@ -934,6 +947,12 @@ function ReelPage({
       onOpenActions(post);
     },
   });
+
+  // A pending single-tap pause must never land on a reel that scrolled away,
+  // blurred or was interrupted while the double-tap delay was still running.
+  useEffect(() => {
+    if (!eligible || !nearActive) press.cancelPending();
+  }, [eligible, nearActive, press.cancelPending]);
 
   let mediaContent: ReactNode;
   if (!media) {

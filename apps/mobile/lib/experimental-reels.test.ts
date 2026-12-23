@@ -67,6 +67,12 @@ describe("reel caption overflow", () => {
     expect(
       shouldShowReelCaptionToggle("one\ntwo\nthree\nfour", 4),
     ).toBe(false);
+    // Two lines under the character cap can still wrap to four visual lines.
+    expect(
+      shouldShowReelCaptionToggle(
+        `${"x".repeat(35)}\n${"y".repeat(35)}`,
+      ),
+    ).toBe(true);
     expect(REEL_CAPTION_COLLAPSED_LINES).toBe(3);
   });
 });
