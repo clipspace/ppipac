@@ -55,6 +55,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Date
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -132,6 +133,11 @@ private const val EXTRA_ID = "notification_id"
 private const val EXTRA_ACTION_ID = "notification_action"
 private const val EXTRA_CANCEL_GROUP = "cancel_group"
 private const val EXTRA_NOTIFICATION_BYTES = "notification_bytes"
+private const val EXTRA_BANNER_TOKEN = "banner_token"
+private const val EXTRA_REPLY_TOKEN = "reply_token"
+
+/** Carried in the notification data so the JS response can resolve its reply. */
+private const val REPLY_TOKEN_DATA_KEY = "ppipac_reply_token"
 
 /** One message line kept per conversation. */
 private data class ThreadLine(
@@ -222,7 +228,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       // The server normally suppresses these before FCM; this guards a race
       // or a payload that already carries the flag.
       if (chatId != null) {
-        ReplyConfirmation.noteBannerPosted(this, chatId)
+        ReplyConfirmation.invalidateBanner(this, chatId)
         NotificationManagerCompat.from(this).cancel(chatId, CHILD_ID)
         removeThread(this, chatId)
         updateSummary(this)
@@ -280,7 +286,15 @@ class MessageNotificationService : FirebaseMessagingService() {
     val conversationIcon = photo?.let { conversationAvatar(this, it, source) }
     val picture = data["picture"]?.let(::fetchBitmap)
 
-    val expo = expoNotification(message, chatId)
+    // Allocate this banner's unique token and reply token before building its
+    // action PendingIntents: the reply's ownership is captured here, never
+    // inferred from "latest generation" when the user finally replies.
+    val bannerToken = chatId?.let { ReplyConfirmation.allocateBannerToken(this, it) } ?: 0L
+    val replyToken = if (chatId != null) UUID.randomUUID().toString() else ""
+    val expo = expoNotification(
+      if (chatId != null) withReplyToken(message, replyToken) else message,
+      chatId,
+    )
     val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
     val rowName = senderRowName(senderName, conversationTitle)
     val rowAvatar = senderRowAvatar(isGroup, senderAvatar, chatAvatar)
@@ -410,9 +424,9 @@ class MessageNotificationService : FirebaseMessagingService() {
         NotificationAction(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, null, true),
       )?.let(builder::setContentIntent)
       if (chatId != null) {
-        replyAction(this, expo, chatId)?.let(builder::addAction)
-        actionButton(this, expo, chatId, ACTION_MARK_READ, "Mark as Read")?.let(builder::addAction)
-        actionButton(this, expo, chatId, ACTION_MUTE, "Mute")?.let(builder::addAction)
+        replyAction(this, expo, chatId, bannerToken, replyToken)?.let(builder::addAction)
+        actionButton(this, expo, chatId, ACTION_MARK_READ, "Mark as Read", bannerToken)?.let(builder::addAction)
+        actionButton(this, expo, chatId, ACTION_MUTE, "Mute", bannerToken)?.let(builder::addAction)
       }
     }
 
@@ -423,12 +437,17 @@ class MessageNotificationService : FirebaseMessagingService() {
     // One tag per chat: a new message replaces the banner for that
     // conversation instead of stacking, and the history inside it grows.
     val tag = chatId ?: message.messageId
-    // Invalidates any pending inline-reply confirmation for this chat before
-    // the new banner lands: a delayed cleanup or late "sent" update must never
-    // replace this message.
-    if (chatId != null) ReplyConfirmation.noteBannerPosted(this, chatId)
     try {
-      NotificationManagerCompat.from(this).notify(tag, CHILD_ID, builder.build())
+      if (chatId != null && bannerToken > 0L) {
+        // Publish the banner generation atomically with the successful notify:
+        // a delayed reply cleanup can never overwrite this banner, and a reply
+        // starting concurrently sees either the old or the new banner in full.
+        ReplyConfirmation.postBanner(this, chatId, bannerToken) {
+          NotificationManagerCompat.from(this).notify(tag, CHILD_ID, builder.build())
+        }
+      } else {
+        NotificationManagerCompat.from(this).notify(tag, CHILD_ID, builder.build())
+      }
     } catch (error: SecurityException) {
       // The permission was revoked; nothing to show and nothing to crash.
       preview?.let { discardPreview(this, it) }
@@ -475,9 +494,18 @@ class MessageNotificationService : FirebaseMessagingService() {
     context: Context,
     notification: ExpoNotification,
     chatId: String,
+    bannerToken: Long,
+    replyToken: String,
   ): NotificationCompat.Action? {
-    val pending = actionPendingIntent(context, notification, chatId, ACTION_REPLY, mutable = true)
-      ?: return null
+    val pending = actionPendingIntent(
+      context,
+      notification,
+      chatId,
+      ACTION_REPLY,
+      mutable = true,
+      bannerToken = bannerToken,
+      replyToken = replyToken,
+    ) ?: return null
     val remoteInput = RemoteInput.Builder(USER_TEXT_KEY).setLabel("Reply").build()
     return NotificationCompat.Action.Builder(context.applicationInfo.icon, "Reply", pending)
       .addRemoteInput(remoteInput)
@@ -491,8 +519,15 @@ class MessageNotificationService : FirebaseMessagingService() {
     chatId: String,
     identifier: String,
     label: String,
+    bannerToken: Long,
   ): NotificationCompat.Action? {
-    val pending = actionPendingIntent(context, notification, chatId, identifier) ?: return null
+    val pending = actionPendingIntent(
+      context,
+      notification,
+      chatId,
+      identifier,
+      bannerToken = bannerToken,
+    ) ?: return null
     return NotificationCompat.Action.Builder(context.applicationInfo.icon, label, pending).build()
   }
 
@@ -949,6 +984,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
     val tag = intent.getStringExtra(EXTRA_TAG)
     val id = intent.getIntExtra(EXTRA_ID, CHILD_ID)
     val chatId = intent.getStringExtra(EXTRA_CHAT_ID)
+    val bannerToken = intent.getLongExtra(EXTRA_BANNER_TOKEN, 0L)
+    val replyToken = intent.getStringExtra(EXTRA_REPLY_TOKEN).orEmpty()
     val manager = NotificationManagerCompat.from(context)
 
     if (actionId == null) {
@@ -956,7 +993,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
       // so the inline reply spinner cannot hang on a stale action.
       if (tag != null) manager.cancel(tag, id)
       if (chatId != null) {
-        manager.cancel(chatId, CHILD_ID)
+        ReplyConfirmation.cancelBannerIfCurrent(context, chatId, bannerToken) {
+          manager.cancel(chatId, CHILD_ID)
+        }
         removeThread(context, chatId)
         updateSummary(context)
       }
@@ -973,7 +1012,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
         .forEach { manager.cancel(it.tag, it.id) }
       clearThreads(context)
     } else if (tag != null) {
-      manager.cancel(tag, id)
+      if (chatId != null && bannerToken > 0L) {
+        ReplyConfirmation.cancelBannerIfCurrent(context, chatId, bannerToken) {
+          manager.cancel(tag, id)
+        }
+      } else {
+        manager.cancel(tag, id)
+      }
     }
     if (chatId != null) removeThread(context, chatId)
 
@@ -985,8 +1030,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     // A PendingIntent cached by an older APK can carry a stale tag/id; cancel
     // the conversation's own slot again before forwarding so the reply
-    // spinner always ends.
-    if (chatId != null) manager.cancel(chatId, CHILD_ID)
+    // spinner always ends. Never cancel a newer banner generation.
+    if (chatId != null) {
+      ReplyConfirmation.cancelBannerIfCurrent(context, chatId, bannerToken) {
+        manager.cancel(chatId, CHILD_ID)
+      }
+    }
 
     val text = RemoteInput.getResultsFromIntent(intent)
       ?.getCharSequence(USER_TEXT_KEY)
@@ -1004,14 +1053,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
           ReplyConfirmation.beginReply(
             context,
             slotTag,
+            replyToken,
+            bannerToken,
             notification.notificationRequest.content.title?.trim().orEmpty(),
             remaining,
           )
         }
       } else if (chatId != null && !text.isNullOrBlank()) {
         // A PendingIntent cached by an older APK can outlive its notification
-        // payload. Keep the reply as a draft for the next foreground launch
+        // payload. End the spinner with a neutral self-expiring placeholder,
+        // then keep the reply as a draft for the next foreground launch
         // instead of dropping it - and never claim it was sent.
+        ReplyConfirmation.postStalePlaceholder(
+          context,
+          chatId,
+          "ppipac",
+          readThreads(context).isNotEmpty(),
+          bannerToken,
+        )
         ReplyConfirmation.saveStaleReply(context, chatId, text)
       }
     }
@@ -1022,6 +1081,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     // Mute must leave nothing of that chat in the shade or in shared prefs,
     // even if a race or an older APK re-posted its banner while forwarding.
     if (muted && chatId != null) {
+      ReplyConfirmation.invalidateBanner(context, chatId)
       manager.cancel(chatId, CHILD_ID)
       removeThread(context, chatId)
       updateSummary(context)
@@ -1348,25 +1408,43 @@ private fun pendingAction(
   actionId: String,
   mutable: Boolean,
   cancelGroup: Boolean = false,
+  bannerToken: Long = 0L,
+  replyToken: String = "",
 ): PendingIntent? {
   val bytes = marshalNotification(notification) ?: return null
   val target = chatId ?: SUMMARY_TAG
+  // Each banner gets its own action PendingIntent identity (data URI + request
+  // code), so FLAG_UPDATE_CURRENT for a new banner never rewrites the token of
+  // a reply PendingIntent SystemUI is already holding for an older banner.
+  val tokenSegment = if (bannerToken > 0L) {
+    if (replyToken.isNotEmpty()) "$bannerToken:$replyToken" else bannerToken.toString()
+  } else {
+    ""
+  }
+  val dataUri = if (tokenSegment.isEmpty()) {
+    "ppipac://notification/$target/$actionId"
+  } else {
+    "ppipac://notification/$target/$actionId/$tokenSegment"
+  }
   val intent = Intent(context, NotificationActionReceiver::class.java).apply {
-    data = Uri.parse("ppipac://notification/$target/$actionId")
+    data = Uri.parse(dataUri)
     putExtra(EXTRA_CHAT_ID, chatId)
     putExtra(EXTRA_TAG, target)
     putExtra(EXTRA_ID, if (chatId != null) CHILD_ID else SUMMARY_ID)
     putExtra(EXTRA_ACTION_ID, actionId)
     putExtra(EXTRA_CANCEL_GROUP, cancelGroup)
     putExtra(EXTRA_NOTIFICATION_BYTES, bytes)
+    putExtra(EXTRA_BANNER_TOKEN, bannerToken)
+    if (replyToken.isNotEmpty()) putExtra(EXTRA_REPLY_TOKEN, replyToken)
   }
   var flags = PendingIntent.FLAG_UPDATE_CURRENT
   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
     flags = flags or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
   }
-  // Unique request code per conversation and action; the data URI keeps two
-  // chats with the same action apart even if the code collides.
-  return PendingIntent.getBroadcast(context, "$target:$actionId".hashCode(), intent, flags)
+  // Unique request code per conversation, action and banner; the data URI
+  // keeps two chats with the same action apart even if the code collides.
+  val identity = "$target:$actionId:$tokenSegment"
+  return PendingIntent.getBroadcast(context, identity.hashCode(), intent, flags)
 }
 
 private fun actionPendingIntent(
@@ -1375,7 +1453,31 @@ private fun actionPendingIntent(
   chatId: String,
   actionId: String,
   mutable: Boolean = false,
-): PendingIntent? = pendingAction(context, notification, chatId, actionId, mutable)
+  bannerToken: Long = 0L,
+  replyToken: String = "",
+): PendingIntent? = pendingAction(
+  context,
+  notification,
+  chatId,
+  actionId,
+  mutable,
+  bannerToken = bannerToken,
+  replyToken = replyToken,
+)
+
+/** Copy the FCM data with the reply token added, for the JS response payload. */
+private fun withReplyToken(message: RemoteMessage, replyToken: String): RemoteMessage {
+  val data = HashMap(message.data)
+  data[REPLY_TOKEN_DATA_KEY] = replyToken
+  val messageId = message.messageId ?: ""
+  return RemoteMessage.Builder(messageId)
+    .setData(data)
+    .setMessageId(messageId)
+    .setMessageType(message.messageType)
+    .setTtl(message.ttl)
+    .setCollapseKey(message.collapseKey)
+    .build()
+}
 
 private fun forward(
   context: Context,

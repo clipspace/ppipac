@@ -16,12 +16,18 @@ class NotificationReplyModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("NotificationReply")
 
-    Function("finishReply") { chatId: String, sent: Boolean, title: String?, text: String? ->
-      ReplyConfirmation.finishReply(context, chatId, sent, title, text)
+    Function("supportsReplyTokens") { true }
+
+    Function("finishReply") { chatId: String, token: String?, sent: Boolean, title: String?, text: String? ->
+      ReplyConfirmation.finishReply(context, chatId, token.orEmpty(), sent, title, text)
     }
 
-    Function("takeStaleReplies") {
-      ReplyConfirmation.takeStaleReplies(context)
+    Function("peekStaleReplies") {
+      ReplyConfirmation.peekStaleReplies(context)
+    }
+
+    Function("ackStaleReplies") { idsJson: String ->
+      ReplyConfirmation.ackStaleReplies(context, idsJson)
     }
   }
 }

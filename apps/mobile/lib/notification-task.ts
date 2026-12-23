@@ -136,6 +136,7 @@ export async function runBackgroundNotificationResponse(
       // Empty reply: clear the neutral placeholder, never claim success.
       await finishNotificationReply({
         chatId: response.chatId,
+        token: response.replyToken,
         sent: false,
         title: response.title,
       });
@@ -168,6 +169,7 @@ export async function runBackgroundNotificationResponse(
           }
           await finishNotificationReply({
             chatId: step.chatId,
+            token: response.replyToken,
             sent,
             title: response.title,
             text: sent ? outcome.notice : null,
@@ -187,6 +189,7 @@ export async function runBackgroundNotificationResponse(
           await flushDraftSave();
           await finishNotificationReply({
             chatId: step.chatId,
+            token: response.replyToken,
             sent: false,
             title: response.title,
           });

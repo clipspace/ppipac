@@ -9,7 +9,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
 import { translateCurrent } from "@/lib/i18n/locales";
-import { flushDraftSave, saveDraft } from "@/lib/local-prefs";
+import { flushDraftSave, readDraft, saveDraft } from "@/lib/local-prefs";
 import { upsertChatRow } from "@/lib/message-cache";
 import {
   NOTIFICATION_ACTIONS,
@@ -23,10 +23,13 @@ import {
   setAppUnlockedForNotifications,
 } from "@/lib/notification-handled";
 import { takePendingSteps } from "@/lib/notification-pending";
+import { REPLY_TOKEN_DATA_KEY } from "@/lib/notification-task-payload";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import {
+  ackStaleReplyDrafts,
   finishNotificationReply,
-  takeStaleReplyDrafts,
+  mergeStaleReplyDraft,
+  peekStaleReplyDrafts,
 } from "@/lib/reply-confirmation";
 import type { ChatRow } from "@/lib/types";
 import {
@@ -146,6 +149,11 @@ export function PushBridge() {
           ? response.notification.request.content.title
           : null;
       const isReply = response.actionIdentifier === NOTIFICATION_ACTIONS.reply;
+      const replyToken =
+        typeof data?.[REPLY_TOKEN_DATA_KEY] === "string" &&
+        (data[REPLY_TOKEN_DATA_KEY] as string).length > 0
+          ? (data[REPLY_TOKEN_DATA_KEY] as string)
+          : null;
       const steps = planNotificationResponse({
         action: response.actionIdentifier,
         isDefaultAction:
@@ -167,6 +175,7 @@ export function PushBridge() {
         // Empty reply: clear the neutral placeholder, never claim success.
         await finishNotificationReply({
           chatId,
+          token: replyToken,
           sent: false,
           title,
         });
@@ -213,6 +222,7 @@ export function PushBridge() {
             }
             await finishNotificationReply({
               chatId: step.chatId,
+              token: replyToken,
               sent,
               title,
               text: sent ? outcome.notice : null,
@@ -225,6 +235,7 @@ export function PushBridge() {
             await flushDraftSave();
             await finishNotificationReply({
               chatId: step.chatId,
+              token: replyToken,
               sent: false,
               title,
             });
@@ -271,14 +282,28 @@ export function PushBridge() {
   }, [router]);
 
   // Recover inline replies whose cached PendingIntent lost its notification
-  // payload: native saved the text; restore it as a draft and open the chat.
+  // payload: native saved the text and keeps it until we acknowledge it after
+  // the draft is persisted. Never overwrite an existing user draft; append the
+  // stale text on a new line (idempotent across a crash before ack).
   useEffect(() => {
     if (status !== "unlocked") return;
     const reconcile = async () => {
-      const stale = await takeStaleReplyDrafts();
+      const stale = await peekStaleReplyDrafts();
+      if (stale.length === 0) return;
+      const persisted: typeof stale = [];
       for (const item of stale) {
-        await saveDraft(item.chatId, item.text);
-        await flushDraftSave();
+        try {
+          const existing = await readDraft(item.chatId);
+          await saveDraft(item.chatId, mergeStaleReplyDraft(existing, item.text));
+          await flushDraftSave();
+          persisted.push(item);
+        } catch {
+          // Leave the native entry pending so the next reconcile retries it.
+        }
+      }
+      if (persisted.length === 0) return;
+      await ackStaleReplyDrafts(persisted.map((item) => item.id));
+      for (const item of persisted) {
         if (getActiveChatForNotifications() !== item.chatId) {
           openChatFromNotification(router, item.chatId);
         }

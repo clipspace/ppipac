@@ -7,6 +7,8 @@
 import type { NotificationResponseInput } from "./notification-actions";
 
 const DEFAULT_ACTION = "expo.modules.notifications.actions.DEFAULT";
+/** Data key carrying the native reply token (mirrors MessageNotificationService.kt). */
+export const REPLY_TOKEN_DATA_KEY = "ppipac_reply_token";
 
 export interface BackgroundNotificationResponse {
   action: string;
@@ -18,6 +20,7 @@ export interface BackgroundNotificationResponse {
   notificationDate: number | string | null;
   messageId: string | null;
   title: string | null;
+  replyToken: string | null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -56,6 +59,7 @@ export function parseBackgroundNotificationResponse(
       typeof date === "number" || typeof date === "string" ? date : null,
     messageId: nonEmptyString(data?.message_id),
     title: nonEmptyString(content?.title),
+    replyToken: nonEmptyString(data?.[REPLY_TOKEN_DATA_KEY]),
   };
 }
 

@@ -37,7 +37,48 @@ describe("background notification response payload", () => {
       notificationDate: 1765000000000,
       messageId: "message-1",
       title: "Ada",
+      replyToken: null,
     });
+  });
+
+  it("forwards the native reply token from the notification payload", () => {
+    const parsed = parseBackgroundNotificationResponse({
+      ...responsePayload,
+      notification: {
+        ...responsePayload.notification,
+        request: {
+          ...responsePayload.notification.request,
+          content: {
+            ...responsePayload.notification.request.content,
+            data: {
+              ...responsePayload.notification.request.content.data,
+              ppipac_reply_token: "reply-token-1",
+            },
+          },
+        },
+      },
+    });
+    expect(parsed?.replyToken).toBe("reply-token-1");
+  });
+
+  it("treats an empty reply token as missing", () => {
+    const parsed = parseBackgroundNotificationResponse({
+      ...responsePayload,
+      notification: {
+        ...responsePayload.notification,
+        request: {
+          ...responsePayload.notification.request,
+          content: {
+            ...responsePayload.notification.request.content,
+            data: {
+              ...responsePayload.notification.request.content.data,
+              ppipac_reply_token: "",
+            },
+          },
+        },
+      },
+    });
+    expect(parsed?.replyToken).toBeNull();
   });
 
   it("keeps a missing title as null for the confirmation fallback", () => {
