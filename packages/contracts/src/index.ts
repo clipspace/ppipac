@@ -1860,6 +1860,57 @@ export interface InstagramReelsPage {
   next_cursor: string | null;
 }
 
+export type InstagramStoryMediaType = "image" | "video";
+
+export interface InstagramStoryItem {
+  /** Full Instagram story id (`pk_owner`) when present, otherwise the pk. */
+  id: string;
+  /** Numeric story media pk as a decimal string. */
+  pk: string;
+  media_type: InstagramStoryMediaType;
+  /** Direct CDN URL (https only). */
+  url: string;
+  /** Poster frame for videos; null for images. */
+  thumbnail_url: string | null;
+  width: number;
+  height: number;
+  duration_ms: number | null;
+  /** Unix timestamp in seconds. */
+  taken_at: number;
+  /** Unix timestamp in seconds when the story expires. */
+  expiring_at: number | null;
+  has_audio: boolean;
+}
+
+export interface InstagramStoryTrayItem {
+  user: InstagramAuthor;
+  /** Unix timestamp in seconds of the newest story item. */
+  latest_taken_at: number;
+  /** Unix timestamp in seconds when the reel expires. */
+  expiring_at: number | null;
+  media_count: number;
+  /** Numeric `seen` state from Instagram (`reel.seen`). */
+  seen_count: number;
+  items: InstagramStoryItem[];
+}
+
+/** Response of `GET /api/v1/accounts/{id}/instagram/stories` (tray). */
+export interface InstagramStoriesPage {
+  status: "ok";
+  tray: InstagramStoryTrayItem[];
+  fetched_at: string;
+}
+
+/**
+ * Response of `GET /api/v1/accounts/{id}/instagram/stories?user_pk=...`
+ * (one user's active story reel).
+ */
+export interface InstagramUserStoryPage {
+  status: "ok";
+  reel: InstagramStoryTrayItem;
+  fetched_at: string;
+}
+
 /** A single resolved Instagram media item; `items` has exactly one entry. */
 export interface InstagramMediaResponse {
   items: InstagramReelItem[];

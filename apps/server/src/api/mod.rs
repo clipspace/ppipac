@@ -157,6 +157,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/accounts/{id}/instagram/feed", get(instagram_feed))
         .route("/accounts/{id}/instagram/reels", get(instagram_reels))
+        .route("/accounts/{id}/instagram/stories", get(instagram_stories))
         .route("/accounts/{id}/instagram/media", get(instagram_media))
         .route(
             "/accounts/{id}/instagram/media/like",
@@ -7030,6 +7031,117 @@ async fn instagram_reels(
         .await
         .map_err(instagram_browse_error)?;
     Ok(Json(page))
+}
+
+#[derive(Debug, Deserialize)]
+struct InstagramStoriesQuery {
+    user_pk: Option<String>,
+}
+
+/// Validate the optional `user_pk` query param: digits only, 1..=30 chars.
+fn instagram_story_user_pk(user_pk: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(raw) = user_pk else {
+        return Ok(None);
+    };
+    if !(1..=30).contains(&raw.len()) || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AppError::bad_request(
+            "user_pk must be a numeric Instagram user pk",
+        ));
+    }
+    Ok(Some(raw.to_owned()))
+}
+
+/// Map bridge-meta stories failures onto stable app envelopes. 401 means the
+/// session is gone, 429 is rate limiting, 409/422/501 distinguish missing
+/// personal sessions, 404 is a missing user story only when `user_pk` was
+/// supplied (an old bridge without the stories route is unavailable), and
+/// everything else is a bridge failure.
+fn instagram_stories_error(error: crate::bridge::BridgeError, has_user_pk: bool) -> AppError {
+    use crate::bridge::BridgeError;
+    match error {
+        BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => match (status, code.as_deref()) {
+            (400, Some("invalid_request")) => AppError::bad_request_code(
+                "invalid_request",
+                message.unwrap_or_else(|| "invalid Instagram stories request".to_owned()),
+            ),
+            (400, _) => AppError::bad_request(
+                message.unwrap_or_else(|| "invalid Instagram stories request".to_owned()),
+            ),
+            (401, _) => AppError::unauthorized_code(
+                "instagram_session_expired",
+                message.unwrap_or_else(|| {
+                    "Instagram signed this session out. Sign in again to reconnect.".to_owned()
+                }),
+            ),
+            (404, _) if has_user_pk => AppError::not_found(
+                message.unwrap_or_else(|| "Instagram story not found.".to_owned()),
+            ),
+            (409, Some("unsupported_capability")) => {
+                AppError::unsupported_capability(message.unwrap_or_else(|| {
+                    "Instagram stories require a personal Instagram session.".to_owned()
+                }))
+            }
+            (409, Some("unsupported_source" | "unsupported")) | (422 | 501, _) => {
+                AppError::unsupported_source(message.unwrap_or_else(|| {
+                    "Instagram stories are unavailable for this account.".to_owned()
+                }))
+            }
+            (409, _) => AppError::conflict(message.unwrap_or_else(|| {
+                "Instagram stories are not available for this account.".to_owned()
+            })),
+            (429, _) => AppError::rate_limited(message.unwrap_or_else(|| {
+                "Instagram is rate limiting requests; try again shortly.".to_owned()
+            })),
+            _ => AppError::bridge_unavailable(
+                message
+                    .unwrap_or_else(|| "Instagram stories are unavailable right now.".to_owned()),
+            ),
+        },
+        BridgeError::Status { status } => match status {
+            400 => {
+                AppError::bad_request_code("invalid_request", "invalid Instagram stories request")
+            }
+            401 => AppError::unauthorized_code(
+                "instagram_session_expired",
+                "Instagram signed this session out. Sign in again to reconnect.",
+            ),
+            404 if has_user_pk => AppError::not_found("Instagram story not found."),
+            409 => AppError::unsupported_capability(
+                "Instagram stories require a personal Instagram session.",
+            ),
+            422 | 501 => {
+                AppError::unsupported_source("Instagram stories are unavailable for this account.")
+            }
+            429 => {
+                AppError::rate_limited("Instagram is rate limiting requests; try again shortly.")
+            }
+            _ => AppError::bridge_unavailable("Instagram stories are unavailable right now."),
+        },
+        BridgeError::Config(_) | BridgeError::Transport(_) => {
+            tracing::warn!("Instagram stories bridge request failed");
+            AppError::bridge_unavailable("Instagram bridge is unavailable")
+        }
+    }
+}
+
+async fn instagram_stories(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramStoriesQuery>,
+) -> Result<Json<crate::bridge::InstagramStoriesResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let user_pk = instagram_story_user_pk(query.user_pk.as_deref())?;
+    let response = state
+        .bridge_for(Source::Instagram)
+        .instagram_stories_account(id, user_pk.as_deref())
+        .await
+        .map_err(|error| instagram_stories_error(error, user_pk.is_some()))?;
+    Ok(Json(response))
 }
 
 #[derive(Debug, Deserialize)]
@@ -39832,6 +39944,345 @@ mod tests {
         let (status, body) = server.json(get_request(&too_long, &token)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"]["message"], "cursor is too long");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_stories_route_proxies_bridge_and_maps_errors() {
+        #[allow(clippy::type_complexity)]
+        let captured: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let broken_account: Arc<std::sync::Mutex<Option<String>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let stories_sink = Arc::clone(&captured);
+        let broken_sink = Arc::clone(&broken_account);
+        let stories_route = Router::new().route(
+            "/accounts/{account}/instagram/stories",
+            get(
+                move |Path(account): Path<String>, Query(query): Query<HashMap<String, String>>| {
+                    let sink = Arc::clone(&stories_sink);
+                    let broken = Arc::clone(&broken_sink);
+                    async move {
+                        let user_pk = query.get("user_pk").cloned();
+                        sink.lock().expect("capture").push((
+                            format!("/accounts/{account}/instagram/stories"),
+                            user_pk.clone(),
+                        ));
+                        let broken_match = broken
+                            .lock()
+                            .expect("broken")
+                            .as_deref()
+                            .is_some_and(|id| id == account);
+                        if broken_match {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({
+                                    "error": {
+                                        "code": "not_found",
+                                        "message": "route missing",
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        let error = match user_pk.as_deref() {
+                            Some("401") => Some((
+                                StatusCode::UNAUTHORIZED,
+                                "unauthorized",
+                                "Instagram signed this session out. Sign in again to reconnect.",
+                            )),
+                            Some("404") => Some((
+                                StatusCode::NOT_FOUND,
+                                "not_found",
+                                "Instagram story not found.",
+                            )),
+                            Some("409") => Some((
+                                StatusCode::CONFLICT,
+                                "unsupported_capability",
+                                "Instagram browsing requires a personal Instagram session.",
+                            )),
+                            Some("422") => Some((
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "unsupported_source",
+                                "graph account cannot browse stories",
+                            )),
+                            Some("501") => Some((
+                                StatusCode::NOT_IMPLEMENTED,
+                                "unsupported_source",
+                                "graph account cannot browse stories",
+                            )),
+                            Some("429") => Some((
+                                StatusCode::TOO_MANY_REQUESTS,
+                                "bridge_unavailable",
+                                "Instagram is rate limiting requests; try again shortly.",
+                            )),
+                            Some("502") => Some((
+                                StatusCode::BAD_GATEWAY,
+                                "bridge_unavailable",
+                                "Instagram stories are unavailable right now.",
+                            )),
+                            _ => None,
+                        };
+                        if let Some((status, code, message)) = error {
+                            return (
+                                status,
+                                Json(json!({"error": {"code": code, "message": message}})),
+                            )
+                                .into_response();
+                        }
+                        if let Some(user_pk) = user_pk {
+                            return Json(json!({
+                                "status": "ok",
+                                "reel": {
+                                    "user": {
+                                        "pk": user_pk,
+                                        "username": "alice",
+                                        "full_name": "Alice",
+                                        "avatar_url": null,
+                                    },
+                                    "latest_taken_at": 1_700_000_100,
+                                    "expiring_at": 1_700_086_400,
+                                    "media_count": 1,
+                                    "seen_count": 0,
+                                    "items": [{
+                                        "id": "9001_42",
+                                        "pk": "9001",
+                                        "media_type": "image",
+                                        "url": "https://cdn.example/story.jpg",
+                                        "thumbnail_url": null,
+                                        "width": 1080,
+                                        "height": 1920,
+                                        "duration_ms": null,
+                                        "taken_at": 1_700_000_100,
+                                        "expiring_at": 1_700_086_400,
+                                        "has_audio": false,
+                                    }],
+                                },
+                                "fetched_at": "2026-12-23T20:00:00Z",
+                            }))
+                            .into_response();
+                        }
+                        Json(json!({
+                            "status": "ok",
+                            "tray": [{
+                                "user": {
+                                    "pk": "42",
+                                    "username": "alice",
+                                    "full_name": "Alice",
+                                    "avatar_url": "https://cdn.example/avatar.jpg",
+                                },
+                                "latest_taken_at": 1_700_000_100,
+                                "expiring_at": 1_700_086_400,
+                                "media_count": 1,
+                                "seen_count": 1,
+                                "items": [{
+                                    "id": "9001_42",
+                                    "pk": "9001",
+                                    "media_type": "video",
+                                    "url": "https://cdn.example/story.mp4",
+                                    "thumbnail_url": "https://cdn.example/story.jpg",
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "duration_ms": 12_345,
+                                    "taken_at": 1_700_000_100,
+                                    "expiring_at": 1_700_086_400,
+                                    "has_audio": true,
+                                }],
+                            }],
+                            "fetched_at": "2026-12-23T20:00:00Z",
+                        }))
+                        .into_response()
+                    }
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, stories_route).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "story-browser").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let broken = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        *broken_account.lock().expect("broken") = Some(broken.id.to_string());
+        let other_source = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (bob_token, _bob) = register_plain(&server, "story-browser-bob").await;
+
+        let unauth = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/accounts/{}/instagram/stories", account.id))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _body) = server.json(unauth).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Tray response is passed through unchanged.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/stories", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({
+                "status": "ok",
+                "tray": [{
+                    "user": {
+                        "pk": "42",
+                        "username": "alice",
+                        "full_name": "Alice",
+                        "avatar_url": "https://cdn.example/avatar.jpg",
+                    },
+                    "latest_taken_at": 1_700_000_100,
+                    "expiring_at": 1_700_086_400,
+                    "media_count": 1,
+                    "seen_count": 1,
+                    "items": [{
+                        "id": "9001_42",
+                        "pk": "9001",
+                        "media_type": "video",
+                        "url": "https://cdn.example/story.mp4",
+                        "thumbnail_url": "https://cdn.example/story.jpg",
+                        "width": 1080,
+                        "height": 1920,
+                        "duration_ms": 12_345,
+                        "taken_at": 1_700_000_100,
+                        "expiring_at": 1_700_086_400,
+                        "has_audio": true,
+                    }],
+                }],
+                "fetched_at": "2026-12-23T20:00:00Z",
+            })
+        );
+
+        // Optional user_pk forwards the query and passes the reel through.
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/accounts/{}/instagram/stories?user_pk=42",
+                    account.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["reel"]["user"]["pk"], "42");
+        assert_eq!(body["reel"]["items"][0]["id"], "9001_42");
+        assert_eq!(body["fetched_at"], "2026-12-23T20:00:00Z");
+        assert_eq!(
+            captured.lock().expect("capture").as_slice(),
+            [
+                (format!("/accounts/{}/instagram/stories", account.id), None),
+                (
+                    format!("/accounts/{}/instagram/stories", account.id),
+                    Some("42".to_owned())
+                ),
+            ]
+        );
+
+        // Invalid user_pk values are rejected before reaching the bridge.
+        let long_pk = "1".repeat(31);
+        for bad in ["", "abc", "-1", "12a", "%2042%20", long_pk.as_str()] {
+            let (status, body) = server
+                .json(get_request(
+                    &format!(
+                        "/api/v1/accounts/{}/instagram/stories?user_pk={bad}",
+                        account.id
+                    ),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+            assert_eq!(body["error"]["code"], "bad_request", "{bad}: {body}");
+        }
+        assert_eq!(captured.lock().expect("capture").len(), 2);
+
+        // Ownership and source checks match the other browse routes.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/stories", account.id),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/stories", other_source.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        // A 404 without user_pk means an old bridge missing the route.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/stories", broken.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert_eq!(body["error"]["code"], "bridge_unavailable");
+
+        // Structured bridge errors map to stable statuses and codes.
+        for (user_pk, expected_status, expected_code) in [
+            ("401", StatusCode::UNAUTHORIZED, "instagram_session_expired"),
+            ("404", StatusCode::NOT_FOUND, "not_found"),
+            ("409", StatusCode::CONFLICT, "unsupported_capability"),
+            (
+                "422",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_source",
+            ),
+            (
+                "501",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_source",
+            ),
+            ("429", StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            ("502", StatusCode::BAD_GATEWAY, "bridge_unavailable"),
+        ] {
+            let (status, body) = server
+                .json(get_request(
+                    &format!(
+                        "/api/v1/accounts/{}/instagram/stories?user_pk={user_pk}",
+                        account.id
+                    ),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, expected_status, "{user_pk}: {body}");
+            assert_eq!(body["error"]["code"], expected_code, "{user_pk}: {body}");
+        }
     }
 
     #[allow(clippy::too_many_lines)]

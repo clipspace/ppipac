@@ -302,6 +302,62 @@ paths:
         "502":
           $ref: "#/components/responses/BadGateway"
 
+  /api/v1/accounts/{id}/instagram/stories:
+    get:
+      tags: [chats]
+      operationId: getInstagramStories
+      summary: Browse an Instagram account's stories tray or one user's reel (read-only)
+      description: |
+        Proxies the bridge-meta read-only `GET /accounts/:accountId/instagram/stories`
+        route for an Instagram account with a personal session. Without
+        `user_pk` the response is the Stories tray; with `user_pk` it is that
+        user's active story reel. The server stores no browsing state and never
+        marks stories as seen. `user_pk` must be 1-30 ASCII digits; anything
+        else is rejected with `400 bad_request` before any bridge request.
+        Bridge errors map to `401 instagram_session_expired`, `409
+        unsupported_capability` (personal session required), `422
+        unsupported_source` (Graph/Facebook or bridge 422/501), `429
+        rate_limited`, and `502 bridge_unavailable`. A bridge 404 is `404
+        not_found` only when `user_pk` was supplied (missing user story); an
+        old bridge without the stories route maps to `502 bridge_unavailable`.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: user_pk
+          in: query
+          required: false
+          description: Numeric Instagram user pk (1-30 digits) for a single user's reel.
+          schema:
+            type: string
+            pattern: "^[0-9]{1,30}$"
+            maxLength: 30
+      responses:
+        "200":
+          description: Stories tray without `user_pk`, or one user's reel with `user_pk`
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/InstagramStoriesPage"
+                  - $ref: "#/components/schemas/InstagramUserStoryPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Source or account cannot browse Instagram stories (`unsupported_source`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
   /api/v1/accounts/{id}/instagram/media:
     get:
       tags: [chats]
@@ -5799,6 +5855,96 @@ components:
             $ref: "#/components/schemas/InstagramReelItem"
         next_cursor:
           type: [string, "null"]
+
+    InstagramStoryItem:
+      type: object
+      required:
+        [id, pk, media_type, url, thumbnail_url, width, height, duration_ms, taken_at, expiring_at, has_audio]
+      properties:
+        id:
+          type: string
+          description: Full Instagram story id (`pk_owner`) when present, otherwise the pk.
+        pk:
+          type: string
+          description: Numeric story media pk as a decimal string.
+        media_type:
+          type: string
+          enum: [image, video]
+        url:
+          type: string
+          description: Direct CDN URL (https only).
+        thumbnail_url:
+          type: [string, "null"]
+        width:
+          type: integer
+          minimum: 0
+        height:
+          type: integer
+          minimum: 0
+        duration_ms:
+          type: [integer, "null"]
+          minimum: 0
+        taken_at:
+          type: integer
+          description: Unix timestamp in seconds.
+        expiring_at:
+          type: [integer, "null"]
+          description: Unix timestamp in seconds when the story expires.
+        has_audio:
+          type: boolean
+
+    InstagramStoryTrayItem:
+      type: object
+      required:
+        [user, latest_taken_at, expiring_at, media_count, seen_count, items]
+      properties:
+        user:
+          $ref: "#/components/schemas/InstagramAuthor"
+        latest_taken_at:
+          type: integer
+          description: Unix timestamp in seconds of the newest story item.
+        expiring_at:
+          type: [integer, "null"]
+          description: Unix timestamp in seconds when the reel expires.
+        media_count:
+          type: integer
+          minimum: 0
+        seen_count:
+          type: integer
+          minimum: 0
+          description: Numeric `seen` state from Instagram (`reel.seen`).
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramStoryItem"
+
+    InstagramStoriesPage:
+      type: object
+      required: [status, tray, fetched_at]
+      properties:
+        status:
+          type: string
+          const: ok
+        tray:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramStoryTrayItem"
+        fetched_at:
+          type: string
+          format: date-time
+
+    InstagramUserStoryPage:
+      type: object
+      required: [status, reel, fetched_at]
+      properties:
+        status:
+          type: string
+          const: ok
+        reel:
+          $ref: "#/components/schemas/InstagramStoryTrayItem"
+        fetched_at:
+          type: string
+          format: date-time
 
     InstagramMediaResponse:
       type: object

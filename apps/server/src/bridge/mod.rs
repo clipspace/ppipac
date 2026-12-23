@@ -286,6 +286,71 @@ pub struct InstagramReelsPage {
     pub next_cursor: Option<String>,
 }
 
+/// One story item inside an Instagram Stories tray entry or user reel.
+/// Stories are rendered directly by the client and are never marked seen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramStoryItem {
+    /// Full Instagram story id (`pk_owner`) when present, otherwise the pk.
+    pub id: String,
+    /// Numeric story media pk as a decimal string.
+    pub pk: String,
+    /// `image` or `video`.
+    pub media_type: String,
+    /// Direct CDN URL (https only).
+    pub url: String,
+    /// Poster frame for videos; null for images.
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: Option<u64>,
+    /// Unix timestamp in seconds.
+    pub taken_at: i64,
+    /// Unix timestamp in seconds when the story expires.
+    pub expiring_at: Option<i64>,
+    pub has_audio: bool,
+}
+
+/// One user's active Instagram Stories reel as returned by the bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramStoryTrayItem {
+    pub user: InstagramAuthor,
+    /// Unix timestamp in seconds of the newest story item.
+    pub latest_taken_at: i64,
+    /// Unix timestamp in seconds when the reel expires.
+    pub expiring_at: Option<i64>,
+    pub media_count: u32,
+    /// Numeric `seen` state from Instagram (`reel.seen`).
+    pub seen_count: u32,
+    pub items: Vec<InstagramStoryItem>,
+}
+
+/// Response envelope for `GET /accounts/:accountId/instagram/stories` without
+/// `user_pk`: the full Stories tray.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramStoriesPage {
+    pub status: String,
+    pub tray: Vec<InstagramStoryTrayItem>,
+    pub fetched_at: String,
+}
+
+/// Response envelope for `GET /accounts/:accountId/instagram/stories` with
+/// `user_pk`: one user's active Stories reel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramUserStoryPage {
+    pub status: String,
+    pub reel: InstagramStoryTrayItem,
+    pub fetched_at: String,
+}
+
+/// Either envelope returned by the bridge's stories route. Serialization emits
+/// the inner object unchanged so the server can proxy it verbatim.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum InstagramStoriesResponse {
+    Tray(InstagramStoriesPage),
+    Reel(InstagramUserStoryPage),
+}
+
 /// Response wrapper for a single resolved Instagram media item. Mirrors the
 /// bridge's `{ "items": [...] }` envelope and the `items` shape of the feed
 /// and reels pages.
@@ -1027,6 +1092,20 @@ impl BridgeClient {
         self.get_with_query(
             &self.account_path(account_id, "instagram/reels"),
             cursor.map(|cursor| vec![("cursor", cursor)]),
+        )
+        .await
+    }
+
+    /// Read-only Instagram Stories proxy. Without `user_pk` the bridge returns
+    /// the tray; with `user_pk` it returns that user's active reel.
+    pub async fn instagram_stories_account(
+        &self,
+        account_id: Uuid,
+        user_pk: Option<&str>,
+    ) -> Result<InstagramStoriesResponse, BridgeError> {
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/stories"),
+            user_pk.map(|user_pk| vec![("user_pk", user_pk)]),
         )
         .await
     }
