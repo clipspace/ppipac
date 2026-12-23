@@ -32,6 +32,7 @@ import {
   isScrubbableDuration,
   playbackProgress,
   scrubTimeAt,
+  scrubTimeForDrag,
 } from "@/lib/video-playback";
 import { AppText } from "./app-text";
 
@@ -92,6 +93,7 @@ export function VideoScrubber({
   const aliveRef = useRef(true);
   const draggingRef = useRef(false);
   const dragRef = useRef<number | null>(null);
+  const gestureSeqRef = useRef(0);
 
   const enabled = !disabled && isScrubbableDuration(duration);
   const latest = useRef({
@@ -114,30 +116,39 @@ export function VideoScrubber({
     return () => {
       const wasDragging = draggingRef.current;
       aliveRef.current = false;
+      gestureSeqRef.current += 1;
       draggingRef.current = false;
       dragRef.current = null;
       if (wasDragging) latest.current.onScrubChange?.(null);
     };
   }, []);
 
-  const handlePanStart = useCallback(
-    (x: number) => {
-      if (!aliveRef.current || !latest.current.enabled) return;
-      const next = scrubTimeAt(x, widthRef.current, latest.current.duration);
-      draggingRef.current = true;
-      dragRef.current = next;
-      setDragSeconds(next);
-      latest.current.onScrubStart?.();
-      latest.current.onScrubChange?.(next);
-    },
-    [],
-  );
+  const handlePanStart = useCallback((startX: number, translationX: number) => {
+    if (!aliveRef.current || !latest.current.enabled) return;
+    const next = scrubTimeForDrag(
+      startX,
+      translationX,
+      widthRef.current,
+      latest.current.duration,
+    );
+    gestureSeqRef.current += 1;
+    draggingRef.current = true;
+    dragRef.current = next;
+    setDragSeconds(next);
+    latest.current.onScrubStart?.();
+    latest.current.onScrubChange?.(next);
+  }, []);
 
-  const handlePanMove = useCallback((x: number) => {
+  const handlePanMove = useCallback((startX: number, translationX: number) => {
     if (!aliveRef.current || !draggingRef.current || !latest.current.enabled) {
       return;
     }
-    const next = scrubTimeAt(x, widthRef.current, latest.current.duration);
+    const next = scrubTimeForDrag(
+      startX,
+      translationX,
+      widthRef.current,
+      latest.current.duration,
+    );
     dragRef.current = next;
     setDragSeconds(next);
     latest.current.onScrubChange?.(next);
@@ -155,30 +166,50 @@ export function VideoScrubber({
   }, []);
 
   const handlePanEnd = useCallback(
-    (x: number) => {
+    (startX: number, translationX: number) => {
       if (!aliveRef.current || !draggingRef.current) return;
-      const next = scrubTimeAt(x, widthRef.current, latest.current.duration);
+      const next = scrubTimeForDrag(
+        startX,
+        translationX,
+        widthRef.current,
+        latest.current.duration,
+      );
       dragRef.current = next;
       setDragSeconds(next);
       latest.current.onScrubChange?.(next);
+      const seq = gestureSeqRef.current;
       // RNGH 3.4 can dislike detaching work inside the native end callback.
-      afterGesture(finishDrag);
+      afterGesture(() => {
+        if (!aliveRef.current || gestureSeqRef.current !== seq) return;
+        finishDrag();
+      });
     },
     [finishDrag],
   );
 
   const handlePanFinalize = useCallback(() => {
     if (!aliveRef.current || !draggingRef.current) return;
-    afterGesture(finishDrag);
+    const seq = gestureSeqRef.current;
+    afterGesture(() => {
+      if (!aliveRef.current || gestureSeqRef.current !== seq) return;
+      finishDrag();
+    });
   }, [finishDrag]);
 
   const handleTap = useCallback((x: number) => {
     if (!aliveRef.current || !latest.current.enabled || draggingRef.current) {
       return;
     }
+    const seq = ++gestureSeqRef.current;
     const next = scrubTimeAt(x, widthRef.current, latest.current.duration);
     afterGesture(() => {
-      if (!aliveRef.current) return;
+      if (
+        !aliveRef.current ||
+        gestureSeqRef.current !== seq ||
+        draggingRef.current
+      ) {
+        return;
+      }
       latest.current.onSeek(next);
     });
   }, []);
@@ -196,17 +227,17 @@ export function VideoScrubber({
       .onStart((event) => {
         "worklet";
         if (!enabledSV.value) return;
-        runOnJS(handlePanStart)(startXSV.value + event.translationX);
+        runOnJS(handlePanStart)(startXSV.value, event.translationX);
       })
       .onUpdate((event) => {
         "worklet";
         if (!enabledSV.value) return;
-        runOnJS(handlePanMove)(startXSV.value + event.translationX);
+        runOnJS(handlePanMove)(startXSV.value, event.translationX);
       })
       .onEnd((event) => {
         "worklet";
         if (!enabledSV.value) return;
-        runOnJS(handlePanEnd)(startXSV.value + event.translationX);
+        runOnJS(handlePanEnd)(startXSV.value, event.translationX);
       })
       .onFinalize(() => {
         "worklet";

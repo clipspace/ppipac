@@ -195,6 +195,7 @@ function FullscreenVideoBody({
   const scrubWasPlayingRef = useRef(false);
   const liveSeekAtRef = useRef(Number.NEGATIVE_INFINITY);
   const pendingSeekRef = useRef<number | null>(null);
+  const pendingResumeRef = useRef(false);
   const seekGuardRef = useRef<{ target: number; at: number } | null>(null);
 
   // Pause when the viewer closes, the screen loses focus, or the app goes to
@@ -227,6 +228,7 @@ function FullscreenVideoBody({
       scrubbingRef.current = false;
       scrubWasPlayingRef.current = false;
       pendingSeekRef.current = null;
+      pendingResumeRef.current = false;
       seekGuardRef.current = null;
       setScrubbingMode(player, false);
     };
@@ -234,6 +236,7 @@ function FullscreenVideoBody({
 
   useEffect(() => {
     if (enabled) return;
+    pendingResumeRef.current = false;
     player.pause();
     playback.requestPause(id);
     if (scrubbingRef.current) {
@@ -289,11 +292,17 @@ function FullscreenVideoBody({
       seekGuardRef.current = { target: next, at: Date.now() };
       player.currentTime = next;
       setCurrentTime(next);
+      const resume = pendingResumeRef.current;
+      pendingResumeRef.current = false;
+      if (resume && enabledRef.current) {
+        playback.requestPlay(id);
+        player.play();
+      }
     }
-  }, [duration, player, status]);
+  }, [duration, id, player, status]);
 
   useEventListener(player, "timeUpdate", ({ currentTime: next }) => {
-    if (scrubbingRef.current) return;
+    if (scrubbingRef.current || pendingSeekRef.current !== null) return;
     const guard = seekGuardRef.current;
     if (guard) {
       if (isStaleSeekTimeUpdate(next, guard.target, Date.now() - guard.at)) {
@@ -307,6 +316,7 @@ function FullscreenVideoBody({
   function togglePlayback() {
     if (status === "error") return;
     if (playbackToggle(isPlaying) === "pause") {
+      pendingResumeRef.current = false;
       player.pause();
       playback.requestPause(id);
       return;
@@ -372,16 +382,24 @@ function FullscreenVideoBody({
       scrubWasPlayingRef.current = false;
       setScrubbingMode(player, false);
       // Resume only the playback the scrub interrupted: a manual pause before
-      // the drag stays paused, and leaving the viewer never resumes.
+      // the drag stays paused, and leaving the viewer never resumes. If the
+      // clip is not ready yet, wait for the ready effect to apply the seek
+      // before starting playback.
       if (resume && enabledRef.current) {
-        playback.requestPlay(id);
-        player.play();
+        if (status === "readyToPlay") {
+          pendingResumeRef.current = false;
+          playback.requestPlay(id);
+          player.play();
+        } else {
+          pendingResumeRef.current = true;
+        }
       }
     }
   }
 
   const onPauseForDismissRef = useRef<() => void>(() => {});
   onPauseForDismissRef.current = () => {
+    pendingResumeRef.current = false;
     player.pause();
     playback.requestPause(id);
   };
@@ -532,6 +550,7 @@ function FullscreenVideoBody({
             onScrubChange={handleScrubChange}
             onSeek={seekTo}
             variant="viewer"
+            disabled={player.isLive}
           />
 
           <Pressable
