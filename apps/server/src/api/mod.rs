@@ -7585,12 +7585,23 @@ async fn create_account(
             "bridge accounts require encrypted storage so credentials can be encrypted at rest",
         ));
     }
-    let credentials = if input.credentials.is_null() {
+    let mut credentials = if input.credentials.is_null() {
         json!({})
     } else {
         input.credentials
     };
+    // `credentials_version` is server-managed. Ignore any client-supplied value
+    // (including wrong types) so it can never desync the DB mirror or break
+    // bridge start.
+    if let Some(object) = credentials.as_object_mut() {
+        object.remove("credentials_version");
+    }
     validate_credentials(input.source, &credentials)?;
+    if input.source == Source::Instagram && credential_mode(&credentials)? == "user" {
+        if let Some(object) = credentials.as_object_mut() {
+            object.insert("credentials_version".to_owned(), Value::from(0));
+        }
+    }
     let display_name = input
         .display_name
         .as_deref()
@@ -8006,11 +8017,11 @@ async fn persist_login_credentials(
     if account.source == Source::Instagram && credential_mode(&blob)? == "user" {
         let lock = state.account_credentials_lock(account.id).await;
         let _guard = lock.lock().await;
-        let current_version = storage
-            .read_account_credentials(account.id, account.source)
-            .ok()
-            .map(|existing| credential_version(&existing))
-            .unwrap_or(0);
+        // Never fall back to version 0 on a read/decrypt failure: that would
+        // reset the generation and let a stale session update overwrite this
+        // fresh login.
+        let existing = storage.read_account_credentials(account.id, account.source)?;
+        let current_version = credential_version(&existing);
         let next_version = current_version.saturating_add(1);
         if let Some(object) = blob.as_object_mut() {
             object.insert("credentials_version".to_owned(), Value::from(next_version));
@@ -23502,6 +23513,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persist_login_credentials_fails_on_unreadable_existing_blob() {
+        let (bridge_url, _capture) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-read-error").await;
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "me",
+                        "ig_user_id": "42",
+                        "session": "old-session"
+                    }
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id =
+            Uuid::parse_str(created["id"].as_str().expect("account id")).expect("uuid");
+        let account = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths =
+            UserPaths::new(&server.state.config.data_dir, "ig-read-error").expect("user paths");
+        let new_blob = json!({
+            "mode": "user",
+            "username": "me",
+            "ig_user_id": "42",
+            "session": "new-login",
+        });
+
+        // A corrupt encrypted blob must fail instead of falling back to
+        // generation 0 and overwriting it with version 1.
+        let corrupt = b"not-a-valid-encrypted-credential-blob";
+        std::fs::write(paths.account_credentials(&account_id), corrupt).expect("corrupt creds");
+        let result =
+            persist_login_credentials(&server.state, &storage, &account, Some(&new_blob)).await;
+        assert!(result.is_err(), "unreadable blob must fail safely");
+        assert_eq!(
+            std::fs::read(paths.account_credentials(&account_id)).expect("creds file"),
+            corrupt,
+            "failed persist must not overwrite the blob"
+        );
+        let unchanged = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(unchanged.credentials_version, 0);
+
+        // A missing blob is also an error, not an implicit reset to version 0.
+        std::fs::remove_file(paths.account_credentials(&account_id)).expect("remove creds");
+        let missing =
+            persist_login_credentials(&server.state, &storage, &account, Some(&new_blob)).await;
+        assert!(missing.is_err(), "missing blob must fail safely");
+        assert!(
+            !paths.account_credentials(&account_id).exists(),
+            "failed persist must not write a reset generation"
+        );
+    }
+
+    #[tokio::test]
     async fn resume_accounts_skips_permanent_errors_and_resumes_transient_ones() {
         let (bridge_url, captured) = mock_account_bridge().await;
         let server = TestServer::with_config(|config| {
@@ -29143,6 +29230,58 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn create_account_ignores_client_supplied_credentials_version() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-forged-version").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        for (index, forged) in [json!(7), json!("forged"), json!({"nested": 1})]
+            .into_iter()
+            .enumerate()
+        {
+            let session = format!("session-{index}");
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/accounts",
+                    &json!({
+                        "source": "instagram",
+                        "credentials": {
+                            "mode": "user",
+                            "username": "me",
+                            "session": session,
+                            "credentials_version": forged,
+                        }
+                    }),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            assert_eq!(body["credentials_version"], 0, "{body}");
+            let account_id =
+                Uuid::parse_str(body["id"].as_str().expect("account id")).expect("uuid");
+            let stored = storage
+                .read_account_credentials(account_id, Source::Instagram)
+                .expect("stored credentials");
+            assert_eq!(stored["credentials_version"], 0, "{stored}");
+            let started = captured
+                .lock()
+                .expect("capture")
+                .start
+                .clone()
+                .expect("bridge start");
+            assert_eq!(
+                started["credentials"]["credentials_version"], 0,
+                "{started}"
+            );
+            assert_eq!(started["credentials"]["session"], session, "{started}");
+        }
     }
 
     #[tokio::test]

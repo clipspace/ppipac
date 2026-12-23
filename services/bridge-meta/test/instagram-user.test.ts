@@ -3587,10 +3587,10 @@ describe("Instagram session persistence and failure classification", () => {
     const client = new FakeInstagram();
     client.pages = [[thread([])]];
     const session = new InstagramUserSession(context({}), () => client.asClient());
-    const soft = (message: string): IgResponseError =>
+    const soft = (message: string, extra: Json = {}): IgResponseError =>
       new IgResponseError(
         fakeResponse(
-          { message },
+          { message, ...extra },
           {
             statusCode: 200,
             statusMessage: "OK",
@@ -3644,8 +3644,31 @@ describe("Instagram session persistence and failure classification", () => {
       expect(logged).not.toContain("Something soft went wrong");
       expect(logged).not.toContain("sessionid");
 
-      // An explicit auth message on HTTP 200 is still terminal.
-      client.inboxErrors.push(soft("login_required"));
+      // `feedback_required` stays transient even when `message` is generic and
+      // the signal lives in `error_type`.
+      client.inboxErrors.push(
+        soft("Something went wrong", { error_type: "feedback_required" }),
+      );
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 200,
+          code: "feedback_required",
+        }),
+        "Instagram inbox poll failed",
+      );
+
+      // An explicit auth `error_type` is still terminal when `message` is
+      // generic.
+      client.inboxErrors.push(
+        soft("Something went wrong", { error_type: "login_required" }),
+      );
       await (session as unknown as { poll(): Promise<void> }).poll();
       expect(session.status()).toMatchObject({
         state: "error",

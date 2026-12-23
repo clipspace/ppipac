@@ -5075,11 +5075,12 @@ function classifyInstagramFailure(error: unknown): InstagramFailureInfo {
   const response = asRecord(asRecord(error)?.["response"]);
   const statusCode = asNumber(response?.["statusCode"]);
   const body = asRecord(response?.["body"]);
-  const rawMessage =
-    asString(body?.["message"]) ??
-    asString(body?.["error_type"]) ??
-    asString(body?.["summary"]) ??
-    "";
+  // Classification signals can live in any of these fields: an auth signal in
+  // `error_type` must not be masked by a generic `message` (and vice versa).
+  const rawMessage = ["message", "error_type", "summary", "code"]
+    .map((key) => asString(body?.[key]))
+    .filter((value): value is string => value !== null)
+    .join(" ");
   const bodyMessage = rawMessage.toLowerCase();
   const requestPath = asString(
     asRecord(asRecord(response?.["request"])?.["uri"])?.["path"],

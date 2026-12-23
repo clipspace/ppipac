@@ -185,7 +185,10 @@ impl AppState {
 
     /// Serialize credentials read-modify-write for one account. The returned
     /// handle is shared for the process lifetime; callers hold its async lock
-    /// across the read, version check and write.
+    /// across the read, version check and write. Entries are intentionally not
+    /// evicted: removing one while another caller holds its clone would hand a
+    /// second mutex for the same account, breaking mutual exclusion. The map is
+    /// bounded by the number of accounts created/seen by this process.
     pub async fn account_credentials_lock(&self, account_id: uuid::Uuid) -> Arc<AsyncMutex<()>> {
         let mut locks = match self.account_credentials_locks.lock() {
             Ok(guard) => guard,
