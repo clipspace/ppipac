@@ -61,6 +61,12 @@ Poll sends return the normal `{remote_message_id, timestamp}` plus a canonical
 `poll` with stable option ids (`opt-1`, `opt-2`, …) and zeroed `totals`. Media
 additions accept `voice_note` (push-to-talk) and `duration_ms` for audio.
 
+Sends accept an optional `client_id` (≤200 chars). The bridge coalesces
+concurrent/repeated sends with the same `(remote_id, client_id)` for 10 minutes
+and returns the original `{remote_message_id, timestamp}` without calling
+WhatsApp twice. Echoes of that send carry `client_id` on the message and in
+`raw_metadata` so the server can reconcile them with its local row.
+
 This bridge implements the legacy user-level protocol (`/sessions/:userId/*`)
 plus the account-scoped `/accounts/:accountId/chats/mute` alias above; the rest
 of the server's account-scoped `/accounts/:accountId/*` protocol is served by

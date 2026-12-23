@@ -550,6 +550,8 @@ function parseSendRequest(body: unknown): SendRequest {
     mentions: optionalStringArray(record, "mentions", 2_048),
     // Baileys uses this to set nonJidMentions=1 alongside the mention list.
     mention_all: optionalBoolean(record, "mention_all", false),
+    // Sender idempotency key, bounded like the server-side API key.
+    client_id: optionalString(record, "client_id", 200),
   };
 }
 

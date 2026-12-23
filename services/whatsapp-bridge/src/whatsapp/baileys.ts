@@ -48,6 +48,7 @@ import {
   safeErrorMessage,
 } from "../errors.js";
 import { SlidingWindowRateLimiter } from "../rate-limit.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import {
   applyDecryptedBallot,
   normalizePollInput,
@@ -464,6 +465,7 @@ class BaileysSession implements WhatsAppSession {
   /** Group JIDs we are currently asking WhatsApp about, so one fetch per group. */
   private readonly groupSubjectRequests = new Set<string>();
   private readonly messageCache = new Map<string, WAMessage>();
+  private readonly sendIdempotency = new SendIdempotency();
   private readonly polls = new Map<string, PollSessionState>();
   private pollFileStore: PollStateFileStore | null = null;
   private pollStateKey: Uint8Array | null = null;
@@ -721,6 +723,14 @@ class BaileysSession implements WhatsAppSession {
   }
 
   async send(request: SendRequest): Promise<SendResult> {
+    return this.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => this.performSend(request),
+    );
+  }
+
+  private async performSend(request: SendRequest): Promise<SendResult> {
     const sock = this.requireSocket();
     // Address the phone-number twin when the LID mapping knows it; an unknown
     // LID stays a LID (never invent a PN).
@@ -3933,6 +3943,10 @@ class BaileysSession implements WhatsAppSession {
           ).toISOString()
         : undefined;
     const status = mapMessageStatus(message.status);
+    const echoedClientId =
+      message.key.fromMe === true
+        ? this.sendIdempotency.clientIdForRemote(messageId)
+        : undefined;
     const bridgeMessage: BridgeMessage = {
       remote_id: messageId,
       sender_remote_id: sender.id,
@@ -3950,6 +3964,7 @@ class BaileysSession implements WhatsAppSession {
       ...(ephemeral.ephemeral ? { ephemeral: true } : {}),
       ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
       ...(message.starred === true ? { starred: true } : {}),
+      ...(echoedClientId !== undefined ? { client_id: echoedClientId } : {}),
     };
 
     return {
@@ -3958,6 +3973,7 @@ class BaileysSession implements WhatsAppSession {
       raw_metadata: {
         source: "baileys",
         content_type: contentType,
+        ...(echoedClientId !== undefined ? { client_id: echoedClientId } : {}),
         ...(mediaUnavailable ? { media_unavailable: true } : {}),
         ...(mediaUnavailableReason !== null
           ? { media_unavailable_reason: mediaUnavailableReason }

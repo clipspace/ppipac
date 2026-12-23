@@ -15,6 +15,7 @@ import {
   pollWithTotals,
 } from "../polls.js";
 import { PAIRING_CODE_TTL_MS } from "./pairing.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import type { BackfillReport } from "./media-backfill.js";
 import type {
   BridgeEventPayload,
@@ -80,6 +81,7 @@ export { MockWhatsAppAdapter as MockAdapter };
 class MockSession implements WhatsAppSession {
   private readonly logger: LoggerLike;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly sendIdempotency = new SendIdempotency();
   private statusValue: WhatsAppStatus = {
     state: "disconnected",
     connected: false,
@@ -163,6 +165,14 @@ class MockSession implements WhatsAppSession {
   }
 
   async send(request: SendRequest): Promise<SendResult> {
+    return this.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => this.performSend(request),
+    );
+  }
+
+  private async performSend(request: SendRequest): Promise<SendResult> {
     if (!this.running) {
       throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
     }
@@ -634,12 +644,19 @@ function mockParseDirectId(raw: string): string | null {
   return `${digits}@s.whatsapp.net`;
 }
 
+function echoClientId(request: SendRequest): string | undefined {
+  return typeof request.client_id === "string" && request.client_id.trim() !== ""
+    ? request.client_id.trim()
+    : undefined;
+}
+
 function buildEcho(
   request: SendRequest,
   remoteMessageId: string,
   timestamp: string,
 ): MessageEventData {
   const media = request.media === null ? undefined : mockMediaRef(request);
+  const clientId = echoClientId(request);
   const message: BridgeMessage = {
     remote_id: remoteMessageId,
     sender_remote_id: request.remote_id,
@@ -654,6 +671,7 @@ function buildEcho(
       ? { reply_to_remote_id: request.reply_to_remote_id }
       : {}),
     status: "delivered",
+    ...(clientId !== undefined ? { client_id: clientId } : {}),
   };
 
   return {
@@ -663,7 +681,10 @@ function buildEcho(
       kind: chatKindFromJid(request.remote_id),
     },
     message,
-    raw_metadata: { source: "mock" },
+    raw_metadata: {
+      source: "mock",
+      ...(clientId !== undefined ? { client_id: clientId } : {}),
+    },
   };
 }
 
@@ -673,6 +694,7 @@ function buildPollEcho(
   remoteMessageId: string,
   timestamp: string,
 ): MessageEventData {
+  const clientId = echoClientId(request);
   const message: BridgeMessage = {
     remote_id: remoteMessageId,
     sender_remote_id: request.remote_id,
@@ -684,6 +706,7 @@ function buildPollEcho(
     poll,
     view_once: false,
     status: "delivered",
+    ...(clientId !== undefined ? { client_id: clientId } : {}),
   };
 
   return {
@@ -693,7 +716,11 @@ function buildPollEcho(
       kind: chatKindFromJid(request.remote_id),
     },
     message,
-    raw_metadata: { source: "mock", poll: true },
+    raw_metadata: {
+      source: "mock",
+      poll: true,
+      ...(clientId !== undefined ? { client_id: clientId } : {}),
+    },
   };
 }
 

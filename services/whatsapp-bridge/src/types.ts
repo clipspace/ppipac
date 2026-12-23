@@ -91,6 +91,12 @@ export interface SendRequest {
   mention_all?: boolean;
   /** Native poll to create; mutually exclusive with `media`. */
   poll: SendPollInput | null;
+  /**
+   * Sender-generated idempotency key. Concurrent or repeated sends with the
+   * same key in the same chat call WhatsApp once and return the same result;
+   * echoes of that send carry the key back so the server merges them.
+   */
+  client_id?: string | null;
 }
 
 /** Poll create payload shared with the server's `POST /chats/:id/polls`. */
@@ -465,6 +471,11 @@ export interface BridgeMessage {
   expires_at?: string;
   /** WhatsApp starred flag, when present. */
   starred?: boolean;
+  /**
+   * Sender idempotency key echoed on our own outbound messages when known,
+   * so the server can reconcile the echo with its optimistic/failed row.
+   */
+  client_id?: string;
 }
 
 export interface MessageEventData {

@@ -6,6 +6,7 @@ import {
 } from "../events.js";
 import { NotFoundError, safeErrorMessage } from "../errors.js";
 import { HttpServerClient, type ServerClient } from "../server-client.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import type {
   BridgeEventPayload,
   ConnectionEventData,
@@ -63,6 +64,7 @@ interface SessionEntry {
   internalBaseUrl: string;
   readonly session: WhatsAppSession;
   readonly dispatcher: EventDispatcher;
+  readonly sendIdempotency: SendIdempotency;
   running: boolean;
   stopping: boolean;
   reconnectAttempt: number;
@@ -183,6 +185,7 @@ export class SessionManager {
       internalBaseUrl: request.internal_base_url,
       session,
       dispatcher,
+      sendIdempotency: new SendIdempotency(),
       running: true,
       stopping: false,
       reconnectAttempt: 0,
@@ -243,7 +246,12 @@ export class SessionManager {
   }
 
   async send(userId: string, request: SendRequest): Promise<SendResult> {
-    return this.requireActive(userId).session.send(request);
+    const entry = this.requireActive(userId);
+    return entry.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => entry.session.send(request),
+    );
   }
 
   async edit(userId: string, request: EditRequest): Promise<void> {
