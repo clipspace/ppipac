@@ -6,6 +6,41 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Early morning: Instagram call events + 22:56 deploy + OTA check (`8f87923..ef39342`, 2026-12-24)
+
+Branch `beta` at `ef39342` + docs. Tests: bridge-meta 266, server 584
+(1 ignored), mobile 2440+, i18n 27.
+
+- **Instagram call event support:** bridge-meta `8f87923`
+  (`video_call_event`/audio/call parser, statuses started/ended/missed/
+  declined/answered, `call_id`/`is_video`/`is_group` metadata, sanitized warn
+  logging unknown item_type keys), server `5d401a4` (store/broadcast kind
+  `call` from bridge, preview "Video call started/ended"/"Missed video call",
+  notifications only missed/declined, contracts), mobile `6d0644f` +
+  translations `ef39342` (CallStatus started/ended + video labels, CallNotice
+  icons/colors, snippet/preview/in-app notices from metadata, i18n 19 locales).
+- **Deploy 2026-12-23 22:56 CET** (backup
+  `/tmp/opencode/ppipac-deploy-20261223T225628Z/`): server + contracts +
+  bridge-meta with call events; stack clean MainPID 3186830, pids healthy 200;
+  vault locked pending Jáchym's unlock; no leftover hotfix/frozen units.
+- **OTA runtime 0.7.0:** public manifest observed at doc time serves
+  `9195d2c7-6aee-5094-a37d-8d8641b8c477` (created 2026-12-23T21:49:11Z /
+  22:49 CET), superseding `89610273-d564-57cb-ad13-f0c5cffa0f91`. It predates
+  mobile call-event commits `6d0644f`/`ef39342`, so call-event UI/i18n is not
+  in that bundle yet — republish/re-check manifest needed. Earlier 0.7.0 OTA
+  includes Slack/Discord WebView login, IG Stories, seek bar, IG-style Reels
+  overlay + flying heart, retry/duplicate UX, persist Reels mode and
+  translations; 0.6.0 OTA `0b4343ed` untouched.
+- **Push note:** `beta` history rewritten for Push Protection fixture (Discord
+  commits `5edec2c`/`f6358d6`); remote `beta` updated.
+- **Remaining TODO highlights:** unlock vault + re-add/verify IG; live device
+  QA; Discord/Slack WebView live verify; IG `video_call_event` real payload
+  verify next call; error row "Sent an attachment" existing won't self-heal;
+  saved failed rows without `client_id` non-retryable (server message-id retry
+  needed); desktop host offline; Resend mail; YORD logo choice
+  (`docs/branding/yord` untracked); release keystore; remaining parity gaps;
+  docs/TODO/CLIENT-PARITY may still hold old pre-rewrite hash refs.
+
 ### Late evening: send reliability, Stories proxy, Slack/Discord login, Reels scrubber/retry UX + 21:31 deploy (`13a7d81..41b9131`, 2026-12-23)
 
 Branch `beta` at `41b9131` + docs; final OTA republished after `c277c9f`
