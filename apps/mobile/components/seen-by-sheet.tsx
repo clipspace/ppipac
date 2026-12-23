@@ -3,7 +3,7 @@ import { StyleSheet, View } from "react-native";
 
 import { useI18n } from "@/lib/i18n";
 import { formatFullTimestamp } from "@/lib/format";
-import { readerLabel } from "@/lib/seen-by";
+import { normalizeReaders, readerLabel } from "@/lib/seen-by";
 import { colors } from "@/lib/theme";
 import type { BetaMessage } from "@/lib/types";
 import { AppText } from "./ui/app-text";
@@ -19,9 +19,17 @@ import { Sheet } from "./ui/sheet";
 export function SeenBySheet({
   message,
   onClose,
+  selfIds,
+  names,
+  phones,
 }: {
   message: BetaMessage | null;
   onClose: () => void;
+  /** Own account ids; never listed as readers. */
+  selfIds?: readonly string[];
+  /** Participant/contact lookup for readers without a server name. */
+  names?: ReadonlyMap<string, string>;
+  phones?: ReadonlyMap<string, string>;
 }) {
   const { t } = useI18n();
   // The Sheet animates out after `message` is cleared, so the last list stays
@@ -31,7 +39,11 @@ export function SeenBySheet({
   const active = message ?? last.current;
   if (!active) return null;
 
-  const readers = active.reads ?? [];
+  const ownIds = active.sender_id
+    ? [...(selfIds ?? []), active.sender_id]
+    : selfIds;
+  const readers = normalizeReaders(active.reads, { selfIds: ownIds });
+  const lookup = { names, phones };
   return (
     <Sheet visible={message !== null} onClose={onClose} maxHeightRatio={0.72}>
       <View style={styles.topBar}>
@@ -61,13 +73,13 @@ export function SeenBySheet({
             <SenderAvatar
               chatId={active.chat_id}
               senderId={reader.remote_id}
-              title={readerLabel(reader)}
+              title={readerLabel(reader, lookup)}
               size={38}
               enlarge={false}
             />
             <View style={styles.body}>
               <AppText variant="body" numberOfLines={1}>
-                {readerLabel(reader)}
+                {readerLabel(reader, lookup)}
               </AppText>
               <AppText variant="micro" color={colors.mutedStrong}>
                 {formatFullTimestamp(reader.read_at)}

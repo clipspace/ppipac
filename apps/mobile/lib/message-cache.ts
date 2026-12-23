@@ -771,15 +771,38 @@ export function applyReceiptReaders(
       if (incoming.length === 0) return message;
       let rows: MessageRead[] = message.reads ?? [];
       for (const reader of incoming) {
+        const remoteId = reader.remote_id?.trim() ?? "";
+        if (remoteId === "") continue;
         const row: MessageRead = {
-          remote_id: reader.remote_id,
+          remote_id: remoteId,
           name: reader.name ?? null,
           read_at: reader.read_at,
         };
-        const index = rows.findIndex((existing) => existing.remote_id === row.remote_id);
-        if (index < 0) rows = [...rows, row];
-        else if (timeValue(row.read_at) > timeValue(rows[index]!.read_at)) {
-          rows = rows.map((existing, i) => (i === index ? row : existing));
+        const index = rows.findIndex(
+          (existing) => existing.remote_id === row.remote_id,
+        );
+        if (index < 0) {
+          rows = [...rows, row];
+          continue;
+        }
+        const existing = rows[index]!;
+        const existingAt = timeValue(existing.read_at);
+        const rowAt = timeValue(row.read_at);
+        if (rowAt > existingAt) {
+          rows = rows.map((current, i) =>
+            i === index
+              ? {
+                  ...row,
+                  // A newer receipt without a resolved name must not erase the
+                  // one already shown.
+                  name: row.name ?? current.name ?? null,
+                }
+              : current,
+          );
+        } else if (!existing.name && row.name) {
+          rows = rows.map((current, i) =>
+            i === index ? { ...current, name: row.name } : current,
+          );
         }
       }
       const sorted = [...rows]

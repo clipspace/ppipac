@@ -77,6 +77,7 @@ import {
   canCreateNativePoll,
   canCreatePollInChat,
   capabilitiesForChat,
+  groupSelfIds,
   normalizeChat,
   sourceLabel,
   supports,
@@ -660,6 +661,30 @@ export default function ConversationScreen() {
     () => participantPhones(participants),
     [participants],
   );
+  // Never list the signed-in account as a reader of its own group message.
+  // The server filters it too, but cached/older receipts can still carry it.
+  const selfIds = useMemo(
+    () =>
+      groupSelfIds(
+        account?.remote_account_id ?? realtime.whatsapp?.phone_number ?? null,
+      ),
+    [account?.remote_account_id, realtime.whatsapp?.phone_number],
+  );
+  // Reader labels: the server name wins; member/contact rows fill gaps for
+  // older readers stored without a name (and LID readers matched by id).
+  const readerLookup = useMemo(() => {
+    const names = new Map(participantNames);
+    const phones = new Map(participantPhoneLabels);
+    for (const contact of contacts) {
+      const name = contact.name?.trim() || contact.nickname?.trim() || "";
+      if (name !== "" && !names.has(contact.id)) names.set(contact.id, name);
+      const phone = contact.phone_number?.trim() ?? "";
+      if (phone !== "" && !phones.has(contact.id)) {
+        phones.set(contact.id, formatPhone(phone));
+      }
+    }
+    return { names, phones };
+  }, [contacts, participantNames, participantPhoneLabels]);
   /**
    * One author identity per bubble. In a group it is the resolved name, because
    * rows written by the older bridge carry the group JID as their sender and
@@ -929,8 +954,9 @@ export default function ConversationScreen() {
   // Beeper semantics: compute once per thread from the full loaded log, not
   // from the rendered window, so the line never jumps while scrolling.
   const latestSeenById = useMemo(
-    () => latestSeenByMessageId(mergedMessages, { direct: directChat }),
-    [directChat, mergedMessages],
+    () =>
+      latestSeenByMessageId(mergedMessages, { direct: directChat, selfIds }),
+    [directChat, mergedMessages, selfIds],
   );
   // WhatsApp writes a raw JID into the text (`@420776…`). Resolve it to a name
   // from the member list, from the names the server stored with each message,
@@ -2276,6 +2302,9 @@ export default function ConversationScreen() {
           mentionNames={mentionNames}
           participantNames={participantNames}
           participantPhones={participantPhoneLabels}
+          selfIds={selfIds}
+          readerNames={readerLookup.names}
+          readerPhones={readerLookup.phones}
           highlighted={itemMessages.some((entry) => entry.id === highlightId)}
           quoteHighlighted={itemMessages.some(
             (entry) => entry.id === quoteFlashId,
@@ -2331,6 +2360,9 @@ export default function ConversationScreen() {
       openThread,
       participantNames,
       participantPhoneLabels,
+      readerLookup.names,
+      readerLookup.phones,
+      selfIds,
       pollBusyId,
       quoteFlashId,
       replies,
@@ -2825,6 +2857,9 @@ export default function ConversationScreen() {
       <SeenBySheet
         message={seenByMessage}
         onClose={() => setSeenByMessage(null)}
+        selfIds={selfIds}
+        names={readerLookup.names}
+        phones={readerLookup.phones}
       />
       <ContactProfileSheet
         chatId={chatId}

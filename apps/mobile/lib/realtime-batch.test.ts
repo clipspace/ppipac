@@ -127,6 +127,64 @@ describe("realtime event coalescing", () => {
     );
   });
 
+  it("keeps partial readers when a delivered receipt is coalesced with another delivery", () => {
+    const partial = {
+      type: "receipt",
+      data: {
+        chat_id: "c1",
+        message_ids: ["m1"],
+        status: "delivered",
+        reads: [
+          { message_id: "m1", remote_id: "u1", name: "Ina", read_at: "t1" },
+        ],
+      },
+    } satisfies RealtimeEvent;
+    const delivery = {
+      type: "receipt",
+      data: { chat_id: "c1", message_ids: ["m1"], status: "delivered" },
+    } satisfies RealtimeEvent;
+    const out = coalesceRealtimeEvents([partial, delivery]);
+    expect(out).toHaveLength(1);
+    const data = out[0]!.data as { status: string; reads?: unknown[] };
+    expect(data.status).toBe("delivered");
+    expect(data.reads).toEqual([
+      { message_id: "m1", remote_id: "u1", name: "Ina", read_at: "t1" },
+    ]);
+  });
+
+  it("keeps partial readers when a later receipt promotes the group to read", () => {
+    const partial = {
+      type: "receipt",
+      data: {
+        chat_id: "c1",
+        message_ids: ["m1"],
+        status: "delivered",
+        reads: [
+          { message_id: "m1", remote_id: "u1", name: "Ina", read_at: "t1" },
+        ],
+      },
+    } satisfies RealtimeEvent;
+    const full = {
+      type: "receipt",
+      data: {
+        chat_id: "c1",
+        message_ids: ["m1"],
+        status: "read",
+        reads: [
+          { message_id: "m1", remote_id: "u2", name: "Adam", read_at: "t2" },
+        ],
+      },
+    } satisfies RealtimeEvent;
+    const out = coalesceRealtimeEvents([partial, full]);
+    expect(out).toHaveLength(1);
+    const data = out[0]!.data as { status: string; reads?: unknown[] };
+    expect(data.status).toBe("read");
+    expect(data.reads).toEqual([
+      { message_id: "m1", remote_id: "u2", name: "Adam", read_at: "t2" },
+      { message_id: "m1", remote_id: "u1", name: "Ina", read_at: "t1" },
+    ]);
+  });
+
   it("keeps read readers on a surviving coalesced receipt with another final status", () => {
     const read = {
       type: "receipt",

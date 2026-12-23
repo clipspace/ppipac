@@ -107,7 +107,11 @@ import {
   MESSAGE_ENTRANCE_MS,
   MESSAGE_SEND_ENTRANCE_MS,
 } from "@/lib/message-entrance";
-import { seenBySummary } from "@/lib/seen-by";
+import {
+  canShowSeenBy,
+  seenBySummary,
+  type ReaderLookup,
+} from "@/lib/seen-by";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { senderColor } from "@/lib/sender-color";
@@ -151,6 +155,11 @@ interface MessageRowProps {
   participantNames?: ReadonlyMap<string, string>;
   /** Participant id to readable phone, the last label before "unknown". */
   participantPhones?: ReadonlyMap<string, string>;
+  /** Own account ids; never listed in "Seen by". */
+  selfIds?: readonly string[];
+  /** Contact/participant lookup for reader names and phone fallbacks. */
+  readerNames?: ReadonlyMap<string, string>;
+  readerPhones?: ReadonlyMap<string, string>;
   replyMessage: BetaMessage | null;
   capabilities: Capabilities;
   source: ChatSource;
@@ -680,6 +689,9 @@ export const MessageRow = memo(function MessageRow({
   mentionNames,
   participantNames,
   participantPhones,
+  selfIds,
+  readerNames,
+  readerPhones,
   replyMessage,
   capabilities,
   source,
@@ -1294,13 +1306,24 @@ export const MessageRow = memo(function MessageRow({
     bubbleTokens.senderNameColor,
   );
 
-  // Only our own group bubbles that were actually read get a reader line: a
-  // 1:1 keeps the ticks, an incoming bubble has nobody we could list, and a
-  // delivered-only bubble must never turn a delivery ack into "Seen by". With
-  // no readers the whole line disappears rather than claiming "Seen by 0".
+  // Our own group bubbles show a reader line whenever the readers are real:
+  // a full `read` or a partial delivered/sent group read. A 1:1 keeps the
+  // ticks, an incoming bubble has nobody we could list, and failed/pending
+  // sends never claim readers. With no visible readers the whole line
+  // disappears rather than claiming "Seen by 0".
+  const readerLookup: ReaderLookup = {
+    names: readerNames ?? participantNames,
+    phones: readerPhones ?? participantPhones,
+  };
+  const selfReaderIds = message.sender_id
+    ? [...(selfIds ?? []), message.sender_id]
+    : selfIds;
   const seenBy =
-    outgoing && !direct && message.status === "read"
-      ? seenBySummary(message.reads)
+    outgoing && !direct && canShowSeenBy(message.status)
+      ? seenBySummary(message.reads, {
+          ...readerLookup,
+          selfIds: selfReaderIds,
+        })
       : null;
   // The line itself belongs only to the latest own message with receipts;
   // every bubble keeps its ticks, and the ticks still open the reader list.

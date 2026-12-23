@@ -415,6 +415,47 @@ describe("applyReceiptReaders", () => {
     ).toBe("2026-12-11T16:40:00.000Z");
   });
 
+  it("keeps partial group readers while the status stays delivered", () => {
+    const withStatus = applyReceipt(
+      pages(message("m1", "2026-12-11T16:35:00.000Z", "delivered")),
+      ["m1"],
+      "delivered",
+    );
+    const once = applyReceiptReaders(withStatus, [
+      {
+        message_id: "m1",
+        remote_id: "222@lid",
+        name: "Adam",
+        read_at: "2026-12-11T16:36:00.000Z",
+      },
+      {
+        message_id: "m1",
+        remote_id: "111@s.whatsapp.net",
+        name: "Ina",
+        read_at: "2026-12-11T16:35:30.000Z",
+      },
+      {
+        message_id: "m1",
+        remote_id: "222@lid",
+        name: null,
+        read_at: "2026-12-11T16:37:00.000Z",
+      },
+    ]);
+    const row = once.pages[0]!.messages[0]!;
+    expect(row.status).toBe("delivered");
+    expect(row.reads?.map((read) => read.remote_id)).toEqual([
+      "111@s.whatsapp.net",
+      "222@lid",
+    ]);
+    expect(row.reads?.[1]?.name).toBe("Adam");
+    expect(row.reads?.[1]?.read_at).toBe("2026-12-11T16:37:00.000Z");
+
+    // A later full read promotes the status but keeps the same readers.
+    const promoted = applyReceipt(once, ["m1"], "read");
+    expect(promoted.pages[0]!.messages[0]!.status).toBe("read");
+    expect(promoted.pages[0]!.messages[0]!.reads).toEqual(row.reads);
+  });
+
   it("leaves messages without a matching reader untouched", () => {
     const data = pages(message("m1", "2026-12-11T16:35:00.000Z"));
     const next = applyReceiptReaders(data, [

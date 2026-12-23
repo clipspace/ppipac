@@ -106,8 +106,9 @@ function receiptStatus(data: unknown): string | null {
  * that message's last occurrence, so ordering relative to `message.new` /
  * `message.deleted` stays faithful. Statuses are folded with the forward-only
  * receipt rule, a multi-message receipt keeps its uncovered ids (split by
- * status when needed), and reader rows from earlier read receipts are carried
- * to the surviving event so no "Seen by" name is lost. Everything else —
+ * status when needed), and reader rows from earlier receipts are carried
+ * to the surviving event — including partial group reads whose status stays
+ * `delivered`/`sent` — so no "Seen by" name is lost. Everything else —
  * including repeated `message.new`/`message.deleted` — is kept in arrival
  * order.
  */
