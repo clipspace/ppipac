@@ -75,4 +75,10 @@ describe("reel caption overflow", () => {
     ).toBe(true);
     expect(REEL_CAPTION_COLLAPSED_LINES).toBe(3);
   });
+
+  it("counts wide CJK glyphs as two columns when estimating wrapping", () => {
+    // 42 wide glyphs fit exactly three 28-column lines; 43 spill to four.
+    expect(shouldShowReelCaptionToggle("漢".repeat(42))).toBe(false);
+    expect(shouldShowReelCaptionToggle("漢".repeat(43))).toBe(true);
+  });
 });

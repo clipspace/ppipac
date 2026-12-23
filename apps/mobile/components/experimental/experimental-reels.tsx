@@ -10,6 +10,11 @@
  * count and the model has no share count or follow API, so those are never
  * invented. Double-tap likes from the tap point, single tap toggles pause,
  * long-press opens the existing actions sheet.
+ *
+ * Source-agnostic by design: the pager renders whatever the selected platform
+ * prefs produced. If Instagram is disabled while "Reels" is selected, TikTok
+ * (and other mixed posts) still render full-bleed rather than resetting the
+ * user's mode or dropping posts; no Instagram data is fabricated.
  */
 
 import {
@@ -288,14 +293,18 @@ function useReelPress({
 }): {
   onPress: (event?: GestureResponderEvent) => void;
   onPressIn: () => void;
+  onPressOut: () => void;
   onLongPress: () => void;
   cancelPending: () => void;
+  cancelAll: () => void;
 } {
   const detectorRef = useRef(
     createDoubleTapDetector(FEED_DOUBLE_TAP_WINDOW_MS),
   );
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const consumedRef = useRef(false);
+  const settledRef = useRef(false);
+  const gestureSeqRef = useRef(0);
   const callbacksRef = useRef({ onSingleTap, onDoubleTap, onLongPress });
   callbacksRef.current = { onSingleTap, onDoubleTap, onLongPress };
 
@@ -306,14 +315,43 @@ function useReelPress({
     }
   }, []);
 
+  const cancelAll = useCallback(() => {
+    cancelPending();
+    detectorRef.current.reset();
+    settledRef.current = false;
+  }, [cancelPending]);
+
   useEffect(() => () => cancelPending(), [cancelPending]);
 
+  // Touching down cancels a stale single-tap timer from an earlier tap, but
+  // keeps the armed double-tap anchor so the second tap of a real double tap
+  // still registers. A press that ends without onPress/onLongPress (scroll
+  // took over) resets the detector in onPressOut instead.
   const onPressIn = useCallback(() => {
+    cancelPending();
     consumedRef.current = false;
-  }, []);
+    settledRef.current = false;
+    gestureSeqRef.current += 1;
+  }, [cancelPending]);
+
+  // React Native emits onPressOut *before* onPress on a completed tap, so the
+  // cancellation check waits one microtask: a real press has settled by then,
+  // while a touch cancelled by scrolling never calls onPress and gets reset.
+  const onPressOut = useCallback(() => {
+    const seq = gestureSeqRef.current;
+    queueMicrotask(() => {
+      if (gestureSeqRef.current !== seq) return;
+      if (settledRef.current) {
+        settledRef.current = false;
+        return;
+      }
+      cancelAll();
+    });
+  }, [cancelAll]);
 
   const onPress = useCallback(
     (event?: GestureResponderEvent) => {
+      settledRef.current = true;
       if (consumedRef.current) {
         consumedRef.current = false;
         detectorRef.current.reset();
@@ -335,6 +373,7 @@ function useReelPress({
   );
 
   const handleLongPress = useCallback(() => {
+    settledRef.current = true;
     consumedRef.current = true;
     cancelPending();
     detectorRef.current.reset();
@@ -344,8 +383,10 @@ function useReelPress({
   return {
     onPress,
     onPressIn,
+    onPressOut,
     onLongPress: handleLongPress,
     cancelPending,
+    cancelAll,
   };
 }
 
@@ -440,10 +481,10 @@ function ReelVideoPlayer({
   const failed = status === "error";
   const loading =
     !failed &&
-    !paused &&
+    shouldPlay &&
     (status === "loading" ||
       status === "idle" ||
-      (shouldPlay && status === "readyToPlay" && !firstFrame));
+      (status === "readyToPlay" && !firstFrame));
   const playerError = error?.message?.trim();
   const errorMessage = failed
     ? playerError || t("experimental.reels.playbackFailed")
@@ -635,6 +676,7 @@ interface ReelPageProps {
   interrupted: boolean;
   height: number;
   muted: boolean;
+  scrollEpoch: number;
   downloadPolicy: FeedDownloadPolicy;
   network: UpdateNetwork;
   likeOverride?: FeedLikeOverride;
@@ -656,6 +698,7 @@ function ReelPage({
   interrupted,
   height,
   muted,
+  scrollEpoch,
   downloadPolicy,
   network,
   likeOverride,
@@ -951,8 +994,17 @@ function ReelPage({
   // A pending single-tap pause must never land on a reel that scrolled away,
   // blurred or was interrupted while the double-tap delay was still running.
   useEffect(() => {
-    if (!eligible || !nearActive) press.cancelPending();
-  }, [eligible, nearActive, press.cancelPending]);
+    if (!eligible || !nearActive) press.cancelAll();
+  }, [eligible, nearActive, press.cancelAll]);
+
+  // The pager tells mounted pages when a drag starts so a touch interrupted by
+  // scrolling neither fires a stale single tap nor arms a double tap.
+  const scrollEpochRef = useRef(scrollEpoch);
+  useEffect(() => {
+    if (scrollEpochRef.current === scrollEpoch) return;
+    scrollEpochRef.current = scrollEpoch;
+    press.cancelAll();
+  }, [scrollEpoch, press.cancelAll]);
 
   let mediaContent: ReactNode;
   if (!media) {
@@ -965,10 +1017,22 @@ function ReelPage({
       </View>
     );
   } else if (!resolvedReady) {
-    mediaContent = (
+    // Inactive neighbours keep their poster (or stay black) instead of
+    // flashing a spinner before they scroll into view.
+    mediaContent = isActive ? (
       <View style={styles.mediaFallback}>
         <ActivityIndicator size="small" color={REEL_INK} />
       </View>
+    ) : rawPoster ? (
+      <Image
+        source={{ uri: rawPoster }}
+        style={StyleSheet.absoluteFill}
+        contentFit={isVideo ? "cover" : "contain"}
+        accessibilityIgnoresInvertColors
+        accessibilityLabel={label}
+      />
+    ) : (
+      <View style={styles.mediaFallback} />
     );
   } else if (
     isVideo &&
@@ -1043,6 +1107,7 @@ function ReelPage({
         style={StyleSheet.absoluteFill}
         onPress={press.onPress}
         onPressIn={press.onPressIn}
+        onPressOut={press.onPressOut}
         onLongPress={press.onLongPress}
         delayLongPress={350}
         accessibilityRole="button"
@@ -1066,7 +1131,7 @@ function ReelPage({
         </View>
       ) : null}
 
-      {noVideoPlayer ? (
+      {noVideoPlayer && isActive ? (
         <View style={styles.centerOverlay} pointerEvents="none">
           <View style={styles.messageCard}>
             <Icon name="video" size={24} color={REEL_INK} />
@@ -1081,7 +1146,7 @@ function ReelPage({
         </View>
       ) : null}
 
-      {videoError ? (
+      {videoError && isActive ? (
         <View style={styles.centerOverlay} pointerEvents="box-none">
           <View style={styles.errorCard}>
             <Icon name="alert" size={20} color={REEL_INK} />
@@ -1348,6 +1413,7 @@ export function ExperimentalReels({
   const [pageHeight, setPageHeight] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(true);
+  const [scrollEpoch, setScrollEpoch] = useState(0);
 
   const pageHeightRef = useRef(0);
   const previousPageHeightRef = useRef(0);
@@ -1471,6 +1537,10 @@ export function ExperimentalReels({
     setMuted((value) => !value);
   }, []);
 
+  const handleScrollBeginDrag = useCallback(() => {
+    setScrollEpoch((value) => value + 1);
+  }, []);
+
   const handleEndReached = useCallback(() => {
     if (
       loading ||
@@ -1502,6 +1572,7 @@ export function ExperimentalReels({
         interrupted={interrupted}
         height={pageHeight}
         muted={muted}
+        scrollEpoch={scrollEpoch}
         downloadPolicy={downloadPolicy}
         network={network}
         likeOverride={getLikeOverride(item)}
@@ -1531,6 +1602,7 @@ export function ExperimentalReels({
       registerTargets,
       savingKeys,
       screenFocused,
+      scrollEpoch,
     ],
   );
 
@@ -1559,6 +1631,7 @@ export function ExperimentalReels({
     screenFocused,
     interrupted,
     muted,
+    scrollEpoch,
     pageHeight,
     savingKeys,
     getLikeOverride,
@@ -1630,6 +1703,7 @@ export function ExperimentalReels({
           windowSize={3}
           onViewableItemsChanged={handleViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
+          onScrollBeginDrag={handleScrollBeginDrag}
           onMomentumScrollEnd={handleMomentumScrollEnd}
           onEndReached={handleEndReached}
           onEndReachedThreshold={0.6}

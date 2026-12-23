@@ -17,6 +17,13 @@ export const REEL_CAPTION_TOGGLE_CHARS = 90;
 /** Conservative estimate of characters per visual line on a phone rail. */
 export const REEL_CAPTION_CHARS_PER_LINE = 28;
 
+/**
+ * Coarse wide-glyph check (CJK, Hangul, full-width forms) used for caption
+ * wrapping; a wide glyph takes roughly two Latin columns.
+ */
+const REEL_CAPTION_WIDE_GLYPH =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/;
+
 /** Clamp a reel index into `0..count-1`; any non-finite input becomes 0. */
 export function clampReelIndex(index: number, count: number): number {
   if (!Number.isFinite(count) || count <= 0) return 0;
@@ -54,7 +61,8 @@ export function reelIndexAtOffset(
 
 /**
  * Whether the caption needs an expand affordance. Long text or more than
- * `maxLines` hard line breaks get one; short captions stay clean.
+ * `maxLines` hard line breaks get one; short captions stay clean. Wide glyphs
+ * (CJK, Hangul and full-width forms) count double so they wrap realistically.
  */
 export function shouldShowReelCaptionToggle(
   caption: string,
@@ -67,9 +75,14 @@ export function shouldShowReelCaptionToggle(
   const rawLines = clean.split(/\r?\n/).filter((line) => line.trim() !== "");
   let visualLines = 0;
   for (const line of rawLines) {
+    const trimmed = line.trim();
+    let units = 0;
+    for (const glyph of trimmed) {
+      units += REEL_CAPTION_WIDE_GLYPH.test(glyph) ? 2 : 1;
+    }
     visualLines += Math.max(
       1,
-      Math.ceil(line.trim().length / REEL_CAPTION_CHARS_PER_LINE),
+      Math.ceil(units / REEL_CAPTION_CHARS_PER_LINE),
     );
   }
   return visualLines > limit;
