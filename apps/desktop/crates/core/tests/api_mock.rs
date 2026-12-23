@@ -291,7 +291,7 @@ async fn notification_level_patch_returns_mute_result() {
     Mock::given(method("PATCH"))
         .and(path("/api/v1/chats/c1"))
         .and(body_partial_json(
-            json!({ "notification_level": "mentions" }),
+            json!({ "notification_level": "mentions", "muted": false }),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(chat))
         .mount(&server)
@@ -299,10 +299,11 @@ async fn notification_level_patch_returns_mute_result() {
 
     let client = ApiClient::new(&server.uri()).expect("client");
     let patch = ppipac_desktop_core::models::ChatUpdateRequest {
-        muted: None,
+        muted: Some(false),
         notification_level: Some(ppipac_desktop_core::models::NotificationLevel::Mentions),
     };
     let updated = client.update_chat("c1", &patch).await.expect("level");
+    assert!(updated.has_notification_level);
     assert_eq!(
         updated.chat.notification_level,
         ppipac_desktop_core::models::NotificationLevel::Mentions
@@ -820,7 +821,7 @@ async fn poll_capability_errors_are_typed() {
 async fn reaction_endpoint_returns_the_message() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/api/v1/messages/m1/reactions"))
+        .and(path("/api/v1/messages/m1/react"))
         .and(body_partial_json(json!({"emoji": "👍"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": "m1", "chat_id": "c1", "sender_id": "you",

@@ -426,6 +426,12 @@ pub struct Chat {
     pub muted_until: Option<String>,
     #[serde(default)]
     pub native_polls: Option<bool>,
+    /// When set and in the future, the chat is snoozed and stays quiet.
+    #[serde(default)]
+    pub snoozed_until: Option<String>,
+    /// Bridge-native peer id when the server exposes it (SMS phone).
+    #[serde(default)]
+    pub remote_id: Option<String>,
     #[serde(default = "default_source")]
     pub source: String,
     #[serde(default)]
@@ -478,6 +484,14 @@ impl Chat {
         self.effective_level() == NotificationLevel::None
     }
 
+    #[must_use]
+    pub fn is_snoozed_at(&self, now: DateTime<Utc>) -> bool {
+        self.snoozed_until
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .is_some_and(|until| until.with_timezone(&Utc) > now)
+    }
+
     fn muted_until_hit(&self, now: DateTime<Utc>) -> bool {
         self.muted_until
             .as_deref()
@@ -505,12 +519,42 @@ pub struct ChatUpdateRequest {
 
 /// Response of `PATCH /chats/{id}`: the flattened chat plus the honest bridge
 /// propagation result (`None` when the request did not touch notifications).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `has_notification_level` records whether an old server actually returned
+/// the `notification_level` field, so the UI can report when the level was
+/// ignored instead of claiming success.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatPatchResponse {
     #[serde(flatten)]
     pub chat: Chat,
     #[serde(default)]
     pub mute_result: Option<MuteResult>,
+    #[serde(skip)]
+    pub has_notification_level: bool,
+}
+
+impl<'de> Deserialize<'de> for ChatPatchResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(flatten)]
+            chat: Chat,
+            #[serde(default)]
+            mute_result: Option<MuteResult>,
+        }
+        let value = Value::deserialize(deserializer)?;
+        let has_notification_level = value
+            .as_object()
+            .is_some_and(|object| object.contains_key("notification_level"));
+        let raw: Raw = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            chat: raw.chat,
+            mute_result: raw.mute_result,
+            has_notification_level,
+        })
+    }
 }
 
 /// Local-only chat organisation. None of this is sent to the server; it lives
@@ -580,6 +624,20 @@ pub struct ChatParticipant {
 }
 
 impl ChatParticipant {
+    /// Display name usable in a mention token, or `None` when the bridge gave
+    /// this member no name (phone/id fallbacks are not rewriteable by the
+    /// server's `apply_mentions`).
+    #[must_use]
+    pub fn mention_name(&self) -> Option<String> {
+        let name = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .map(|value| value.trim_start_matches('@').trim())
+            .filter(|value| !value.is_empty())?;
+        Some(name.to_owned())
+    }
+
     #[must_use]
     pub fn display_name(&self) -> String {
         self.name
@@ -837,6 +895,35 @@ pub fn find_media_for_caption<'a>(
     matching.next()
 }
 
+/// Find the linked caption row belonging to a media row, preferring the
+/// explicit `caption_of` metadata and falling back to the shared group id.
+#[must_use]
+pub fn find_caption_for_media<'a>(
+    media: &Message,
+    candidates: &'a [Message],
+) -> Option<&'a Message> {
+    let info = media.media_group()?;
+    if info.role != MediaGroupRole::Media || media.deleted {
+        return None;
+    }
+    let matching = candidates.iter().filter(|candidate| {
+        !candidate.deleted
+            && candidate.media_group().is_some_and(|candidate_info| {
+                candidate_info.role == MediaGroupRole::Caption
+                    && candidate_info.group_id == info.group_id
+            })
+    });
+    matching
+        .clone()
+        .find(|candidate| {
+            candidate
+                .media_group()
+                .and_then(|candidate_info| candidate_info.caption_of)
+                .is_some_and(|caption_of| caption_of == media.id || candidate.id == caption_of)
+        })
+        .or_else(|| matching.into_iter().next())
+}
+
 /// Whether a media row and its caption row can be drawn as one bubble.
 #[must_use]
 pub fn can_pair_media_caption(media: &Message, caption: &Message) -> bool {
@@ -894,6 +981,9 @@ fn classify_send_error(code: Option<&str>, raw_message: &str) -> &'static str {
     ) {
         return "This account needs to reconnect.";
     }
+    if code == "unsupported_capability" {
+        return "This source doesn't support that.";
+    }
     if matches!(
         code,
         "file_too_large" | "media_too_large" | "payload_too_large" | "http_413"
@@ -943,9 +1033,6 @@ fn classify_send_error(code: Option<&str>, raw_message: &str) -> &'static str {
         if message.contains(needle) {
             return "This source needs a JPEG photo or MP4 video.";
         }
-    }
-    if code == "unsupported_capability" {
-        return "This source doesn't support that.";
     }
     if code.starts_with("http_5") {
         return "The connection to this source is down.";
@@ -2001,6 +2088,54 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_capability_code_wins_over_message_heuristics() {
+        let mut message = Message {
+            id: "m1".to_owned(),
+            chat_id: "c1".to_owned(),
+            client_id: None,
+            sender_id: "you".to_owned(),
+            direction: "outgoing".to_owned(),
+            kind: "image".to_owned(),
+            text: None,
+            mentions: Vec::new(),
+            media: None,
+            timestamp: "2026-12-03T12:00:00Z".to_owned(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            view_once: false,
+            viewed_at: None,
+            expires_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            poll: None,
+            thread_id: None,
+            source: "telegram".to_owned(),
+            account_id: None,
+            status: "failed".to_owned(),
+            starred: false,
+            raw_metadata: Some(serde_json::json!({
+                "send_error": {
+                    "code": "unsupported_capability",
+                    "message": "image upload not supported"
+                }
+            })),
+        };
+        assert_eq!(
+            message.safe_send_error_detail().as_deref(),
+            Some("This source doesn't support that.")
+        );
+        message.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "unsupported_capability", "message": "photo upload failed" }
+        }));
+        assert_eq!(
+            message.safe_send_error_detail().as_deref(),
+            Some("This source doesn't support that.")
+        );
+    }
+
+    #[test]
     fn notification_levels_follow_server_effective_rules() {
         let now = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
             .expect("time")
@@ -2017,6 +2152,8 @@ mod tests {
             notification_level: NotificationLevel::All,
             muted_until: Some("2026-12-03T13:00:00Z".to_owned()),
             native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
             source: "whatsapp".to_owned(),
             account_id: None,
             last_message_preview: None,
@@ -2032,6 +2169,16 @@ mod tests {
         chat.muted = false;
         chat.muted_until = Some("2026-12-03T11:00:00Z".to_owned());
         assert_eq!(chat.effective_level_at(now), NotificationLevel::All);
+        chat.snoozed_until = Some("2026-12-03T13:00:00Z".to_owned());
+        assert!(chat.is_snoozed_at(now));
+        chat.snoozed_until = Some("2026-12-03T11:00:00Z".to_owned());
+        assert!(!chat.is_snoozed_at(now));
+        let parsed: Chat = serde_json::from_value(serde_json::json!({
+            "id": "c1", "title": "Alice", "kind": "group", "source": "whatsapp",
+            "snoozed_until": "2026-12-03T13:00:00Z"
+        }))
+        .expect("snoozed chat");
+        assert!(parsed.is_snoozed_at(now));
     }
 
     #[test]
@@ -2046,6 +2193,17 @@ mod tests {
             "mute_result": { "applied": false, "reason": "mentions_only_unsupported" }
         }))
         .expect("patch");
+        assert!(response.has_notification_level);
+        let old: ChatPatchResponse = serde_json::from_value(serde_json::json!({
+            "id": "c1",
+            "title": "Alice",
+            "kind": "direct",
+            "source": "whatsapp",
+            "muted": true
+        }))
+        .expect("old patch");
+        assert!(!old.has_notification_level);
+        assert_eq!(old.chat.effective_level(), NotificationLevel::None);
         assert_eq!(
             response.chat.notification_level,
             NotificationLevel::Mentions

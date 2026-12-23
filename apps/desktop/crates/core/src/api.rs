@@ -516,15 +516,13 @@ impl ApiClient {
             .await
     }
 
-    /// Reactions are not listed in the public beta contract yet; the client
-    /// still tries the conventional endpoint and reports an honest gap if the
-    /// server has not deployed it.
+    /// Add the signed-in user's reaction to a message (`POST /messages/{id}/react`).
     pub async fn react(&self, message_id: &str, emoji: &str) -> Result<Message> {
         let body = ReactionCreate {
             emoji: emoji.to_owned(),
         };
         let request = self
-            .request(Method::POST, &format!("messages/{message_id}/reactions"))?
+            .request(Method::POST, &format!("messages/{message_id}/react"))?
             .json(&body);
         self.execute(request).await
     }

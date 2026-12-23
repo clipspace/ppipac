@@ -60,6 +60,39 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
     Ok(report)
 }
 
+/// Carry retry-only metadata (`pending_mentions`, `mention_all`) from the
+/// optimistic row onto a server-owned failed row. The server does not store
+/// the client's pending mention metadata, so without this a retry after the
+/// failed echo would silently lose named mentions and `@all`.
+fn preserve_pending_metadata(mut incoming: Message, optimistic: Option<&Message>) -> Message {
+    if !incoming.is_failed() {
+        return incoming;
+    }
+    let Some(source) = optimistic
+        .and_then(|message| message.raw_metadata.as_ref())
+        .and_then(serde_json::Value::as_object)
+    else {
+        return incoming;
+    };
+    let mut metadata = incoming
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(dest) = metadata.as_object_mut() else {
+        return incoming;
+    };
+    for key in ["pending_mentions", "pending_mention_all", "mention_all"] {
+        if dest.contains_key(key) {
+            continue;
+        }
+        if let Some(value) = source.get(key) {
+            dest.insert(key.to_owned(), value.clone());
+        }
+    }
+    incoming.raw_metadata = Some(metadata);
+    incoming
+}
+
 pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
     let mut report = SyncReport::default();
 
@@ -70,10 +103,18 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
         report.chats += 1;
     }
     for message in &sync.messages {
+        let optimistic = message.client_id.as_deref().and_then(|client_id| {
+            cache
+                .find_message_by_client_id(&message.chat_id, client_id)
+                .ok()
+                .flatten()
+                .filter(is_optimistic)
+        });
+        let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
         if let Some(client_id) = message.client_id.as_deref() {
             cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
         }
-        cache.upsert_message(message)?;
+        cache.upsert_message(&message)?;
         report.messages += 1;
     }
     for deleted in &sync.deleted_chat_ids {
@@ -104,10 +145,18 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
 pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
     match event {
         WsEvent::MessageNew(message) | WsEvent::MessageUpdated(message) => {
+            let optimistic = message.client_id.as_deref().and_then(|client_id| {
+                cache
+                    .find_message_by_client_id(&message.chat_id, client_id)
+                    .ok()
+                    .flatten()
+                    .filter(is_optimistic)
+            });
+            let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
             if let Some(client_id) = message.client_id.as_deref() {
                 cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
             }
-            cache.upsert_message(message)?;
+            cache.upsert_message(&message)?;
             Ok(true)
         }
         WsEvent::MessageDeleted {
@@ -244,6 +293,19 @@ pub fn optimistic_message_in(
 
 /// Replace an optimistic row with the server's canonical message.
 pub fn reconcile_optimistic(cache: &Cache, local_id: &str, server_message: &Message) -> Result<()> {
+    let optimistic = cache
+        .get_message(local_id)?
+        .filter(is_optimistic)
+        .or_else(|| {
+            server_message.client_id.as_deref().and_then(|client_id| {
+                cache
+                    .find_message_by_client_id(&server_message.chat_id, client_id)
+                    .ok()
+                    .flatten()
+                    .filter(is_optimistic)
+            })
+        });
+    let server_message = preserve_pending_metadata(server_message.clone(), optimistic.as_ref());
     cache.remove_message(local_id)?;
     if let Some(client_id) = server_message.client_id.as_deref() {
         cache.remove_optimistic_for_client_id(
@@ -252,7 +314,7 @@ pub fn reconcile_optimistic(cache: &Cache, local_id: &str, server_message: &Mess
             &server_message.id,
         )?;
     }
-    cache.upsert_message(server_message)?;
+    cache.upsert_message(&server_message)?;
     cache.refresh_chat_last(&server_message.chat_id)?;
     Ok(())
 }
@@ -374,6 +436,8 @@ mod tests {
             notification_level: crate::models::NotificationLevel::All,
             muted_until: None,
             native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
             source: "whatsapp".to_owned(),
             account_id: None,
             last_message_preview: None,
@@ -652,5 +716,38 @@ mod tests {
             preview_for(Some(&deleted)).as_deref(),
             Some("Message deleted")
         );
+    }
+    #[test]
+    fn failed_echo_keeps_optimistic_pending_mentions() {
+        use crate::models::SyncResponse;
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut optimistic = optimistic_message("c1", "@Anna hi", None, false);
+        optimistic.client_id = Some("client-1".to_owned());
+        optimistic.status = "failed".to_owned();
+        optimistic.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "pending_mentions": ["p1"],
+            "mention_all": true
+        }));
+        cache.upsert_message(&optimistic).expect("optimistic");
+        let mut failed = message("m1", "c1", "2026-12-03T12:00:00Z", "@Anna hi");
+        failed.client_id = Some("client-1".to_owned());
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(serde_json::json!({"send_error": {"code": "timeout"}}));
+        let sync = SyncResponse {
+            chats: Vec::new(),
+            messages: vec![failed],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        let stored = cache.get_message("m1").expect("get").expect("row");
+        assert_eq!(stored.pending_mentions(), vec!["p1"]);
+        assert!(stored.pending_mention_all());
+        assert!(stored.is_failed());
     }
 }

@@ -1785,6 +1785,9 @@ impl App {
             if let Some(detail) = detail {
                 body = body.push(label(detail, 11, bubble_muted));
             }
+            if let Some(retry_error) = self.failed_retry_errors.get(&failed.id) {
+                body = body.push(label(retry_error.clone(), 11, theme::danger_color()));
+            }
             body = body.push(
                 row![
                     quiet_action(
@@ -1926,7 +1929,6 @@ impl App {
                         }),
                 );
             }
-            picker = picker.push(label("Reactions need a server endpoint.", 9, bubble_muted));
             body = body.push(picker);
         }
 
@@ -2075,16 +2077,18 @@ impl App {
         let chat_source = chat
             .map(|chat| chat.source.as_str())
             .unwrap_or(message.source.as_str());
-        // A native ballot is only real when the server supports a vote
-        // transport for this chat: WhatsApp (paired account or legacy bridge
-        // session), or an Instagram user-session account advertising native
-        // polls. Everything else stays read-only.
+        // Mirror the server gate: WhatsApp (paired account or legacy bridge
+        // session) can vote; an account-backed Instagram user session needs
+        // native_polls; other sources stay read-only. Account inference adopts
+        // the one connected account of the source for legacy chats.
         let account_backed = chat
-            .and_then(|chat| chat.account_id.as_deref())
-            .or(message.account_id.as_deref())
-            .is_some();
+            .map(|chat| self.account_for_chat(chat).is_some())
+            .unwrap_or_else(|| message.account_id.is_some());
+        let remote_ids_ok = chat
+            .and_then(|chat| chat.remote_id.as_deref())
+            .is_none_or(|remote| !remote.trim().is_empty());
         let voting_enabled = if poll.native {
-            can_vote_native_poll(caps, chat_source, account_backed)
+            remote_ids_ok && can_vote_native_poll(caps, chat_source, account_backed)
         } else {
             caps.local_polls
         };
@@ -2583,18 +2587,21 @@ impl App {
                             .on_press(Message::InsertMentionAll),
                     );
                 }
-                for participant in self.participants.iter().take(12) {
+                for (participant, name) in self
+                    .participants
+                    .iter()
+                    .filter_map(|participant| {
+                        participant.mention_name().map(|name| (participant, name))
+                    })
+                    .take(12)
+                {
                     picker = picker.push(
-                        button(label(
-                            format!("@{}", participant.display_name()),
-                            11,
-                            theme::ink(),
-                        ))
-                        .padding(Padding::from([3, 6]))
-                        .style(theme::ghost)
-                        .on_press(Message::InsertMention {
-                            participant: participant.clone(),
-                        }),
+                        button(label(format!("@{name}"), 11, theme::ink()))
+                            .padding(Padding::from([3, 6]))
+                            .style(theme::ghost)
+                            .on_press(Message::InsertMention {
+                                participant: participant.clone(),
+                            }),
                     );
                 }
                 if self.participants.is_empty() && !can_mention_all {
@@ -2797,11 +2804,8 @@ impl App {
         // The server resolves native vs local; fall back to the local check on
         // older servers. Native needs native_poll_create (IG user sessions can
         // only vote, never create).
-        let account_backed = self
-            .selected_chat()
-            .and_then(|chat| chat.account_id.as_deref())
-            .is_some();
         let chat = self.selected_chat();
+        let account_backed = chat.is_some_and(|chat| self.account_for_chat(chat).is_some());
         let source = chat.map(|chat| chat.source.as_str()).unwrap_or("local");
         let native = chat.and_then(|chat| chat.native_polls).unwrap_or_else(|| {
             caps.can_create_native_poll() && (account_backed || source == "whatsapp")
@@ -4656,6 +4660,11 @@ impl App {
             grid,
             space().height(Length::Fixed(8.0)),
             row![
+                toggler(self.custom_palette_enabled)
+                    .label("Enabled")
+                    .on_toggle(Message::ToggleCustomPaletteEnabled)
+                    .style(theme::toggler_style),
+                gap(8),
                 button(label("Save palette", 11, theme::signal_ink()))
                     .padding(Padding::from([5, 9]))
                     .style(theme::primary)

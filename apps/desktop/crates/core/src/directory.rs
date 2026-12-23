@@ -32,23 +32,34 @@ pub fn looks_like_phone_query(query: &str) -> bool {
     trimmed.chars().filter(char::is_ascii_digit).count() >= 4
 }
 
-/// Best-effort E.164 for a phone-shaped query. Desktop has no region picker,
-/// so a bare number gets a leading `+`; only 7-15 digits are accepted.
+/// Best-effort E.164 for a phone-shaped query. Full international numbers
+/// (`+420…`, `00420…`) are accepted; a bare national number needs at least 10
+/// digits so the web client never invents a country from a 7-digit local
+/// number. `00` is converted to `+`, and a leading zero after the
+/// international prefix is rejected.
 #[must_use]
 pub fn query_sms_e164(query: &str) -> Option<String> {
     if !looks_like_phone_query(query) {
         return None;
     }
     let trimmed = query.trim();
+    let international = trimmed.starts_with('+') || trimmed.starts_with("00");
     let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    let digits = if trimmed.starts_with("00") {
+        digits.strip_prefix("00")?.to_owned()
+    } else {
+        digits
+    };
     if !(7..=15).contains(&digits.len()) {
         return None;
     }
-    if trimmed.starts_with('+') {
-        Some(format!("+{digits}"))
-    } else {
-        Some(format!("+{digits}"))
+    if !international && digits.len() < 10 {
+        return None;
     }
+    if digits.starts_with('0') {
+        return None;
+    }
+    Some(format!("+{digits}"))
 }
 
 /// Local ppipac username accepted by the legacy `POST /chats/direct` call.
@@ -75,11 +86,12 @@ fn trimmed(value: &Option<String>) -> Option<&str> {
 #[must_use]
 pub fn can_start_contact(contact: &DirectoryContact) -> bool {
     if contact.source == "sms" {
-        return trimmed(&contact.phone).is_some() || trimmed(&contact.remote_id).is_some();
+        return trimmed(&contact.phone).is_some();
     }
     trimmed(&contact.remote_id).is_some()
         || trimmed(&contact.user_id).is_some()
         || trimmed(&contact.username).is_some()
+        || trimmed(&contact.thread_id).is_some()
         || trimmed(&contact.phone).is_some()
 }
 
@@ -121,17 +133,19 @@ pub fn build_direct_start_payload(contact: &DirectoryContact) -> Option<DirectSt
         return None;
     }
     if contact.source == "sms" {
-        let phone = trimmed(&contact.phone).or_else(|| trimmed(&contact.remote_id))?;
+        let phone = trimmed(&contact.phone)?;
         payload.phone = Some(phone.to_owned());
         return Some(payload);
     }
     let remote_id = trimmed(&contact.remote_id);
     let user_id = trimmed(&contact.user_id);
     let username = trimmed(&contact.username);
-    if remote_id.is_some() || user_id.is_some() || username.is_some() {
+    let thread_id = trimmed(&contact.thread_id);
+    if remote_id.is_some() || user_id.is_some() || username.is_some() || thread_id.is_some() {
         payload.remote_id = remote_id.map(str::to_owned);
         payload.user_id = user_id.map(str::to_owned);
         payload.username = username.map(str::to_owned);
+        payload.thread_id = thread_id.map(str::to_owned);
         return Some(payload);
     }
     let phone = trimmed(&contact.phone)?;
@@ -148,13 +162,7 @@ pub fn directory_contact_subtitle(contact: &DirectoryContact) -> Option<String> 
         let handle = username.trim_start_matches('@');
         parts.push(format!("@{handle}"));
     }
-    let phone = trimmed(&contact.phone).or_else(|| {
-        if contact.source == "sms" {
-            trimmed(&contact.remote_id)
-        } else {
-            None
-        }
-    });
+    let phone = trimmed(&contact.phone);
     if let Some(phone) = phone {
         parts.push(phone.to_owned());
     }
@@ -233,9 +241,9 @@ pub fn new_chat_error_message(error: &CoreError) -> String {
     };
     match code {
         "network_error" | "timeout" => "You're offline. Try again when you're connected.",
-        "locked" => "The vault is locked. Unlock to continue.",
+        "locked" => "That account's bridge session is locked. Reconnect the account and try again.",
         "forbidden" => "You don't have permission to do that.",
-        "unauthorized" => "Your session has ended. Sign in again.",
+        "unauthorized" => "This source session expired. Reconnect that account and try again.",
         "conflict" => "That action conflicts with the current state.",
         "rate_limited" | "too_many_requests" | "throttled" => {
             "Too many attempts. Wait a moment and try again."
@@ -252,12 +260,12 @@ pub fn new_chat_error_message(error: &CoreError) -> String {
         "not_found" => "We couldn't find that contact.",
         _ => match status {
             400 => "That request isn't valid. Check the contact and try again.",
-            401 => "Your session has ended. Sign in again.",
+            401 => "This source session expired. Reconnect that account and try again.",
             403 => "You don't have permission to do that.",
             404 => "We couldn't find that contact.",
             409 => "That action conflicts with the current state.",
             422 => "This source can't start a new chat.",
-            423 => "The vault is locked. Unlock to continue.",
+            423 => "That account's bridge session is locked. Reconnect the account and try again.",
             429 => "Too many attempts. Wait a moment and try again.",
             502..=504 => "This source is not reachable right now.",
             _ => "Couldn't start the chat. Try again.",
@@ -305,7 +313,14 @@ mod tests {
             query_sms_e164("+420 777 123 456").as_deref(),
             Some("+420777123456")
         );
+        assert_eq!(
+            query_sms_e164("00420777123456").as_deref(),
+            Some("+420777123456")
+        );
         assert_eq!(query_sms_e164("1234"), None);
+        assert_eq!(query_sms_e164("777123456"), None);
+        assert_eq!(query_sms_e164("+0123456789"), None);
+        assert_eq!(query_sms_e164("+420777"), None);
         assert_eq!(local_username_for_query("@alice").as_deref(), Some("alice"));
         assert_eq!(local_username_for_query("+420777123456"), None);
     }
@@ -321,6 +336,11 @@ mod tests {
         assert!(payload.remote_id.is_none());
         assert!(payload.username.is_none());
 
+        let mut sms_without_phone = contact("sms");
+        sms_without_phone.remote_id = Some("+420777123456".to_owned());
+        assert!(build_direct_start_payload(&sms_without_phone).is_none());
+        assert!(!can_start_contact(&sms_without_phone));
+
         let mut ig = contact("instagram");
         ig.remote_id = Some("pk1".to_owned());
         ig.user_id = Some("uid1".to_owned());
@@ -330,6 +350,13 @@ mod tests {
         assert_eq!(payload.remote_id.as_deref(), Some("pk1"));
         assert_eq!(payload.user_id.as_deref(), Some("uid1"));
         assert_eq!(payload.username.as_deref(), Some("alice"));
+        assert!(payload.phone.is_none());
+
+        let mut thread_only = contact("discord");
+        thread_only.thread_id = Some("thread-1".to_owned());
+        thread_only.phone = Some("+420777123456".to_owned());
+        let payload = build_direct_start_payload(&thread_only).expect("thread payload");
+        assert_eq!(payload.thread_id.as_deref(), Some("thread-1"));
         assert!(payload.phone.is_none());
 
         let mut phone_only = contact("telegram");
@@ -391,5 +418,19 @@ mod tests {
             message: "raw provider message".to_owned(),
         })
         .contains("raw provider"));
+        let unauthorized = new_chat_error_message(&CoreError::Unauthorized);
+        assert!(unauthorized.contains("Reconnect"));
+        assert!(!unauthorized.contains("Sign in"));
+        let locked = new_chat_error_message(&CoreError::Locked);
+        assert!(locked.contains("locked"));
+        assert!(!locked.contains("vault"));
+        assert!(!locked.contains("Unlock"));
+        let bridge_401 = new_chat_error_message(&CoreError::Http {
+            status: 401,
+            code: "unauthorized".to_owned(),
+            message: "bridge session expired".to_owned(),
+        });
+        assert!(bridge_401.contains("Reconnect"));
+        assert!(!bridge_401.contains("Sign in"));
     }
 }

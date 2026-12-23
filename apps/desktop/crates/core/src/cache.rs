@@ -1039,6 +1039,8 @@ mod tests {
             notification_level: crate::models::NotificationLevel::All,
             muted_until: None,
             native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
             source: "whatsapp".to_owned(),
             account_id: None,
             last_message_preview: None,

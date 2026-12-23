@@ -319,20 +319,21 @@ pub fn can_create_poll_in_chat(
     source == "whatsapp"
 }
 
-/// Whether a native poll ballot can be cast from the desktop: WhatsApp (paired
-/// account or legacy bridge session), or an Instagram user-session account
-/// whose capabilities advertise native polls.
+/// Whether a native poll ballot can be cast from the desktop, mirroring the
+/// server vote gate: WhatsApp's paired device or legacy bridge session can
+/// always vote (even when `native_polls` is omitted/false on older records),
+/// and an account-backed Instagram user session only when its capabilities
+/// advertise `native_polls`. Every other source stays read-only.
 #[must_use]
 pub fn can_vote_native_poll(
     capabilities: &Capabilities,
     source: &str,
     account_backed: bool,
 ) -> bool {
-    if !capabilities.native_polls {
-        return false;
+    if supports_native_poll_voting(source) {
+        return true;
     }
-    supports_native_poll_voting(source)
-        || (source == "instagram" && capabilities.native_polls && account_backed)
+    source == "instagram" && capabilities.native_polls && account_backed
 }
 
 /// One credential input a source needs. Values are never returned by the API.
@@ -996,7 +997,14 @@ mod tests {
             "whatsapp"
         ));
         assert!(can_vote_native_poll(&whatsapp, "whatsapp", false));
-        assert!(!can_vote_native_poll(&legacy, "whatsapp", false));
+        // Legacy WhatsApp still votes through its paired bridge session even
+        // when the record omits native_polls.
+        assert!(can_vote_native_poll(&legacy, "whatsapp", false));
+        assert!(!can_vote_native_poll(
+            &Capabilities::for_source("telegram"),
+            "telegram",
+            true
+        ));
 
         let older: Capabilities = serde_json::from_value(serde_json::json!({
             "text": true,

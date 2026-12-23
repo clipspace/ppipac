@@ -5,6 +5,32 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_CUSTOM_EMOJI_PALETTE: usize = 120;
 pub const MAX_CUSTOM_QUICK_EMOJIS: usize = 6;
+/// Mirrors the server's per-entry limit (`EMOJI_PALETTE_MAX_ENTRY_BYTES`).
+pub const MAX_CUSTOM_EMOJI_ENTRY_BYTES: usize = 64;
+
+/// Whether one palette entry is accepted by the server: non-empty, at most
+/// 64 UTF-8 bytes and no control characters.
+#[must_use]
+pub fn valid_emoji_entry(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_CUSTOM_EMOJI_ENTRY_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+/// Split, trim, validate and dedupe comma/whitespace-separated emoji input.
+#[must_use]
+pub fn parse_emoji_entries(input: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    input
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| valid_emoji_entry(value))
+        .map(str::to_owned)
+        .filter(|value| seen.insert(value.clone()))
+        .take(MAX_CUSTOM_EMOJI_PALETTE)
+        .collect()
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEmojiPalette {
@@ -32,14 +58,14 @@ impl CustomEmojiPalette {
         palette
     }
 
-    /// Tolerant normalization: trim, drop empty entries, dedupe and cap.
+    /// Tolerant normalization: trim, drop empty/invalid entries, dedupe and cap.
     pub fn normalize(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.quick = self
             .quick
             .iter()
             .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
+            .filter(|value| valid_emoji_entry(value))
             .filter(|value| seen.insert(value.clone()))
             .take(MAX_CUSTOM_QUICK_EMOJIS)
             .collect();
@@ -48,7 +74,7 @@ impl CustomEmojiPalette {
             .emojis
             .iter()
             .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
+            .filter(|value| valid_emoji_entry(value))
             .filter(|value| seen.insert(value.clone()))
             .take(MAX_CUSTOM_EMOJI_PALETTE)
             .collect();
@@ -62,15 +88,7 @@ impl CustomEmojiPalette {
     /// entries become the picker's custom list.
     #[must_use]
     pub fn from_quick_input(input: &str) -> Self {
-        let mut seen = std::collections::HashSet::new();
-        let entries: Vec<String> = input
-            .split(|ch: char| ch == ',' || ch.is_whitespace())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .filter(|value| seen.insert(value.clone()))
-            .take(MAX_CUSTOM_EMOJI_PALETTE)
-            .collect();
+        let entries = parse_emoji_entries(input);
         let mut palette = Self {
             enabled: !entries.is_empty(),
             quick: entries
@@ -79,6 +97,31 @@ impl CustomEmojiPalette {
                 .cloned()
                 .collect(),
             emojis: entries,
+        };
+        palette.normalize();
+        palette
+    }
+
+    /// Build an edit of the quick list from settings while preserving extra
+    /// picker `emojis` from the existing palette and honouring the enabled
+    /// toggle instead of forcing `enabled = true`.
+    #[must_use]
+    pub fn edited_quick_input(input: &str, existing: &Self, enabled: bool) -> Self {
+        let entries = parse_emoji_entries(input);
+        let mut emojis = existing.emojis.clone();
+        for entry in &entries {
+            if !emojis.contains(entry) {
+                emojis.push(entry.clone());
+            }
+        }
+        let mut palette = Self {
+            enabled,
+            quick: entries
+                .iter()
+                .take(MAX_CUSTOM_QUICK_EMOJIS)
+                .cloned()
+                .collect(),
+            emojis,
         };
         palette.normalize();
         palette
@@ -137,5 +180,45 @@ mod tests {
         let wire = palette.serialize();
         assert_eq!(CustomEmojiPalette::parse(&wire), palette);
         assert_eq!(CustomEmojiPalette::from_quick_input("   ").serialize(), "");
+    }
+
+    #[test]
+    fn rejects_overlong_and_control_entries() {
+        let overlong = "x".repeat(MAX_CUSTOM_EMOJI_ENTRY_BYTES + 1);
+        let control = format!("🔥{}", char::from_u32(7).expect("control"));
+        let raw = serde_json::json!({
+            "enabled": true,
+            "quick": ["👍", overlong, control, "\n"],
+            "emojis": []
+        })
+        .to_string();
+        let palette = CustomEmojiPalette::parse(&raw);
+        assert_eq!(palette.quick, vec!["👍"]);
+        assert_eq!(
+            CustomEmojiPalette::from_quick_input(&format!("👍 {overlong} {control}")).quick,
+            vec!["👍"]
+        );
+        assert!(valid_emoji_entry(&"👍".repeat(16)));
+        assert!(!valid_emoji_entry(&"👍".repeat(17)));
+        assert!(!valid_emoji_entry(""));
+        assert!(!valid_emoji_entry("\t"));
+    }
+
+    #[test]
+    fn editing_preserves_extra_emojis_and_enabled_flag() {
+        let existing = CustomEmojiPalette {
+            enabled: true,
+            quick: vec!["👍".to_owned()],
+            emojis: vec!["💀".to_owned(), "😀".to_owned()],
+        };
+        let edited = CustomEmojiPalette::edited_quick_input("🔥 😂", &existing, false);
+        assert!(!edited.enabled);
+        assert_eq!(edited.quick, vec!["🔥", "😂"]);
+        assert!(edited.emojis.contains(&"💀".to_owned()));
+        assert!(edited.emojis.contains(&"😀".to_owned()));
+        assert_eq!(
+            CustomEmojiPalette::parse(&edited.serialize()).enabled,
+            false
+        );
     }
 }
