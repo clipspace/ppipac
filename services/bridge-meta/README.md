@@ -284,6 +284,61 @@ Routes:
 | POST | `/accounts/:accountId/login/start` | Start an Instagram user sign-in |
 | POST | `/accounts/:accountId/login/verify` | Submit a 2FA code or checkpoint code |
 | POST | `/accounts/:accountId/logout` | Stop and drop in-memory credentials |
+| GET | `/accounts/:accountId/instagram/stories` | Read-only followed-user story tray (or one user with `?user_pk=<numeric>`) |
+
+### Instagram browsing and stories
+
+Read-only Instagram browse routes (`/instagram/feed`, `/instagram/reels`,
+`/instagram/media`, `/instagram/stories`) require a personal Instagram user
+session; Facebook and Graph `mode: "bot"` accounts answer `409
+unsupported_capability`. They never call `media.seen` or mark stories as seen.
+
+`GET /accounts/:accountId/instagram/stories` fetches the private
+`POST /api/v1/feed/reels_tray/` tray and returns:
+
+```json
+{
+  "status": "ok",
+  "tray": [
+    {
+      "user": { "pk": "77", "username": "erin", "full_name": "Erin E", "avatar_url": "https://…" },
+      "latest_taken_at": 1700002000,
+      "expiring_at": 1700088400,
+      "media_count": 1,
+      "seen_count": 0,
+      "items": [
+        {
+          "id": "6001_77",
+          "pk": "6001",
+          "media_type": "video",
+          "url": "https://…/clip.mp4",
+          "thumbnail_url": "https://…/thumb.jpg",
+          "width": 1080,
+          "height": 1920,
+          "duration_ms": 3400,
+          "taken_at": 1700002000,
+          "expiring_at": 1700088400,
+          "has_audio": true
+        }
+      ]
+    }
+  ],
+  "fetched_at": "2026-12-23T20:00:00.000Z"
+}
+```
+
+Tray order follows Instagram's ranking; duplicate user pks are merged. Entries
+whose `items` were omitted get a bounded per-user fallback
+(`GET /api/v1/feed/user/<pk>/story/`, max 12 users, concurrency 2, 5 s
+timeout); entries with no usable items are dropped. Media URLs must be
+`https://`. Story CDN URLs and the tray are short-lived and expire.
+
+`?user_pk=<numeric>` fetches one user's active story reel and returns
+`{ "status": "ok", "reel": <same shape as a tray item>, "fetched_at": "…" }`,
+or `404 not_found` when there is no active story; a malformed `user_pk` is
+`400 bad_request`. Errors map like the other browse routes: expired session
+`401 unauthorized`, rate limit `429 bridge_unavailable`, other failures
+`502 bridge_unavailable` (`Instagram stories are unavailable right now.`).
 
 ### Directory and direct chats
 

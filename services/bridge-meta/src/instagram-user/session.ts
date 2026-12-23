@@ -56,6 +56,8 @@ import type {
   InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
+  InstagramStoriesPage,
+  InstagramStoryTrayItem,
   LeaveRequest,
   MediaKind,
   MetaCredentials,
@@ -107,11 +109,15 @@ import {
   classifyInstagramMediaActionBody,
   fetchInstagramFeed,
   fetchInstagramReels,
+  fetchInstagramStories,
   InstagramReelsUnavailableError,
+  InstagramStoriesUnavailableError,
   isIdempotentInstagramMediaActionError,
   isInstagramMediaUnavailableError,
   normalizeInstagramMediaId,
+  normalizeInstagramUserPk,
   resolveInstagramMedia,
+  resolveInstagramUserStory,
   type InstagramMediaAction,
 } from "./browse.js";
 import {
@@ -2977,6 +2983,30 @@ export class InstagramUserSession implements MetaSession {
     }
   }
 
+  async instagramStories(): Promise<InstagramStoriesPage> {
+    const ig = this.requireBrowseReady();
+    try {
+      return await fetchInstagramStories(ig, (error) =>
+        this.isFatalBrowseError(error),
+      );
+    } catch (error) {
+      throw this.browseError(error, "stories");
+    }
+  }
+
+  async instagramUserStory(pk: string): Promise<InstagramStoryTrayItem | null> {
+    const userPk = normalizeInstagramUserPk(pk);
+    if (userPk === null) {
+      throw new BadRequestError("user_pk must be a numeric Instagram user pk");
+    }
+    const ig = this.requireBrowseReady();
+    try {
+      return await resolveInstagramUserStory(ig, userPk);
+    } catch (error) {
+      throw this.browseError(error, "stories");
+    }
+  }
+
   /** Like or unlike an Instagram feed/reel post. Input may be pk, id, or shortcode. */
   async likeMedia(
     mediaIdOrPk: string,
@@ -3128,7 +3158,10 @@ export class InstagramUserSession implements MetaSession {
     return asNumber(response?.["statusCode"]) === 429;
   }
 
-  private browseError(error: unknown, kind: "feed" | "reels" | "media"): Error {
+  private browseError(
+    error: unknown,
+    kind: "feed" | "reels" | "media" | "stories",
+  ): Error {
     if (error instanceof BridgeError) return error;
     const failure = classifyInstagramFailure(error);
     if (failure.kind === "logout") {
@@ -3162,7 +3195,8 @@ export class InstagramUserSession implements MetaSession {
         accountId: this.accountId,
         kind,
         error:
-          error instanceof InstagramReelsUnavailableError
+          error instanceof InstagramReelsUnavailableError ||
+          error instanceof InstagramStoriesUnavailableError
             ? safeErrorMessage(error.cause)
             : safeErrorMessage(error),
       },
@@ -3173,7 +3207,9 @@ export class InstagramUserSession implements MetaSession {
         ? "Instagram feed is unavailable right now."
         : kind === "reels"
           ? "Instagram reels are unavailable right now."
-          : "Instagram media is unavailable right now.",
+          : kind === "stories"
+            ? "Instagram stories are unavailable right now."
+            : "Instagram media is unavailable right now.",
       502,
     );
   }

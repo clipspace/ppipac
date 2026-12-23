@@ -12,6 +12,7 @@ import {
   BadRequestError,
   BridgeError,
   GraphApiError,
+  NotFoundError,
   UnauthorizedError,
 } from "./errors.js";
 import type { LoggerLike } from "./events.js";
@@ -45,7 +46,10 @@ import {
   parseTypingRequest,
   parseVoteRequest,
 } from "./requests.js";
-import { shortcodeToMediaPk } from "./instagram-user/browse.js";
+import {
+  normalizeInstagramUserPk,
+  shortcodeToMediaPk,
+} from "./instagram-user/browse.js";
 import { firstString, requireUuid } from "./validation.js";
 
 export { SERVICE_NAME, SERVICE_VERSION };
@@ -353,6 +357,30 @@ export function buildServer(
     const accountId = requireUuid(request.params.accountId, "accountId");
     const cursor = browseCursor(request.query["cursor"]);
     return manager.instagramReels(accountId, cursor);
+  });
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/stories", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const rawUserPk = firstString(request.query["user_pk"]);
+    if (rawUserPk !== undefined) {
+      const userPk = normalizeInstagramUserPk(rawUserPk);
+      if (userPk === null) {
+        throw new BadRequestError("user_pk must be a numeric Instagram user pk");
+      }
+      const reel = await manager.instagramUserStory(accountId, userPk);
+      if (reel === null) {
+        throw new NotFoundError("Instagram story not found.");
+      }
+      return {
+        status: "ok" as const,
+        reel,
+        fetched_at: new Date().toISOString(),
+      };
+    }
+    return manager.instagramStories(accountId);
   });
 
   app.get<{

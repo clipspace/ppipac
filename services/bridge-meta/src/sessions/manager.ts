@@ -29,6 +29,8 @@ import type {
   InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
+  InstagramStoriesPage,
+  InstagramStoryTrayItem,
   LeaveRequest,
   MetaCredentials,
   MetaSource,
@@ -448,6 +450,19 @@ export class MetaSessionManager {
     return entry.session.instagramMedia!(shortcode);
   }
 
+  async instagramStories(accountId: string): Promise<InstagramStoriesPage> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramStories!();
+  }
+
+  async instagramUserStory(
+    accountId: string,
+    userPk: string,
+  ): Promise<InstagramStoryTrayItem | null> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramUserStory!(userPk);
+  }
+
   async likeInstagramMedia(
     accountId: string,
     mediaIdOrPk: string,
@@ -500,6 +515,8 @@ export class MetaSessionManager {
       instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
       instagramReels: NonNullable<MetaSession["instagramReels"]>;
       instagramMedia: NonNullable<MetaSession["instagramMedia"]>;
+      instagramStories: NonNullable<MetaSession["instagramStories"]>;
+      instagramUserStory: NonNullable<MetaSession["instagramUserStory"]>;
     };
   } {
     const entry = this.sessions.get(accountId);
@@ -512,7 +529,9 @@ export class MetaSessionManager {
       entry.source !== "instagram" ||
       typeof entry.session.instagramFeed !== "function" ||
       typeof entry.session.instagramReels !== "function" ||
-      typeof entry.session.instagramMedia !== "function"
+      typeof entry.session.instagramMedia !== "function" ||
+      typeof entry.session.instagramStories !== "function" ||
+      typeof entry.session.instagramUserStory !== "function"
     ) {
       throw new UnsupportedCapabilityError(
         "Instagram browsing requires a personal Instagram session.",
@@ -523,6 +542,8 @@ export class MetaSessionManager {
         instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
         instagramReels: NonNullable<MetaSession["instagramReels"]>;
         instagramMedia: NonNullable<MetaSession["instagramMedia"]>;
+        instagramStories: NonNullable<MetaSession["instagramStories"]>;
+        instagramUserStory: NonNullable<MetaSession["instagramUserStory"]>;
       };
     };
   }

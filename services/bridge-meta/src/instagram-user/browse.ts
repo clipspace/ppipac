@@ -16,6 +16,9 @@ import type {
   InstagramPostMedia,
   InstagramReelItem,
   InstagramReelsPage,
+  InstagramStoriesPage,
+  InstagramStoryItem,
+  InstagramStoryTrayItem,
 } from "../types.js";
 
 type Json = Record<string, unknown>;
@@ -983,4 +986,522 @@ export async function fetchInstagramReels(
     "Instagram reels are unavailable right now.",
     lastError,
   );
+}
+
+/* ------------------------------------------------------------------------- */
+/* Instagram Stories (read-only)                                             */
+/* ------------------------------------------------------------------------- */
+
+export class InstagramStoriesUnavailableError extends Error {
+  constructor(
+    message: string,
+    override readonly cause: unknown,
+  ) {
+    super(message);
+    this.name = "InstagramStoriesUnavailableError";
+  }
+}
+
+const STORY_USER_PK_PATTERN = /^\d{1,30}$/;
+const STORY_FALLBACK_MAX_USERS = 12;
+const STORY_FALLBACK_CONCURRENCY = 2;
+const STORY_FALLBACK_TIMEOUT_MS = 5_000;
+
+/** Validate and normalize a numeric Instagram user pk for story lookups. */
+export function normalizeInstagramUserPk(value: string): string | null {
+  const trimmed = value.trim();
+  return STORY_USER_PK_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Story media is rendered directly by the client, so only absolute https CDN
+ * URLs are accepted (unlike legacy feed helpers that allow http).
+ */
+function asHttpsUrl(value: unknown): string | null {
+  const text = asString(value);
+  if (text === null) return null;
+  const trimmed = text.trim();
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function pickStoryImageCandidate(raw: Json): ImageChoice | null {
+  const versions = asRecord(raw["image_versions2"]);
+  const candidates = asArray(versions?.["candidates"])
+    .map(asRecord)
+    .filter((entry): entry is Json => entry !== null);
+  let best: ImageChoice | null = null;
+  let bestArea = -1;
+  for (const candidate of candidates) {
+    const url = asHttpsUrl(candidate["url"]);
+    if (url === null) continue;
+    const width = asDimension(candidate["width"]);
+    const height = asDimension(candidate["height"]);
+    const area = width * height;
+    if (area > bestArea) {
+      best = { url, width, height };
+      bestArea = area;
+    }
+  }
+  if (best !== null) return best;
+  const fallback = asHttpsUrl(raw["display_url"]);
+  if (fallback === null) return null;
+  return { url: fallback, width: 0, height: 0 };
+}
+
+function pickStoryVideoCandidate(raw: Json): VideoChoice | null {
+  const versions = asArray(raw["video_versions"])
+    .map(asRecord)
+    .filter((entry): entry is Json => entry !== null);
+  let best: VideoChoice | null = null;
+  let bestArea = -1;
+  for (const candidate of versions) {
+    const url = asHttpsUrl(candidate["url"]);
+    if (url === null) continue;
+    const width = asDimension(candidate["width"]);
+    const height = asDimension(candidate["height"]);
+    const area = width * height;
+    if (area > bestArea) {
+      best = { url, width, height };
+      bestArea = area;
+    }
+  }
+  if (best !== null) return best;
+  const fallback = asHttpsUrl(raw["video_url"]);
+  if (fallback === null) return null;
+  return { url: fallback, width: 0, height: 0 };
+}
+
+function optionalTimestampSeconds(value: unknown): number | null {
+  const raw = asNumber(value);
+  if (raw === null || raw <= 0) return null;
+  return takenAtSeconds(raw);
+}
+
+function maxTimestamp(
+  values: Array<number | null | undefined>,
+): number | null {
+  let best: number | null = null;
+  for (const value of values) {
+    if (value === null || value === undefined || value <= 0) continue;
+    if (best === null || value > best) best = value;
+  }
+  return best;
+}
+
+function storySeenCount(value: unknown): number {
+  if (value === true) return 1;
+  if (value === false || value === null || value === undefined) return 0;
+  const raw = asCount(value);
+  return raw ?? 0;
+}
+
+function storyHasAudio(raw: Json): boolean {
+  const value = raw["has_audio"];
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+/** Normalize one Instagram story media item (image or video). */
+export function normalizeInstagramStoryItem(
+  raw: unknown,
+): InstagramStoryItem | null {
+  const media = asRecord(raw);
+  if (media === null) return null;
+  const pk = asId(media["pk"]) ?? asId(media["id"]);
+  const id = asId(media["id"]) ?? pk;
+  if (id === null || pk === null) return null;
+
+  const videoMedia = isVideoMedia(media);
+  const video = videoMedia ? pickStoryVideoCandidate(media) : null;
+  const image = pickStoryImageCandidate(media);
+  if (videoMedia ? video === null : image === null) return null;
+
+  const url = videoMedia ? video!.url : image!.url;
+  const width =
+    firstPositive(
+      video?.width,
+      image?.width,
+      asDimension(media["original_width"]),
+      asDimension(media["width"]),
+    ) ?? 0;
+  const height =
+    firstPositive(
+      video?.height,
+      image?.height,
+      asDimension(media["original_height"]),
+      asDimension(media["height"]),
+    ) ?? 0;
+  let thumbnail: string | null = null;
+  if (videoMedia) {
+    thumbnail =
+      image !== null
+        ? instagramBrowseThumbnailUrl(image.url) ?? image.url
+        : instagramBrowseThumbnailUrl(asHttpsUrl(media["thumbnail_url"]));
+  }
+  return {
+    id,
+    pk,
+    media_type: videoMedia ? "video" : "image",
+    url,
+    thumbnail_url: thumbnail,
+    width,
+    height,
+    duration_ms: videoMedia ? durationMs(media) : null,
+    taken_at: takenAtSeconds(media["taken_at"]),
+    expiring_at: optionalTimestampSeconds(media["expiring_at"]),
+    has_audio: videoMedia && storyHasAudio(media),
+  };
+}
+
+function normalizeStoryItems(
+  entries: unknown[],
+): InstagramStoryItem[] {
+  const seen = new Set<string>();
+  const items: InstagramStoryItem[] = [];
+  for (const entry of entries) {
+    const item = normalizeInstagramStoryItem(entry);
+    if (item === null || seen.has(item.id)) continue;
+    seen.add(item.id);
+    items.push(item);
+  }
+  return items;
+}
+
+function storyItemSummary(
+  items: InstagramStoryItem[],
+  rawLatest: number,
+  rawExpiring: number | null,
+): { latest_taken_at: number; expiring_at: number | null } {
+  return {
+    latest_taken_at:
+      maxTimestamp([rawLatest > 0 ? rawLatest : null, ...items.map((item) => item.taken_at)]) ?? 0,
+    expiring_at: maxTimestamp([
+      rawExpiring,
+      ...items.map((item) => item.expiring_at),
+    ]),
+  };
+}
+
+function mergeStoryItems(
+  first: InstagramStoryItem[],
+  second: InstagramStoryItem[],
+): InstagramStoryItem[] {
+  if (first.length === 0) return second;
+  if (second.length === 0) return first;
+  const seen = new Set(first.map((item) => item.id));
+  const merged = [...first];
+  for (const item of second) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+/**
+ * Normalize the `reels_tray` response into tray entries. Tray order is
+ * preserved (Instagram ranks it), duplicate user pks are merged, and entries
+ * that plausibly have stories (media_count / latest_reel_media) but omitted
+ * `items` are kept with an empty list so the fetcher can try the per-user
+ * fallback. Malformed bodies and `status: "fail"` return null.
+ */
+export function normalizeInstagramStoriesTray(
+  body: unknown,
+): InstagramStoryTrayItem[] | null {
+  const root = asRecord(body);
+  if (root === null) return null;
+  if (root["status"] === "fail" || root["status"] === "failed") return null;
+  if (!Array.isArray(root["tray"])) return null;
+
+  const byPk = new Map<string, InstagramStoryTrayItem>();
+  const order: string[] = [];
+  for (const rawEntry of asArray(root["tray"])) {
+    const entry = asRecord(rawEntry);
+    if (entry === null) continue;
+    const rawItems = asArray(entry["items"]);
+    const firstItemUser = asRecord(asRecord(rawItems[0])?.["user"]);
+    const user =
+      normalizeInstagramAuthor(entry["user"] ?? entry["owner"]) ??
+      normalizeInstagramAuthor(firstItemUser);
+    if (user === null) continue;
+
+    const items = normalizeStoryItems(rawItems);
+    const mediaCountRaw = asCount(entry["media_count"]) ?? 0;
+    const latestReelMedia = takenAtSeconds(entry["latest_reel_media"]);
+    const expiringRaw = optionalTimestampSeconds(entry["expiring_at"]);
+    const hasPotentialItems =
+      mediaCountRaw > 0 || latestReelMedia > 0 || rawItems.length > 0;
+    if (items.length === 0 && !hasPotentialItems) continue;
+
+    const summary = storyItemSummary(items, latestReelMedia, expiringRaw);
+    const candidate: InstagramStoryTrayItem = {
+      user,
+      latest_taken_at: summary.latest_taken_at,
+      expiring_at: summary.expiring_at,
+      media_count: Math.max(mediaCountRaw, items.length),
+      seen_count: storySeenCount(entry["seen"] ?? entry["seen_count"]),
+      items,
+    };
+
+    const existing = byPk.get(user.pk);
+    if (existing === undefined) {
+      byPk.set(user.pk, candidate);
+      order.push(user.pk);
+      continue;
+    }
+    existing.items = mergeStoryItems(existing.items, candidate.items);
+    existing.media_count = Math.max(
+      existing.media_count,
+      candidate.media_count,
+      existing.items.length,
+    );
+    existing.latest_taken_at = Math.max(
+      existing.latest_taken_at,
+      candidate.latest_taken_at,
+    );
+    existing.expiring_at = maxTimestamp([
+      existing.expiring_at,
+      candidate.expiring_at,
+    ]);
+    existing.seen_count = Math.max(existing.seen_count, candidate.seen_count);
+  }
+  return order.map((pk) => byPk.get(pk)!);
+}
+
+/**
+ * Normalize a single-user story response (`GET /api/v1/feed/user/<pk>/story/`).
+ * Returns null when the user has no active story (missing `reel` or no items).
+ */
+export function normalizeInstagramUserStory(
+  body: unknown,
+  fallbackPk?: string,
+): InstagramStoryTrayItem | null {
+  const root = asRecord(body);
+  if (root === null) return null;
+  if (root["status"] === "fail" || root["status"] === "failed") return null;
+  const reel = asRecord(root["reel"]);
+  if (reel === null) return null;
+  const user =
+    normalizeInstagramAuthor(reel["user"]) ??
+    (fallbackPk === undefined
+      ? null
+      : normalizeInstagramAuthor({ pk: fallbackPk }));
+  if (user === null) return null;
+  const items = normalizeStoryItems(asArray(reel["items"]));
+  if (items.length === 0) return null;
+  const mediaCountRaw = asCount(reel["media_count"]) ?? 0;
+  const summary = storyItemSummary(
+    items,
+    takenAtSeconds(reel["latest_reel_media"]),
+    optionalTimestampSeconds(reel["expiring_at"]),
+  );
+  return {
+    user,
+    latest_taken_at: summary.latest_taken_at,
+    expiring_at: summary.expiring_at,
+    media_count: Math.max(mediaCountRaw, items.length),
+    seen_count: storySeenCount(reel["seen"] ?? reel["seen_count"]),
+    items,
+  };
+}
+
+/**
+ * Resolve one user's active story reel (read-only). Returns null when the user
+ * has no active stories; auth/network errors propagate to the session mapper.
+ */
+export async function resolveInstagramUserStory(
+  ig: InstagramClient,
+  pk: string,
+): Promise<InstagramStoryTrayItem | null> {
+  const userPk = normalizeInstagramUserPk(pk);
+  if (userPk === null) {
+    throw new BadRequestError("user_pk must be a numeric Instagram user pk");
+  }
+  const response = await ig.request.send({
+    url: `/api/v1/feed/user/${userPk}/story/`,
+    method: "GET",
+    qs: {
+      supported_capabilities_new: jsonField(
+        stateField(ig, "supportedCapabilities"),
+      ),
+    },
+  });
+  const body = asRecord(response)?.["body"] ?? response;
+  const root = asRecord(body);
+  if (root === null) {
+    throw new Error("Instagram returned an unexpected story response");
+  }
+  if (root["status"] === "fail" || root["status"] === "failed") {
+    throw new Error("Instagram returned an unexpected story response");
+  }
+  if (root["reel"] === null || root["reel"] === undefined) return null;
+  const reel = normalizeInstagramUserStory(root, userPk);
+  if (reel === null) {
+    const rawReel = asRecord(root["reel"]);
+    if (rawReel !== null && Array.isArray(rawReel["items"])) {
+      // Valid response but no usable items (expired/already ended).
+      return null;
+    }
+    throw new Error("Instagram returned an unexpected story response");
+  }
+  return reel;
+}
+
+function selfInstagramUserPk(ig: InstagramClient): string | null {
+  const candidates: string[] = [stateString(ig, "cookieUserId")];
+  try {
+    const state = ig.state as unknown as {
+      extractCookieValue?: (key: string) => string;
+    };
+    if (typeof state.extractCookieValue === "function") {
+      candidates.push(state.extractCookieValue("ds_user_id"));
+    }
+  } catch {
+    // Older/partial states may not expose cookies; rely on cookieUserId.
+  }
+  for (const candidate of candidates) {
+    const pk = normalizeInstagramUserPk(candidate);
+    if (pk !== null) return pk;
+  }
+  return null;
+}
+
+function withStoryTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("Instagram story request timed out"));
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+async function boundedStoryFallback<T>(
+  pks: string[],
+  fetchOne: (pk: string) => Promise<T | null>,
+): Promise<Array<T | null>> {
+  const results = new Array<T | null>(pks.length).fill(null);
+  let nextIndex = 0;
+  const workerCount = Math.min(STORY_FALLBACK_CONCURRENCY, pks.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= pks.length) return;
+      results[index] = await fetchOne(pks[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * Followed users' story tray via the private mobile API
+ * (`POST /api/v1/feed/reels_tray/`). Some accounts omit per-entry `items`, so
+ * bounded per-user fallbacks fill them in. Never marks stories as seen.
+ */
+export async function fetchInstagramStories(
+  ig: InstagramClient,
+  isFatal: (error: unknown) => boolean = () => false,
+): Promise<InstagramStoriesPage> {
+  let body: unknown;
+  try {
+    const response = await ig.request.send({
+      url: "/api/v1/feed/reels_tray/",
+      method: "POST",
+      form: {
+        supported_capabilities_new: jsonField(
+          stateField(ig, "supportedCapabilities"),
+        ),
+        reason: "cold_start",
+        _csrftoken: stateString(ig, "cookieCsrfToken"),
+        _uuid: stateString(ig, "uuid"),
+      },
+    });
+    body = asRecord(response)?.["body"] ?? response;
+  } catch (error) {
+    if (isFatal(error)) throw error;
+    throw new InstagramStoriesUnavailableError(
+      "Instagram stories are unavailable right now.",
+      error,
+    );
+  }
+
+  const normalized = normalizeInstagramStoriesTray(body);
+  if (normalized === null) {
+    throw new InstagramStoriesUnavailableError(
+      "Instagram stories are unavailable right now.",
+      new Error("Instagram returned an unexpected stories response"),
+    );
+  }
+
+  const fetchFallback = async (
+    pk: string,
+  ): Promise<InstagramStoryTrayItem | null> => {
+    try {
+      return await withStoryTimeout(
+        resolveInstagramUserStory(ig, pk),
+        STORY_FALLBACK_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (isFatal(error)) throw error;
+      return null;
+    }
+  };
+
+  const missingPks = normalized
+    .filter((entry) => entry.items.length === 0)
+    .map((entry) => normalizeInstagramUserPk(entry.user.pk))
+    .filter((pk): pk is string => pk !== null)
+    .slice(0, STORY_FALLBACK_MAX_USERS);
+  const attempted = new Set(missingPks);
+  const fallbackResults = await boundedStoryFallback(
+    missingPks,
+    fetchFallback,
+  );
+  for (let index = 0; index < normalized.length; index += 1) {
+    const entry = normalized[index]!;
+    if (entry.items.length > 0) continue;
+    const pk = normalizeInstagramUserPk(entry.user.pk);
+    if (pk === null) continue;
+    const fallbackIndex = missingPks.indexOf(pk);
+    if (fallbackIndex < 0) continue;
+    const fallback = fallbackResults[fallbackIndex];
+    if (fallback === null || fallback === undefined) continue;
+    entry.items = mergeStoryItems(entry.items, fallback.items);
+    entry.media_count = Math.max(entry.media_count, fallback.media_count);
+    entry.latest_taken_at = Math.max(
+      entry.latest_taken_at,
+      fallback.latest_taken_at,
+    );
+    entry.expiring_at = maxTimestamp([entry.expiring_at, fallback.expiring_at]);
+    entry.seen_count = Math.max(entry.seen_count, fallback.seen_count);
+  }
+
+  const tray = normalized.filter((entry) => entry.items.length > 0);
+
+  // The signed-in account's own story is normally in the tray; if Instagram
+  // omitted it entirely, make one bounded fallback attempt so it is included.
+  const selfPk = selfInstagramUserPk(ig);
+  if (
+    selfPk !== null &&
+    !attempted.has(selfPk) &&
+    !tray.some((entry) => entry.user.pk === selfPk)
+  ) {
+    const own = await fetchFallback(selfPk);
+    if (own !== null && own.items.length > 0) tray.unshift(own);
+  }
+
+  return {
+    status: "ok",
+    tray,
+    fetched_at: new Date().toISOString(),
+  };
 }
