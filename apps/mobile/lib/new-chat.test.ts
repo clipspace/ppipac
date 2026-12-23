@@ -248,27 +248,61 @@ describe("grouping and actions", () => {
 });
 
 describe("direct start payloads", () => {
-  it("never combines phone with remote_id/user_id/username", () => {
-    const payload = buildDirectStartPayload(
-      contact({
-        source: "whatsapp",
-        account_id: "acc-1",
-        title: "Alice",
-        phone: "+420777123456",
-        remote_id: "420777123456@s.whatsapp.net",
-        user_id: "u-1",
-        username: "alice",
-      }),
-    );
-    expect(payload).toEqual({
-      source: "whatsapp",
-      account_id: "acc-1",
+  it("uses phone only for SMS and ignores other identifiers", () => {
+    expect(
+      buildDirectStartPayload(
+        contact({
+          source: "sms",
+          account_id: "acc-sms",
+          title: "Alice",
+          phone: "+420777123456",
+        }),
+      ),
+    ).toEqual({
+      source: "sms",
+      account_id: "acc-sms",
       title: "Alice",
       phone: "+420777123456",
     });
+    expect(
+      buildDirectStartPayload(
+        contact({
+          source: "sms",
+          remote_id: "+420777123456",
+          user_id: "u-1",
+          username: "alice",
+          phone: "+420777123456",
+        }),
+      ),
+    ).toEqual({ source: "sms", title: "Alice", phone: "+420777123456" });
+    expect(
+      buildDirectStartPayload(contact({ source: "sms", phone: undefined })),
+    ).toBeNull();
+    expect(
+      buildDirectStartPayload(contact({ source: "sms", phone: "   " })),
+    ).toBeNull();
   });
 
-  it("passes available identifiers for Meta and other bridges", () => {
+  it("prefers remote_id over phone for WhatsApp contacts", () => {
+    expect(
+      buildDirectStartPayload(
+        contact({
+          source: "whatsapp",
+          account_id: "acc-1",
+          title: "Alice",
+          phone: "+420777123456",
+          remote_id: "420777123456@s.whatsapp.net",
+        }),
+      ),
+    ).toEqual({
+      source: "whatsapp",
+      account_id: "acc-1",
+      title: "Alice",
+      remote_id: "420777123456@s.whatsapp.net",
+    });
+  });
+
+  it("sends Meta identity fields together without phone", () => {
     expect(
       buildDirectStartPayload(
         contact({
@@ -277,7 +311,7 @@ describe("direct start payloads", () => {
           remote_id: "17841400001",
           user_id: "17841400001",
           username: "alice.ig",
-          phone: undefined,
+          phone: "+420777123456",
         }),
       ),
     ).toEqual({
@@ -290,20 +324,63 @@ describe("direct start payloads", () => {
     });
     expect(
       buildDirectStartPayload(
+        contact({
+          source: "instagram",
+          remote_id: undefined,
+          user_id: "17841400001",
+          username: "alice.ig",
+          phone: "+420777123456",
+        }),
+      ),
+    ).toEqual({
+      source: "instagram",
+      title: "Alice",
+      user_id: "17841400001",
+      username: "alice.ig",
+    });
+  });
+
+  it("passes available identifiers for other bridges", () => {
+    expect(
+      buildDirectStartPayload(
         contact({ source: "telegram", remote_id: undefined, username: "alice_tg" }),
       ),
     ).toEqual({ source: "telegram", title: "Alice", username: "alice_tg" });
-  });
-
-  it("requires a phone for SMS and at least one identifier otherwise", () => {
     expect(
       buildDirectStartPayload(
-        contact({ source: "sms", phone: "+420777123456", title: "Alice" }),
+        contact({
+          source: "discord",
+          remote_id: "dm-channel-1",
+          user_id: undefined,
+          username: undefined,
+        }),
       ),
-    ).toEqual({ source: "sms", title: "Alice", phone: "+420777123456" });
+    ).toEqual({ source: "discord", title: "Alice", remote_id: "dm-channel-1" });
+  });
+
+  it("falls back to phone only, and requires at least one identifier", () => {
     expect(
-      buildDirectStartPayload(contact({ source: "sms", phone: undefined })),
-    ).toBeNull();
+      buildDirectStartPayload(
+        contact({
+          source: "whatsapp",
+          remote_id: undefined,
+          user_id: undefined,
+          username: undefined,
+          phone: "+420777123456",
+        }),
+      ),
+    ).toEqual({ source: "whatsapp", title: "Alice", phone: "+420777123456" });
+    expect(
+      buildDirectStartPayload(
+        contact({
+          source: "telegram",
+          remote_id: undefined,
+          user_id: undefined,
+          username: undefined,
+          phone: "+420777123456",
+        }),
+      ),
+    ).toEqual({ source: "telegram", title: "Alice", phone: "+420777123456" });
     expect(
       buildDirectStartPayload(
         contact({
@@ -314,6 +391,30 @@ describe("direct start payloads", () => {
         }),
       ),
     ).toBeNull();
+  });
+
+  it("leaves existing-chat open routing unaffected", () => {
+    expect(
+      resolveContactAction(
+        contact({
+          action: "open",
+          chat_id: "chat-1",
+          phone: "+420777123456",
+          remote_id: "420777123456@s.whatsapp.net",
+        }),
+      ),
+    ).toBe("open");
+    expect(
+      resolveContactAction(
+        contact({
+          source: "instagram",
+          action: "open",
+          chat_id: "chat-ig",
+          user_id: "17841400001",
+          phone: "+420777123456",
+        }),
+      ),
+    ).toBe("open");
   });
 });
 

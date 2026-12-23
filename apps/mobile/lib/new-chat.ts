@@ -298,28 +298,27 @@ export function resolveContactAction(contact: DirectoryContact): DirectoryAction
 /**
  * Build `POST /chats/direct/start` for a directory result.
  *
- * The server rejects `phone` combined with `remote_id`/`user_id`/`username`,
- * so when a phone is present (SMS always, and any contact whose best target is
- * a number) the payload carries only `source`/`account_id`/`title`/`phone`.
- * Otherwise every available identifier is passed (Meta needs its `user_id`
- * pk alongside username/remote_id).
+ * SMS always targets its phone number and nothing else. For other sources the
+ * server rejects `phone` combined with `remote_id`/`user_id`/`username`, so
+ * send-ready identifiers win together (Meta needs its `user_id` pk alongside
+ * username/remote_id; WhatsApp resolves its JID from `remote_id`) and `phone`
+ * is only used when no other identifier exists.
  */
 export function buildDirectStartPayload(
   contact: DirectoryContact,
 ): DirectStartRequest | null {
-  if (contact.source === "sms" && !contact.phone?.trim()) return null;
   const payload: DirectStartRequest = { source: contact.source };
   const account_id = contact.account_id?.trim();
   const title = contact.title?.trim();
   if (account_id) payload.account_id = account_id;
   if (title) payload.title = title;
 
-  const phone = contact.phone?.trim();
-  if (phone) {
+  if (contact.source === "sms") {
+    const phone = contact.phone?.trim();
+    if (!phone) return null;
     payload.phone = phone;
     return payload;
   }
-  if (contact.source === "sms") return null;
 
   const remote_id = contact.remote_id?.trim();
   const user_id = contact.user_id?.trim();
@@ -327,7 +326,11 @@ export function buildDirectStartPayload(
   if (remote_id) payload.remote_id = remote_id;
   if (user_id) payload.user_id = user_id;
   if (username) payload.username = username;
-  if (!remote_id && !user_id && !username) return null;
+  if (remote_id || user_id || username) return payload;
+
+  const phone = contact.phone?.trim();
+  if (!phone) return null;
+  payload.phone = phone;
   return payload;
 }
 
