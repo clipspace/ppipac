@@ -158,6 +158,7 @@ import {
   detectViewOnce,
   extractEphemeralInfo,
   extractMediaInfo,
+  extractMessageAssociation,
   extractPoll,
   extractPollSecret,
   extractPollUpdate,
@@ -166,6 +167,7 @@ import {
   extractReplyTo,
   extractText,
   isLidJid,
+  isMediaDualUploadChild,
   isNewsletterJid,
   isReactionContent,
   isStatusBroadcast,
@@ -2111,6 +2113,7 @@ class BaileysSession implements WhatsAppSession {
   }): Promise<void> {
     for (const message of event.messages) {
       try {
+        if (this.skipMediaDualUploadCompanion(message)) continue;
         this.cacheMessage(message);
         const { remoteId: chatId } = await this.resolveChatForKey(message.key);
         if (chatId === "") continue;
@@ -3495,6 +3498,7 @@ class BaileysSession implements WhatsAppSession {
         }
         for (const message of history.messages ?? []) {
           try {
+            if (this.skipMediaDualUploadCompanion(message)) continue;
             this.cacheMessage(message);
             const { remoteId: chatId } = await this.resolveChatForKey(
               message.key,
@@ -3532,6 +3536,26 @@ class BaileysSession implements WhatsAppSession {
   /* ----------------------------------------------------------------------- */
   /* Normalization                                                           */
   /* ----------------------------------------------------------------------- */
+
+  /**
+   * Skip the second message WhatsApp uploads for HD/original media. It shares
+   * the parent's caption and carries `messageContextInfo.messageAssociation`;
+   * storing it makes every HD photo/video appear twice. Log only identifiers,
+   * never content.
+   */
+  private skipMediaDualUploadCompanion(message: WAMessage): boolean {
+    if (!isMediaDualUploadChild(message.message)) return false;
+    const association = extractMessageAssociation(message.message);
+    this.logger.debug(
+      {
+        messageId: message.key.id ?? null,
+        associationType: association?.associationType ?? null,
+        parentKey: association?.parentMessageId ?? null,
+      },
+      "skipping media dual-upload companion message",
+    );
+    return true;
+  }
 
   /**
    * A view-once message whose media was withheld arrives as an unavailable
@@ -3604,6 +3628,7 @@ class BaileysSession implements WhatsAppSession {
     }
 
     const rawContent = message.message;
+    if (this.skipMediaDualUploadCompanion(message)) return null;
     const viewOnceStub = isUnavailableViewOnceStub(message);
     const stubType =
       typeof message.messageStubType === "number"

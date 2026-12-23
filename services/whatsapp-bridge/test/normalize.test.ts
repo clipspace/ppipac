@@ -4,6 +4,7 @@ import {
   canonicalChatId,
   canonicalChatIdForKey,
   isLidJid,
+  isMediaDualUploadChild,
   isWhatsAppPlaceholder,
   lidLookupJid,
   resolveChatId,
@@ -15,6 +16,7 @@ import {
   detectViewOnce,
   extractEphemeralInfo,
   extractMediaInfo,
+  extractMessageAssociation,
   extractProtocolInfo,
   extractReplyTo,
   extractText,
@@ -274,6 +276,158 @@ describe("content normalization", () => {
     expect(messageKindFromContent({ conversation: "hi" })).toBe("text");
     expect(messageKindFromContent({ imageMessage: {} })).toBe("image");
     expect(messageKindFromContent({ pollCreationMessage: {} })).toBe("poll");
+  });
+});
+
+describe("media dual-upload associations", () => {
+  const hdImageCompanion = {
+    associatedChildMessage: {
+      message: {
+        imageMessage: {
+          mimetype: "image/jpeg",
+          caption: "same caption",
+          width: 2160,
+          height: 3840,
+          fileLength: 1_970_000,
+        },
+      },
+    },
+    messageContextInfo: {
+      messageAssociation: {
+        associationType: 10, // HD_IMAGE_DUAL_UPLOAD
+        parentMessageKey: { id: "parent-image", remoteJid: "1203630@g.us" },
+      },
+    },
+  };
+
+  it("recognises a wrapped HD image companion before unwrapping", () => {
+    expect(extractMessageAssociation(hdImageCompanion)).toEqual({
+      associationType: 10,
+      parentMessageId: "parent-image",
+    });
+    expect(isMediaDualUploadChild(hdImageCompanion)).toBe(true);
+    // The wrapper still unwraps to media for callers that need the payload.
+    expect(normalizeContent(hdImageCompanion)).toMatchObject({
+      imageMessage: { width: 2160, height: 3840 },
+    });
+  });
+
+  it("recognises an unwrapped HD video companion", () => {
+    const content = {
+      videoMessage: { mimetype: "video/mp4", caption: "same caption" },
+      messageContextInfo: {
+        messageAssociation: {
+          associationType: 5, // HD_VIDEO_DUAL_UPLOAD
+          parentMessageKey: { id: "parent-video" },
+        },
+      },
+    };
+    expect(extractMessageAssociation(content)).toEqual({
+      associationType: 5,
+      parentMessageId: "parent-video",
+    });
+    expect(isMediaDualUploadChild(content)).toBe(true);
+  });
+
+  it("covers every media dual-upload association type", () => {
+    // HD video, HD image, HEVC, AV1, streamed HD, original video/image,
+    // streamed HEVC.
+    for (const associationType of [5, 10, 19, 21, 22, 23, 24, 25]) {
+      expect(
+        isMediaDualUploadChild({
+          videoMessage: { mimetype: "video/mp4" },
+          messageContextInfo: {
+            messageAssociation: {
+              associationType,
+              parentMessageKey: { id: `parent-${associationType}` },
+            },
+          },
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("finds the association on a wrapper or nested payload context", () => {
+    expect(
+      isMediaDualUploadChild({
+        associatedChildMessage: {
+          message: { imageMessage: { mimetype: "image/jpeg" } },
+          messageContextInfo: {
+            messageAssociation: { associationType: 10 },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isMediaDualUploadChild({
+        ephemeralMessage: {
+          message: {
+            associatedChildMessage: {
+              message: {
+                imageMessage: { mimetype: "image/jpeg" },
+                messageContextInfo: {
+                  messageAssociation: { associationType: 24 },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("leaves normal media, albums, polls, replies and other associations alone", () => {
+    expect(extractMessageAssociation(undefined)).toBeNull();
+    expect(isMediaDualUploadChild(undefined)).toBe(false);
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: { mimetype: "image/jpeg", caption: "plain photo" },
+      }),
+    ).toBe(false);
+    // Album children (1) have their own separate images and must be emitted.
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: { mimetype: "image/jpeg" },
+        messageContextInfo: {
+          messageAssociation: {
+            associationType: 1, // MEDIA_ALBUM
+            parentMessageKey: { id: "album-parent" },
+          },
+        },
+      }),
+    ).toBe(false);
+    // Poll media (7) and poll option additions (20) are not duplicate uploads.
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: { mimetype: "image/jpeg" },
+        messageContextInfo: { messageAssociation: { associationType: 7 } },
+      }),
+    ).toBe(false);
+    expect(
+      isMediaDualUploadChild({
+        pollCreationMessage: { name: "poll" },
+        messageContextInfo: { messageAssociation: { associationType: 20 } },
+      }),
+    ).toBe(false);
+    // Quoted reply context without an association is untouched.
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: {
+          mimetype: "image/jpeg",
+          contextInfo: {
+            stanzaId: "quoted-id",
+            quotedMessage: { imageMessage: { mimetype: "image/jpeg" } },
+          },
+        },
+      }),
+    ).toBe(false);
+    // A status poll association is not a media dual upload either.
+    expect(
+      isMediaDualUploadChild({
+        pollCreationMessage: { name: "poll" },
+        messageContextInfo: { messageAssociation: { associationType: 4 } },
+      }),
+    ).toBe(false);
   });
 });
 

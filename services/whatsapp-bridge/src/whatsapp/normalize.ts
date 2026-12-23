@@ -81,6 +81,94 @@ export function normalizeContent(content: unknown): AnyRecord | undefined {
 }
 
 /**
+ * Baileys 7.2.3 `proto.MessageAssociation.AssociationType` values for media
+ * copied to WhatsApp for HD/original/HEVC/AV1 delivery. The companion rides on
+ * a second message pointing at the parent; it must not become its own chat row.
+ * `MEDIA_ALBUM` (1), `MEDIA_POLL` (7), `POLL_ADD_OPTION` (20) and every other
+ * association stay ordinary messages.
+ */
+const MEDIA_DUAL_UPLOAD_ASSOCIATION_TYPES: readonly number[] = [
+  5, // HD_VIDEO_DUAL_UPLOAD
+  10, // HD_IMAGE_DUAL_UPLOAD
+  19, // HEVC_VIDEO_DUAL_UPLOAD
+  21, // AV1_VIDEO_DUAL_UPLOAD
+  22, // STREAMED_HD_VIDEO_DUAL_UPLOAD
+  23, // ORIGINAL_VIDEO_DUAL_UPLOAD
+  24, // ORIGINAL_IMAGE_DUAL_UPLOAD
+  25, // STREAMED_HEVC_VIDEO_DUAL_UPLOAD
+];
+
+export interface MessageAssociationInfo {
+  associationType: number;
+  /** Parent message id only; the full key may carry private JIDs. */
+  parentMessageId: string | null;
+}
+
+function associationAt(record: AnyRecord): MessageAssociationInfo | null {
+  const context = record["messageContextInfo"];
+  if (!isRecord(context)) return null;
+  const association = context["messageAssociation"];
+  if (!isRecord(association)) return null;
+  const rawType = association["associationType"];
+  const associationType =
+    typeof rawType === "number" && Number.isFinite(rawType)
+      ? rawType
+      : typeof rawType === "string" && /^\d+$/.test(rawType.trim())
+        ? Number(rawType.trim())
+        : null;
+  if (associationType === null) return null;
+  const parent = association["parentMessageKey"];
+  const parentMessageId =
+    isRecord(parent) &&
+    typeof parent["id"] === "string" &&
+    parent["id"].length > 0
+      ? parent["id"]
+      : null;
+  return { associationType, parentMessageId };
+}
+
+/**
+ * Find `messageContextInfo.messageAssociation` before content unwrapping.
+ *
+ * WhatsApp puts the association on the outer envelope (including alongside an
+ * `associatedChildMessage` wrapper) and some sends place it on the wrapper or
+ * the inner payload, so walk the wrapper chain and check each level.
+ */
+export function extractMessageAssociation(
+  content: unknown,
+): MessageAssociationInfo | null {
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5 && current !== undefined; index += 1) {
+    const direct = associationAt(current);
+    if (direct !== null) return direct;
+
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined) break;
+    const fromWrapper = associationAt(wrapper);
+    if (fromWrapper !== null) return fromWrapper;
+    if (!isRecord(wrapper["message"])) break;
+    current = wrapper["message"];
+  }
+  return null;
+}
+
+/** True for a WhatsApp media dual-upload companion (HD/original/HEVC/AV1). */
+export function isMediaDualUploadChild(content: unknown): boolean {
+  const association = extractMessageAssociation(content);
+  return (
+    association !== null &&
+    MEDIA_DUAL_UPLOAD_ASSOCIATION_TYPES.includes(association.associationType)
+  );
+}
+
+/**
  * Baileys reports a reaction twice: once as `messages.reaction` (the event the
  * bridge forwards) and once inside `messages.upsert` as a normal message. The
  * upsert copy used to become a `system` row, which showed up in the thread as a
