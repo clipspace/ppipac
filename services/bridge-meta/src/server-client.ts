@@ -136,7 +136,11 @@ export class HttpServerClient implements ServerClient {
       "upload media",
     );
     if (!response.ok) {
-      throw new BridgeUnavailableError("failed to upload media", 502);
+      const detail = await responseErrorDetail(response);
+      throw new BridgeUnavailableError(
+        `failed to upload media (${detail})`,
+        502,
+      );
     }
 
     const body = await this.readJson(response, "upload media");
@@ -262,4 +266,78 @@ export class HttpServerClient implements ServerClient {
 
 function trimBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
+}
+
+const MAX_ERROR_BODY_BYTES = 2_048;
+const MAX_ERROR_CODE_CHARS = 64;
+const MAX_ERROR_MESSAGE_CHARS = 180;
+
+/** Keep server error details short, single-line and bounded for logs. */
+function sanitizeErrorText(value: unknown, maxChars: number): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned === "") return null;
+  return cleaned.length > maxChars
+    ? `${cleaned.slice(0, maxChars - 1)}…`
+    : cleaned;
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - bytes;
+      const chunk =
+        value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      bytes += chunk.byteLength;
+      text += decoder.decode(chunk, { stream: true });
+      if (bytes >= maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+    text += decoder.decode();
+  } catch {
+    // A broken error body must not hide the HTTP status.
+  }
+  return text;
+}
+
+/**
+ * Build a safe "HTTP status: code: message" detail from an error envelope.
+ * Only bounded `error.code` / `error.message` are kept; arbitrary body fields,
+ * tokens and cookies are never included.
+ */
+async function responseErrorDetail(response: Response): Promise<string> {
+  const status = `HTTP ${response.status}`;
+  const text = await readBoundedResponseText(response, MAX_ERROR_BODY_BYTES);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return status;
+  }
+  if (!isRecord(parsed)) return status;
+  const envelope = isRecord(parsed["error"]) ? parsed["error"] : parsed;
+  const code = sanitizeErrorText(envelope["code"], MAX_ERROR_CODE_CHARS);
+  const message = sanitizeErrorText(
+    envelope["message"],
+    MAX_ERROR_MESSAGE_CHARS,
+  );
+  const parts = [status];
+  if (code !== null) parts.push(code);
+  if (message !== null) parts.push(message);
+  return parts.join(": ");
 }

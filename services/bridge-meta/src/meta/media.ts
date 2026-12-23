@@ -38,9 +38,10 @@ export function mediaKindForAttachment(type: string): MediaKind {
     case "ig_reel":
       return "video";
     case "audio":
-      return "audio";
     case "voice":
-      return "voice";
+      // Server media kinds are upload kinds; voice notes are audio with the
+      // voice_note flag.
+      return "audio";
     default:
       return "document";
   }

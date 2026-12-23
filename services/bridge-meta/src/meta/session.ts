@@ -923,7 +923,7 @@ export class BaseMetaSession implements MetaSession {
           {
             ...baseMessage,
             remote_id: remoteId,
-            kind: media.kind,
+            kind: attachment.type === "voice" ? "voice" : media.kind,
             media,
           },
           {
@@ -948,7 +948,10 @@ export class BaseMetaSession implements MetaSession {
             ...baseMessage,
             remote_id: `${remoteId}:unavailable`,
             kind: "text",
-            text: `[${attachment.type} attachment could not be archived]`,
+            text:
+              attachment.type === "voice"
+                ? "🎙 Voice message"
+                : `[${attachment.type} attachment could not be archived]`,
           },
           {
             ...rawMetadata,

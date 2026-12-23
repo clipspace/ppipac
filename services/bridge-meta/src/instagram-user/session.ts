@@ -2556,7 +2556,7 @@ export class InstagramUserSession implements MetaSession {
           base,
           metadata,
           timestamp,
-          fromMe ? false : false,
+          false,
           durationSeconds === null ? null : Math.round(durationSeconds * 1_000),
           null,
           null,
@@ -2872,7 +2872,12 @@ export class InstagramUserSession implements MetaSession {
         this.accountId,
         {
           buffer: downloaded.buffer,
-          kind: candidate.kind === "sticker" ? "image" : candidate.kind,
+          kind:
+            candidate.kind === "sticker"
+              ? "image"
+              : candidate.kind === "voice"
+                ? "audio"
+                : candidate.kind,
           mimeType: downloaded.contentType,
           fileName: downloaded.fileName,
           width: candidate.width,
@@ -2921,7 +2926,10 @@ export class InstagramUserSession implements MetaSession {
           ...base,
           remote_id: `${itemId}:unavailable`,
           kind: "text",
-          text: "[Attachment could not be archived]",
+          text:
+            candidate.kind === "voice"
+              ? "🎙 Voice message"
+              : "[Attachment could not be archived]",
         },
         { ...metadata, attachment_error: true },
         timestamp,

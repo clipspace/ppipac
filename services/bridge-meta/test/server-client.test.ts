@@ -146,7 +146,7 @@ describe("HttpServerClient", () => {
     ).rejects.toMatchObject({ statusCode: 423 });
   });
 
-  it("forwards voice_note on voice uploads", async () => {
+  it("forwards voice_note on audio-kind voice uploads", async () => {
     let body = "";
     const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
       body = await new Response(init?.body as BodyInit).text();
@@ -166,7 +166,7 @@ describe("HttpServerClient", () => {
     const client = new HttpServerClient({ token: "test", fetchImpl });
     const uploaded = await client.uploadMedia(BASE, ACCOUNT_ID, {
       buffer: Buffer.from([1, 2, 3]),
-      kind: "voice",
+      kind: "audio",
       mimeType: "audio/ogg",
       fileName: "voice.ogg",
       width: null,
@@ -177,6 +177,100 @@ describe("HttpServerClient", () => {
     });
     expect(body).toContain('name="voice_note"');
     expect(body).toContain("true");
+    expect(body).toMatch(/name="kind"\r?\n\r?\naudio\r?\n/);
     expect((uploaded as { voice_note?: boolean }).voice_note).toBe(true);
+  });
+
+  it("includes bounded HTTP status and safe error details when upload is rejected", async () => {
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "bad_request",
+            message: "media kind does not match the MIME type",
+            token: "secret-token",
+            cookie: "sessionid=secret-cookie",
+            body: "private message body",
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const client = new HttpServerClient({ token: "test-token", fetchImpl });
+    const error = await client
+      .uploadMedia(BASE, ACCOUNT_ID, {
+        buffer: Buffer.from([1, 2, 3]),
+        kind: "audio",
+        mimeType: "audio/mp4",
+        fileName: "voice.m4a",
+        width: null,
+        height: null,
+        durationMs: 1_500,
+        viewOnce: false,
+        voiceNote: true,
+      })
+      .then(
+        () => null,
+        (reason: unknown) => reason as Error & { statusCode: number },
+      );
+    expect(error).toMatchObject({
+      name: "BridgeUnavailableError",
+      statusCode: 502,
+      message:
+        "failed to upload media (HTTP 400: bad_request: media kind does not match the MIME type)",
+    });
+    expect(error?.message).not.toContain("secret-token");
+    expect(error?.message).not.toContain("sessionid=secret-cookie");
+    expect(error?.message).not.toContain("private message body");
+  });
+
+  it("truncates oversized upload error messages and hides non-JSON bodies", async () => {
+    const longMessage = "m".repeat(500);
+    const jsonFetch = (async () =>
+      new Response(
+        JSON.stringify({ error: { code: "c".repeat(120), message: longMessage } }),
+        { status: 500, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const jsonClient = new HttpServerClient({ token: "test", fetchImpl: jsonFetch });
+    const jsonError = await jsonClient
+      .uploadMedia(BASE, ACCOUNT_ID, {
+        buffer: Buffer.from([1, 2, 3]),
+        kind: "audio",
+        mimeType: "audio/mp4",
+        fileName: "voice.m4a",
+        width: null,
+        height: null,
+        durationMs: 1_500,
+        viewOnce: false,
+        voiceNote: true,
+      })
+      .then(
+        () => null,
+        (reason: unknown) => reason as Error,
+      );
+    expect(jsonError?.message).toContain("HTTP 500");
+    expect(jsonError?.message).toContain("…");
+    expect(jsonError?.message.length).toBeLessThan(300);
+
+    const textFetch = (async () =>
+      new Response("secret raw failure body", { status: 503 })) as typeof fetch;
+    const textClient = new HttpServerClient({ token: "test", fetchImpl: textFetch });
+    const textError = await textClient
+      .uploadMedia(BASE, ACCOUNT_ID, {
+        buffer: Buffer.from([1, 2, 3]),
+        kind: "audio",
+        mimeType: "audio/mp4",
+        fileName: "voice.m4a",
+        width: null,
+        height: null,
+        durationMs: 1_500,
+        viewOnce: false,
+        voiceNote: true,
+      })
+      .then(
+        () => null,
+        (reason: unknown) => reason as Error,
+      );
+    expect(textError?.message).toBe("failed to upload media (HTTP 503)");
+    expect(textError?.message).not.toContain("secret raw failure body");
   });
 });

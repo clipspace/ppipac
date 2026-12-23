@@ -401,7 +401,7 @@ class FakeInstagram {
 function context(
   credentials: Record<string, unknown>,
   configOverrides: Partial<MetaConfig> = {},
-  uploads?: Array<{ viewOnce: boolean; kind: string }>,
+  uploads?: Array<{ viewOnce: boolean; kind: string; voiceNote?: boolean }>,
   serverOverride?: ServerClient,
 ): AdapterSessionContext {
   const server: ServerClient = serverOverride ?? {
@@ -414,7 +414,11 @@ function context(
           : "image/jpeg",
     }),
     uploadMedia: async (_base, _account, input): Promise<MediaRef> => {
-      uploads?.push({ viewOnce: input.viewOnce, kind: input.kind });
+      uploads?.push({
+        viewOnce: input.viewOnce,
+        kind: input.kind,
+        voiceNote: input.voiceNote,
+      });
       return {
         id: "media-1",
         kind: input.kind,
@@ -1346,6 +1350,152 @@ describe("InstagramUserSession", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("archives incoming Instagram voice notes as audio uploads with a voice message", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const uploads: Array<{
+      viewOnce: boolean;
+      kind: string;
+      voiceNote?: boolean;
+    }> = [];
+    const session = new InstagramUserSession(
+      context({}, {}, uploads),
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    const voiceItem: Json = {
+      item_id: "voice1",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "voice_media",
+      voice_media: {
+        media: {
+          audio: {
+            audio_src: "https://scontent.cdninstagram.com/voice.m4a",
+            duration: 1.5,
+          },
+        },
+      },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(mp4Bytes(), {
+          status: 200,
+          headers: { "content-type": "audio/mp4" },
+        }),
+    );
+    try {
+      client.pages = [[thread([voiceItem])]];
+      await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(uploads).toEqual([
+      { kind: "audio", viewOnce: false, voiceNote: true },
+    ]);
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => event.data as {
+        message: Record<string, unknown>;
+        raw_metadata?: Json;
+      });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.message).toMatchObject({
+      remote_id: "voice1",
+      kind: "voice",
+      media: expect.objectContaining({ id: "media-1" }),
+    });
+    expect(messages[0]?.message).not.toHaveProperty("text");
+    expect(messages[0]?.raw_metadata).toMatchObject({ item_type: "voice_media" });
+    await session.stop();
+  });
+
+  it("labels failed Instagram voice archive honestly and keeps the generic media placeholder", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const sessionContext = context({});
+    sessionContext.server.uploadMedia = async () => {
+      throw new BridgeUnavailableError(
+        "failed to upload media (HTTP 400: bad_request: media kind does not match the MIME type)",
+        502,
+      );
+    };
+    const session = new InstagramUserSession(
+      sessionContext,
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    const voiceItem: Json = {
+      item_id: "voice1",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "voice_media",
+      voice_media: {
+        media: {
+          audio: {
+            audio_src: "https://scontent.cdninstagram.com/voice.m4a",
+            duration: 1.5,
+          },
+        },
+      },
+    };
+    const photoItem: Json = {
+      item_id: "photo1",
+      user_id: 7,
+      timestamp: "1700000002000000",
+      item_type: "media",
+      media: {
+        image_versions2: {
+          candidates: [
+            {
+              url: "https://scontent.cdninstagram.com/photo.jpg",
+              width: 10,
+              height: 10,
+            },
+          ],
+        },
+      },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(mp4Bytes(), {
+          status: 200,
+          headers: { "content-type": "audio/mp4" },
+        }),
+    );
+    try {
+      client.pages = [[thread([voiceItem, photoItem])]];
+      await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    const byId = new Map(
+      events
+        .filter((event) => event.type === "message")
+        .map((event) => {
+          const data = event.data as {
+            message: Record<string, unknown>;
+            raw_metadata?: Json;
+          };
+          return [String(data.message["remote_id"]), data] as const;
+        }),
+    );
+    expect(byId.get("voice1:unavailable")).toMatchObject({
+      message: { kind: "text", text: "🎙 Voice message" },
+      raw_metadata: { attachment_error: true },
+    });
+    expect(byId.get("photo1:unavailable")).toMatchObject({
+      message: {
+        kind: "text",
+        text: "[Attachment could not be archived]",
+      },
+      raw_metadata: { attachment_error: true },
+    });
+    await session.stop();
   });
 
   it("wraps rejected Instagram media sends as BridgeError with safe logging", async () => {
