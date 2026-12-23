@@ -2640,7 +2640,10 @@ pub(crate) async fn notify_incoming(
     let (title, body) =
         notification_text(chat_title, sender_name, message.kind, text, media, metadata);
     let content = notification_content(message.kind, text, media, metadata);
-    let avatar = notification_avatar_url(state, user, chat_id);
+    let avatar = match chat.as_ref() {
+        Some(chat) => notification_avatar_url(state, user, &storage, chat).await,
+        None => None,
+    };
     let picture = if message.view_once {
         None
     } else {
@@ -2653,7 +2656,7 @@ pub(crate) async fn notify_incoming(
         (Some(chat), sender)
             if supports_sender_avatar_notifications(chat) && !sender.is_empty() =>
         {
-            notification_sender_avatar_url(state, user, chat_id, sender)
+            notification_sender_avatar_url(state, user, chat_id, &storage, sender)
         }
         _ => None,
     };
@@ -11127,19 +11130,25 @@ async fn resolve_chat_avatar(
     chat: &Chat,
     refresh: bool,
 ) -> Result<Vec<u8>, AppError> {
+    // clip pal has no bridged profile photo; a DM with it always shows the
+    // bundled mark, even if a stale disk cache predates a rebrand. Refresh the
+    // cache (and drop any old resized variants) whenever the bytes differ.
+    if is_assistant_chat(state, chat).await? {
+        let bytes = crate::assistant::AVATAR_PNG;
+        let up_to_date = storage
+            .cached_avatar(chat.id)
+            .is_some_and(|cached| cached.as_slice() == bytes);
+        if !up_to_date {
+            if let Err(error) = storage.store_avatar(chat.id, bytes) {
+                tracing::debug!(%error, "could not cache the assistant avatar");
+            }
+        }
+        return Ok(bytes.to_vec());
+    }
     if refresh {
         storage.clear_avatar_missing(chat.id);
     } else if let Some(bytes) = storage.cached_avatar(chat.id) {
         return Ok(bytes);
-    }
-    // clip pal has no bridged profile photo; a DM with it shows the bundled
-    // mark instead. Cache it like a fetched photo so later requests stay cheap.
-    if is_assistant_chat(state, chat).await? {
-        let bytes = crate::assistant::AVATAR_PNG;
-        if let Err(error) = storage.store_avatar(chat.id, bytes) {
-            tracing::debug!(%error, "could not cache the assistant avatar");
-        }
-        return Ok(bytes.to_vec());
     }
     if !refresh && storage.avatar_known_missing(chat.id) {
         return Err(AppError::not_found("avatar not available"));
@@ -11187,7 +11196,7 @@ async fn resolve_chat_avatar(
 ///
 /// The room id carries both participant ids, so this needs no extra table and
 /// works for either side's copy of the conversation.
-async fn is_assistant_chat(state: &Arc<AppState>, chat: &Chat) -> Result<bool, AppError> {
+async fn is_assistant_chat(state: &AppState, chat: &Chat) -> Result<bool, AppError> {
     let Some((first, second)) = chat
         .remote_id
         .as_deref()
@@ -11371,16 +11380,38 @@ fn notification_token(secret: &str, domain: &[u8], user_id: Uuid, target_id: Uui
     token
 }
 
+/// A short digest of avatar bytes used as the notification URL's cache-busting
+/// `?v=` parameter. It changes whenever the bytes change, so Android's
+/// in-process `FACE_CACHE` (keyed only by URL) and the HTTP cache both pick up
+/// a new image instead of holding a stale bitmap.
+fn avatar_version(bytes: &[u8]) -> String {
+    crypto::sha256_hex(bytes)[..16].to_owned()
+}
+
 /// The image a push banner can show for this chat, when that is safe to serve
 /// without a session. `None` disables the image and keeps the plain banner.
-fn notification_avatar_url(state: &AppState, user: &User, chat_id: Uuid) -> Option<String> {
+async fn notification_avatar_url(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+) -> Option<String> {
     let base = state.config.public_url.trim_end_matches('/');
     if base.is_empty() {
         return None;
     }
+    let chat_id = chat.id;
     let token = notification_avatar_token(&state.config.bridge_token, user.id, chat_id);
+    let version = if is_assistant_chat(state, chat).await.unwrap_or(false) {
+        avatar_version(crate::assistant::AVATAR_PNG)
+    } else {
+        storage
+            .cached_avatar(chat_id)
+            .map(|bytes| avatar_version(&bytes))
+            .unwrap_or_else(|| "0".to_owned())
+    };
     Some(format!(
-        "{base}/api/v1/notify/avatar/{}/{chat_id}/{token}",
+        "{base}/api/v1/notify/avatar/{}/{chat_id}/{token}?v={version}",
         user.id
     ))
 }
@@ -11390,6 +11421,7 @@ fn notification_sender_avatar_url(
     state: &AppState,
     user: &User,
     chat_id: Uuid,
+    storage: &UserStorage,
     sender: &str,
 ) -> Option<String> {
     let base = state.config.public_url.trim_end_matches('/');
@@ -11397,8 +11429,12 @@ fn notification_sender_avatar_url(
         return None;
     }
     let token = notification_sender_token(&state.config.bridge_token, user.id, chat_id, sender);
+    let version = storage
+        .cached_sender_avatar(sender)
+        .map(|bytes| avatar_version(&bytes))
+        .unwrap_or_else(|| "0".to_owned());
     Some(format!(
-        "{base}/api/v1/notify/sender/{}/{chat_id}/{}/{token}",
+        "{base}/api/v1/notify/sender/{}/{chat_id}/{}/{token}?v={version}",
         user.id,
         hex_encode(sender)
     ))
@@ -16646,10 +16682,44 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        // The banner URL the push carries points at that same route.
-        let url = notification_avatar_url(&server.state, &user, chat.id).expect("url");
+        // The banner URL the push carries points at that same route, with a
+        // content-derived version so clients see a fresh URL after changes.
+        let url = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("url");
         assert!(url.starts_with(&server.state.config.public_url), "{url}");
         assert!(url.contains(&sig), "{url}");
+        let expected_version = avatar_version(&tiny_png());
+        assert!(url.ends_with(&format!("?v={expected_version}")), "{url}");
+
+        // The route accepts the version query parameter.
+        let versioned = format!("{uri}?v={expected_version}");
+        let (status, _, bytes) = server
+            .raw(
+                Request::builder()
+                    .uri(&versioned)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+
+        // Changing the cached bytes changes the version query.
+        storage
+            .store_avatar(chat.id, crate::assistant::AVATAR_PNG)
+            .expect("new avatar");
+        let changed = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("url");
+        assert_ne!(url, changed, "avatar URL must change with the bytes");
+        assert!(
+            changed.ends_with(&format!(
+                "?v={}",
+                avatar_version(crate::assistant::AVATAR_PNG)
+            )),
+            "{changed}"
+        );
     }
 
     #[tokio::test]
@@ -16712,19 +16782,25 @@ mod tests {
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
         }
 
-        // The URL the push carries is the same route, with the sender hexed.
-        let url =
-            notification_sender_avatar_url(&server.state, &user, chat.id, sender).expect("url");
+        // The URL the push carries is the same route, with the sender hexed
+        // and a version derived from the cached photo bytes.
+        let url = notification_sender_avatar_url(&server.state, &user, chat.id, &storage, sender)
+            .expect("url");
         assert!(url.starts_with(&server.state.config.public_url), "{url}");
         assert!(url.contains(&sig), "{url}");
         assert!(url.contains(&hex_encode(sender)), "{url}");
+        assert!(
+            url.ends_with(&format!("?v={}", avatar_version(&tiny_png()))),
+            "{url}"
+        );
 
         // Two senders in the same chat must never share a signed URL: the
         // token is over the sender id, so a reused URL would show one face on
         // every row (Jachym's screenshot).
         let other = "15550002222@s.whatsapp.net";
         let other_url =
-            notification_sender_avatar_url(&server.state, &user, chat.id, other).expect("url");
+            notification_sender_avatar_url(&server.state, &user, chat.id, &storage, other)
+                .expect("url");
         assert_ne!(url, other_url);
         assert!(!other_url.contains(&sig), "{other_url}");
         assert!(other_url.contains(&hex_encode(other)), "{other_url}");
@@ -36351,7 +36427,7 @@ mod tests {
     #[tokio::test]
     async fn the_assistant_chat_shows_its_bundled_avatar() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
         let (status, chat) = server
             .json(json_request(
                 Method::POST,
@@ -36362,6 +36438,12 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{chat}");
         let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let id: Uuid = chat_id.parse().expect("chat uuid");
+        let storage = server.state.storage_for(&alice).await.expect("storage");
+
+        // A stale disk cache from an older bundled mark (or a previous brand)
+        // must never win over the current asset.
+        storage.store_avatar(id, &tiny_png()).expect("stale avatar");
 
         let (status, headers, bytes) = server
             .raw(get_request(
@@ -36374,6 +36456,38 @@ mod tests {
             headers.get(CONTENT_TYPE).expect("content type"),
             "image/png"
         );
+        assert_eq!(bytes, crate::assistant::AVATAR_PNG);
+        assert_eq!(
+            storage.cached_avatar(id).expect("refreshed cache"),
+            crate::assistant::AVATAR_PNG,
+            "stale cached assistant avatar must be overwritten"
+        );
+
+        // The notification URL is versioned by the bundled asset, not the
+        // stale cache, and its route serves the current mark.
+        let chat_model = storage.get_chat(id).await.expect("chat").expect("chat");
+        let url = notification_avatar_url(&server.state, &alice, &storage, &chat_model)
+            .await
+            .expect("url");
+        assert!(
+            url.ends_with(&format!(
+                "?v={}",
+                avatar_version(crate::assistant::AVATAR_PNG)
+            )),
+            "{url}"
+        );
+        let path = url
+            .strip_prefix(server.state.config.public_url.trim_end_matches('/'))
+            .expect("public prefix");
+        let (status, _, bytes) = server
+            .raw(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(bytes, crate::assistant::AVATAR_PNG);
 
         // The second request is served from the cached copy, byte-identical.
