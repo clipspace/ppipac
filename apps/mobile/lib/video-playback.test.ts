@@ -4,10 +4,15 @@ import {
   createPlaybackArbiter,
   clampPlaybackTime,
   formatPlaybackClock,
+  isScrubbableDuration,
+  isStaleSeekTimeUpdate,
   playbackProgress,
   playbackToggle,
   reducePlayback,
   scrubTimeAt,
+  scrubTimeForDrag,
+  SEEK_TIME_GUARD_MS,
+  shouldEmitLiveSeek,
   shouldLoopClip,
   videoAspectRatio,
   videoFitRatio,
@@ -77,6 +82,48 @@ describe("clip seek math", () => {
     expect(scrubTimeAt(-10, 100, 20)).toBe(0);
     expect(scrubTimeAt(200, 100, 20)).toBe(20);
     expect(scrubTimeAt(50, 0, 20)).toBe(0);
+    expect(scrubTimeAt(50, 100, 0)).toBe(0);
+    expect(scrubTimeAt(50, 100, Number.NaN)).toBe(0);
+    expect(scrubTimeAt(Number.NaN, 100, 20)).toBe(0);
+    expect(scrubTimeAt(50, Number.NaN, 20)).toBe(0);
+    expect(scrubTimeAt(50, 100, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("maps a drag using the touch-down x plus its translation", () => {
+    expect(scrubTimeForDrag(25, 25, 100, 20)).toBe(10);
+    expect(scrubTimeForDrag(25, -100, 100, 20)).toBe(0);
+    expect(scrubTimeForDrag(75, 100, 100, 20)).toBe(20);
+    expect(scrubTimeForDrag(50, 10, 0, 20)).toBe(0);
+    expect(scrubTimeForDrag(50, 10, 100, 0)).toBe(0);
+    expect(scrubTimeForDrag(Number.NaN, 10, 100, 20)).toBe(0);
+    expect(scrubTimeForDrag(50, Number.NaN, 100, 20)).toBe(0);
+  });
+
+  it("disables scrubbing for unknown or live durations", () => {
+    expect(isScrubbableDuration(12.5)).toBe(true);
+    expect(isScrubbableDuration(12.5, true)).toBe(false);
+    expect(isScrubbableDuration(0)).toBe(false);
+    expect(isScrubbableDuration(-1)).toBe(false);
+    expect(isScrubbableDuration(Number.NaN)).toBe(false);
+    expect(isScrubbableDuration(Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  it("throttles live seeks and lets the first move through", () => {
+    expect(shouldEmitLiveSeek(1000, Number.NEGATIVE_INFINITY)).toBe(true);
+    expect(shouldEmitLiveSeek(1000, 0)).toBe(true);
+    expect(shouldEmitLiveSeek(1069, 1000)).toBe(false);
+    expect(shouldEmitLiveSeek(1070, 1000)).toBe(true);
+    expect(shouldEmitLiveSeek(Number.NaN, 1000)).toBe(false);
+    expect(shouldEmitLiveSeek(1000, 0, 0)).toBe(true);
+  });
+
+  it("ignores stale time updates shortly after a seek but accepts fresh ones", () => {
+    expect(isStaleSeekTimeUpdate(2, 10, 50)).toBe(true);
+    expect(isStaleSeekTimeUpdate(10.2, 10, 50)).toBe(false);
+    expect(isStaleSeekTimeUpdate(9.8, 10, 50)).toBe(false);
+    expect(isStaleSeekTimeUpdate(2, 10, SEEK_TIME_GUARD_MS + 1)).toBe(false);
+    expect(isStaleSeekTimeUpdate(Number.NaN, 10, 50)).toBe(false);
+    expect(isStaleSeekTimeUpdate(2, 10, -1)).toBe(false);
   });
 });
 

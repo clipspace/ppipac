@@ -18,7 +18,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
-  PanResponder,
   Pressable,
   StyleSheet,
   View,
@@ -34,18 +33,36 @@ import { type ViewerDirection } from "@/lib/media-viewer-queue";
 import {
   clampPlaybackTime,
   formatPlaybackClock,
-  playbackProgress,
+  isStaleSeekTimeUpdate,
   playbackToggle,
-  scrubTimeAt,
+  shouldEmitLiveSeek,
   sharedPlaybackArbiter,
   shouldLoopClip,
 } from "@/lib/video-playback";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
+import { VideoScrubber } from "./ui/video-scrubber";
 import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 
 type VideoModule = typeof import("expo-video");
+type VideoPlayerInstance = ReturnType<VideoModule["useVideoPlayer"]>;
+
+/**
+ * expo-video's scrubbing mode suppresses Android playback during rapid seeks
+ * and asks iOS to pause; older native builds may lack the property, so keep a
+ * failure from breaking ordinary pausing/seeking.
+ */
+function setScrubbingMode(player: VideoPlayerInstance, enabled: boolean) {
+  try {
+    player.scrubbingModeOptions = {
+      ...(player.scrubbingModeOptions ?? {}),
+      scrubbingModeEnabled: enabled,
+    };
+  } catch {
+    // Native build without scrubbing mode: pause + seek still works.
+  }
+}
 
 function loadVideoModule(): VideoModule | null {
   try {
@@ -62,9 +79,6 @@ export const inlineVideoAvailable = videoModule !== null;
 
 /** Shared across the app, so only one clip plays at a time. */
 const playback = sharedPlaybackArbiter;
-
-/** Keyboard/accessibility seek step on the scrub bar. */
-const ACCESSIBILITY_SEEK_SECONDS = 5;
 
 export interface FullscreenVideoProps {
   /** Stable key for playback arbitration (the message id). */
@@ -178,6 +192,10 @@ function FullscreenVideoBody({
   const [currentTime, setCurrentTime] = useState(0);
   const [scrubSeconds, setScrubSeconds] = useState<number | null>(null);
   const scrubbingRef = useRef(false);
+  const scrubWasPlayingRef = useRef(false);
+  const liveSeekAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const pendingSeekRef = useRef<number | null>(null);
+  const seekGuardRef = useRef<{ target: number; at: number } | null>(null);
 
   // Pause when the viewer closes, the screen loses focus, or the app goes to
   // the background. Resuming is always an explicit tap; closing never resumes
@@ -193,13 +211,24 @@ function FullscreenVideoBody({
     return () => subscription.remove();
   }, []);
   const enabled = active && isFocused && appActive;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   // Register with the single-player arbiter and give the slot back on unmount.
   useEffect(() => {
-    playback.register(id, () => player.pause());
+    playback.register(id, () => {
+      // Another player took over: a scrub in progress must not resume us.
+      scrubWasPlayingRef.current = false;
+      player.pause();
+    });
     return () => {
       player.pause();
       playback.unregister(id);
+      scrubbingRef.current = false;
+      scrubWasPlayingRef.current = false;
+      pendingSeekRef.current = null;
+      seekGuardRef.current = null;
+      setScrubbingMode(player, false);
     };
   }, [id, player]);
 
@@ -207,6 +236,12 @@ function FullscreenVideoBody({
     if (enabled) return;
     player.pause();
     playback.requestPause(id);
+    if (scrubbingRef.current) {
+      scrubbingRef.current = false;
+      scrubWasPlayingRef.current = false;
+      setScrubSeconds(null);
+      setScrubbingMode(player, false);
+    }
   }, [enabled, id, player]);
 
   // Autoplay once when the viewer opens (with sound). The arbiter claims the
@@ -242,13 +277,30 @@ function FullscreenVideoBody({
   useEffect(() => {
     if (status !== "readyToPlay") return;
     const loaded = player.duration;
-    if (!Number.isFinite(loaded) || loaded <= 0 || loaded === duration) return;
-    setDuration(loaded);
-    player.loop = shouldLoopClip(loaded);
+    if (Number.isFinite(loaded) && loaded > 0 && loaded !== duration) {
+      setDuration(loaded);
+      player.loop = shouldLoopClip(loaded);
+    }
+    // A scrub that finished before the clip was ready is applied now.
+    const pending = pendingSeekRef.current;
+    if (pending !== null) {
+      pendingSeekRef.current = null;
+      const next = clampPlaybackTime(pending, loaded || duration);
+      seekGuardRef.current = { target: next, at: Date.now() };
+      player.currentTime = next;
+      setCurrentTime(next);
+    }
   }, [duration, player, status]);
 
   useEventListener(player, "timeUpdate", ({ currentTime: next }) => {
     if (scrubbingRef.current) return;
+    const guard = seekGuardRef.current;
+    if (guard) {
+      if (isStaleSeekTimeUpdate(next, guard.target, Date.now() - guard.at)) {
+        return;
+      }
+      seekGuardRef.current = null;
+    }
     setCurrentTime(clampPlaybackTime(next, player.duration || duration));
   });
 
@@ -273,15 +325,59 @@ function FullscreenVideoBody({
   }
 
   function beginScrub() {
+    if (scrubbingRef.current) return;
     scrubbingRef.current = true;
+    scrubWasPlayingRef.current =
+      player.playing || (isPlaying && playback.activeId() === id);
+    liveSeekAtRef.current = Number.NEGATIVE_INFINITY;
+    setScrubbingMode(player, true);
+    if (player.playing || isPlaying) {
+      player.pause();
+      playback.requestPause(id);
+    }
+  }
+
+  function handleScrubChange(seconds: number | null) {
+    if (seconds === null) {
+      setScrubSeconds(null);
+      return;
+    }
+    setScrubSeconds(seconds);
+    // Live preview while the finger drags, throttled so rapid seeks do not
+    // queue up behind each other on the decoder.
+    if (status === "readyToPlay" && duration > 0) {
+      const now = Date.now();
+      if (shouldEmitLiveSeek(now, liveSeekAtRef.current)) {
+        liveSeekAtRef.current = now;
+        player.currentTime = seconds;
+      }
+    }
   }
 
   function seekTo(seconds: number) {
     const next = clampPlaybackTime(seconds, duration);
+    const wasScrubbing = scrubbingRef.current;
     scrubbingRef.current = false;
     setScrubSeconds(null);
     setCurrentTime(next);
-    player.currentTime = next;
+    seekGuardRef.current = { target: next, at: Date.now() };
+    if (status === "readyToPlay") {
+      pendingSeekRef.current = null;
+      player.currentTime = next;
+    } else {
+      pendingSeekRef.current = next;
+    }
+    if (wasScrubbing) {
+      const resume = scrubWasPlayingRef.current;
+      scrubWasPlayingRef.current = false;
+      setScrubbingMode(player, false);
+      // Resume only the playback the scrub interrupted: a manual pause before
+      // the drag stays paused, and leaving the viewer never resumes.
+      if (resume && enabledRef.current) {
+        playback.requestPlay(id);
+        player.play();
+      }
+    }
   }
 
   const onPauseForDismissRef = useRef<() => void>(() => {});
@@ -419,8 +515,9 @@ function FullscreenVideoBody({
             duration={duration}
             label={t("a11y.seekLabel", { label })}
             onScrubStart={beginScrub}
-            onScrubChange={setScrubSeconds}
+            onScrubChange={handleScrubChange}
             onSeek={seekTo}
+            variant="viewer"
           />
 
           <Pressable
@@ -438,111 +535,6 @@ function FullscreenVideoBody({
           </Pressable>
         </View>
       ) : null}
-    </View>
-  );
-}
-
-function VideoScrubber({
-  position,
-  duration,
-  label,
-  onScrubStart,
-  onScrubChange,
-  onSeek,
-}: {
-  position: number;
-  duration: number;
-  label: string;
-  onScrubStart: () => void;
-  onScrubChange: (seconds: number | null) => void;
-  onSeek: (seconds: number) => void;
-}) {
-  const [dragSeconds, setDragSeconds] = useState<number | null>(null);
-  const widthRef = useRef(0);
-  const dragRef = useRef<number | null>(null);
-  const latest = useRef({ duration, onScrubStart, onScrubChange, onSeek });
-  latest.current = { duration, onScrubStart, onScrubChange, onSeek };
-
-  const responder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_event, gesture) =>
-        Math.abs(gesture.dx) > Math.abs(gesture.dy),
-      onPanResponderGrant: (event) => {
-        const next = scrubTimeAt(
-          event.nativeEvent.locationX,
-          widthRef.current,
-          latest.current.duration,
-        );
-        dragRef.current = next;
-        setDragSeconds(next);
-        latest.current.onScrubStart();
-        latest.current.onScrubChange(next);
-      },
-      onPanResponderMove: (event) => {
-        const next = scrubTimeAt(
-          event.nativeEvent.locationX,
-          widthRef.current,
-          latest.current.duration,
-        );
-        dragRef.current = next;
-        setDragSeconds(next);
-        latest.current.onScrubChange(next);
-      },
-      onPanResponderRelease: () => {
-        const next = dragRef.current;
-        dragRef.current = null;
-        setDragSeconds(null);
-        if (next !== null) latest.current.onSeek(next);
-      },
-      onPanResponderTerminate: () => {
-        const next = dragRef.current;
-        dragRef.current = null;
-        setDragSeconds(null);
-        if (next !== null) latest.current.onSeek(next);
-      },
-    }),
-  ).current;
-
-  const shown = dragSeconds ?? position;
-  const progress = playbackProgress(shown, duration);
-
-  function nudge(delta: number) {
-    onSeek(clampPlaybackTime(position + delta, duration));
-  }
-
-  return (
-    <View
-      {...responder.panHandlers}
-      onLayout={(event) => {
-        widthRef.current = event.nativeEvent.layout.width;
-      }}
-      hitSlop={{ top: 14, bottom: 14, left: 4, right: 4 }}
-      style={styles.scrubber}
-      accessibilityRole="adjustable"
-      accessibilityLabel={label}
-      accessibilityValue={{
-        min: 0,
-        max: Math.round(duration),
-        now: Math.round(shown),
-        text: `${formatPlaybackClock(shown)} of ${formatPlaybackClock(duration)}`,
-      }}
-      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-      onAccessibilityAction={(event) => {
-        const action = event.nativeEvent.actionName;
-        if (action === "increment") {
-          nudge(ACCESSIBILITY_SEEK_SECONDS);
-        } else if (action === "decrement") {
-          nudge(-ACCESSIBILITY_SEEK_SECONDS);
-        }
-      }}
-    >
-      <View style={styles.scrubberTrack} pointerEvents="none">
-        <View style={[styles.scrubberFill, { width: `${progress * 100}%` }]} />
-        <View
-          style={[styles.scrubberThumb, { left: `${progress * 100}%` }]}
-        />
-      </View>
     </View>
   );
 }
@@ -606,7 +598,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 4,
     borderRadius: 12,
     backgroundColor: "rgba(0,0,0,0.6)",
   },
@@ -620,30 +612,5 @@ const styles = StyleSheet.create({
     fontFamily: fonts.uiMedium,
     fontVariant: ["tabular-nums"],
     fontSize: 12,
-  },
-  scrubber: {
-    flex: 1,
-    minWidth: 48,
-    height: 28,
-    justifyContent: "center",
-  },
-  scrubberTrack: {
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: "rgba(255,255,255,0.28)",
-  },
-  scrubberFill: {
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: colors.text,
-  },
-  scrubberThumb: {
-    position: "absolute",
-    top: -4.5,
-    width: 12,
-    height: 12,
-    marginLeft: -6,
-    borderRadius: 6,
-    backgroundColor: colors.text,
   },
 });

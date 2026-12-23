@@ -37,7 +37,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
-import { useEvent } from "expo";
+import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
 import Animated, {
   cancelAnimation,
@@ -54,6 +54,7 @@ import { AppText } from "@/components/ui/app-text";
 import { TextButton } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { VideoScrubber } from "@/components/ui/video-scrubber";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import {
@@ -112,9 +113,27 @@ import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { motion } from "@/lib/motion";
 import { colors, fonts, radius, space } from "@/lib/theme";
 import type { UpdateNetwork } from "@/lib/update-network";
-import { sharedPlaybackArbiter } from "@/lib/video-playback";
+import {
+  clampPlaybackTime,
+  isScrubbableDuration,
+  isStaleSeekTimeUpdate,
+  sharedPlaybackArbiter,
+  shouldEmitLiveSeek,
+} from "@/lib/video-playback";
 
 type VideoModule = typeof import("expo-video");
+type ReelPlayerInstance = ReturnType<VideoModule["useVideoPlayer"]>;
+
+function setReelScrubbingMode(player: ReelPlayerInstance, enabled: boolean) {
+  try {
+    player.scrubbingModeOptions = {
+      ...(player.scrubbingModeOptions ?? {}),
+      scrubbingModeEnabled: enabled,
+    };
+  } catch {
+    // Native build without scrubbing mode: pause + seek still works.
+  }
+}
 
 function loadVideoModule(): VideoModule | null {
   try {
@@ -481,6 +500,19 @@ function mediaLabel(post: FeedPost, media: FeedPostMedia | null): string {
   });
 }
 
+interface ReelVideoControl {
+  beginScrub(): void;
+  seekLive(seconds: number): void;
+  seekTo(seconds: number): void;
+}
+
+interface ReelPlaybackState {
+  currentTime: number;
+  duration: number;
+  ready: boolean;
+  isLive: boolean;
+}
+
 function ReelVideoPlayer({
   video,
   videoUri,
@@ -494,6 +526,9 @@ function ReelVideoPlayer({
   interrupted,
   muted,
   paused,
+  scrubbing,
+  controlRef,
+  onPlaybackState,
   onError,
 }: {
   video: VideoModule;
@@ -508,17 +543,34 @@ function ReelVideoPlayer({
   interrupted: boolean;
   muted: boolean;
   paused: boolean;
+  scrubbing: boolean;
+  controlRef: { current: ReelVideoControl | null };
+  onPlaybackState?: (state: ReelPlaybackState) => void;
   onError: (message: string | null) => void;
 }) {
   const { t } = useI18n();
   const player = video.useVideoPlayer(videoUri, (instance) => {
     instance.loop = true;
     instance.muted = muted;
+    instance.timeUpdateEventInterval = 0.25;
   });
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
   const [firstFrame, setFirstFrame] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [isLive, setIsLive] = useState(false);
+  const scrubbingRef = useRef(scrubbing);
+  const durationRef = useRef(0);
+  durationRef.current = duration;
+  const pendingSeekRef = useRef<number | null>(null);
+  const seekGuardRef = useRef<{ target: number; at: number } | null>(null);
+
+  useEffect(() => {
+    scrubbingRef.current = scrubbing;
+  }, [scrubbing]);
 
   useEffect(() => {
     player.muted = muted;
@@ -533,8 +585,95 @@ function ReelVideoPlayer({
     return () => {
       player.pause();
       playback.unregister(playbackId);
+      scrubbingRef.current = false;
+      pendingSeekRef.current = null;
+      seekGuardRef.current = null;
+      setReelScrubbingMode(player, false);
     };
   }, [playbackId, player]);
+
+  useEventListener(player, "sourceLoad", ({ duration: loaded }) => {
+    if (Number.isFinite(loaded) && loaded > 0) setDuration(loaded);
+    setIsLive(Boolean(player.isLive));
+  });
+
+  useEffect(() => {
+    if (status === "readyToPlay") {
+      setReady(true);
+      const loaded = player.duration;
+      if (Number.isFinite(loaded) && loaded > 0) setDuration(loaded);
+      setIsLive(Boolean(player.isLive));
+      const pending = pendingSeekRef.current;
+      if (pending !== null) {
+        pendingSeekRef.current = null;
+        const next = clampPlaybackTime(pending, loaded || durationRef.current);
+        seekGuardRef.current = { target: next, at: Date.now() };
+        player.currentTime = next;
+        setCurrentTime(next);
+      }
+    } else if (status === "idle" || status === "error") {
+      setReady(false);
+    }
+  }, [player, status]);
+
+  useEventListener(player, "timeUpdate", ({ currentTime: next }) => {
+    if (scrubbingRef.current) return;
+    const guard = seekGuardRef.current;
+    if (guard) {
+      if (isStaleSeekTimeUpdate(next, guard.target, Date.now() - guard.at)) {
+        return;
+      }
+      seekGuardRef.current = null;
+    }
+    setCurrentTime(
+      clampPlaybackTime(next, player.duration || durationRef.current),
+    );
+  });
+
+  useEffect(() => {
+    setReelScrubbingMode(player, scrubbing);
+    if (scrubbing) {
+      scrubbingRef.current = true;
+      player.pause();
+    }
+  }, [player, scrubbing]);
+
+  useEffect(() => {
+    const control: ReelVideoControl = {
+      beginScrub() {
+        scrubbingRef.current = true;
+        setReelScrubbingMode(player, true);
+        player.pause();
+      },
+      seekLive(seconds) {
+        const next = clampPlaybackTime(seconds, durationRef.current);
+        seekGuardRef.current = { target: next, at: Date.now() };
+        player.currentTime = next;
+        setCurrentTime(next);
+      },
+      seekTo(seconds) {
+        const next = clampPlaybackTime(seconds, durationRef.current);
+        scrubbingRef.current = false;
+        setCurrentTime(next);
+        seekGuardRef.current = { target: next, at: Date.now() };
+        if (player.status === "readyToPlay") {
+          pendingSeekRef.current = null;
+          setReelScrubbingMode(player, false);
+          player.currentTime = next;
+        } else {
+          pendingSeekRef.current = next;
+        }
+      },
+    };
+    controlRef.current = control;
+    return () => {
+      if (controlRef.current === control) controlRef.current = null;
+    };
+  }, [controlRef, player]);
+
+  useEffect(() => {
+    onPlaybackState?.({ currentTime, duration, ready, isLive });
+  }, [currentTime, duration, isLive, onPlaybackState, ready]);
 
   const eligible = reelShouldPlay(
     index,
@@ -542,7 +681,7 @@ function ReelVideoPlayer({
     appActive && !interrupted,
     screenFocused,
   );
-  const shouldPlay = eligible && !paused;
+  const shouldPlay = eligible && !paused && !scrubbing;
   useEffect(() => {
     if (shouldPlay) {
       playback.requestPlay(playbackId);
@@ -820,6 +959,10 @@ function ReelPage({
 
   const [resolved, setResolved] = useState<ResolvedReelMedia | null>(null);
   const [paused, setPaused] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
+  const [playback, setPlayback] = useState<ReelPlaybackState | null>(null);
+  const videoControlRef = useRef<ReelVideoControl | null>(null);
+  const liveSeekAtRef = useRef(Number.NEGATIVE_INFINITY);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -880,11 +1023,15 @@ function ReelPage({
   // A manual pause lasts only while this reel is the eligible active page;
   // scrolling away, backgrounding or blurring resets it so returning autoplays.
   useEffect(() => {
-    if (!eligible) setPaused(false);
+    if (!eligible) {
+      setPaused(false);
+      setScrubbing(false);
+    }
   }, [eligible]);
 
   useEffect(() => {
     setPaused(false);
+    setScrubbing(false);
     setVideoError(null);
     setAttempt(0);
     setExpanded(false);
@@ -894,6 +1041,8 @@ function ReelPage({
     if (!nearActive) {
       setVideoError(null);
       setPaused(false);
+      setScrubbing(false);
+      setPlayback(null);
     }
   }, [nearActive]);
 
@@ -1038,6 +1187,26 @@ function ReelPage({
     onOpenActions(post);
   }, [onOpenActions, post]);
 
+  const handleScrubStart = useCallback(() => {
+    liveSeekAtRef.current = Number.NEGATIVE_INFINITY;
+    setScrubbing(true);
+    videoControlRef.current?.beginScrub();
+  }, []);
+
+  const handleScrubChange = useCallback((seconds: number | null) => {
+    if (seconds === null) return;
+    const now = Date.now();
+    if (shouldEmitLiveSeek(now, liveSeekAtRef.current)) {
+      liveSeekAtRef.current = now;
+      videoControlRef.current?.seekLive(seconds);
+    }
+  }, []);
+
+  const handleScrubSeek = useCallback((seconds: number) => {
+    videoControlRef.current?.seekTo(seconds);
+    setScrubbing(false);
+  }, []);
+
   const resolvedReady = resolved && resolved.key === pageKey ? resolved : null;
   const posterUri = resolvedReady ? (resolvedReady.poster ?? rawPoster) : null;
   const videoUri = resolvedReady ? (resolvedReady.video ?? rawVideo) : null;
@@ -1130,6 +1299,9 @@ function ReelPage({
         interrupted={interrupted}
         muted={muted}
         paused={paused}
+        scrubbing={scrubbing}
+        controlRef={videoControlRef}
+        onPlaybackState={isActive ? setPlayback : undefined}
         onError={setVideoError}
       />
     );
@@ -1246,6 +1418,32 @@ function ReelPage({
             </TextButton>
           </View>
         </View>
+      ) : null}
+
+      {isActive &&
+      isVideo &&
+      Boolean(videoUri) &&
+      Boolean(resolvedReady) &&
+      Boolean(videoModule) &&
+      !videoError &&
+      playback ? (
+        <VideoScrubber
+          variant="reels"
+          style={styles.reelScrubber}
+          position={playback.currentTime}
+          duration={playback.duration}
+          label={t("a11y.seekLabel", { label })}
+          disabled={
+            !playback.ready ||
+            !isScrubbableDuration(playback.duration, playback.isLive)
+          }
+          onScrubStart={handleScrubStart}
+          onScrubChange={handleScrubChange}
+          onSeek={handleScrubSeek}
+          trackColor="rgba(255,255,255,0.28)"
+          fillColor={REEL_INK}
+          thumbColor={REEL_INK}
+        />
       ) : null}
 
       <View style={styles.rail} pointerEvents="box-none">
@@ -1940,6 +2138,13 @@ const styles = StyleSheet.create({
     height: REEL_BOTTOM_SCRIM_ALPHAS.length * REEL_BOTTOM_SCRIM_BAND_HEIGHT,
   },
 
+  reelScrubber: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+
   centerOverlay: {
     position: "absolute",
     top: 0,
@@ -2047,7 +2252,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 14,
     right: REEL_BOTTOM_INFO_RIGHT,
-    bottom: 16,
+    bottom: 26,
     gap: 5,
   },
   authorRow: {
