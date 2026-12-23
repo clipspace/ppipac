@@ -54,6 +54,12 @@ export interface MetaCredentials {
   password: string | null;
   /** Serialized `instagram-private-api` state (cookies + device). */
   session: string | null;
+  /**
+   * Server-managed monotonic generation of the stored credentials. Incremented
+   * on every login and persisted session rotation; used for CAS updates and to
+   * tell a rotated-session push from a genuinely new login.
+   */
+  credentials_version: number;
   app_id: string | null;
   app_secret: string;
   verify_token: string;

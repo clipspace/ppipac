@@ -293,7 +293,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/accounts/{account_id}/instagram/credentials",
-            put(internal_account_update_instagram_credentials),
+            get(internal_account_get_instagram_credentials)
+                .put(internal_account_update_instagram_credentials),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -7205,6 +7206,25 @@ async fn instagram_media_save(
     Ok(Json(response))
 }
 
+/// Stored generation of an account's credentials. Older blobs lack the field
+/// and behave as version 0 until the first login or rotated-session update.
+fn credential_version(credentials: &Value) -> u64 {
+    credentials
+        .get("credentials_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// Set the next monotonic credentials generation on a blob and return it.
+fn bump_credential_version(credentials: &mut Value) -> Result<u64, AppError> {
+    let next = credential_version(credentials).saturating_add(1);
+    let object = credentials
+        .as_object_mut()
+        .ok_or_else(|| AppError::bad_request("credentials must be an object"))?;
+    object.insert("credentials_version".to_owned(), Value::from(next));
+    Ok(next)
+}
+
 /// The sign-in mode requested by an account's credentials. Missing means `bot`
 /// so credentials written before user sessions existed keep working.
 fn credential_mode(credentials: &Value) -> Result<&'static str, AppError> {
@@ -7750,7 +7770,7 @@ async fn run_account_login(
     .map_err(login_bridge_error)?;
 
     if result.state == "connected" {
-        persist_login_credentials(&storage, &account, result.credentials.as_ref())?;
+        persist_login_credentials(&state, &storage, &account, result.credentials.as_ref()).await?;
         // Starting the bridge can synchronise a provider inbox and take many
         // seconds. The sign-in itself is already finished and the credentials
         // are stored, so do not hold the login response open — the background
@@ -7936,7 +7956,7 @@ async fn account_login_qr_status(
         .await
         .map_err(login_bridge_error)?;
     if result.state == "connected" {
-        persist_login_credentials(&storage, &account, result.credentials.as_ref())?;
+        persist_login_credentials(&state, &storage, &account, result.credentials.as_ref()).await?;
         let updated = start_account_bridge(&state, &session.user, &account).await?;
         broadcast_account(&state, session.user.id, &updated);
     }
@@ -7962,7 +7982,12 @@ fn login_bridge_error(error: crate::bridge::BridgeError) -> AppError {
     }
 }
 
-fn persist_login_credentials(
+/// Persist the credential blob returned by a successful interactive login.
+/// For Instagram user accounts the write is serialized with rotated-session
+/// updates and increments the monotonic `credentials_version`, so a concurrent
+/// old-session push can never overwrite the fresh login.
+async fn persist_login_credentials(
+    state: &AppState,
     storage: &UserStorage,
     account: &BridgeAccount,
     credentials: Option<&Value>,
@@ -7977,7 +8002,28 @@ fn persist_login_credentials(
     if blob.to_string().len() >= CREDS_MAX_BYTES {
         return Err(AppError::payload_too_large("credentials are too large"));
     }
-    storage.write_account_credentials(account.id, account.source, blob)
+    let mut blob = blob.clone();
+    if account.source == Source::Instagram && credential_mode(&blob)? == "user" {
+        let lock = state.account_credentials_lock(account.id).await;
+        let _guard = lock.lock().await;
+        let current_version = storage
+            .read_account_credentials(account.id, account.source)
+            .ok()
+            .map(|existing| credential_version(&existing))
+            .unwrap_or(0);
+        let next_version = current_version.saturating_add(1);
+        if let Some(object) = blob.as_object_mut() {
+            object.insert("credentials_version".to_owned(), Value::from(next_version));
+        }
+        storage.write_account_credentials(account.id, account.source, &blob)?;
+        state
+            .db
+            .set_bridge_account_credentials_version(account.id, next_version)
+            .await?;
+    } else {
+        storage.write_account_credentials(account.id, account.source, &blob)?;
+    }
+    Ok(())
 }
 
 async fn stop_account(
@@ -15285,18 +15331,67 @@ async fn internal_account_upload_media(
 #[derive(Debug, Deserialize)]
 struct InstagramSessionUpdateInput {
     session: String,
+    /// Credentials generation the bridge's session was based on. The update is
+    /// applied only while this still matches the stored version (CAS).
+    base_version: u64,
+}
+
+/// Read the current rotated session blob and its generation. Used by the
+/// bridge to reconcile after a stale update (for example an old session racing
+/// a fresh login).
+async fn internal_account_get_instagram_credentials(
+    State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
+    Path(account_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let lock = state.account_credentials_lock(account_id).await;
+    let _guard = lock.lock().await;
+    let (user_id, account) = state
+        .db
+        .find_bridge_account(account_id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    require_source_group(group, bridge_group_for_source(account.source))?;
+    if account.source != Source::Instagram {
+        return Err(AppError::bad_request(
+            "only Instagram accounts store session updates",
+        ));
+    }
+    let user = internal_user(&state, user_id).await?;
+    let storage = state.storage_for(&user).await?;
+    let credentials = storage.read_account_credentials(account.id, account.source)?;
+    if credential_mode(&credentials)? != "user" {
+        return Err(AppError::bad_request(
+            "only Instagram user sessions accept session updates",
+        ));
+    }
+    let session = credentials
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let version = credential_version(&credentials);
+    Ok(Json(json!({
+        "session": session,
+        "credentials_version": version,
+    })))
 }
 
 /// Persist rotated private-API state for an Instagram user-session account.
 /// The bridge owns the serialized blob; the server validates ownership/group,
 /// preserves every other credential field, encrypts atomically at 0600, and
-/// skips no-op rewrites. A locked vault answers 423 so the bridge retries later.
+/// skips no-op rewrites. A per-account lock plus `base_version` CAS prevents an
+/// old session push/flush from overwriting a freshly persisted login. A stale
+/// update answers `updated:false, reason:"stale_version"` (HTTP 200) so the
+/// bridge can refetch and reconnect; a locked vault answers 423 so the bridge
+/// keeps the state locally for replay.
 async fn internal_account_update_instagram_credentials(
     State(state): State<Arc<AppState>>,
     Extension(group): Extension<BridgeGroup>,
     Path(account_id): Path<Uuid>,
     Json(input): Json<InstagramSessionUpdateInput>,
 ) -> Result<Json<Value>, AppError> {
+    let lock = state.account_credentials_lock(account_id).await;
+    let _guard = lock.lock().await;
     let (user_id, account) = state
         .db
         .find_bridge_account(account_id)
@@ -15323,18 +15418,40 @@ async fn internal_account_update_instagram_credentials(
             "only Instagram user sessions accept session updates",
         ));
     }
-    if credentials.get("session").and_then(Value::as_str) == Some(session) {
-        return Ok(Json(json!({"updated": false})));
+    let current_version = credential_version(&credentials);
+    if input.base_version != current_version {
+        return Ok(Json(json!({
+            "updated": false,
+            "reason": "stale_version",
+            "credentials_version": current_version,
+        })));
     }
-    let object = credentials
-        .as_object_mut()
-        .ok_or_else(|| AppError::bad_request("credentials must be an object"))?;
-    object.insert("session".to_owned(), Value::String(session.to_owned()));
+    if credentials.get("session").and_then(Value::as_str) == Some(session) {
+        return Ok(Json(json!({
+            "updated": false,
+            "reason": "unchanged",
+            "credentials_version": current_version,
+        })));
+    }
+    {
+        let object = credentials
+            .as_object_mut()
+            .ok_or_else(|| AppError::bad_request("credentials must be an object"))?;
+        object.insert("session".to_owned(), Value::String(session.to_owned()));
+    }
+    let next_version = bump_credential_version(&mut credentials)?;
     if credentials.to_string().len() >= CREDS_MAX_BYTES {
         return Err(AppError::payload_too_large("credentials are too large"));
     }
     storage.write_account_credentials(account.id, account.source, &credentials)?;
-    Ok(Json(json!({"updated": true})))
+    state
+        .db
+        .set_bridge_account_credentials_version(account.id, next_version)
+        .await?;
+    Ok(Json(json!({
+        "updated": true,
+        "credentials_version": next_version,
+    })))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -23119,7 +23236,7 @@ mod tests {
             .json(json_request(
                 Method::PUT,
                 &format!("/internal/accounts/{account_id}/instagram/credentials"),
-                &json!({"session": "new-session"}),
+                &json!({"session": "new-session", "base_version": 0}),
                 None,
             ))
             .await;
@@ -23128,7 +23245,7 @@ mod tests {
             .json(json_request(
                 Method::PUT,
                 &format!("/internal/accounts/{account_id}/instagram/credentials"),
-                &json!({"session": "new-session"}),
+                &json!({"session": "new-session", "base_version": 0}),
                 Some(&server.state.config.bridge_token),
             ))
             .await;
@@ -23138,12 +23255,13 @@ mod tests {
             .json(json_request(
                 Method::PUT,
                 &format!("/internal/accounts/{account_id}/instagram/credentials"),
-                &json!({"session": "new-session"}),
+                &json!({"session": "new-session", "base_version": 0}),
                 Some(&meta_token),
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["updated"], true);
+        assert_eq!(body["credentials_version"], 1);
 
         let storage = server.state.storage_for(&user).await.expect("storage");
         let stored = storage
@@ -23153,6 +23271,7 @@ mod tests {
         assert_eq!(stored["mode"], "user");
         assert_eq!(stored["username"], "me");
         assert_eq!(stored["ig_user_id"], "42");
+        assert_eq!(stored["credentials_version"], 1);
 
         let paths = UserPaths::new(&server.state.config.data_dir, "ig-update").expect("user paths");
         let raw = std::fs::read(paths.account_credentials(&account_id)).expect("creds file");
@@ -23176,21 +23295,58 @@ mod tests {
             .json(json_request(
                 Method::PUT,
                 &format!("/internal/accounts/{account_id}/instagram/credentials"),
-                &json!({"session": "new-session"}),
+                &json!({"session": "new-session", "base_version": 1}),
                 Some(&meta_token),
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["updated"], false);
+        assert_eq!(body["reason"], "unchanged");
+        assert_eq!(body["credentials_version"], 1);
         let after_noop = std::fs::read(paths.account_credentials(&account_id)).expect("creds file");
         assert_eq!(raw, after_noop);
+
+        // A stale base version (old session push/stop flush) is rejected and
+        // leaves the newer session and file untouched.
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "stale-session", "base_version": 0}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["updated"], false);
+        assert_eq!(body["reason"], "stale_version");
+        assert_eq!(body["credentials_version"], 1);
+        let stale = storage
+            .read_account_credentials(account_id, Source::Instagram)
+            .expect("stored credentials");
+        assert_eq!(stale["session"], "new-session");
+        let after_stale =
+            std::fs::read(paths.account_credentials(&account_id)).expect("creds file");
+        assert_eq!(raw, after_stale);
+
+        // GET returns the current session and generation for bridge reconcile.
+        let (status, body) = server
+            .json(json_request(
+                Method::GET,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["session"], "new-session");
+        assert_eq!(body["credentials_version"], 1);
 
         // Empty session, unknown account and locked vault are rejected.
         let (status, body) = server
             .json(json_request(
                 Method::PUT,
                 &format!("/internal/accounts/{account_id}/instagram/credentials"),
-                &json!({"session": "   "}),
+                &json!({"session": "   ", "base_version": 1}),
                 Some(&meta_token),
             ))
             .await;
@@ -23202,7 +23358,7 @@ mod tests {
                     "/internal/accounts/{}/instagram/credentials",
                     Uuid::new_v4()
                 ),
-                &json!({"session": "new-session"}),
+                &json!({"session": "new-session", "base_version": 0}),
                 Some(&meta_token),
             ))
             .await;
@@ -23221,12 +23377,128 @@ mod tests {
             .json(json_request(
                 Method::PUT,
                 &format!("/internal/accounts/{account_id}/instagram/credentials"),
-                &json!({"session": "locked-session"}),
+                &json!({"session": "locked-session", "base_version": 1}),
                 Some(&meta_token),
             ))
             .await;
         assert_eq!(status, StatusCode::LOCKED, "{body}");
         assert_eq!(body["error"]["code"], "locked");
+    }
+
+    #[tokio::test]
+    async fn instagram_credentials_cas_protects_login_from_concurrent_old_session_push() {
+        let (bridge_url, _capture) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-race").await;
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "me",
+                        "ig_user_id": "42",
+                        "session": "old-session"
+                    }
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id =
+            Uuid::parse_str(created["id"].as_str().expect("account id")).expect("uuid");
+        let account = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let new_blob = json!({
+            "mode": "user",
+            "username": "me",
+            "ig_user_id": "42",
+            "session": "new-login",
+            "display_name": "Me",
+        });
+
+        // Race the old session's rotated push against the genuine re-login.
+        let app = server.app.clone();
+        let push_request = json_request(
+            Method::PUT,
+            &format!("/internal/accounts/{account_id}/instagram/credentials"),
+            &json!({"session": "old-rotated", "base_version": 0}),
+            Some(&meta_token),
+        );
+        let push = async move {
+            let response = app.oneshot(push_request).await.expect("response");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let body: Value = serde_json::from_slice(&bytes).expect("json");
+            (status, body)
+        };
+        let login = persist_login_credentials(&server.state, &storage, &account, Some(&new_blob));
+        let ((push_status, push_body), login_result) = tokio::join!(push, login);
+        assert_eq!(push_status, StatusCode::OK, "{push_body}");
+        login_result.expect("login persist");
+
+        // Whatever the interleaving, the fresh login wins and the expired push
+        // is either applied before it (version 1 then login -> 2) or rejected
+        // as stale_version without touching the new session.
+        let stored = storage
+            .read_account_credentials(account_id, Source::Instagram)
+            .expect("stored credentials");
+        assert_eq!(stored["session"], "new-login");
+        let version = stored["credentials_version"]
+            .as_u64()
+            .expect("credentials_version");
+        if push_body["updated"] == true {
+            assert_eq!(push_body["credentials_version"], 1);
+            assert_eq!(version, 2);
+        } else {
+            assert_eq!(push_body["updated"], false);
+            assert_eq!(push_body["reason"], "stale_version");
+            assert_eq!(push_body["credentials_version"], 1);
+            assert_eq!(version, 1);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let paths =
+                UserPaths::new(&server.state.config.data_dir, "ig-race").expect("user paths");
+            let mode = std::fs::metadata(paths.account_credentials(&account_id))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // A late push based on the pre-login generation is now stale.
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "late-old", "base_version": 0}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["updated"], false);
+        assert_eq!(body["reason"], "stale_version");
+        let after = storage
+            .read_account_credentials(account_id, Source::Instagram)
+            .expect("stored credentials");
+        assert_eq!(after["session"], "new-login");
     }
 
     #[tokio::test]
@@ -23292,6 +23564,58 @@ mod tests {
             .expect("query")
             .expect("account");
         assert_eq!(stored.status, AccountStatus::Error);
+
+        // Legacy rows predate `last_error_code` (NULL) and unknown codes stay
+        // stopped too: without positive transient evidence, resuming could
+        // loop a permanently failed account.
+        for (label, code) in [("Legacy IG", None), ("Unknown IG", Some("bridge_error"))] {
+            let legacy = server
+                .state
+                .db
+                .create_bridge_account(
+                    user.id,
+                    Source::Instagram,
+                    label,
+                    Some("ig-legacy"),
+                    AccountStatus::Error,
+                    Capabilities::instagram_user(),
+                    Some("Instagram signed this session out. Sign in again to reconnect."),
+                )
+                .await
+                .expect("legacy account");
+            if let Some(code) = code {
+                server
+                    .state
+                    .db
+                    .update_bridge_account(
+                        user.id,
+                        legacy.id,
+                        BridgeAccountUpdate {
+                            last_error_code: Some(Some(code.to_owned())),
+                            ..BridgeAccountUpdate::default()
+                        },
+                    )
+                    .await
+                    .expect("set code");
+            }
+            storage
+                .write_account_credentials(
+                    legacy.id,
+                    Source::Instagram,
+                    &json!({
+                        "mode": "user",
+                        "username": "me",
+                        "ig_user_id": "42",
+                        "session": "legacy-session"
+                    }),
+                )
+                .expect("legacy creds");
+        }
+        resume_accounts(&server.state, &user).await;
+        assert!(
+            captured.lock().expect("capture").start.is_none(),
+            "legacy/unknown Error accounts must stay stopped on unlock"
+        );
 
         let transient = server
             .state
@@ -27778,8 +28102,9 @@ mod tests {
         assert!(body["capabilities"].is_object());
         assert!(body["created_at"].is_string());
         assert!(body["updated_at"].is_string());
-        // Never return credentials.
-        assert!(!body.to_string().contains("credentials"));
+        // Never return credentials (only the non-secret version mirror).
+        assert!(body.get("credentials").is_none(), "{body}");
+        assert!(!body.to_string().contains("\"credentials\""));
         let _ = account;
 
         // Listed.

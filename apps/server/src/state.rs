@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use serde_json::json;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
 
 use crate::auth::{AuthService, UnlockEvent, UnlockRegistry};
 use crate::bridge::BridgeClient;
@@ -45,6 +46,9 @@ pub struct AppState {
     pub directory_cache: Arc<std::sync::Mutex<crate::directory::DirectoryCache>>,
     /// Short-lived per-user local direct-chat snapshots for "New chat".
     pub local_directory_cache: Arc<std::sync::Mutex<crate::directory::LocalDirectoryCache>>,
+    /// Per-account locks covering credentials read-modify-write (login persist
+    /// vs. rotated-session update), so version CAS cannot race itself.
+    pub account_credentials_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -142,6 +146,7 @@ impl AppState {
             local_directory_cache: Arc::new(std::sync::Mutex::new(
                 crate::directory::LocalDirectoryCache::new(),
             )),
+            account_credentials_locks: Arc::new(Mutex::new(HashMap::new())),
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -174,7 +179,22 @@ impl AppState {
             push: self.push.clone(),
             directory_cache: Arc::clone(&self.directory_cache),
             local_directory_cache: Arc::clone(&self.local_directory_cache),
+            account_credentials_locks: Arc::clone(&self.account_credentials_locks),
         }
+    }
+
+    /// Serialize credentials read-modify-write for one account. The returned
+    /// handle is shared for the process lifetime; callers hold its async lock
+    /// across the read, version check and write.
+    pub async fn account_credentials_lock(&self, account_id: uuid::Uuid) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.account_credentials_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry(account_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
     }
 
     /// Drop one user's cached local directory snapshot after creating a chat.

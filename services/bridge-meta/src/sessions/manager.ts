@@ -105,8 +105,8 @@ function credentialsEqualIgnoringSession(
   right: MetaCredentials,
 ): boolean {
   return (
-    JSON.stringify({ ...left, session: null }) ===
-    JSON.stringify({ ...right, session: null })
+    JSON.stringify({ ...left, session: null, credentials_version: 0 }) ===
+    JSON.stringify({ ...right, session: null, credentials_version: 0 })
   );
 }
 
@@ -232,11 +232,20 @@ export class MetaSessionManager {
         currentCredentials.session !== null &&
         request.credentials.session !== null &&
         credentialsEqualIgnoringSession(currentCredentials, request.credentials);
+      // A connected session may have pushed a fresher rotated-session blob to
+      // the server (higher version) or the server may still be sending the
+      // version we started from. Neither should tear down a healthy session.
+      // Only a genuinely newer login (higher credentials generation) confirms
+      // a deliberate re-login and must replace the old session.
+      const incomingIsNewerLogin =
+        request.credentials.credentials_version >
+        currentCredentials.credentials_version;
       if (
         status.state === "connected" &&
         existing.source === request.source &&
         existing.internalBaseUrl === request.internal_base_url &&
-        (sameCredentials || sameUserSessionIdentity)
+        (sameCredentials ||
+          (sameUserSessionIdentity && !incomingIsNewerLogin))
       ) {
         existing.eventUrl = request.event_url;
         return status;

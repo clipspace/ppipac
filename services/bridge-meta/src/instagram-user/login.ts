@@ -403,7 +403,13 @@ export class InstagramLoginManager {
       // Validate against an authenticated endpoint before trusting public
       // profile data, which answers even for a signed-out session.
       await instagramValidateSession(ig);
-      const user = await instagramSelfUser(ig, cookies.ds_user_id);
+      // Validation itself can rotate cookies. Rebuild the IGT:2 header from
+      // the current jar and materialize the rotated state before asking who is
+      // signed in, so the persisted session matches the validated cookies.
+      syncInstagramAuthorizationFromCookies(ig);
+      await ig.state.serialize();
+      const user = await instagramSelfUser(ig);
+      syncInstagramAuthorizationFromCookies(ig);
       // The browser session is the identity: the handle comes from Instagram
       // itself, falling back to ds_user_id if the payload has no username.
       const username =

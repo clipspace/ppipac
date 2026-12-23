@@ -1081,6 +1081,8 @@ Internal endpoint summary:
 | POST | `/internal/users/:userId/media` | multipart `file`, `kind`, `mime_type`, `file_name`, `width`, `height`, `duration_ms`, `view_once` | `201 {media: MediaRef}` |
 | GET | `/internal/accounts/:accountId/media/:mediaId` | — | raw bytes |
 | POST | `/internal/accounts/:accountId/media` | same multipart as user media | `201 {media: MediaRef}` |
+| GET | `/internal/accounts/:accountId/instagram/credentials` | — | `{session, credentials_version}` (423 when locked) |
+| PUT | `/internal/accounts/:accountId/instagram/credentials` | `{session, base_version}` | `{updated:true, credentials_version}` or `{updated:false, reason, credentials_version}` (423 when locked) |
 | POST | `/internal/agent/notify` | `{user?, text, idempotency_key?}` (`x-agent-token` or bearer) | `{delivered, chat_id, message_id}` |
 | POST | `/internal/agent/typing` | `{user?, is_typing}` (`x-agent-token` or bearer) | `{ok:true}` |
 
@@ -1088,6 +1090,17 @@ The `/internal/agent/*` routes use the separate `AGENT_TOKEN` (never a bridge
 token) and are reachable only from loopback when the listener binds beyond
 loopback. `notify` posts a DM from clip pal with push notification; `typing`
 broadcasts a `typing` WebSocket event to the target's assistant DM and ignores a
+
+Instagram user-session credentials carry a server-managed monotonic
+`credentials_version`, incremented on every interactive login and persisted
+session rotation. `PUT .../instagram/credentials` is a compare-and-swap:
+`base_version` must equal the stored version or the server answers
+`{updated:false, reason:"stale_version", credentials_version}` without touching
+the newer login; the same session is a no-op (`reason:"unchanged"`). The bridge
+refetches via `GET` after a stale answer. A locked vault returns `423`; the
+bridge keeps the serialized rotated state in a 0600 pending file under its state
+directory and replays it on the next start unless a higher generation supersedes
+it.
 locked or missing target chat.
 
 `creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server

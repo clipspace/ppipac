@@ -1492,6 +1492,10 @@ pub struct BridgeAccount {
     /// `checkpoint_required`, `temporarily_unavailable`). Absent on older rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_code: Option<String>,
+    /// Monotonic generation of the stored credentials (incremented on login and
+    /// rotated Instagram session updates); 0 for sources without versioning.
+    #[serde(default)]
+    pub credentials_version: u64,
     pub capabilities: Capabilities,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

@@ -131,6 +131,8 @@ impl Database {
         }
         self.ensure_user_role_column().await?;
         self.ensure_bridge_account_error_code_column().await?;
+        self.ensure_bridge_account_credentials_version_column()
+            .await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -174,6 +176,28 @@ impl Database {
             sqlx::query("ALTER TABLE bridge_accounts ADD COLUMN last_error_code TEXT")
                 .execute(&self.pool)
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing account rows also predate the credentials generation mirror.
+    async fn ensure_bridge_account_credentials_version_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(bridge_accounts)")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut has_version = false;
+        for column in columns {
+            let name: String = column.try_get("name")?;
+            if name == "credentials_version" {
+                has_version = true;
+            }
+        }
+        if !has_version {
+            sqlx::query(
+                "ALTER TABLE bridge_accounts ADD COLUMN credentials_version INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&self.pool)
+            .await?;
         }
         Ok(())
     }
@@ -955,10 +979,29 @@ impl Database {
             status,
             last_error: last_error.map(str::to_owned),
             last_error_code: None,
+            credentials_version: 0,
             capabilities,
             created_at: from_ms(now),
             updated_at: from_ms(now),
         })
+    }
+
+    /// Mirror the stored credentials generation on the account row so API
+    /// clients and the bridge start flow agree on the same monotonic version.
+    pub async fn set_bridge_account_credentials_version(
+        &self,
+        id: Uuid,
+        version: u64,
+    ) -> Result<(), AppError> {
+        let result = sqlx::query("UPDATE bridge_accounts SET credentials_version = ? WHERE id = ?")
+            .bind(i64::try_from(version).unwrap_or(i64::MAX))
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::account_not_found("account not found"));
+        }
+        Ok(())
     }
 
     pub async fn list_bridge_accounts(
@@ -967,7 +1010,7 @@ impl Database {
     ) -> Result<Vec<BridgeAccount>, AppError> {
         let rows = sqlx::query(
             "SELECT id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, last_error_code, created_at, updated_at \
+             last_error, last_error_code, credentials_version, created_at, updated_at \
              FROM bridge_accounts WHERE user_id = ? ORDER BY created_at ASC, id ASC",
         )
         .bind(user_id.to_string())
@@ -983,7 +1026,7 @@ impl Database {
     ) -> Result<Option<BridgeAccount>, AppError> {
         let row = sqlx::query(
             "SELECT id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, last_error_code, created_at, updated_at \
+             last_error, last_error_code, credentials_version, created_at, updated_at \
              FROM bridge_accounts WHERE user_id = ? AND id = ?",
         )
         .bind(user_id.to_string())
@@ -1022,7 +1065,7 @@ impl Database {
     ) -> Result<Option<(Uuid, BridgeAccount)>, AppError> {
         let row = sqlx::query(
             "SELECT user_id, id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, last_error_code, created_at, updated_at \
+             last_error, last_error_code, credentials_version, created_at, updated_at \
              FROM bridge_accounts WHERE id = ?",
         )
         .bind(id.to_string())
@@ -1088,6 +1131,7 @@ impl Database {
             status,
             last_error,
             last_error_code,
+            credentials_version: existing.credentials_version,
             capabilities,
             created_at: existing.created_at,
             updated_at: from_ms(now),
@@ -2062,6 +2106,8 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
         status,
         last_error: row.try_get("last_error")?,
         last_error_code: row.try_get("last_error_code")?,
+        credentials_version: u64::try_from(row.try_get::<i64, _>("credentials_version")?)
+            .unwrap_or(0),
         capabilities,
         created_at: from_ms(created_at),
         updated_at: from_ms(updated_at),
@@ -2154,6 +2200,7 @@ const SERVER_SCHEMA: &[&str] = &[
         capabilities TEXT NOT NULL DEFAULT '{}',
         last_error TEXT,
         last_error_code TEXT,
+        credentials_version INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     )",

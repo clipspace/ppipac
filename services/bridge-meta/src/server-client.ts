@@ -19,6 +19,19 @@ export interface UploadMediaInput {
   voiceNote?: boolean;
 }
 
+export interface InstagramSessionUpdateResult {
+  updated: boolean;
+  /** Stable reason when `updated` is false (`unchanged`, `stale_version`). */
+  reason?: string;
+  /** Server generation after the attempt (new on success, current on conflict). */
+  credentialsVersion?: number;
+}
+
+export interface InstagramCredentialsSnapshot {
+  session: string | null;
+  credentialsVersion: number;
+}
+
 /** Server endpoints the bridge depends on. Implemented by `HttpServerClient`. */
 export interface ServerClient {
   fetchMedia(
@@ -31,12 +44,23 @@ export interface ServerClient {
     accountId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef>;
-  /** Persist a rotated Instagram user-session state on the server. */
+  /**
+   * Persist a rotated Instagram user-session state on the server. `baseVersion`
+   * is the credentials generation the bridge last saw; the server applies the
+   * update only when it still matches, so an old session cannot overwrite a
+   * newer login.
+   */
   updateInstagramSession?(
     baseUrl: string,
     accountId: string,
     session: string,
-  ): Promise<{ updated: boolean }>;
+    baseVersion: number,
+  ): Promise<InstagramSessionUpdateResult>;
+  /** Read the current stored Instagram session and its generation. */
+  fetchInstagramCredentials?(
+    baseUrl: string,
+    accountId: string,
+  ): Promise<InstagramCredentialsSnapshot>;
 }
 
 export interface ServerClientOptions {
@@ -130,27 +154,81 @@ export class HttpServerClient implements ServerClient {
     baseUrl: string,
     accountId: string,
     session: string,
-  ): Promise<{ updated: boolean }> {
+    baseVersion: number,
+  ): Promise<InstagramSessionUpdateResult> {
     const response = await this.request(
       `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/instagram/credentials`,
       {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ session }),
+        body: JSON.stringify({ session, base_version: baseVersion }),
       },
       "update Instagram session",
     );
     if (!response.ok) {
+      // 423 means the vault is locked: the bridge must keep the rotated state
+      // locally and replay it on the next unlock instead of dropping it.
       throw new BridgeUnavailableError(
         "failed to update Instagram session",
-        502,
+        response.status === 423 ? 423 : 502,
       );
     }
     const body = await this.readJson(response, "update Instagram session");
     if (!isRecord(body) || typeof body["updated"] !== "boolean") {
       throw new InternalError("invalid Instagram session update response");
     }
-    return { updated: body["updated"] };
+    const reason =
+      typeof body["reason"] === "string" && body["reason"] !== ""
+        ? body["reason"]
+        : undefined;
+    const rawVersion = body["credentials_version"];
+    const credentialsVersion =
+      typeof rawVersion === "number" &&
+      Number.isInteger(rawVersion) &&
+      rawVersion >= 0
+        ? rawVersion
+        : undefined;
+    return {
+      updated: body["updated"],
+      ...(reason === undefined ? {} : { reason }),
+      ...(credentialsVersion === undefined ? {} : { credentialsVersion }),
+    };
+  }
+
+  async fetchInstagramCredentials(
+    baseUrl: string,
+    accountId: string,
+  ): Promise<InstagramCredentialsSnapshot> {
+    const response = await this.request(
+      `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/instagram/credentials`,
+      { method: "GET" },
+      "fetch Instagram session",
+    );
+    if (!response.ok) {
+      throw new BridgeUnavailableError(
+        "failed to fetch Instagram session",
+        502,
+      );
+    }
+    const body = await this.readJson(response, "fetch Instagram session");
+    if (!isRecord(body)) {
+      throw new InternalError("invalid Instagram session response");
+    }
+    const rawSession = body["session"];
+    if (rawSession !== null && typeof rawSession !== "string") {
+      throw new InternalError("invalid Instagram session response");
+    }
+    const rawVersion = body["credentials_version"];
+    const credentialsVersion =
+      typeof rawVersion === "number" &&
+      Number.isInteger(rawVersion) &&
+      rawVersion >= 0
+        ? rawVersion
+        : 0;
+    return {
+      session: rawSession,
+      credentialsVersion,
+    };
   }
 
   private async request(

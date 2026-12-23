@@ -4019,6 +4019,13 @@ components:
           description: >-
             Stable machine reason for `last_error` such as `login_required`,
             `checkpoint_required`, or `temporarily_unavailable`.
+        credentials_version:
+          type: integer
+          minimum: 0
+          description: >-
+            Monotonic generation of the account's stored credentials.
+            Incremented on Instagram re-login and rotated session updates;
+            0/absent on older servers or sources without versioning.
         capabilities:
           $ref: "#/components/schemas/Capabilities"
         created_at:
@@ -4170,6 +4177,9 @@ components:
             Instagram user accounts may carry a nested `web_session` object
             (`sessionid`, `ds_user_id`, `csrftoken`, optional `mid`, `ig_did`,
             `rur`) from a sign-in in the app's browser instead of a password.
+            The server manages a monotonic `credentials_version` inside the
+            stored blob (incremented on login and rotated session updates); it
+            is never accepted from or echoed back to clients here.
 
     UpdateAccountRequest:
       type: object

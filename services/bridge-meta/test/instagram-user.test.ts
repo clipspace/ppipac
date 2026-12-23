@@ -1,6 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,6 +21,7 @@ import {
 } from "instagram-private-api";
 
 import { parseCredentials } from "../src/credentials.js";
+import { BridgeUnavailableError } from "../src/errors.js";
 import { loadConfig, type MetaConfig } from "../src/config.js";
 import { MetaSessionManager } from "../src/sessions/manager.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
@@ -206,6 +214,8 @@ class FakeInstagram {
   /** Error thrown by the authenticated session-validation request. */
   validateError: Error | null = null;
   validationCalls = 0;
+  /** Hook run when the validation request answers (simulates cookie rotation). */
+  onValidate: (() => void) | null = null;
 
   readonly request = {
     defaults: {} as { timeout?: number },
@@ -222,6 +232,7 @@ class FakeInstagram {
       }) => {
         if (options.url === "/api/v1/direct_v2/inbox/") {
           this.validationCalls += 1;
+          this.onValidate?.();
           if (this.validateError !== null) throw this.validateError;
           return { statusCode: 200, body: { status: "ok" } };
         }
@@ -596,6 +607,45 @@ describe("InstagramLoginManager", () => {
     expect(result.credentials).not.toHaveProperty("web_session");
     expect(result.credentials).not.toHaveProperty("password");
     expect(String(result.credentials?.["session"])).toContain("sessionid");
+  });
+
+  it("rebuilds the IGT:2 header and serialized state after validation rotates cookies", async () => {
+    const client = new FakeInstagram();
+    client.onValidate = () => {
+      client.cookieValues = {
+        ds_user_id: "42",
+        sessionid: "validated-sid",
+        csrftoken: "csrf",
+      };
+      // Simulate the server-issued stale header that must be rebuilt.
+      client.state.authorization = webSessionAuthorization({
+        ds_user_id: "42",
+        sessionid: "pre-validation-sid",
+      });
+    };
+    let seenAuthorization: string | undefined;
+    client.user.info.mockImplementationOnce(async () => {
+      seenAuthorization = client.state.authorization;
+      return { pk: 42, username: "me", full_name: "Me" };
+    });
+    client.state.serialize.mockImplementation(async () => ({
+      cookies: [`sessionid=${client.cookieValues["sessionid"]}`],
+      authorization: client.state.authorization,
+    }));
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("connected");
+    expect(seenAuthorization).toBe(
+      webSessionAuthorization({ ds_user_id: "42", sessionid: "validated-sid" }),
+    );
+    expect(result.credentials?.["session"]).toContain("validated-sid");
   });
 
   it("sets the IGT:2 header before asking Instagram who is signed in", async () => {
@@ -3528,6 +3578,465 @@ describe("Instagram session persistence and failure classification", () => {
       await checkpointSession.stop();
     } finally {
       loggerWarn.mockRestore();
+    }
+  });
+
+  it("keeps polling on HTTP-200 feedback_required and other soft IgResponseErrors", async () => {
+    events = [];
+    const warn = vi.spyOn(logger, "warn");
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    const soft = (message: string): IgResponseError =>
+      new IgResponseError(
+        fakeResponse(
+          { message },
+          {
+            statusCode: 200,
+            statusMessage: "OK",
+            path: "/api/v1/direct_v2/inbox/",
+          },
+        ),
+      );
+    try {
+      await startSynced(session);
+      client.inboxErrors.push(soft("feedback_required"));
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(true);
+      expect(
+        (session as unknown as { pollTimer: unknown }).pollTimer,
+      ).not.toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: INSTAGRAM_ACCOUNT_ID,
+          error: "IgResponseError",
+          statusCode: 200,
+          requestPath: "/api/v1/direct_v2/inbox/",
+          code: "feedback_required",
+        }),
+        "Instagram inbox poll failed",
+      );
+
+      client.inboxErrors.push(soft("Something soft went wrong"));
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(true);
+      expect((session.status() as { last_error_code?: string }).last_error_code).not.toBe(
+        "login_required",
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 200,
+          code: "temporarily_unavailable",
+        }),
+        "Instagram inbox poll failed",
+      );
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain("Something soft went wrong");
+      expect(logged).not.toContain("sessionid");
+
+      // An explicit auth message on HTTP 200 is still terminal.
+      client.inboxErrors.push(soft("login_required"));
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "error",
+        connected: false,
+        last_error_code: "login_required",
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(false);
+      await session.stop();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not discard a genuine re-login while keeping rotated pushes on the live session", async () => {
+    events = [];
+    const clients: FakeInstagram[] = [];
+    const factory = vi.fn(() => {
+      const index = clients.length + 1;
+      const client = new FakeInstagram();
+      client.pages = [[thread([])]];
+      client.user.info.mockImplementation(async () => ({
+        pk: 42,
+        username: "me",
+        full_name: `Me ${index}`,
+      }));
+      clients.push(client);
+      return client.asClient();
+    });
+    const server: ServerClient = {
+      fetchMedia: async () => {
+        throw new Error("not used");
+      },
+      uploadMedia: async () => {
+        throw new Error("not used");
+      },
+      updateInstagramSession: async (_base, _account, _session, baseVersion) => ({
+        updated: true,
+        credentialsVersion: baseVersion,
+      }),
+    };
+    const manager = new MetaSessionManager({
+      config: testConfig({ mockBridges: false }),
+      logger,
+      server,
+      instagramClientFactory: factory,
+    });
+    const request = (
+      overrides: Record<string, unknown>,
+    ): {
+      source: "instagram";
+      user_id: string;
+      event_url: string;
+      internal_base_url: string;
+      credentials: ReturnType<typeof parseCredentials>;
+    } => ({
+      source: "instagram",
+      user_id: USER_ID,
+      event_url: "http://127.0.0.1:1/events",
+      internal_base_url: "http://127.0.0.1:8080",
+      credentials: parseCredentials(
+        {
+          mode: "user",
+          username: "me",
+          password: "secret",
+          session: "session-old",
+          credentials_version: 5,
+          ...overrides,
+        },
+        testConfig(),
+      ),
+    });
+    try {
+      const first = await manager.start(
+        INSTAGRAM_ACCOUNT_ID,
+        request({}),
+      );
+      expect(first).toMatchObject({ state: "connected", display_name: "Me 1" });
+      expect(factory).toHaveBeenCalledTimes(1);
+
+      // Rotated push from the same server generation must not restart.
+      const rotated = await manager.start(
+        INSTAGRAM_ACCOUNT_ID,
+        request({ session: "session-rotated" }),
+      );
+      expect(rotated).toMatchObject({ state: "connected", display_name: "Me 1" });
+      expect(factory).toHaveBeenCalledTimes(1);
+
+      // A genuinely newer login (higher credentials version) replaces it.
+      const relogin = await manager.start(
+        INSTAGRAM_ACCOUNT_ID,
+        request({ session: "session-new-login", credentials_version: 6 }),
+      );
+      expect(relogin).toMatchObject({ state: "connected", display_name: "Me 2" });
+      expect(factory).toHaveBeenCalledTimes(2);
+
+      // A stale/lower-version snapshot still cannot tear down the new session.
+      const stale = await manager.start(
+        INSTAGRAM_ACCOUNT_ID,
+        request({ session: "session-rotated-old", credentials_version: 5 }),
+      );
+      expect(stale).toMatchObject({ state: "connected", display_name: "Me 2" });
+      expect(factory).toHaveBeenCalledTimes(2);
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("persists a locked stop flush locally at 0600 and replays it on the next start", async () => {
+    events = [];
+    const dir = mkdtempSync(join(tmpdir(), "bridge-meta-pending-"));
+    const pendingPath = join(
+      dir,
+      `${INSTAGRAM_ACCOUNT_ID}.pending-session.json`,
+    );
+    try {
+      const calls: Array<{ session: string; baseVersion: number }> = [];
+      let locked = false;
+      const server: ServerClient = {
+        fetchMedia: async () => {
+          throw new Error("not used");
+        },
+        uploadMedia: async () => {
+          throw new Error("not used");
+        },
+        updateInstagramSession: async (_base, _account, session, baseVersion) => {
+          calls.push({ session, baseVersion });
+          if (locked) {
+            throw new BridgeUnavailableError(
+              "failed to update Instagram session",
+              423,
+            );
+          }
+          return { updated: true, credentialsVersion: baseVersion + 1 };
+        },
+      };
+      const store = new FileInstagramStateStore(dir);
+      const firstClient = new FakeInstagram();
+      firstClient.cookieValues = {
+        ds_user_id: "42",
+        sessionid: "initial-sid",
+        csrftoken: "csrf",
+      };
+      firstClient.pages = [[thread([])]];
+      firstClient.state.serialize.mockImplementation(async () => ({
+        cookies: [`sessionid=${firstClient.cookieValues["sessionid"]}`],
+        authorization: firstClient.state.authorization,
+      }));
+      const warn = vi.spyOn(logger, "warn");
+      try {
+        const first = new InstagramUserSession(
+          context(
+            { credentials_version: 3 },
+            { instagramSessionPersistIntervalMs: 15 },
+            undefined,
+            server,
+          ),
+          () => firstClient.asClient(),
+          store,
+        );
+        await startSynced(first);
+        const initialPushes = calls.length;
+        expect(initialPushes).toBeGreaterThan(0);
+        firstClient.cookieValues["sessionid"] = "stop-rotated-sid";
+        locked = true;
+        await first.stop();
+        expect(calls.at(-1)?.baseVersion).toBe(4);
+        expect(existsSync(pendingPath)).toBe(true);
+        const rawPending = readFileSync(pendingPath, "utf8");
+        expect(rawPending).toContain("stop-rotated-sid");
+        expect(readdirSync(dir)).toContain(
+          `${INSTAGRAM_ACCOUNT_ID}.pending-session.json`,
+        );
+        expect(statSync(pendingPath).mode & 0o777).toBe(0o600);
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain("stop-rotated-sid");
+        expect(logged).not.toContain("sessionid");
+      } finally {
+        warn.mockRestore();
+      }
+
+      locked = false;
+      const secondClient = new FakeInstagram();
+      secondClient.cookieValues = {
+        ds_user_id: "42",
+        sessionid: "stop-rotated-sid",
+        csrftoken: "csrf",
+      };
+      secondClient.pages = [[thread([])]];
+      secondClient.state.serialize.mockImplementation(async () => ({
+        cookies: [`sessionid=${secondClient.cookieValues["sessionid"]}`],
+        authorization: secondClient.state.authorization,
+      }));
+      const sinceReplay = calls.length;
+      const second = new InstagramUserSession(
+        context(
+          { session: "old-server-session", credentials_version: 4 },
+          { instagramSessionPersistIntervalMs: 15 },
+          undefined,
+          server,
+        ),
+        () => secondClient.asClient(),
+        store,
+      );
+      await startSynced(second);
+      expect(calls[sinceReplay]).toMatchObject({
+        session: expect.stringContaining("stop-rotated-sid"),
+        baseVersion: 4,
+      });
+      expect(existsSync(pendingPath)).toBe(false);
+      expect(second.status().state).toBe("connected");
+      await second.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("discards a pending session superseded by a newer server login generation", async () => {
+    events = [];
+    const dir = mkdtempSync(join(tmpdir(), "bridge-meta-pending-supersede-"));
+    try {
+      const calls: string[] = [];
+      const server: ServerClient = {
+        fetchMedia: async () => {
+          throw new Error("not used");
+        },
+        uploadMedia: async () => {
+          throw new Error("not used");
+        },
+        updateInstagramSession: async (_base, _account, session) => {
+          calls.push(session);
+          return { updated: true, credentialsVersion: 3 };
+        },
+      };
+      const store = new FileInstagramStateStore(dir);
+      store.savePendingSession(INSTAGRAM_ACCOUNT_ID, {
+        session: '{"cookies":["sessionid=pending-old"]}',
+        baseVersion: 1,
+        savedAt: new Date().toISOString(),
+      });
+      const client = new FakeInstagram();
+      client.pages = [[thread([])]];
+      const session = new InstagramUserSession(
+        context(
+          { session: "new-login-session", credentials_version: 2 },
+          {},
+          undefined,
+          server,
+        ),
+        () => client.asClient(),
+        store,
+      );
+      await startSynced(session);
+      expect(client.state.deserialize).toHaveBeenCalledWith("new-login-session");
+      expect(calls.some((entry) => entry.includes("pending-old"))).toBe(false);
+      expect(store.loadPendingSession(INSTAGRAM_ACCOUNT_ID)).toBeNull();
+      await session.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refetches current credentials and reconnects after a stale session update", async () => {
+    events = [];
+    const clients: FakeInstagram[] = [];
+    const factory = vi.fn(() => {
+      const index = clients.length + 1;
+      const client = new FakeInstagram();
+      client.cookieValues =
+        index === 1
+          ? { ds_user_id: "42", sessionid: "sid", csrftoken: "csrf" }
+          : { ds_user_id: "42", sessionid: "new-login-sid", csrftoken: "csrf" };
+      client.pages = [[thread([])]];
+      client.user.info.mockImplementation(async () => ({
+        pk: 42,
+        username: "me",
+        full_name: `Me ${index}`,
+      }));
+      client.state.serialize.mockImplementation(async () => ({
+        cookies: [`sessionid=${client.cookieValues["sessionid"]}`],
+        authorization: client.state.authorization,
+      }));
+      clients.push(client);
+      return client.asClient();
+    });
+    let fetched = 0;
+    let updates = 0;
+    const server: ServerClient = {
+      fetchMedia: async () => {
+        throw new Error("not used");
+      },
+      uploadMedia: async () => {
+        throw new Error("not used");
+      },
+      updateInstagramSession: async (_base, _account, session, baseVersion) => {
+        updates += 1;
+        if (session.includes("new-login-sid")) {
+          return { updated: true, credentialsVersion: baseVersion + 1 };
+        }
+        if (updates === 1) {
+          return { updated: true, credentialsVersion: baseVersion + 1 };
+        }
+        return {
+          updated: false,
+          reason: "stale_version",
+          credentialsVersion: baseVersion + 1,
+        };
+      },
+      fetchInstagramCredentials: async () => {
+        fetched += 1;
+        return {
+          session: JSON.stringify({ cookies: ["sessionid=new-login-sid"] }),
+          credentialsVersion: 3,
+        };
+      },
+    };
+    const session = new InstagramUserSession(
+      context(
+        { credentials_version: 1 },
+        { instagramSessionPersistIntervalMs: 15 },
+        undefined,
+        server,
+      ),
+      () => factory(),
+    );
+    try {
+      await startSynced(session);
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        display_name: "Me 1",
+      });
+      clients[0]!.cookieValues["sessionid"] = "old-rotated-sid";
+      await (
+        session as unknown as {
+          enqueueSessionPersist(force: boolean): Promise<void>;
+        }
+      ).enqueueSessionPersist(false);
+      await waitFor(() => factory.mock.calls.length === 2);
+      await waitFor(() => session.status().state === "connected");
+      expect(fetched).toBe(1);
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        display_name: "Me 2",
+      });
+      expect(clients[1]!.state.deserialize).toHaveBeenCalledWith(
+        JSON.stringify({ cookies: ["sessionid=new-login-sid"] }),
+      );
+      await session.stop();
+    } finally {
+      // factory closures hold no timers; stop above clears session timers.
+    }
+  });
+
+  it("recovers after a checkpoint during connect with bounded retry", async () => {
+    events = [];
+    const warn = vi.spyOn(logger, "warn");
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    client.user.info.mockRejectedValueOnce(
+      new IgCheckpointError(
+        fakeResponse(
+          {
+            message: "challenge_required",
+            challenge: { url: "https://i.instagram.com/challenge/" },
+          },
+          { statusCode: 400, path: "/api/v1/users/42/info/" },
+        ),
+      ),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    (session as unknown as { pollIntervalMs: number }).pollIntervalMs = 5;
+    try {
+      await session.start();
+      expect(session.status()).toMatchObject({
+        state: "connecting",
+        last_error_code: "checkpoint_required",
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(true);
+      expect(
+        (session as unknown as { pollTimer: unknown }).pollTimer,
+      ).not.toBeNull();
+      await waitFor(() => session.status().state === "connected", 2_000, 10);
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect(client.user.info).toHaveBeenCalledTimes(2);
+      await session.stop();
+    } finally {
+      warn.mockRestore();
     }
   });
 

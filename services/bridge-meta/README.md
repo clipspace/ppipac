@@ -462,7 +462,7 @@ an official feature.
 | `MEDIA_ALLOWED_HOSTS` | `fbsbx.com`, `fbcdn.net`, `cdninstagram.com` | Hostname suffixes allowed for incoming attachment downloads |
 | `META_APP_SECRET` | empty | Optional instance-level app secret; avoids per-account secrets |
 | `MOCK_BRIDGES` | `0` | Use in-process mock adapters |
-| `BRIDGE_META_STATE_DIR` | `.run` | Directory for durable per-account Instagram sync state; empty keeps it in memory only |
+| `BRIDGE_META_STATE_DIR` | `.run` | Directory for durable per-account Instagram sync state and locked-session pending files (0600); empty keeps it in memory only |
 
 Additional hardening:
 

@@ -656,6 +656,12 @@ export interface BridgeAccount {
   last_error: string | null;
   /** Stable machine reason for `last_error` (`login_required`, `checkpoint_required`, ...). */
   last_error_code?: string | null;
+  /**
+   * Monotonic generation of the account's stored credentials. Incremented on
+   * Instagram re-login and rotated session updates; 0/absent on older servers
+   * or sources without credentials versioning.
+   */
+  credentials_version?: number;
   capabilities: Capabilities;
   created_at: string;
   updated_at: string;

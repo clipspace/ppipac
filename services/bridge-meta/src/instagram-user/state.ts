@@ -49,9 +49,27 @@ export interface InstagramSyncState {
   updatedAt: string;
 }
 
+/**
+ * A rotated Instagram session that could not be pushed to the server (for
+ * example while the vault was locked). It is stored separately from the sync
+ * state because it contains the serialized private-API state, and is written
+ * atomically with mode 0600 under the bridge state directory. `baseVersion` is
+ * the credentials generation the session was based on, so a newer login on the
+ * server marks it superseded.
+ */
+export interface PendingInstagramSession {
+  session: string;
+  baseVersion: number;
+  savedAt: string;
+}
+
 export interface InstagramStateStore {
   load(accountId: string): InstagramSyncState | null;
   save(accountId: string, state: InstagramSyncState): void;
+  /** Durable rotated session awaiting replay after a locked/failed push. */
+  loadPendingSession?(accountId: string): PendingInstagramSession | null;
+  savePendingSession?(accountId: string, pending: PendingInstagramSession): void;
+  clearPendingSession?(accountId: string): void;
 }
 
 export function emptyInstagramSyncState(): InstagramSyncState {
@@ -75,6 +93,7 @@ function cloneState(state: InstagramSyncState): InstagramSyncState {
 /** In-memory store used by tests and when persistence is disabled. */
 export class MemoryInstagramStateStore implements InstagramStateStore {
   private readonly states = new Map<string, InstagramSyncState>();
+  private readonly pendingSessions = new Map<string, PendingInstagramSession>();
 
   load(accountId: string): InstagramSyncState | null {
     const state = this.states.get(accountId);
@@ -83,6 +102,19 @@ export class MemoryInstagramStateStore implements InstagramStateStore {
 
   save(accountId: string, state: InstagramSyncState): void {
     this.states.set(accountId, cloneState(state));
+  }
+
+  loadPendingSession(accountId: string): PendingInstagramSession | null {
+    const pending = this.pendingSessions.get(accountId);
+    return pending === undefined ? null : { ...pending };
+  }
+
+  savePendingSession(accountId: string, pending: PendingInstagramSession): void {
+    this.pendingSessions.set(accountId, { ...pending });
+  }
+
+  clearPendingSession(accountId: string): void {
+    this.pendingSessions.delete(accountId);
   }
 }
 
@@ -154,6 +186,33 @@ function stateFileName(accountId: string): string {
   return `${accountId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
 }
 
+function pendingSessionFileName(accountId: string): string {
+  return `${accountId.replace(/[^A-Za-z0-9_-]/g, "_")}.pending-session.json`;
+}
+
+function normalizePendingSession(raw: unknown): PendingInstagramSession | null {
+  const record = asRecord(raw);
+  if (record === null) return null;
+  const session = record["session"];
+  const baseVersion = record["baseVersion"];
+  const savedAt = record["savedAt"];
+  if (typeof session !== "string" || session === "") return null;
+  if (
+    typeof baseVersion !== "number" ||
+    !Number.isInteger(baseVersion) ||
+    baseVersion < 0 ||
+    !Number.isSafeInteger(baseVersion)
+  ) {
+    return null;
+  }
+  return {
+    session,
+    baseVersion,
+    savedAt:
+      typeof savedAt === "string" ? savedAt : new Date(0).toISOString(),
+  };
+}
+
 /**
  * Atomic JSON file per account under the configured state directory. The
  * directory is created on demand with private permissions.
@@ -180,17 +239,56 @@ export class FileInstagramStateStore implements InstagramStateStore {
   save(accountId: string, state: InstagramSyncState): void {
     const path = join(this.dir, stateFileName(accountId));
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    writeAtomicPrivate(path, JSON.stringify(state));
+  }
+
+  loadPendingSession(accountId: string): PendingInstagramSession | null {
+    const path = join(this.dir, pendingSessionFileName(accountId));
+    let raw: string;
     try {
-      writeFileSync(temp, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
-      renameSync(temp, path);
+      raw = readFileSync(path, "utf8");
     } catch (error) {
-      try {
-        unlinkSync(temp);
-      } catch {
-        // The temp file may not have been created.
-      }
+      if (asRecord(error)?.["code"] === "ENOENT") return null;
       throw error;
     }
+    try {
+      return normalizePendingSession(JSON.parse(raw) as unknown);
+    } catch {
+      return null;
+    }
+  }
+
+  savePendingSession(accountId: string, pending: PendingInstagramSession): void {
+    const path = join(this.dir, pendingSessionFileName(accountId));
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeAtomicPrivate(path, JSON.stringify(pending));
+  }
+
+  clearPendingSession(accountId: string): void {
+    const path = join(this.dir, pendingSessionFileName(accountId));
+    try {
+      unlinkSync(path);
+    } catch (error) {
+      if (asRecord(error)?.["code"] !== "ENOENT") throw error;
+    }
+  }
+}
+
+/**
+ * Write a JSON file through a private temp file + rename so a crash never
+ * leaves a partial secret on disk and the final path is always mode 0600.
+ */
+function writeAtomicPrivate(path: string, contents: string): void {
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, contents, { encoding: "utf8", mode: 0o600 });
+    renameSync(temp, path);
+  } catch (error) {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // The temp file may not have been created.
+    }
+    throw error;
   }
 }

@@ -53,31 +53,97 @@ describe("HttpServerClient", () => {
   });
 
   it("persists rotated Instagram sessions through the account credentials route", async () => {
-    const calls: Array<{ url: string; method: string; auth: string | null; body: string }> = [];
+    const calls: Array<{
+      url: string;
+      method: string;
+      auth: string | null;
+      body: string;
+    }> = [];
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
+      const method = init?.method ?? "GET";
+      const body = init?.body === undefined
+        ? ""
+        : await new Response(init.body as BodyInit).text();
       calls.push({
         url: String(input),
-        method: init?.method ?? "GET",
+        method,
         auth: headers.get("authorization"),
-        body: await new Response(init?.body as BodyInit).text(),
+        body,
       });
-      return new Response(JSON.stringify({ updated: calls.length === 1 }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+      if (method === "GET") {
+        return new Response(
+          JSON.stringify({ session: '{"cookies":"current"}', credentials_version: 4 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const parsed = JSON.parse(body) as { base_version: number };
+      if (parsed.base_version === 4) {
+        return new Response(
+          JSON.stringify({ updated: true, credentials_version: 5 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          updated: false,
+          reason: "stale_version",
+          credentials_version: 4,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
     }) as typeof fetch;
     const client = new HttpServerClient({ token: "test-token", fetchImpl });
-    const first = await client.updateInstagramSession(BASE, ACCOUNT_ID, '{"cookies":"rotated"}');
-    const second = await client.updateInstagramSession(BASE, ACCOUNT_ID, '{"cookies":"rotated"}');
-    expect(first).toEqual({ updated: true });
-    expect(second).toEqual({ updated: false });
+    const first = await client.updateInstagramSession(
+      BASE,
+      ACCOUNT_ID,
+      '{"cookies":"rotated"}',
+      4,
+    );
+    const second = await client.updateInstagramSession(
+      BASE,
+      ACCOUNT_ID,
+      '{"cookies":"stale"}',
+      3,
+    );
+    expect(first).toEqual({ updated: true, credentialsVersion: 5 });
+    expect(second).toEqual({
+      updated: false,
+      reason: "stale_version",
+      credentialsVersion: 4,
+    });
     expect(calls[0]).toMatchObject({
       url: `${BASE}/internal/accounts/${ACCOUNT_ID}/instagram/credentials`,
       method: "PUT",
       auth: "Bearer test-token",
     });
-    expect(JSON.parse(calls[0]!.body)).toEqual({ session: '{"cookies":"rotated"}' });
+    expect(JSON.parse(calls[0]!.body)).toEqual({
+      session: '{"cookies":"rotated"}',
+      base_version: 4,
+    });
+
+    const snapshot = await client.fetchInstagramCredentials(BASE, ACCOUNT_ID);
+    expect(snapshot).toEqual({
+      session: '{"cookies":"current"}',
+      credentialsVersion: 4,
+    });
+    expect(calls[2]).toMatchObject({
+      url: `${BASE}/internal/accounts/${ACCOUNT_ID}/instagram/credentials`,
+      method: "GET",
+      auth: "Bearer test-token",
+    });
+  });
+
+  it("surfaces a locked vault (423) when updating Instagram credentials", async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ error: { code: "locked" } }), {
+        status: 423,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    const client = new HttpServerClient({ token: "test-token", fetchImpl });
+    await expect(
+      client.updateInstagramSession(BASE, ACCOUNT_ID, '{"cookies":"x"}', 0),
+    ).rejects.toMatchObject({ statusCode: 423 });
   });
 
   it("forwards voice_note on voice uploads", async () => {
