@@ -526,6 +526,7 @@ export const id: Record<TranslationKey, string> = {
   "experimental.mixed.modeForYou": "Untuk kamu",
   "experimental.mixed.modeFollowing": "Mengikuti",
   "experimental.mixed.modeLabel": "Pengurutan feed",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "Feed TikTok segera hadir.",

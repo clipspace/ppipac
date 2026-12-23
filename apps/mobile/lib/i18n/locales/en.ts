@@ -531,6 +531,7 @@ export const en = {
   "experimental.mixed.modeForYou": "For you",
   "experimental.mixed.modeFollowing": "Following",
   "experimental.mixed.modeLabel": "Feed sorting",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "TikTok feed is coming soon.",

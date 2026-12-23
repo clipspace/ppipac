@@ -526,6 +526,7 @@ export const ja: Record<TranslationKey, string> = {
   "experimental.mixed.modeForYou": "おすすめ",
   "experimental.mixed.modeFollowing": "フォロー中",
   "experimental.mixed.modeLabel": "フィードの並び順",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "TikTok フィードは近日公開予定です。",

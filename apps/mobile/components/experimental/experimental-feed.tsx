@@ -52,11 +52,12 @@ import { PostActionsSheet, type PostActionItem } from "@/components/feed/post-ac
 import { SendToChatSheet } from "@/components/feed/send-to-chat-sheet";
 import { FullscreenVideo } from "@/components/video-player";
 import { AppText } from "@/components/ui/app-text";
-import { IconButton, TextButton } from "@/components/ui/button";
+import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Segmented } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { Sheet } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import {
@@ -1282,6 +1283,7 @@ export function ExperimentalFeedView({
   const [visibleKeys, setVisibleKeys] = useState<Set<string>>(() => new Set());
   const [sendTarget, setSendTarget] = useState<FeedPost | null>(null);
   const [actionsPost, setActionsPost] = useState<FeedPost | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [toast, setToast] = useState<FeedToast | null>(null);
   const devicePrefs = useDevicePrefs();
   const downloadPolicy = devicePrefs.experimentalFeedDownloadPolicy;
@@ -2428,6 +2430,86 @@ export function ExperimentalFeedView({
     { value: "feed", label: t("experimental.tabFeed") },
     { value: "reels", label: t("experimental.tabReels") },
   ];
+  const activeModeLabel =
+    modeOptions.find((option) => option.value === mode)?.label ?? "";
+  const activeKindLabel =
+    kindOptions.find((option) => option.value === instagramKind)?.label ?? "";
+  const filterSummary = hasInstagramPlatform
+    ? `${activeModeLabel} · ${activeKindLabel}`
+    : activeModeLabel;
+  const filterBar = (
+    <View style={styles.filterRow}>
+      <AppText
+        variant="micro"
+        color={colors.moss}
+        numberOfLines={1}
+        style={styles.filterSummary}
+      >
+        {filterSummary}
+      </AppText>
+      <Button
+        variant="outline"
+        size="sm"
+        icon="settings"
+        onPress={() => setFiltersOpen(true)}
+        accessibilityLabel={t("experimental.mixed.filters")}
+        accessibilityState={{ expanded: filtersOpen }}
+      >
+        {t("experimental.mixed.filters")}
+      </Button>
+    </View>
+  );
+  const filtersSheet = (
+    <Sheet
+      visible={filtersOpen}
+      onClose={() => setFiltersOpen(false)}
+      maxHeightRatio={0.72}
+      header={
+        <View style={styles.sheetHeader}>
+          <View style={styles.sheetHeaderCopy}>
+            <AppText variant="section">{t("experimental.mixed.filters")}</AppText>
+            <AppText variant="micro" color={colors.moss} numberOfLines={1}>
+              {filterSummary}
+            </AppText>
+          </View>
+          <IconButton
+            icon="close"
+            label={t("common.close")}
+            color={colors.mutedStrong}
+            onPress={() => setFiltersOpen(false)}
+          />
+        </View>
+      }
+      footer={
+        <Button onPress={() => setFiltersOpen(false)}>{t("common.done")}</Button>
+      }
+    >
+      <View style={styles.filterGroup}>
+        <AppText variant="label">{t("experimental.mixed.modeLabel")}</AppText>
+        <Segmented
+          options={modeOptions}
+          value={mode}
+          onChange={handleModeChange}
+          label={t("experimental.mixed.modeLabel")}
+          variant="pill"
+        />
+      </View>
+      {hasInstagramPlatform ? (
+        <View style={styles.filterGroup}>
+          <AppText variant="label">
+            {t("experimental.mixed.platformInstagram")}
+          </AppText>
+          <Segmented
+            options={kindOptions}
+            value={instagramKind}
+            onChange={setInstagramKind}
+            label={t("experimental.tabsLabel")}
+            variant="pill"
+          />
+        </View>
+      ) : null}
+    </Sheet>
+  );
   const sessionExpired = error === INSTAGRAM_SESSION_EXPIRED;
   const errorRetryAction = (
     <TextButton onPress={retryInitial}>{t("experimental.retry")}</TextButton>
@@ -2456,80 +2538,88 @@ export function ExperimentalFeedView({
 
   if (error && items.length === 0) {
     return (
-      <ScrollView
-        style={styles.root}
-        contentContainerStyle={[
-          styles.errorContent,
-          { paddingBottom: space.xl + insets.bottom },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        <Notice
-          tone="danger"
-          action={
-            sessionExpired ? (
-              <View style={styles.noticeActions}>
-                {reconnectAction}
-                {errorRetryAction}
-              </View>
-            ) : (
-              errorRetryAction
-            )
-          }
+      <View style={styles.root}>
+        <View style={styles.filterBar}>{filterBar}</View>
+        <ScrollView
+          style={styles.root}
+          contentContainerStyle={[
+            styles.errorContent,
+            { paddingBottom: space.xl + insets.bottom },
+          ]}
+          showsVerticalScrollIndicator={false}
         >
-          {unavailableMessage ? `${unavailableMessage} ${error}` : error}
-        </Notice>
-      </ScrollView>
+          <Notice
+            tone="danger"
+            action={
+              sessionExpired ? (
+                <View style={styles.noticeActions}>
+                  {reconnectAction}
+                  {errorRetryAction}
+                </View>
+              ) : (
+                errorRetryAction
+              )
+            }
+          >
+            {unavailableMessage ? `${unavailableMessage} ${error}` : error}
+          </Notice>
+        </ScrollView>
+        {filtersSheet}
+      </View>
     );
   }
 
   if (items.length === 0) {
     return (
-      <ScrollView
-        style={styles.root}
-        contentContainerStyle={[
-          styles.emptyContent,
-          { paddingBottom: space.xl + insets.bottom },
-        ]}
-        refreshControl={refreshControl}
-        showsVerticalScrollIndicator={false}
-        alwaysBounceVertical
-      >
-        <EmptyState
-          title={
-            tiktokEmpty && !unavailableMessage
-              ? t("experimental.mixed.tiktokEmptyTitle")
-              : t("experimental.mixed.noPostsTitle")
-          }
-          body={
-            unavailableMessage && tiktokEmpty
-              ? `${unavailableMessage} ${t("experimental.mixed.tiktokEmptyBody")}`
-              : unavailableMessage
-                ? unavailableMessage
-                : tiktokEmpty
-                  ? t("experimental.mixed.tiktokEmptyBody")
-                  : t("experimental.mixed.noPostsBody")
-          }
-          action={
-            hasMore ? (
-              <TextButton onPress={() => void loadMore()}>
-                {t("experimental.loadMore")}
-              </TextButton>
-            ) : tiktokEmpty ? (
-              <TextButton
-                onPress={() =>
-                  router.push({
-                    pathname: "/(app)/settings/[section]",
-                    params: { section: "experimental" },
-                  })
-                }
-              >
-                {t("experimental.openSettings")}
-              </TextButton>
-            ) : undefined
-          }
-        />
-      </ScrollView>
+      <View style={styles.root}>
+        <View style={styles.filterBar}>{filterBar}</View>
+        <ScrollView
+          style={styles.root}
+          contentContainerStyle={[
+            styles.emptyContent,
+            { paddingBottom: space.xl + insets.bottom },
+          ]}
+          refreshControl={refreshControl}
+          showsVerticalScrollIndicator={false}
+          alwaysBounceVertical
+        >
+          <EmptyState
+            title={
+              tiktokEmpty && !unavailableMessage
+                ? t("experimental.mixed.tiktokEmptyTitle")
+                : t("experimental.mixed.noPostsTitle")
+            }
+            body={
+              unavailableMessage && tiktokEmpty
+                ? `${unavailableMessage} ${t("experimental.mixed.tiktokEmptyBody")}`
+                : unavailableMessage
+                  ? unavailableMessage
+                  : tiktokEmpty
+                    ? t("experimental.mixed.tiktokEmptyBody")
+                    : t("experimental.mixed.noPostsBody")
+            }
+            action={
+              hasMore ? (
+                <TextButton onPress={() => void loadMore()}>
+                  {t("experimental.loadMore")}
+                </TextButton>
+              ) : tiktokEmpty ? (
+                <TextButton
+                  onPress={() =>
+                    router.push({
+                      pathname: "/(app)/settings/[section]",
+                      params: { section: "experimental" },
+                    })
+                  }
+                >
+                  {t("experimental.openSettings")}
+                </TextButton>
+              ) : undefined
+            }
+          />
+        </ScrollView>
+        {filtersSheet}
+      </View>
     );
   }
 
@@ -2603,24 +2693,6 @@ export function ExperimentalFeedView({
 
   return (
     <View style={styles.root}>
-      <View style={styles.modeBar}>
-        <Segmented
-          options={modeOptions}
-          value={mode}
-          onChange={handleModeChange}
-          label={t("experimental.mixed.modeLabel")}
-          variant="pill"
-        />
-        {hasInstagramPlatform ? (
-          <Segmented
-            options={kindOptions}
-            value={instagramKind}
-            onChange={setInstagramKind}
-            label={t("experimental.tabsLabel")}
-            variant="pill"
-          />
-        ) : null}
-      </View>
       <FlashList
         ref={listRef}
         data={items}
@@ -2628,8 +2700,9 @@ export function ExperimentalFeedView({
         renderItem={renderItem}
         ItemSeparatorComponent={FeedSeparator}
         ListHeaderComponent={
-          error || unavailableMessage ? (
-            <View style={styles.listHeader}>
+          <View style={styles.listHeader}>
+            {filterBar}
+            {error || unavailableMessage ? (
               <Notice
                 tone={error ? "danger" : "offline"}
                 action={
@@ -2649,8 +2722,8 @@ export function ExperimentalFeedView({
                   ? `${unavailableMessage} ${error}`
                   : error ?? unavailableMessage}
               </Notice>
-            </View>
-          ) : null
+            ) : null}
+          </View>
         }
         ListFooterComponent={
           loadingMore ? (
@@ -2696,6 +2769,7 @@ export function ExperimentalFeedView({
         onToggleChrome={toggleChrome}
         onClose={closeViewer}
       />
+      {filtersSheet}
       <PostActionsSheet
         visible={actionsPost !== null}
         title={t("experimental.actions.actionsTitle")}
@@ -2757,12 +2831,24 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: space.sm,
   },
-  modeBar: {
-    gap: space.sm,
+  filterBar: {
     paddingHorizontal: space.lg,
     paddingTop: space.sm,
-    paddingBottom: space.sm,
   },
+  filterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: 44,
+  },
+  filterSummary: { flex: 1 },
+  sheetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  sheetHeaderCopy: { flex: 1, gap: 2, minWidth: 0 },
+  filterGroup: { gap: space.sm },
   noticeActions: {
     flexDirection: "row",
     alignItems: "center",
@@ -2772,8 +2858,9 @@ const styles = StyleSheet.create({
   separator: { height: rules.line, backgroundColor: colors.rule },
   listHeader: {
     paddingHorizontal: space.lg,
-    paddingTop: space.md,
+    paddingTop: space.sm,
     paddingBottom: space.sm,
+    gap: space.sm,
   },
   footer: {
     flexDirection: "row",

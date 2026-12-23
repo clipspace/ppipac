@@ -458,6 +458,7 @@ export const genz: Record<TranslationKey, string> = {
   "experimental.mixed.modeForYou": "For you (the algo) ✨",
   "experimental.mixed.modeFollowing": "Following (your people) 👀",
   "experimental.mixed.modeLabel": "Feed sorting 🔀",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram 📸",
   "experimental.mixed.platformTiktok": "TikTok 🎶",
   "experimental.mixed.tiktokSoon": "TikTok feed is dropping soon, fr. ⏳",

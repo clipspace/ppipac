@@ -526,6 +526,7 @@ export const sk: Record<TranslationKey, string> = {
   "experimental.mixed.modeForYou": "Pre vás",
   "experimental.mixed.modeFollowing": "Sledované",
   "experimental.mixed.modeLabel": "Zoradenie feedu",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "Feed z TikToku už čoskoro.",

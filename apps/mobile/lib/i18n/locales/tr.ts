@@ -526,6 +526,7 @@ export const tr: Record<TranslationKey, string> = {
   "experimental.mixed.modeForYou": "Sizin için",
   "experimental.mixed.modeFollowing": "Takip edilenler",
   "experimental.mixed.modeLabel": "Akış sıralaması",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "TikTok akışı yakında geliyor.",

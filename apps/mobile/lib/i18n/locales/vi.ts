@@ -526,6 +526,7 @@ export const vi: Record<TranslationKey, string> = {
   "experimental.mixed.modeForYou": "Dành cho bạn",
   "experimental.mixed.modeFollowing": "Đang theo dõi",
   "experimental.mixed.modeLabel": "Sắp xếp bảng tin",
+  "experimental.mixed.filters": "Filters",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "Bảng tin TikTok sắp ra mắt.",
