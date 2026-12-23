@@ -288,9 +288,13 @@ export async function uploadInstagramAudio(
   return { mediaId, uploadId };
 }
 
+export type InstagramBroadcastTarget =
+  | string
+  | { recipientPeers: string[] };
+
 function commonBroadcastFields(
   ig: InstagramClient,
-  threadId: string,
+  target: InstagramBroadcastTarget,
   replyFields: Record<string, string> | null,
 ): Record<string, string> {
   const mutationToken = randomUUID();
@@ -300,7 +304,9 @@ function commonBroadcastFields(
   const uid = cookie(ig, "ds_user_id");
   return {
     action: "send_item",
-    thread_ids: JSON.stringify([threadId]),
+    ...(typeof target === "string"
+      ? { thread_ids: JSON.stringify([target]) }
+      : { recipient_users: JSON.stringify(target.recipientPeers) }),
     client_context: mutationToken,
     mutation_token: mutationToken,
     offline_threading_id: mutationToken,
@@ -341,12 +347,12 @@ async function broadcastMediaRequest(
 
 export async function broadcastInstagramImageAttachment(
   ig: InstagramClient,
-  threadId: string,
+  target: InstagramBroadcastTarget,
   mediaId: string,
   replyFields: Record<string, string> | null,
 ): Promise<unknown> {
   const form = {
-    ...commonBroadcastFields(ig, threadId, replyFields),
+    ...commonBroadcastFields(ig, target, replyFields),
     attachment_fbid: mediaId,
     allow_full_aspect_ratio: "true",
     is_x_transport_forward: "false",
@@ -363,7 +369,7 @@ export async function broadcastInstagramImageAttachment(
 
 export async function broadcastInstagramVideoAttachment(
   ig: InstagramClient,
-  threadId: string,
+  target: InstagramBroadcastTarget,
   mediaId: string,
   uploadId: string,
   dimensions: { width: number; height: number; durationMs: number },
@@ -377,8 +383,11 @@ export async function broadcastInstagramVideoAttachment(
     Math.round(((dimensions.durationMs || 1_000) / 1_000) * 10) / 10,
   );
   const form: Record<string, string> = {
-    ...commonBroadcastFields(ig, threadId, replyFields),
-    recipient_users: "[]",
+    ...commonBroadcastFields(ig, target, replyFields),
+    recipient_users:
+      typeof target === "string"
+        ? "[]"
+        : JSON.stringify(target.recipientPeers),
     view_mode: "permanent",
     original_media_type: "2",
     send_attribution: "direct_composer",
@@ -421,7 +430,7 @@ export async function broadcastInstagramVideoAttachment(
 
 export async function broadcastInstagramVoiceAttachment(
   ig: InstagramClient,
-  threadId: string,
+  target: InstagramBroadcastTarget,
   mediaId: string,
   uploadId: string,
   replyFields: Record<string, string> | null,
@@ -430,7 +439,7 @@ export async function broadcastInstagramVoiceAttachment(
     Math.round((0.2 + Math.random() * 0.75) * 1_000) / 1_000,
   );
   const form: Record<string, string> = {
-    ...commonBroadcastFields(ig, threadId, replyFields),
+    ...commonBroadcastFields(ig, target, replyFields),
     attachment_fbid: mediaId,
     waveform: JSON.stringify(waveform),
     waveform_sampling_frequency_hz: "10",

@@ -39,11 +39,15 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  InvalidRequestError,
+  NotFoundError,
   PollSecretUnavailableError,
   PollTooOldError,
+  RateLimitedError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
+import { SlidingWindowRateLimiter } from "../rate-limit.js";
 import {
   applyDecryptedBallot,
   normalizePollInput,
@@ -63,6 +67,9 @@ import type {
   ChatEventData,
   ContactEventData,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -360,11 +367,98 @@ export class BaileysWhatsAppAdapter implements WhatsAppAdapter {
 
 export { BaileysWhatsAppAdapter as BaileysAdapter };
 
+interface DirectoryCacheEntry {
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  lastActivityMs: number;
+  existingChat: boolean;
+}
+
+function directoryContact(entry: DirectoryCacheEntry): DirectoryContact {
+  return {
+    remote_id: entry.remote_id,
+    user_id: entry.remote_id,
+    title: entry.title,
+    ...(entry.username === undefined ? {} : { username: entry.username }),
+    ...(entry.phone === undefined ? {} : { phone: entry.phone }),
+    ...(entry.avatar_url === undefined ? {} : { avatar_url: entry.avatar_url }),
+    ...(entry.existingChat ? { existing_chat: true } : {}),
+  };
+}
+
+/** Normalize a contact/chat id into a valid direct WhatsApp JID or null. */
+function sanitizeDirectoryId(raw: string): string | null {
+  const trimmed = raw.trim();
+  const at = trimmed.indexOf("@");
+  if (at < 0) return null;
+  const userRaw = trimmed.slice(0, at).split(":")[0] ?? "";
+  const user = userRaw.startsWith("+") ? userRaw.slice(1) : userRaw;
+  let domain = trimmed.slice(at + 1).toLowerCase();
+  if (domain === "c.us") domain = "s.whatsapp.net";
+  if (
+    !["s.whatsapp.net", "lid", "hosted.lid", "hosted"].includes(domain) ||
+    !/^\d+$/.test(user) ||
+    user.length > 32
+  ) {
+    return null;
+  }
+  return `${user}@${domain}`;
+}
+
+function foldSearch(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function isFallbackTitle(title: string, remoteId: string): boolean {
+  const normalizedTitle = title.trim().toLowerCase();
+  const id = normalizeUserJid(remoteId);
+  const lidUser = id.split("@")[0]?.split(":")[0]?.toLowerCase() ?? "";
+  return (
+    normalizedTitle === id.toLowerCase() ||
+    normalizedTitle === (toE164(id) ?? "").toLowerCase() ||
+    (lidUser !== "" && normalizedTitle === lidUser)
+  );
+}
+
+function parseDirectRemoteId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (trimmed.includes("@")) {
+    const lower = trimmed.toLowerCase();
+    const normalized = lower.endsWith("@c.us")
+      ? `${trimmed.slice(0, -"@c.us".length)}@c.us`
+      : trimmed;
+    return sanitizeDirectoryId(normalized);
+  }
+  if (!/^[+\d\s().-]+$/.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return null;
+  return `${digits}@s.whatsapp.net`;
+}
+
 class BaileysSession implements WhatsAppSession {
   private readonly logger: LoggerLike;
   private readonly contactNames = new Map<string, string>();
   private readonly chatTitles = new Map<string, string>();
   private readonly groupSubjects = new Map<string, string>();
+  /**
+   * Cached direct-chat directory. Keyed by canonical remote id; every entry
+   * is a person (groups, broadcasts and channels are never added). Filled
+   * from contacts events, chats events and history sync. The WhatsApp socket
+   * no longer keeps a contact store in Baileys v7, so the bridge owns this
+   * bounded view of who the user can message.
+   */
+  private readonly directory = new Map<string, DirectoryCacheEntry>();
+  /** Alternate spellings (LID twin / phone) -> canonical directory key. */
+  private readonly directoryAliases = new Map<string, string>();
+  /** Direct phone lookups hit WhatsApp's USync endpoint; keep them bounded. */
+  private readonly lookupLimiter = new SlidingWindowRateLimiter({
+    limit: 10,
+    windowMs: 60_000,
+  });
   /** Group JIDs we are currently asking WhatsApp about, so one fetch per group. */
   private readonly groupSubjectRequests = new Set<string>();
   private readonly messageCache = new Map<string, WAMessage>();
@@ -923,6 +1017,413 @@ class BaileysSession implements WhatsAppSession {
         "profile picture unavailable",
       );
       return null;
+    }
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Directory search and direct chat resolution                             */
+  /* ----------------------------------------------------------------------- */
+
+  async searchDirectory(
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 50);
+    const rawNeedle = query.trim();
+    const needle = foldSearch(rawNeedle);
+    const entries = [...this.directory.values()].filter(
+      (entry) => chatKindFromJid(entry.remote_id) === "direct",
+    );
+    if (needle === "") {
+      return [...entries]
+        .sort((left, right) => right.lastActivityMs - left.lastActivityMs)
+        .slice(0, bounded)
+        .map(directoryContact);
+    }
+    const bareNeedle = needle.startsWith("@") ? needle.slice(1) : needle;
+    if (bareNeedle === "") return [];
+    const digits = rawNeedle.replace(/\D/g, "");
+    const phoneQuery =
+      digits.length >= 2 && /^[+\d\s().-]+$/.test(rawNeedle);
+    const aliasesByKey = new Map<string, string[]>();
+    for (const [alias, target] of this.directoryAliases) {
+      const list = aliasesByKey.get(target) ?? [];
+      list.push(alias);
+      aliasesByKey.set(target, list);
+    }
+    const matches = entries.filter((entry) => {
+      const title = foldSearch(entry.title);
+      const username = foldSearch(entry.username ?? "");
+      const remoteId = entry.remote_id.toLowerCase();
+      const localPart = remoteId.split("@")[0] ?? "";
+      if (
+        title.includes(needle) ||
+        (username !== "" && username.includes(bareNeedle)) ||
+        remoteId.includes(needle) ||
+        localPart.includes(bareNeedle)
+      ) {
+        return true;
+      }
+      const aliases = aliasesByKey.get(entry.remote_id) ?? [];
+      if (
+        aliases.some((alias) => {
+          const lower = alias.toLowerCase();
+          const aliasLocal = lower.split("@")[0] ?? "";
+          return (
+            lower.includes(needle) ||
+            aliasLocal.includes(bareNeedle) ||
+            (phoneQuery && aliasLocal.includes(digits))
+          );
+        })
+      ) {
+        return true;
+      }
+      if (!phoneQuery) return false;
+      const phoneDigits = (entry.phone ?? "").replace(/\D/g, "");
+      if (phoneDigits.includes(digits)) return true;
+      if (isLidJid(entry.remote_id)) return false;
+      const idDigits = localPart.replace(/\D/g, "");
+      return idDigits.includes(digits);
+    });
+    return [...matches]
+      .sort((left, right) => right.lastActivityMs - left.lastActivityMs)
+      .slice(0, bounded)
+      .map(directoryContact);
+  }
+
+  async resolveDirectChat(
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    const rawRemoteId =
+      request.remote_id?.trim() ?? request.user_id?.trim() ?? "";
+    const rawPhone = request.phone?.trim() ?? "";
+    const rawUsername = request.username?.trim() ?? "";
+    const fallbackTitle = request.title?.trim() ?? "";
+
+    if (rawRemoteId !== "") {
+      const jid = parseDirectRemoteId(rawRemoteId);
+      if (jid === null) {
+        throw new InvalidRequestError(
+          "remote_id/user_id must be a direct WhatsApp JID or phone number",
+        );
+      }
+      let entry = await this.findDirectoryEntry(jid);
+      let remoteId = entry?.remote_id ?? jid;
+      let lidAlias: string | undefined = isLidJid(jid) ? jid : undefined;
+      if (entry === undefined) {
+        const resolved = await this.resolveChat(jid);
+        remoteId = resolved.remoteId;
+        if (resolved.lidRemoteId !== undefined) {
+          lidAlias = resolved.lidRemoteId;
+        } else if (remoteId !== jid && isLidJid(jid)) {
+          lidAlias = jid;
+        }
+        entry = await this.findDirectoryEntry(remoteId);
+        if (entry !== undefined) remoteId = entry.remote_id;
+      }
+      const phone = entry?.phone ?? toE164(remoteId) ?? undefined;
+      const title =
+        entry?.title ??
+        (fallbackTitle !== ""
+          ? fallbackTitle
+          : chatTitleFallback(remoteId, "direct"));
+      if (entry === undefined) {
+        this.rememberDirectoryEntry({
+          remote_id: remoteId,
+          ...(fallbackTitle !== "" ? { title: fallbackTitle } : {}),
+          ...(phone === undefined ? {} : { phone }),
+          ...(lidAlias === undefined ? {} : { lid_remote_id: lidAlias }),
+        });
+        entry = this.directory.get(remoteId);
+      }
+      return {
+        chat: {
+          remote_id: remoteId,
+          title,
+          ...(entry?.username === undefined
+            ? {}
+            : { username: entry.username }),
+          ...(phone === undefined ? {} : { phone }),
+          ...(entry?.avatar_url === undefined
+            ? {}
+            : { avatar_url: entry.avatar_url }),
+        },
+        created: !(entry?.existingChat ?? false),
+      };
+    }
+
+    if (rawPhone !== "") {
+      if (!/^[+\d\s().-]+$/.test(rawPhone)) {
+        throw new InvalidRequestError(
+          "phone must contain only phone-number characters",
+        );
+      }
+      const digits = rawPhone.replace(/\D/g, "");
+      if (digits.length < 7 || digits.length > 15) {
+        throw new InvalidRequestError(
+          "phone must be a full international number, 7-15 digits",
+        );
+      }
+      const sock = this.requireSocket();
+      if (!this.lookupLimiter.tryAcquire()) {
+        throw new RateLimitedError(
+          "WhatsApp contact lookups are rate limited; try again shortly",
+        );
+      }
+      const lookup = (sock as unknown as {
+        onWhatsApp?: (
+          ...phoneNumber: string[]
+        ) => Promise<Array<{ jid?: unknown; lid?: unknown; exists?: unknown }> | undefined>;
+      }).onWhatsApp;
+      if (typeof lookup !== "function") {
+        throw new BridgeUnavailableError(
+          "WhatsApp contact lookup is unavailable",
+          502,
+        );
+      }
+      let results: Array<{ jid?: unknown; lid?: unknown; exists?: unknown }> | undefined;
+      try {
+        results = await lookup.call(sock, digits);
+      } catch (error) {
+        this.logger.debug(
+          { error: safeErrorMessage(error) },
+          "WhatsApp onWhatsApp lookup failed",
+        );
+        throw new BridgeUnavailableError(
+          "WhatsApp contact lookup failed",
+          502,
+        );
+      }
+      const found = Array.isArray(results)
+        ? results.find((entry) => entry?.exists === true) ??
+          results.find((entry) => entry?.exists !== false && entry?.jid !== undefined)
+        : undefined;
+      if (found === undefined) {
+        throw new NotFoundError("WhatsApp user not found");
+      }
+      const returnedJid =
+        typeof found.jid === "string" && found.jid !== ""
+          ? found.jid
+          : typeof found.lid === "string" && found.lid !== ""
+            ? found.lid
+            : `${digits}@s.whatsapp.net`;
+      const jid = sanitizeDirectoryId(returnedJid) ?? `${digits}@s.whatsapp.net`;
+      const resolved = await this.resolveChat(jid);
+      const entry =
+        (await this.findDirectoryEntry(jid)) ??
+        (await this.findDirectoryEntry(resolved.remoteId));
+      const remoteId = entry?.remote_id ?? resolved.remoteId ?? jid;
+      const phone = entry?.phone ?? `+${digits}`;
+      const title =
+        entry?.title ??
+        (fallbackTitle !== "" ? fallbackTitle : chatTitleFallback(remoteId, "direct"));
+      const created = !(entry?.existingChat ?? false);
+      const resultLid =
+        typeof found.lid === "string" && found.lid !== ""
+          ? sanitizeDirectoryId(found.lid) ?? undefined
+          : undefined;
+      // Always write the verified phone (and LID twin) back onto the cached
+      // contact; a LID-only contact had no phone before this lookup.
+      this.rememberDirectoryEntry({
+        remote_id: remoteId,
+        title,
+        phone,
+        ...(resolved.lidRemoteId === undefined
+          ? {}
+          : { lid_remote_id: resolved.lidRemoteId }),
+        ...(resolved.lidRemoteId === undefined && resultLid !== undefined
+          ? { lid_remote_id: resultLid }
+          : {}),
+      });
+      const updated = this.directory.get(remoteId) ?? entry;
+      return {
+        chat: {
+          remote_id: remoteId,
+          title: updated?.title ?? title,
+          ...(updated?.username === undefined
+            ? {}
+            : { username: updated.username }),
+          phone,
+          ...(updated?.avatar_url === undefined
+            ? {}
+            : { avatar_url: updated.avatar_url }),
+        },
+        created,
+      };
+    }
+
+    if (rawUsername !== "") {
+      const target = rawUsername.replace(/^@/, "").trim().toLowerCase();
+      if (target === "") {
+        throw new InvalidRequestError("username must not be empty");
+      }
+      const entry = [...this.directory.values()].find(
+        (candidate) =>
+          candidate.username !== undefined &&
+          candidate.username !== "" &&
+          candidate.username.toLowerCase() === target,
+      );
+      if (entry === undefined) {
+        throw new NotFoundError("WhatsApp username not found in contacts");
+      }
+      return {
+        chat: {
+          remote_id: entry.remote_id,
+          title: entry.title,
+          ...(entry.username === undefined
+            ? {}
+            : { username: entry.username }),
+          ...(entry.phone === undefined ? {} : { phone: entry.phone }),
+          ...(entry.avatar_url === undefined
+            ? {}
+            : { avatar_url: entry.avatar_url }),
+        },
+        created: !entry.existingChat,
+      };
+    }
+
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
+  }
+
+  private async findDirectoryEntry(
+    rawId: string,
+  ): Promise<DirectoryCacheEntry | undefined> {
+    const normalized = sanitizeDirectoryId(rawId) ?? normalizeUserJid(rawId);
+    const direct =
+      this.directory.get(normalized) ??
+      this.directory.get(this.directoryAliases.get(normalized) ?? "");
+    if (direct !== undefined) return direct;
+    const resolved = await this.resolveChat(normalized);
+    for (const candidate of [
+      resolved.remoteId,
+      resolved.lidRemoteId ?? "",
+    ]) {
+      if (candidate === "") continue;
+      const entry =
+        this.directory.get(candidate) ??
+        this.directory.get(this.directoryAliases.get(candidate) ?? "");
+      if (entry !== undefined) return entry;
+    }
+    return undefined;
+  }
+
+  private rememberDirectoryEntry(input: {
+    remote_id: string;
+    title?: string;
+    username?: string;
+    phone?: string;
+    avatar_url?: string;
+    lid_remote_id?: string;
+    lastActivityMs?: number;
+    existing_chat?: boolean;
+  }): void {
+    const id = sanitizeDirectoryId(input.remote_id);
+    if (id === null) return;
+    const rawAlias =
+      typeof input.lid_remote_id === "string"
+        ? sanitizeDirectoryId(input.lid_remote_id)
+        : null;
+    const aliasId = rawAlias !== null && rawAlias !== id ? rawAlias : null;
+    let key = this.directoryAliases.get(id) ?? id;
+    if (!this.directory.has(key)) {
+      this.directoryAliases.delete(id);
+      key = id;
+    }
+    const existing = this.directory.get(key);
+    const fallback = chatTitleFallback(key, "direct");
+    const incomingTitle =
+      typeof input.title === "string" && input.title.trim() !== ""
+        ? input.title.trim()
+        : undefined;
+    const existingTitleIsFallback =
+      existing === undefined || isFallbackTitle(existing.title, key);
+    const nextTitle =
+      existing === undefined
+        ? incomingTitle ?? fallback
+        : incomingTitle === undefined
+          ? existing.title
+          : isFallbackTitle(incomingTitle, key) && !existingTitleIsFallback
+            ? existing.title
+            : incomingTitle;
+    const phone =
+      input.phone !== undefined && input.phone !== ""
+        ? input.phone
+        : existing?.phone ??
+          (isLidJid(key) ? undefined : toE164(key) ?? undefined);
+    const next: DirectoryCacheEntry = {
+      remote_id: key,
+      title: nextTitle,
+      ...(input.username !== undefined && input.username !== ""
+        ? { username: input.username }
+        : existing?.username === undefined
+          ? {}
+          : { username: existing.username }),
+      ...(phone === undefined ? {} : { phone }),
+      ...(input.avatar_url !== undefined && input.avatar_url !== ""
+        ? { avatar_url: input.avatar_url }
+        : existing?.avatar_url === undefined
+          ? {}
+          : { avatar_url: existing.avatar_url }),
+      lastActivityMs: Math.max(
+        existing?.lastActivityMs ?? 0,
+        input.lastActivityMs ?? 0,
+      ),
+      existingChat:
+        (existing?.existingChat ?? false) || input.existing_chat === true,
+    };
+    // Re-insert so actively updated entries move to the end of the eviction
+    // order instead of being dropped while stale entries survive.
+    this.directory.delete(key);
+    this.directory.set(key, next);
+    if (aliasId !== null && aliasId !== key) {
+      const oldAliasEntry = this.directory.get(aliasId);
+      if (oldAliasEntry !== undefined && oldAliasEntry !== next) {
+        this.directory.delete(aliasId);
+        const oldIsFallback =
+          isFallbackTitle(oldAliasEntry.title, key) ||
+          isFallbackTitle(oldAliasEntry.title, aliasId);
+        const merged: DirectoryCacheEntry = {
+          ...next,
+          title:
+            isFallbackTitle(next.title, key) && !oldIsFallback
+              ? oldAliasEntry.title
+              : next.title,
+          ...(next.username === undefined && oldAliasEntry.username !== undefined
+            ? { username: oldAliasEntry.username }
+            : {}),
+          ...(next.phone === undefined && oldAliasEntry.phone !== undefined
+            ? { phone: oldAliasEntry.phone }
+            : {}),
+          ...(next.avatar_url === undefined &&
+          oldAliasEntry.avatar_url !== undefined
+            ? { avatar_url: oldAliasEntry.avatar_url }
+            : {}),
+          existingChat: next.existingChat || oldAliasEntry.existingChat,
+          lastActivityMs: Math.max(
+            next.lastActivityMs,
+            oldAliasEntry.lastActivityMs,
+          ),
+        };
+        this.directory.delete(key);
+        this.directory.set(key, merged);
+        for (const [alias, target] of this.directoryAliases) {
+          if (target === aliasId) this.directoryAliases.set(alias, key);
+        }
+      }
+      this.directoryAliases.set(aliasId, key);
+    }
+    if (this.directory.size > 5_000) {
+      const evicted = new Set(
+        [...this.directory.keys()].slice(0, 1_000),
+      );
+      for (const oldKey of evicted) this.directory.delete(oldKey);
+      for (const [alias, target] of this.directoryAliases) {
+        if (evicted.has(target) || evicted.has(alias)) {
+          this.directoryAliases.delete(alias);
+        }
+      }
     }
   }
 
@@ -2770,6 +3271,20 @@ class BaileysSession implements WhatsAppSession {
         lid === null ? null : (pns.get(lid) ?? null),
       );
       if (data === null) continue;
+      this.rememberDirectoryEntry({
+        remote_id: data.remote_id,
+        ...(data.name === undefined ? {} : { title: data.name }),
+        ...(typeof contact.username === "string" && contact.username !== ""
+          ? { username: contact.username }
+          : {}),
+        ...(data.phone_number === undefined ? {} : { phone: data.phone_number }),
+        ...(typeof data.avatar_url === "string" && data.avatar_url !== ""
+          ? { avatar_url: data.avatar_url }
+          : {}),
+        ...(data.lid_remote_id === undefined
+          ? {}
+          : { lid_remote_id: data.lid_remote_id }),
+      });
       // A group or channel is a chat, not a person. A history sync lists every
       // conversation under `contacts`, so without this filter a group subject
       // would land in the name map a group message looks its sender up in.
@@ -3561,6 +4076,20 @@ class BaileysSession implements WhatsAppSession {
       chat.conversationTimestamp ??
       (chat as Chat & { lastMessageRecvTimestamp?: number | null })
         .lastMessageRecvTimestamp;
+    if (kind === "direct" && !isStatusBroadcast(id)) {
+      const phone = toE164(id);
+      this.rememberDirectoryEntry({
+        remote_id: id,
+        ...(title === "" ? {} : { title }),
+        ...(lidRemoteId === undefined ? {} : { lid_remote_id: lidRemoteId }),
+        ...(phone === null ? {} : { phone }),
+        existing_chat: true,
+        lastActivityMs:
+          lastTimestamp !== undefined && lastTimestamp !== null
+            ? timestampToMs(lastTimestamp)
+            : 0,
+      });
+    }
     return {
       remote_id: id,
       title,

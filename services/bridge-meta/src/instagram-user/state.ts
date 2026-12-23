@@ -38,6 +38,14 @@ export interface InstagramSyncState {
   threads: Record<string, InstagramThreadCursor>;
   /** Remote item id -> Instagram `client_context` for quote replies. */
   clientContexts: Record<string, string>;
+  /**
+   * Thread id -> external peer id for new direct chats opened through the
+   * directory contract. Such chats are keyed by peer pk until the server has
+   * seen them; the alias keeps later events on the same remote id.
+   */
+  peerAliases?: Record<string, string>;
+  /** Peer pks whose direct thread does not exist yet (first send creates it). */
+  pendingPeers?: string[];
   updatedAt: string;
 }
 
@@ -54,6 +62,8 @@ export function emptyInstagramSyncState(): InstagramSyncState {
     seen: [],
     threads: {},
     clientContexts: {},
+    peerAliases: {},
+    pendingPeers: [],
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -106,6 +116,20 @@ function normalizeState(raw: unknown): InstagramSyncState | null {
       clientContexts[itemId] = value;
     }
   }
+  const peerAliases: Record<string, string> = {};
+  for (const [threadId, value] of Object.entries(
+    asRecord(record["peerAliases"]) ?? {},
+  )) {
+    if (typeof value === "string" && value.length > 0) {
+      peerAliases[threadId] = value;
+    }
+  }
+  const pendingPeers = Array.isArray(record["pendingPeers"])
+    ? record["pendingPeers"].filter(
+        (entry): entry is string =>
+          typeof entry === "string" && /^\d+$/.test(entry),
+      )
+    : [];
   const initializedAt = record["initializedAt"];
   return {
     version: 1,
@@ -117,6 +141,8 @@ function normalizeState(raw: unknown): InstagramSyncState | null {
     seen,
     threads,
     clientContexts,
+    peerAliases,
+    pendingPeers,
     updatedAt:
       typeof record["updatedAt"] === "string"
         ? record["updatedAt"]

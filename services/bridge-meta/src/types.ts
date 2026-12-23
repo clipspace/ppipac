@@ -198,6 +198,47 @@ export interface MuteResult {
   reason?: string;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Directory search and direct chat resolution                               */
+/* ------------------------------------------------------------------------- */
+
+/** One person found by a bridge's contact directory search. */
+export interface DirectoryContact {
+  /** Peer id / send target (Instagram numeric pk). */
+  remote_id: string;
+  /** Platform user id; meta duplicates `remote_id`. */
+  user_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  /** True when a direct thread with this person already exists in the cache. */
+  existing_chat?: boolean;
+}
+
+export interface DirectChatRequest {
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+export interface DirectChatInfo {
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+}
+
+export interface DirectChatResult {
+  chat: DirectChatInfo;
+  created?: boolean;
+  /** The platform thread does not exist yet; the first send creates it. */
+  needs_send?: boolean;
+}
+
 export interface ReactRequest {
   remote_id: string;
   message_remote_id: string;
@@ -489,8 +530,12 @@ export interface InstagramReelsPage {
 export type BridgeErrorCode =
   | "unauthorized"
   | "bad_request"
+  | "invalid_request"
   | "not_found"
   | "bridge_unavailable"
+  | "unsupported"
+  | "unsupported_source"
+  | "rate_limited"
   | "unsupported_capability"
   | "login_not_supported"
   | "internal_error";

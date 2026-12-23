@@ -29,6 +29,8 @@ import {
 } from "./meta/capabilities.js";
 import {
   parseDeleteRequest,
+  parseDirectChatRequest,
+  parseDirectorySearchQuery,
   parseEditRequest,
   parseLoginBody,
   parseLeaveRequest,
@@ -425,6 +427,30 @@ export function buildServer(
       const body = parseLeaveRequest(request.body);
       await manager.leave(accountId, body);
       await reply.send({ status: "ok" });
+    },
+  );
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/directory/search", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const { query, limit } = parseDirectorySearchQuery(request.query);
+    const contacts = await manager.searchDirectory(accountId, query, limit);
+    return { status: "ok", contacts };
+  });
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/chats/direct",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseDirectChatRequest(request.body);
+      const result = await manager.resolveDirectChat(accountId, body);
+      request.log.info(
+        { accountId, found: result.chat.remote_id !== "" },
+        "chat direct resolve",
+      );
+      await reply.send({ status: "ok", ...result });
     },
   );
 

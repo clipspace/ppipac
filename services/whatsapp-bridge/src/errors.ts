@@ -19,6 +19,34 @@ export class BadRequestError extends BridgeError {
   }
 }
 
+export class InvalidRequestError extends BridgeError {
+  constructor(message = "invalid request") {
+    super("invalid_request", message, 400);
+    this.name = "InvalidRequestError";
+  }
+}
+
+export class RateLimitedError extends BridgeError {
+  constructor(message = "too many requests; try again shortly") {
+    super("rate_limited", message, 429);
+    this.name = "RateLimitedError";
+  }
+}
+
+export class UnsupportedError extends BridgeError {
+  constructor(message = "operation is not supported") {
+    super("unsupported", message, 501);
+    this.name = "UnsupportedError";
+  }
+}
+
+export class UnsupportedSourceError extends BridgeError {
+  constructor(message = "source does not support this operation") {
+    super("unsupported_source", message, 501);
+    this.name = "UnsupportedSourceError";
+  }
+}
+
 export class UnauthorizedError extends BridgeError {
   constructor(message = "invalid or missing bridge token") {
     super("unauthorized", message, 401);

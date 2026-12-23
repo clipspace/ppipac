@@ -19,6 +19,9 @@ import type {
   BridgeEventPayload,
   Capabilities,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   InstagramFeedPage,
   InstagramReelItem,
@@ -364,6 +367,21 @@ export class MetaSessionManager {
     remoteId: string,
   ): Promise<string | null> {
     return this.requireEntry(accountId).session.profilePicture(remoteId);
+  }
+
+  async searchDirectory(
+    accountId: string,
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    return this.requireEntry(accountId).session.searchDirectory(query, limit);
+  }
+
+  async resolveDirectChat(
+    accountId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    return this.requireEntry(accountId).session.resolveDirectChat(request);
   }
 
   async instagramFeed(

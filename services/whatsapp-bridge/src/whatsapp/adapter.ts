@@ -5,6 +5,9 @@ import type { BackfillReport } from "./media-backfill.js";
 import type {
   BridgeEventPayload,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -94,6 +97,16 @@ export interface WhatsAppSession {
   closePoll(request: PollCloseRequest): Promise<void>;
   /** Profile picture URL for a contact/group, or null when unset. */
   profilePicture(remoteId: string): Promise<string | null>;
+  /**
+   * Search cached contacts and direct chats by name, username, phone or JID.
+   * No network call is made; an empty query returns recent direct peers.
+   */
+  searchDirectory(query: string, limit: number): Promise<DirectoryContact[]>;
+  /**
+   * Resolve a person to a direct chat peer without sending a message. Phone
+   * lookups validate existence through WhatsApp; explicit JIDs are trusted.
+   */
+  resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult>;
   /**
    * Archive media for messages the server stored without bytes. Bounded and
    * resumable; throws when the network session is not connected.

@@ -7,6 +7,7 @@ import {
   BridgeUnavailableError,
   GraphApiError,
   UnsupportedCapabilityError,
+  UnsupportedSourceError,
   safeErrorMessage,
 } from "../errors.js";
 import type { LoggerLike } from "../events.js";
@@ -22,6 +23,9 @@ import type {
   ConnectionEventData,
   ConnectionState,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   InstagramFeedPage,
   InstagramReelItem,
@@ -108,6 +112,18 @@ export interface MetaSession {
   credentials(): MetaCredentials;
   /** Current profile photo URL for a chat or sender, when the source knows one. */
   profilePicture(remoteId: string): Promise<string | null>;
+  /**
+   * Search the source's contact directory. Graph-backed accounts have no
+   * directory and answer an empty list; Instagram user sessions search cached
+   * inbox participants plus one bounded exact-username lookup.
+   */
+  searchDirectory(query: string, limit: number): Promise<DirectoryContact[]>;
+  /**
+   * Resolve a person to a direct chat peer without sending a message. Only
+   * Instagram user sessions support it; other sources throw
+   * `UnsupportedSourceError`.
+   */
+  resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult>;
   /** Read-only Instagram timeline feed; only personal Instagram sessions have it. */
   instagramFeed?(cursor: string | null): Promise<InstagramFeedPage>;
   /** Read-only Instagram reels; only personal Instagram sessions have it. */
@@ -248,6 +264,21 @@ export class BaseMetaSession implements MetaSession {
   async profilePicture(remoteId: string): Promise<string | null> {
     const profile = await this.profileFor(remoteId);
     return profile?.avatar_url ?? null;
+  }
+
+  async searchDirectory(
+    _query: string,
+    _limit: number,
+  ): Promise<DirectoryContact[]> {
+    return [];
+  }
+
+  async resolveDirectChat(
+    _request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    throw new UnsupportedSourceError(
+      "this Meta source has no contact directory or direct chat creation",
+    );
   }
 
   status(): MetaStatus {

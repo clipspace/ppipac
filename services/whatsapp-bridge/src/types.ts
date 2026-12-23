@@ -197,6 +197,50 @@ export interface MuteResult {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Directory search and direct chat resolution                               */
+/* ------------------------------------------------------------------------- */
+
+/** One person found by a bridge's contact directory search. */
+export interface DirectoryContact {
+  /** Canonical id the source's send route accepts (WhatsApp JID). */
+  remote_id: string;
+  /** Platform user id; WhatsApp mirrors `remote_id`. */
+  user_id?: string;
+  title: string;
+  username?: string;
+  /** E.164 phone (`+420…`) when the source knows the person's number. */
+  phone?: string;
+  avatar_url?: string;
+  /** True when a direct chat with this person is already known. */
+  existing_chat?: boolean;
+}
+
+/** Body for opening or resolving a 1:1 chat with one person. */
+export interface DirectChatRequest {
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+export interface DirectChatInfo {
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+}
+
+export interface DirectChatResult {
+  chat: DirectChatInfo;
+  /** True when the bridge created a network thread; false when only resolved. */
+  created?: boolean;
+  /** Set when the first send has to create the platform thread. */
+  needs_send?: boolean;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Group administration                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -667,8 +711,12 @@ export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
 export type BridgeErrorCode =
   | "unauthorized"
   | "bad_request"
+  | "invalid_request"
   | "not_found"
   | "locked"
+  | "unsupported"
+  | "unsupported_source"
+  | "rate_limited"
   | "unsupported_capability"
   | "poll_too_old"
   | "poll_secret_unavailable"

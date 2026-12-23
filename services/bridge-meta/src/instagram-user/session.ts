@@ -16,11 +16,15 @@ import {
   BadRequestError,
   BridgeError,
   BridgeUnavailableError,
+  InvalidRequestError,
   NotFoundError,
+  RateLimitedError,
   UnauthorizedError,
   UnsupportedCapabilityError,
+  UnsupportedError,
   safeErrorMessage,
 } from "../errors.js";
+import { SlidingWindowRateLimiter } from "../rate-limit.js";
 import { makeEventId, type LoggerLike } from "../events.js";
 import { INSTAGRAM_USER_CAPABILITIES } from "../meta/capabilities.js";
 import { planInstagramMute } from "../meta/mute.js";
@@ -39,6 +43,9 @@ import type {
   Capabilities,
   ChatKind,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   InstagramFeedPage,
   InstagramReelItem,
@@ -186,6 +193,31 @@ interface SeenItem {
   timestamp: number;
 }
 
+type BroadcastTarget =
+  | { kind: "thread"; threadId: string }
+  | { kind: "recipients"; peerId: string };
+
+interface DirectoryUserEntry {
+  remote_id: string;
+  title: string;
+  username?: string;
+  avatar_url?: string;
+  lastActivityMs: number;
+}
+
+interface InstagramApiErrorInfo {
+  status: number | null;
+  spam: boolean;
+  notFound: boolean;
+  unauthorized: boolean;
+}
+
+const MAX_DIRECTORY_USERS = 5_000;
+const USER_LOOKUP_LIMIT = 10;
+const THREAD_LOOKUP_LIMIT = 20;
+const LOOKUP_WINDOW_MS = 60_000;
+const RATE_LIMIT_BLOCK_MS = 60_000;
+
 /**
  * Outcome of an on-demand avatar refresh.
  *
@@ -230,6 +262,46 @@ function asArray(value: unknown): unknown[] {
 
 function asString(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
+}
+
+function directoryContactFromEntry(
+  entry: DirectoryUserEntry,
+  options: { existing_chat?: boolean } = {},
+): DirectoryContact {
+  return {
+    remote_id: entry.remote_id,
+    user_id: entry.remote_id,
+    title: entry.title,
+    ...(entry.username === undefined ? {} : { username: entry.username }),
+    ...(entry.avatar_url === undefined ? {} : { avatar_url: entry.avatar_url }),
+    ...(options.existing_chat === true ? { existing_chat: true } : {}),
+  };
+}
+
+function directChatInfoFrom(info: {
+  remote_id: string;
+  title: string;
+  username?: string | undefined;
+  avatar_url?: string | undefined;
+}): DirectChatResult["chat"] {
+  return {
+    remote_id: info.remote_id,
+    title: info.title,
+    ...(info.username === undefined || info.username === ""
+      ? {}
+      : { username: info.username }),
+    ...(info.avatar_url === undefined || info.avatar_url === null
+      ? {}
+      : { avatar_url: info.avatar_url }),
+  };
+}
+
+function isInstagramUsernameQuery(value: string): boolean {
+  return /^[a-z0-9._]{1,30}$/i.test(value) && !/^\d+$/.test(value);
+}
+
+function foldSearch(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
 /**
@@ -616,6 +688,27 @@ export class InstagramUserSession implements MetaSession {
     { timestampUs: number; itemId: string }
   >();
   private readonly knownUserAvatars = new Map<string, string>();
+  /** Cached directory people (pk / username / title / avatar) from inbox and lookups. */
+  private readonly directoryUsers = new Map<string, DirectoryUserEntry>();
+  /** Peer pk -> real thread id for chats opened by peer id (new chats). */
+  private readonly peerThreads = new Map<string, string>();
+  /** Real thread id -> peer pk; event remote ids stay on the pk chat row. */
+  private readonly threadPeers = new Map<string, string>();
+  /** Peers whose direct thread does not exist yet; first send creates it. */
+  private readonly pendingPeers = new Set<string>();
+  private readonly searchLookupLimiter = new SlidingWindowRateLimiter({
+    limit: USER_LOOKUP_LIMIT,
+    windowMs: LOOKUP_WINDOW_MS,
+  });
+  private readonly userLookupLimiter = new SlidingWindowRateLimiter({
+    limit: USER_LOOKUP_LIMIT,
+    windowMs: LOOKUP_WINDOW_MS,
+  });
+  private readonly threadLookupLimiter = new SlidingWindowRateLimiter({
+    limit: THREAD_LOOKUP_LIMIT,
+    windowMs: LOOKUP_WINDOW_MS,
+  });
+  private lookupBlockedUntil = 0;
   private readonly profileRefreshAt = new Map<string, number>();
   private readonly profileRefreshInFlight = new Map<
     string,
@@ -752,6 +845,11 @@ export class InstagramUserSession implements MetaSession {
     let broadcastPath = "/api/v1/direct_v2/threads/broadcast/text/";
     let sent: { itemId: string; clientContext: string | null };
     const replyFields = this.instagramReplyFields(request.reply_to);
+    const target = this.resolveBroadcastTarget(request.remote_id);
+    const broadcastTarget =
+      target.kind === "recipients"
+        ? { recipientPeers: [target.peerId] }
+        : target.threadId;
 
     try {
       if (media !== null && media !== undefined) {
@@ -792,7 +890,7 @@ export class InstagramUserSession implements MetaSession {
           broadcastPath = "/api/v1/direct_v2/threads/broadcast/photo_attachment/";
           response = await broadcastInstagramImageAttachment(
             ig,
-            request.remote_id,
+            broadcastTarget,
             uploaded.mediaId,
             replyFields,
           );
@@ -811,7 +909,7 @@ export class InstagramUserSession implements MetaSession {
           broadcastPath = "/api/v1/direct_v2/threads/broadcast/raven_attachment/";
           response = await broadcastInstagramVideoAttachment(
             ig,
-            request.remote_id,
+            broadcastTarget,
             uploaded.mediaId,
             uploaded.uploadId,
             {
@@ -836,7 +934,7 @@ export class InstagramUserSession implements MetaSession {
           broadcastPath = "/api/v1/direct_v2/threads/broadcast/voice_attachment/";
           response = await broadcastInstagramVoiceAttachment(
             ig,
-            request.remote_id,
+            broadcastTarget,
             uploaded.mediaId,
             uploaded.uploadId,
             replyFields,
@@ -845,12 +943,21 @@ export class InstagramUserSession implements MetaSession {
       } else if (request.text !== null && request.text !== undefined) {
         const text = request.text.trim();
         if (text === "") throw new BadRequestError("text is empty");
-        response = await this.broadcastWithReply(
-          ig,
-          request.remote_id,
-          replyFields,
-          async (thread) => await thread.broadcastText(text),
-        );
+        if (target.kind === "recipients") {
+          response = await this.broadcastTextToRecipients(
+            ig,
+            target.peerId,
+            text,
+            replyFields,
+          );
+        } else {
+          response = await this.broadcastWithReply(
+            ig,
+            target.threadId,
+            replyFields,
+            async (thread) => await thread.broadcastText(text),
+          );
+        }
       } else if (request.poll !== null && request.poll !== undefined) {
         throw new UnsupportedCapabilityError(
           "Creating Instagram DM polls is not supported yet",
@@ -876,6 +983,15 @@ export class InstagramUserSession implements MetaSession {
     const itemId = sent.itemId;
     const clientContext = sent.clientContext;
     const timestamp = nowIso();
+    let internalThreadId =
+      target.kind === "thread" ? target.threadId : null;
+    if (target.kind === "recipients") {
+      const createdThreadId = broadcastThreadId(response);
+      if (createdThreadId !== null) {
+        internalThreadId = createdThreadId;
+        this.establishPeerAlias(target.peerId, createdThreadId);
+      }
+    }
     this.markSeen(itemId);
     if (clientContext !== null) {
       this.recordClientContext(itemId, clientContext);
@@ -889,7 +1005,7 @@ export class InstagramUserSession implements MetaSession {
           : "text",
     );
     this.outgoingItems.set(itemId, {
-      threadId: request.remote_id,
+      threadId: internalThreadId ?? request.remote_id,
       timestamp: Date.parse(timestamp),
     });
     // A send is rare and the seen id guards against the echo being
@@ -994,6 +1110,63 @@ export class InstagramUserSession implements MetaSession {
     return action(proxy);
   }
 
+  private resolveBroadcastTarget(remoteId: string): BroadcastTarget {
+    const aliased = this.peerThreads.get(remoteId);
+    if (aliased !== undefined) return { kind: "thread", threadId: aliased };
+    if (this.threads.has(remoteId)) {
+      return { kind: "thread", threadId: remoteId };
+    }
+    const existing = this.findDirectThreadForPeer(remoteId);
+    if (existing !== null) {
+      return { kind: "thread", threadId: existing.id };
+    }
+    if (
+      this.pendingPeers.has(remoteId) ||
+      (this.directoryUsers.has(remoteId) && /^\d+$/.test(remoteId))
+    ) {
+      return { kind: "recipients", peerId: remoteId };
+    }
+    return { kind: "thread", threadId: remoteId };
+  }
+
+  /**
+   * First message to a peer with no thread yet. Uses `recipient_users` so
+   * Instagram creates the conversation and returns its `thread_id`; the
+   * library's `directThread([pk])` path double-wraps that field, so the form
+   * is sent through the same authenticated request stack directly.
+   */
+  private async broadcastTextToRecipients(
+    ig: InstagramClient,
+    peerId: string,
+    text: string,
+    replyFields: Record<string, string> | null,
+  ): Promise<unknown> {
+    const mutationToken = randomUUID();
+    const state = ig.state as unknown as {
+      cookieCsrfToken?: string;
+      uuid?: string;
+      deviceId?: string;
+    };
+    const form: Record<string, string> = {
+      action: "send_item",
+      recipient_users: JSON.stringify([peerId]),
+      client_context: mutationToken,
+      mutation_token: mutationToken,
+      offline_threading_id: mutationToken,
+      _csrftoken: state.cookieCsrfToken ?? "",
+      _uuid: state.uuid ?? "",
+      device_id: state.deviceId ?? "",
+      text,
+      ...(replyFields ?? {}),
+    };
+    const response = await ig.request.send({
+      url: "/api/v1/direct_v2/threads/broadcast/text/",
+      method: "POST",
+      form,
+    });
+    return asRecord(response)?.["body"] ?? response;
+  }
+
   async edit(_request: EditRequest): Promise<void> {
     throw new UnsupportedCapabilityError("Instagram DMs cannot be edited");
   }
@@ -1001,13 +1174,14 @@ export class InstagramUserSession implements MetaSession {
   async delete(request: DeleteRequest): Promise<void> {
     const ig = this.requireReady();
     await ig.entity
-      .directThread(request.remote_id)
+      .directThread(this.threadIdForRemote(request.remote_id))
       .deleteItem(request.message_remote_id);
   }
 
   async leave(request: LeaveRequest): Promise<void> {
     const ig = this.requireReady();
-    const existing = this.threads.get(request.remote_id);
+    const threadId = this.threadIdForRemote(request.remote_id);
+    const existing = this.threads.get(threadId);
     // Instagram's private API has a leave endpoint only for group threads;
     // a 1:1 thread cannot be left, only deleted/hidden on the server.
     if (existing?.kind === "direct") {
@@ -1021,7 +1195,7 @@ export class InstagramUserSession implements MetaSession {
     try {
       // Uses the same authenticated private-API request stack as sending:
       // POST /api/v1/direct_v2/threads/<thread_id>/leave/.
-      await ig.entity.directThread(request.remote_id).leave();
+      await ig.entity.directThread(threadId).leave();
     } catch (error) {
       if (error instanceof IgResponseError) {
         const status = error.response?.statusCode;
@@ -1047,15 +1221,17 @@ export class InstagramUserSession implements MetaSession {
     }
     // Keep the thread out of the poll cache so the next inbox refresh cannot
     // re-emit a stale snapshot or resurrect its messages.
-    this.threads.delete(request.remote_id);
-    this.groupSignatures.delete(request.remote_id);
-    this.leftThreads.add(request.remote_id);
+    this.threads.delete(threadId);
+    this.groupSignatures.delete(threadId);
+    this.leftThreads.add(threadId);
   }
 
   async read(request: ReadRequest): Promise<void> {
     const ig = this.requireReady();
     const ids = request.message_remote_ids ?? [];
-    const thread = ig.entity.directThread(request.remote_id);
+    const thread = ig.entity.directThread(
+      this.threadIdForRemote(request.remote_id),
+    );
     for (const id of ids.slice(0, 50)) {
       try {
         await thread.markItemSeen(id);
@@ -1086,7 +1262,9 @@ export class InstagramUserSession implements MetaSession {
       return { applied: false, reason: plan.reason };
     }
     const ig = this.requireReady();
-    const thread = ig.entity.directThread(request.chat_id);
+    const thread = ig.entity.directThread(
+      this.threadIdForRemote(request.chat_id),
+    );
     try {
       if (plan.muted) {
         await thread.mute();
@@ -1147,7 +1325,7 @@ export class InstagramUserSession implements MetaSession {
           nav_chain: REACTION_NAV_CHAIN,
           is_ae_dual_send: "false",
           offline_threading_id: mutationToken,
-          thread_ids: JSON.stringify([request.remote_id]),
+          thread_ids: JSON.stringify([this.threadIdForRemote(request.remote_id)]),
           item_type: "reaction",
           node_type: "item",
           item_id: request.message_remote_id,
@@ -1231,7 +1409,7 @@ export class InstagramUserSession implements MetaSession {
     const token = randomUUID();
     const form: Record<string, string> = {
       action: "send_item",
-      thread_ids: JSON.stringify([request.remote_id]),
+      thread_ids: JSON.stringify([this.threadIdForRemote(request.remote_id)]),
       poll_id: found.nativePollId,
       // Always target the poll item we matched; a fallback lookup may have
       // matched by the native poll id instead of the message item id.
@@ -1593,6 +1771,21 @@ export class InstagramUserSession implements MetaSession {
     const kind: ChatKind =
       raw["is_group"] === true || others.length > 1 ? "group" : "direct";
     const lastActivityAt = igTimestamp(raw["last_activity_at"]);
+    for (const user of users.values()) {
+      if (user.id === this.selfId) continue;
+      this.rememberThreadUser(user, lastActivityAt);
+    }
+    if (kind === "direct") {
+      const peer = others[0];
+      if (
+        others.length === 1 &&
+        peer !== undefined &&
+        this.pendingPeers.has(peer.id) &&
+        !this.threadPeers.has(id)
+      ) {
+        this.establishPeerAlias(peer.id, id);
+      }
+    }
 
     return { id, title, kind, users, lastActivityAt };
   }
@@ -2215,11 +2408,12 @@ export class InstagramUserSession implements MetaSession {
   ): void {
     void timestamp;
     const avatar = threadAvatarUrl(thread, this.selfId);
+    const externalId = this.externalIdForThread(thread.id);
     this.emit(
       "message",
       {
         chat: {
-          remote_id: thread.id,
+          remote_id: externalId,
           title: thread.title,
           kind: thread.kind,
           ...(avatar === null ? {} : { avatar_url: avatar }),
@@ -2359,6 +2553,719 @@ export class InstagramUserSession implements MetaSession {
     );
   }
 
+  /* ----------------------------------------------------------------------- */
+  /* Directory search and direct chat resolution                             */
+  /* ----------------------------------------------------------------------- */
+
+  async searchDirectory(
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 50);
+    const needle = foldSearch(query.trim());
+    const entries = [...this.directoryUsers.values()].filter(
+      (entry) => entry.remote_id !== this.selfId,
+    );
+    if (needle === "") {
+      return [...entries]
+        .sort((left, right) => right.lastActivityMs - left.lastActivityMs)
+        .slice(0, bounded)
+        .map((entry) => this.directoryContactForEntry(entry));
+    }
+    const handle = needle.replace(/^@/, "");
+    const matches = entries.filter(
+      (entry) =>
+        foldSearch(entry.title).includes(needle) ||
+        foldSearch(entry.username ?? "").includes(handle) ||
+        entry.remote_id.includes(needle),
+    );
+    const exactCached = entries.some(
+      (entry) => (entry.username ?? "").toLowerCase() === handle,
+    );
+    let apiContact: DirectoryContact | null = null;
+    if (
+      !exactCached &&
+      isInstagramUsernameQuery(handle)
+    ) {
+      apiContact = await this.lookupUsernameForSearch(handle);
+    }
+    // Use the latest cached fields after the API lookup (it may refresh a pk
+    // that was also in the cached match list).
+    const result = matches.map((entry) =>
+      this.directoryContactForEntry(
+        this.directoryUsers.get(entry.remote_id) ?? entry,
+      ),
+    );
+    if (
+      apiContact !== null &&
+      apiContact.remote_id !== this.selfId &&
+      !result.some((contact) => contact.remote_id === apiContact.remote_id)
+    ) {
+      // An exact API username hit belongs at the top of the results.
+      const exact = (apiContact.username ?? "").toLowerCase() === handle;
+      if (exact) result.unshift(apiContact);
+      else result.push(apiContact);
+    }
+    return result.slice(0, bounded);
+  }
+
+  private peerHasExistingChat(pk: string): boolean {
+    return (
+      this.peerThreads.has(pk) || this.findDirectThreadForPeer(pk) !== null
+    );
+  }
+
+  private directoryContactForEntry(
+    entry: DirectoryUserEntry,
+  ): DirectoryContact {
+    return directoryContactFromEntry(entry, {
+      existing_chat: this.peerHasExistingChat(entry.remote_id),
+    });
+  }
+
+  async resolveDirectChat(
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    const ig = this.requireReady();
+    const rawRemoteId = request.remote_id?.trim() ?? "";
+    const rawUserId = request.user_id?.trim() ?? "";
+    const rawUsername = (request.username?.trim() ?? "").replace(/^@/, "");
+    const rawPhone = request.phone?.trim() ?? "";
+    const fallbackTitle = request.title?.trim() ?? "";
+    if (
+      rawRemoteId === "" &&
+      rawUserId === "" &&
+      rawUsername === "" &&
+      rawPhone === ""
+    ) {
+      throw new InvalidRequestError(
+        "one of remote_id, user_id, username, or phone is required",
+      );
+    }
+    if (rawUsername !== "" && !isInstagramUsernameQuery(rawUsername)) {
+      throw new InvalidRequestError(
+        "username must be a valid Instagram handle",
+      );
+    }
+    const selfUsername = (this.credentialsValue.username ?? "").toLowerCase();
+    if (
+      rawUsername !== "" &&
+      selfUsername !== "" &&
+      rawUsername.toLowerCase() === selfUsername
+    ) {
+      throw new InvalidRequestError(
+        "cannot open a direct chat with the signed-in account",
+      );
+    }
+
+    if (rawRemoteId !== "" && this.threads.has(rawRemoteId)) {
+      const thread = this.threads.get(rawRemoteId);
+      if (thread !== undefined) {
+        if (thread.kind !== "direct") {
+          throw new InvalidRequestError(
+            "remote_id must refer to a direct chat thread",
+          );
+        }
+        const external = this.externalIdForThread(rawRemoteId);
+        const user = this.otherThreadUser(thread);
+        const entry =
+          user === undefined ? undefined : this.directoryUsers.get(user.id);
+        const title =
+          (fallbackTitle !== "" ? fallbackTitle : undefined) ??
+          entry?.title ??
+          (user?.name !== undefined && user.name !== ""
+            ? user.name
+            : undefined) ??
+          (user?.username !== undefined && user.username !== ""
+            ? user.username
+            : undefined) ??
+          external;
+        return {
+          chat: directChatInfoFrom({
+            remote_id: external,
+            title,
+            username: entry?.username ?? user?.username ?? undefined,
+            avatar_url:
+              entry?.avatar_url ?? user?.avatarUrl ?? undefined,
+          }),
+          created: false,
+        };
+      }
+    }
+
+    const peerIdInput = rawUserId !== "" ? rawUserId : rawRemoteId;
+    let peer: DirectoryUserEntry | null = null;
+    let checkedNoThread = false;
+    if (peerIdInput !== "") {
+      if (!/^\d+$/.test(peerIdInput)) {
+        throw new InvalidRequestError(
+          "remote_id/user_id must be a numeric Instagram user id or thread id",
+        );
+      }
+      if (this.selfId !== null && peerIdInput === this.selfId) {
+        throw new InvalidRequestError(
+          "cannot open a direct chat with the signed-in account",
+        );
+      }
+      const aliasedThread = this.peerThreads.get(peerIdInput);
+      if (aliasedThread !== undefined) {
+        const cached = this.directoryUsers.get(peerIdInput);
+        const thread = this.threads.get(aliasedThread);
+        const user = thread === undefined ? undefined : this.otherThreadUser(thread);
+        const title =
+          (fallbackTitle !== "" ? fallbackTitle : undefined) ??
+          cached?.title ??
+          user?.name ??
+          user?.username ??
+          peerIdInput;
+        return {
+          chat: directChatInfoFrom({
+            remote_id: peerIdInput,
+            title,
+            username: cached?.username ?? user?.username ?? undefined,
+            avatar_url: cached?.avatar_url ?? user?.avatarUrl ?? undefined,
+          }),
+          created: false,
+        };
+      }
+      if (this.pendingPeers.has(peerIdInput)) {
+        const cachedThread = this.findDirectThreadForPeer(peerIdInput);
+        if (cachedThread !== null) {
+          if (!this.threadPeers.has(cachedThread.id)) {
+            this.establishPeerAlias(peerIdInput, cachedThread.id);
+            this.persistState(true);
+          }
+          const entry = this.directoryUsers.get(peerIdInput);
+          const user = this.otherThreadUser(cachedThread);
+          return {
+            chat: directChatInfoFrom({
+              remote_id: this.externalIdForThread(cachedThread.id),
+              title:
+                (fallbackTitle !== "" ? fallbackTitle : undefined) ??
+                entry?.title ??
+                user?.name ??
+                user?.username ??
+                peerIdInput,
+              username: entry?.username ?? user?.username ?? undefined,
+              avatar_url:
+                entry?.avatar_url ?? user?.avatarUrl ?? undefined,
+            }),
+            created: false,
+          };
+        }
+        const entry = this.directoryUsers.get(peerIdInput);
+        return {
+          chat: directChatInfoFrom({
+            remote_id: peerIdInput,
+            title:
+              (fallbackTitle !== "" ? fallbackTitle : undefined) ??
+              entry?.title ??
+              (rawUsername !== "" ? rawUsername : peerIdInput),
+            username: entry?.username ?? (rawUsername || undefined),
+            avatar_url: entry?.avatar_url,
+          }),
+          created: true,
+          needs_send: true,
+        };
+      }
+      if (rawUsername !== "") {
+        const cachedByName = [...this.directoryUsers.values()].find(
+          (entry) =>
+            (entry.username ?? "").toLowerCase() === rawUsername.toLowerCase(),
+        );
+        if (cachedByName !== undefined) {
+          if (cachedByName.remote_id !== peerIdInput) {
+            throw new InvalidRequestError(
+              "username does not match remote_id",
+            );
+          }
+          peer = cachedByName;
+        } else {
+          const resolved = await this.lookupInstagramUsername(rawUsername);
+          if (resolved.remote_id !== peerIdInput) {
+            throw new InvalidRequestError(
+              "username does not match remote_id",
+            );
+          }
+          peer = resolved;
+        }
+      } else {
+        const cached = this.directoryUsers.get(peerIdInput);
+        if (cached !== undefined) {
+          peer = cached;
+        } else {
+          // The caller may hold a pk from a directory result the bridge has
+          // not cached since a restart. An existing thread proves the peer
+          // exists and gives us its profile from the participant list.
+          const existingThreadId = await this.lookupDirectThreadByParticipants(
+            ig,
+            peerIdInput,
+          );
+          if (existingThreadId !== null) {
+            const entry =
+              this.directoryUsers.get(peerIdInput) ?? {
+                remote_id: peerIdInput,
+                title:
+                  fallbackTitle !== "" ? fallbackTitle : peerIdInput,
+                lastActivityMs: 0,
+              };
+            const external = this.externalIdForThread(existingThreadId);
+            return {
+              chat: directChatInfoFrom({
+                remote_id: external,
+                title: entry.title,
+                username: entry.username,
+                avatar_url: entry.avatar_url,
+              }),
+              created: false,
+            };
+          }
+          checkedNoThread = true;
+          peer = await this.lookupInstagramUserById(peerIdInput);
+        }
+      }
+    } else if (rawUsername !== "") {
+      const cached = [...this.directoryUsers.values()].find(
+        (entry) =>
+          (entry.username ?? "").toLowerCase() === rawUsername.toLowerCase(),
+      );
+      peer = cached ?? (await this.lookupInstagramUsername(rawUsername));
+    } else {
+      throw new UnsupportedError(
+        "Instagram direct chat resolution does not support phone numbers",
+      );
+    }
+
+    if (peer === null) {
+      throw new NotFoundError("Instagram user not found");
+    }
+    if (this.selfId !== null && peer.remote_id === this.selfId) {
+      throw new InvalidRequestError(
+        "cannot open a direct chat with the signed-in account",
+      );
+    }
+    const titleOverride = fallbackTitle === "" ? undefined : fallbackTitle;
+    const peerInfo = {
+      remote_id: peer.remote_id,
+      title: titleOverride ?? peer.title,
+      username: peer.username,
+      avatar_url: peer.avatar_url,
+    };
+
+    if (this.peerThreads.has(peer.remote_id)) {
+      return {
+        chat: directChatInfoFrom({ ...peerInfo, remote_id: peer.remote_id }),
+        created: false,
+      };
+    }
+    if (this.pendingPeers.has(peer.remote_id)) {
+      const cachedThread = this.findDirectThreadForPeer(peer.remote_id);
+      if (cachedThread !== null) {
+        if (!this.threadPeers.has(cachedThread.id)) {
+          this.establishPeerAlias(peer.remote_id, cachedThread.id);
+          this.persistState(true);
+        }
+        return {
+          chat: directChatInfoFrom({
+            ...peerInfo,
+            remote_id: this.externalIdForThread(cachedThread.id),
+          }),
+          created: false,
+        };
+      }
+      return {
+        chat: directChatInfoFrom(peerInfo),
+        created: true,
+        needs_send: true,
+      };
+    }
+    const existingCached = this.findDirectThreadForPeer(peer.remote_id);
+    if (existingCached !== null) {
+      const external = this.externalIdForThread(existingCached.id);
+      return {
+        chat: directChatInfoFrom({ ...peerInfo, remote_id: external }),
+        created: false,
+      };
+    }
+    const threadId = checkedNoThread
+      ? null
+      : await this.lookupDirectThreadByParticipants(ig, peer.remote_id);
+    if (threadId !== null) {
+      return {
+        chat: directChatInfoFrom({
+          ...peerInfo,
+          remote_id: this.externalIdForThread(threadId),
+        }),
+        created: false,
+      };
+    }
+    this.pendingPeers.add(peer.remote_id);
+    this.stateDirty = true;
+    this.persistState(true);
+    return {
+      chat: directChatInfoFrom(peerInfo),
+      created: true,
+      needs_send: true,
+    };
+  }
+
+  private rememberThreadUser(user: ThreadUser, lastActivityMs: number): void {
+    if (user.id === this.selfId) return;
+    const username =
+      user.username.trim() === "" ? undefined : user.username.trim();
+    const title =
+      user.name.trim() !== ""
+        ? user.name.trim()
+        : username ?? user.id;
+    this.rememberDirectoryUser({
+      remote_id: user.id,
+      title,
+      ...(username === undefined ? {} : { username }),
+      ...(user.avatarUrl === null ? {} : { avatar_url: user.avatarUrl }),
+      lastActivityMs,
+    });
+  }
+
+  private rememberRawInstagramUser(raw: Json): DirectoryUserEntry | null {
+    const pk = asId(raw["pk"]) ?? asId(raw["id"]);
+    if (pk === null) return null;
+    const usernameRaw = asString(raw["username"])?.trim() ?? "";
+    const username = usernameRaw === "" ? undefined : usernameRaw;
+    const fullName = asString(raw["full_name"])?.trim() ?? "";
+    const title = fullName !== "" ? fullName : username ?? pk;
+    const avatar = instagramAvatarUrl(raw);
+    this.rememberDirectoryUser({
+      remote_id: pk,
+      title,
+      ...(username === undefined ? {} : { username }),
+      ...(avatar === null ? {} : { avatar_url: avatar }),
+      lastActivityMs: 0,
+    });
+    if (avatar !== null) this.rememberUserAvatar(pk, avatar);
+    return this.directoryUsers.get(pk) ?? null;
+  }
+
+  private rememberDirectoryUser(entry: DirectoryUserEntry): void {
+    if (entry.remote_id === "" || entry.remote_id === this.selfId) return;
+    const existing = this.directoryUsers.get(entry.remote_id);
+    if (existing === undefined) {
+      this.directoryUsers.set(entry.remote_id, entry);
+    } else {
+      const entryTitle = entry.title.trim() === "" ? entry.remote_id : entry.title.trim();
+      const existingHasRealName =
+        existing.title !== existing.remote_id &&
+        (existing.username === undefined ||
+          existing.title.toLowerCase() !== existing.username.toLowerCase());
+      const incomingIsUsername =
+        entry.username !== undefined &&
+        entryTitle.toLowerCase() === entry.username.toLowerCase();
+      const nextTitle =
+        existingHasRealName && (incomingIsUsername || entryTitle === entry.remote_id)
+          ? existing.title
+          : entryTitle;
+      const merged: DirectoryUserEntry = {
+        remote_id: entry.remote_id,
+        title: nextTitle,
+        ...(entry.username ?? existing.username) === undefined
+          ? {}
+          : { username: entry.username ?? existing.username },
+        ...(entry.avatar_url ?? existing.avatar_url) === undefined
+          ? {}
+          : { avatar_url: entry.avatar_url ?? existing.avatar_url },
+        lastActivityMs: Math.max(existing.lastActivityMs, entry.lastActivityMs),
+      };
+      this.directoryUsers.delete(entry.remote_id);
+      this.directoryUsers.set(entry.remote_id, merged);
+    }
+    if (this.directoryUsers.size > MAX_DIRECTORY_USERS) {
+      for (const id of [...this.directoryUsers.keys()].slice(
+        0,
+        this.directoryUsers.size - MAX_DIRECTORY_USERS + 500,
+      )) {
+        this.directoryUsers.delete(id);
+      }
+    }
+  }
+
+  private async lookupUsernameForSearch(
+    username: string,
+  ): Promise<DirectoryContact | null> {
+    const ig = this.ig;
+    if (ig === null || !this.running || !this.connected) return null;
+    if (Date.now() < this.lookupBlockedUntil) return null;
+    if (!this.searchLookupLimiter.tryAcquire()) return null;
+    if (typeof ig.user.usernameinfo !== "function") return null;
+    try {
+      const raw = await this.instagramLookupWithTimeout(
+        ig.user.usernameinfo(username),
+      );
+      const record = asRecord(raw);
+      if (record === null) return null;
+      const entry = this.rememberRawInstagramUser(record);
+      return entry === null ? null : this.directoryContactForEntry(entry);
+    } catch (error) {
+      const info = this.classifyInstagramLookupError(error);
+      if (info.spam || info.status === 429) {
+        this.lookupBlockedUntil = Date.now() + RATE_LIMIT_BLOCK_MS;
+      }
+      this.logger.debug(
+        {
+          accountId: this.accountId,
+          statusCode: info.status,
+          error: safeErrorMessage(error),
+        },
+        "Instagram directory username lookup failed",
+      );
+      return null;
+    }
+  }
+
+  private async lookupInstagramUsername(
+    username: string,
+  ): Promise<DirectoryUserEntry> {
+    this.acquireUserLookup();
+    const ig = this.requireReady();
+    if (typeof ig.user.usernameinfo !== "function") {
+      throw new BridgeUnavailableError(
+        "Instagram username lookup is unavailable",
+        502,
+      );
+    }
+    try {
+      const raw = await this.instagramLookupWithTimeout(
+        ig.user.usernameinfo(username),
+      );
+      const record = asRecord(raw);
+      if (record === null) throw new NotFoundError("Instagram user not found");
+      const pk = asId(record["pk"]) ?? asId(record["id"]);
+      if (pk !== null && this.selfId !== null && pk === this.selfId) {
+        throw new InvalidRequestError(
+          "cannot open a direct chat with the signed-in account",
+        );
+      }
+      const entry = this.rememberRawInstagramUser(record);
+      if (entry === null) throw new NotFoundError("Instagram user not found");
+      return entry;
+    } catch (error) {
+      throw this.instagramLookupFailure(error, "Instagram user not found");
+    }
+  }
+
+  private async lookupInstagramUserById(
+    pk: string,
+    usernameHint?: string,
+  ): Promise<DirectoryUserEntry> {
+    this.acquireUserLookup();
+    const ig = this.requireReady();
+    try {
+      const raw = await this.instagramLookupWithTimeout(ig.user.info(pk));
+      const record = asRecord(raw);
+      if (record === null) throw new NotFoundError("Instagram user not found");
+      let entry = this.rememberRawInstagramUser(record);
+      if (entry === null) {
+        entry = {
+          remote_id: pk,
+          title:
+            usernameHint !== undefined && usernameHint !== ""
+              ? usernameHint
+              : pk,
+          ...(usernameHint !== undefined && usernameHint !== ""
+            ? { username: usernameHint }
+            : {}),
+          lastActivityMs: 0,
+        };
+        this.rememberDirectoryUser(entry);
+        entry = this.directoryUsers.get(pk) ?? entry;
+      }
+      return entry;
+    } catch (error) {
+      throw this.instagramLookupFailure(error, "Instagram user not found");
+    }
+  }
+
+  private acquireUserLookup(): void {
+    if (
+      Date.now() < this.lookupBlockedUntil ||
+      !this.userLookupLimiter.tryAcquire()
+    ) {
+      throw new RateLimitedError(
+        "Instagram contact lookups are rate limited; try again shortly",
+      );
+    }
+  }
+
+  private classifyInstagramLookupError(error: unknown): InstagramApiErrorInfo {
+    if (error instanceof BridgeError) {
+      return {
+        status:
+          error.code === "rate_limited"
+            ? 429
+            : error.code === "not_found"
+              ? 404
+              : error.code === "unauthorized"
+                ? 401
+                : null,
+        spam: error.code === "rate_limited",
+        notFound: error.code === "not_found",
+        unauthorized: error.code === "unauthorized",
+      };
+    }
+    const response = asRecord(asRecord(error)?.["response"]);
+    const status = asNumber(response?.["statusCode"]);
+    return {
+      status,
+      spam: error instanceof IgActionSpamError || status === 429,
+      notFound: status === 404,
+      unauthorized:
+        error instanceof IgLoginRequiredError ||
+        error instanceof IgUserHasLoggedOutError ||
+        status === 401 ||
+        status === 403,
+    };
+  }
+
+  private instagramLookupFailure(
+    error: unknown,
+    notFoundMessage: string,
+  ): BridgeError {
+    if (error instanceof BridgeError) return error;
+    const info = this.classifyInstagramLookupError(error);
+    if (info.spam || info.status === 429) {
+      this.lookupBlockedUntil = Date.now() + RATE_LIMIT_BLOCK_MS;
+      return new RateLimitedError(
+        "Instagram is rate limiting requests; try again shortly",
+      );
+    }
+    if (info.unauthorized) {
+      return new UnauthorizedError(
+        "Instagram signed this session out. Sign in again to reconnect.",
+      );
+    }
+    if (info.notFound) return new NotFoundError(notFoundMessage);
+    this.logger.debug(
+      {
+        accountId: this.accountId,
+        statusCode: info.status,
+        error: safeErrorMessage(error),
+      },
+      "Instagram contact lookup failed",
+    );
+    return new BridgeUnavailableError("Instagram contact lookup failed", 502);
+  }
+
+  private instagramLookupWithTimeout<T>(promise: Promise<T>): Promise<T> {
+    const timeoutMs = this.config.instagramRequestTimeoutMs;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new BridgeUnavailableError("Instagram request timed out", 502));
+      }, timeoutMs);
+      timer.unref?.();
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  private findDirectThreadForPeer(pk: string): ThreadInfo | null {
+    for (const thread of this.threads.values()) {
+      if (thread.kind !== "direct") continue;
+      if (thread.users.has(pk)) return thread;
+    }
+    return null;
+  }
+
+  private otherThreadUser(thread: ThreadInfo): ThreadUser | undefined {
+    for (const user of thread.users.values()) {
+      if (user.id !== this.selfId) return user;
+    }
+    return undefined;
+  }
+
+  private async lookupDirectThreadByParticipants(
+    ig: InstagramClient,
+    pk: string,
+  ): Promise<string | null> {
+    const repository = ig.directThread as unknown as {
+      getByParticipants?: (recipients: string[]) => Promise<unknown>;
+    };
+    if (typeof repository.getByParticipants !== "function") return null;
+    if (Date.now() < this.lookupBlockedUntil) {
+      throw new RateLimitedError(
+        "Instagram is rate limiting requests; try again shortly",
+      );
+    }
+    if (!this.threadLookupLimiter.tryAcquire()) {
+      throw new RateLimitedError(
+        "Instagram conversation lookups are rate limited; try again shortly",
+      );
+    }
+    try {
+      const response = await this.instagramLookupWithTimeout(
+        repository.getByParticipants([pk]),
+      );
+      const record = asRecord(response);
+      const rawThread = asRecord(record?.["thread"]);
+      if (rawThread === null) return null;
+      const threadId = asId(rawThread["thread_id"]);
+      if (threadId === null) return null;
+      const thread = this.buildThread(rawThread);
+      if (thread !== null && !this.threads.has(threadId)) {
+        this.threads.set(threadId, thread);
+      }
+      return threadId;
+    } catch (error) {
+      const info = this.classifyInstagramLookupError(error);
+      if (info.notFound) return null;
+      if (info.spam || info.status === 429) {
+        this.lookupBlockedUntil = Date.now() + RATE_LIMIT_BLOCK_MS;
+        throw new RateLimitedError(
+          "Instagram is rate limiting requests; try again shortly",
+        );
+      }
+      if (info.unauthorized) {
+        throw new UnauthorizedError(
+          "Instagram signed this session out. Sign in again to reconnect.",
+        );
+      }
+      this.logger.debug(
+        {
+          accountId: this.accountId,
+          statusCode: info.status,
+          error: safeErrorMessage(error),
+        },
+        "Instagram conversation lookup failed",
+      );
+      throw new BridgeUnavailableError(
+        "Instagram conversation lookup failed",
+        502,
+      );
+    }
+  }
+
+  private externalIdForThread(threadId: string): string {
+    return this.threadPeers.get(threadId) ?? threadId;
+  }
+
+  /** Translate a server chat remote id (peer pk alias) to the real thread id. */
+  private threadIdForRemote(remoteId: string): string {
+    return this.peerThreads.get(remoteId) ?? remoteId;
+  }
+
+  private establishPeerAlias(peerId: string, threadId: string): void {
+    this.peerThreads.set(peerId, threadId);
+    this.threadPeers.set(threadId, peerId);
+    this.pendingPeers.delete(peerId);
+    this.stateDirty = true;
+  }
+
   private profileLookup(remoteId: string): {
     found: boolean;
     emptyByDesign: boolean;
@@ -2388,6 +3295,10 @@ export class InstagramUserSession implements MetaSession {
     const known = this.knownUserAvatars.get(remoteId);
     if (known !== undefined) {
       return { found: true, emptyByDesign: false, url: known };
+    }
+    const directoryEntry = this.directoryUsers.get(remoteId);
+    if (directoryEntry?.avatar_url !== undefined) {
+      return { found: true, emptyByDesign: false, url: directoryEntry.avatar_url };
     }
     return { found: false, emptyByDesign: false, url: null };
   }
@@ -2459,6 +3370,7 @@ export class InstagramUserSession implements MetaSession {
           const raw = await ig.user.info(remoteId);
           const user = asRecord(raw);
           const avatar = user === null ? null : instagramAvatarUrl(user);
+          if (user !== null) this.rememberRawInstagramUser(user);
           if (avatar !== null) {
             this.rememberUserAvatar(remoteId, avatar);
             return { kind: "url", url: avatar };
@@ -2572,6 +3484,19 @@ export class InstagramUserSession implements MetaSession {
     )) {
       this.clientContexts.set(itemId, context);
     }
+    this.peerThreads.clear();
+    this.threadPeers.clear();
+    this.pendingPeers.clear();
+    for (const [threadId, peerId] of Object.entries(
+      state.peerAliases ?? {},
+    )) {
+      if (threadId === "" || !/^\d+$/.test(peerId)) continue;
+      this.peerThreads.set(peerId, threadId);
+      this.threadPeers.set(threadId, peerId);
+    }
+    for (const peerId of state.pendingPeers ?? []) {
+      if (/^\d+$/.test(peerId)) this.pendingPeers.add(peerId);
+    }
   }
 
   /**
@@ -2596,6 +3521,8 @@ export class InstagramUserSession implements MetaSession {
       seen: [...this.seen],
       threads: Object.fromEntries(this.threadCursors),
       clientContexts: Object.fromEntries(this.clientContexts),
+      peerAliases: Object.fromEntries(this.threadPeers),
+      pendingPeers: [...this.pendingPeers],
       updatedAt: nowIso(),
     };
     try {
@@ -2776,10 +3703,11 @@ export class InstagramUserSession implements MetaSession {
     fromMe: boolean,
     remove = false,
   ): void {
+    const externalId = this.externalIdForThread(threadId);
     this.emit(
       "reaction",
       {
-        chat_remote_id: threadId,
+        chat_remote_id: externalId,
         message_remote_id: messageId,
         emoji,
         sender_remote_id: senderId,
@@ -2804,13 +3732,22 @@ export class InstagramUserSession implements MetaSession {
       const itemId = asId(asRecord(value)?.["item_id"]);
       if (itemId === null) continue;
       const known = this.outgoingItems.get(itemId);
-      if (known === undefined || known.threadId !== thread.id) continue;
+      if (
+        known === undefined ||
+        !(
+          known.threadId === thread.id ||
+          known.threadId === this.externalIdForThread(thread.id) ||
+          this.threadIdForRemote(known.threadId) === thread.id
+        )
+      ) {
+        continue;
+      }
       const previous = this.lastSeenByUser.get(userId);
       if (previous === itemId) continue;
       this.lastSeenByUser.set(userId, itemId);
       const timestamp = isoFromIgTimestamp(asRecord(value)?.["timestamp"]);
       const data: ReceiptEventData = {
-        chat_remote_id: thread.id,
+        chat_remote_id: this.externalIdForThread(thread.id),
         message_remote_ids: [itemId],
         status: "read",
         timestamp,
@@ -3189,7 +4126,7 @@ export class InstagramUserSession implements MetaSession {
     this.emit(
       "poll_update",
       {
-        chat_remote_id: threadId,
+        chat_remote_id: this.externalIdForThread(threadId),
         message_remote_id: messageId,
         poll,
       },
@@ -3383,6 +4320,23 @@ function requireBroadcastItemId(
     throw new InstagramBroadcastError(operation, 200, "missing item id");
   }
   return { itemId: outcome.itemId, clientContext: outcome.clientContext };
+}
+
+function broadcastThreadId(response: unknown): string | null {
+  const root = asRecord(response);
+  const payload = asRecord(root?.["payload"]);
+  const metadata = [
+    ...asArray(root?.["message_metadata"]),
+    ...asArray(payload?.["message_metadata"]),
+  ]
+    .map(asRecord)
+    .filter((entry): entry is Json => entry !== null);
+  return (
+    asId(payload?.["thread_id"]) ??
+    asId(root?.["thread_id"]) ??
+    metadata.map((entry) => asId(entry["thread_id"])).find((id) => id !== null) ??
+    null
+  );
 }
 
 interface ParsedInstagramReply {

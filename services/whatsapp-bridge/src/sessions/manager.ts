@@ -10,6 +10,9 @@ import type {
   BridgeEventPayload,
   ConnectionEventData,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -261,6 +264,41 @@ export class SessionManager {
 
   async mute(userId: string, request: MuteRequest): Promise<MuteResult> {
     return this.requireActive(userId).session.mute(request);
+  }
+
+  async searchDirectory(
+    userId: string,
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    return this.requireActive(userId).session.searchDirectory(query, limit);
+  }
+
+  async resolveDirectChat(
+    userId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    return this.requireActive(userId).session.resolveDirectChat(request);
+  }
+
+  async searchDirectoryAccount(
+    accountId: string,
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    return this.resolveAccountEntry(accountId).session.searchDirectory(
+      query,
+      limit,
+    );
+  }
+
+  async resolveDirectChatAccount(
+    accountId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    return this.resolveAccountEntry(accountId).session.resolveDirectChat(
+      request,
+    );
   }
 
   /**

@@ -4,6 +4,8 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  InvalidRequestError,
+  NotFoundError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
@@ -19,6 +21,9 @@ import type {
   BridgeMessage,
   BridgePoll,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -277,6 +282,128 @@ class MockSession implements WhatsAppSession {
     return null;
   }
 
+  async searchDirectory(
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    const mockJid = `${MOCK_PHONE_NUMBER.replace(/\D/g, "")}@s.whatsapp.net`;
+    const contacts: DirectoryContact[] = [
+      {
+        remote_id: mockJid,
+        user_id: mockJid,
+        title: "Mock contact",
+        username: "mock",
+        phone: MOCK_PHONE_NUMBER,
+        existing_chat: true,
+      },
+    ];
+    const needle = query.trim().toLowerCase();
+    if (needle === "") return contacts.slice(0, limit);
+    const bare = needle.startsWith("@") ? needle.slice(1) : needle;
+    if (bare === "") return [];
+    const digits = needle.replace(/\D/g, "");
+    return contacts
+      .filter(
+        (contact) =>
+          contact.title.toLowerCase().includes(needle) ||
+          (contact.username ?? "").toLowerCase().includes(bare) ||
+          contact.remote_id.toLowerCase().includes(needle) ||
+          (digits.length >= 2 &&
+            (contact.phone ?? "").replace(/\D/g, "").includes(digits)),
+      )
+      .slice(0, limit);
+  }
+
+  async resolveDirectChat(
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    const remoteId =
+      request.remote_id?.trim() ?? request.user_id?.trim() ?? "";
+    const phone = request.phone?.trim() ?? "";
+    const username = request.username?.trim() ?? "";
+    if (remoteId !== "") {
+      const id = mockParseDirectId(remoteId);
+      if (id === null) {
+        throw new InvalidRequestError(
+          "remote_id/user_id must be a direct WhatsApp id or phone number",
+        );
+      }
+      const contacts = await this.searchDirectory(id, 50);
+      const known = contacts.find((contact) => contact.remote_id === id);
+      const phoneDigits = id.endsWith("@s.whatsapp.net")
+        ? id.split("@")[0] ?? ""
+        : "";
+      return {
+        chat: {
+          remote_id: id,
+          title:
+            request.title?.trim() ||
+            known?.title ||
+            (phoneDigits === "" ? id : `+${phoneDigits}`),
+          ...(known?.username === undefined
+            ? {}
+            : { username: known.username }),
+          ...(phoneDigits === "" ? {} : { phone: `+${phoneDigits}` }),
+        },
+        created: !(known?.existing_chat ?? false),
+      };
+    }
+    if (phone !== "") {
+      if (!/^[+\d\s().-]+$/.test(phone)) {
+        throw new InvalidRequestError(
+          "phone must contain only phone-number characters",
+        );
+      }
+      const digits = phone.replace(/\D/g, "");
+      if (digits.length < 7 || digits.length > 15) {
+        throw new InvalidRequestError(
+          "phone must be a full international number, 7-15 digits",
+        );
+      }
+      return {
+        chat: {
+          remote_id: `${digits}@s.whatsapp.net`,
+          title: request.title?.trim() || `+${digits}`,
+          phone: `+${digits}`,
+        },
+        created: true,
+      };
+    }
+    if (username !== "") {
+      const target = username.replace(/^@/, "").trim().toLowerCase();
+      if (target === "") {
+        throw new InvalidRequestError("username must not be empty");
+      }
+      const matches = await this.searchDirectory(target, 20);
+      const found = matches.find(
+        (contact) =>
+          contact.username !== undefined &&
+          contact.username.toLowerCase() === target,
+      );
+      if (found === undefined) {
+        throw new NotFoundError("WhatsApp username not found in contacts");
+      }
+      return {
+        chat: {
+          remote_id: found.remote_id,
+          title: found.title,
+          ...(found.username === undefined ? {} : { username: found.username }),
+          ...(found.phone === undefined ? {} : { phone: found.phone }),
+        },
+        created: !(found.existing_chat ?? false),
+      };
+    }
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
+  }
+
   async backfillMedia(
     _options: { limit?: number } = {},
   ): Promise<BackfillReport> {
@@ -481,6 +608,30 @@ class MockSession implements WhatsAppSession {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
   }
+}
+
+function mockParseDirectId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (trimmed.includes("@")) {
+    const at = trimmed.indexOf("@");
+    const userRaw = trimmed.slice(0, at).split(":")[0] ?? "";
+    const user = userRaw.startsWith("+") ? userRaw.slice(1) : userRaw;
+    let domain = trimmed.slice(at + 1).toLowerCase();
+    if (domain === "c.us") domain = "s.whatsapp.net";
+    if (
+      !["s.whatsapp.net", "lid", "hosted.lid", "hosted"].includes(domain) ||
+      !/^\d+$/.test(user) ||
+      user.length > 32
+    ) {
+      return null;
+    }
+    return `${user}@${domain}`;
+  }
+  if (!/^[+\d\s().-]+$/.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return null;
+  return `${digits}@s.whatsapp.net`;
 }
 
 function buildEcho(

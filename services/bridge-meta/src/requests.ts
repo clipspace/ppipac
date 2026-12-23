@@ -2,10 +2,12 @@ import type { MetaConfig } from "./config.js";
 import { parseCredentials } from "./credentials.js";
 import {
   BadRequestError,
+  InvalidRequestError,
   UnsupportedCapabilityError,
 } from "./errors.js";
 import type {
   DeleteRequest,
+  DirectChatRequest,
   EditRequest,
   LeaveRequest,
   MetaSource,
@@ -459,6 +461,102 @@ export function parsePollCloseRequest(body: unknown): PollCloseRequest {
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: optionalString(record, "message_remote_id", 256),
+  };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directory search and direct chat parsing                                  */
+/* ------------------------------------------------------------------------- */
+
+export const DIRECTORY_DEFAULT_LIMIT = 20;
+export const DIRECTORY_MAX_LIMIT = 50;
+const DIRECTORY_QUERY_MAX_LENGTH = 256;
+
+function firstQueryString(value: unknown): string | undefined | null {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const first = value[0];
+    return typeof first === "string" ? first : null;
+  }
+  if (value === undefined) return undefined;
+  return null;
+}
+
+export function parseDirectorySearchQuery(
+  raw: unknown,
+): { query: string; limit: number } {
+  const record =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const rawQuery = firstQueryString(record["q"]);
+  if (rawQuery === null) {
+    throw new InvalidRequestError("q must be a string");
+  }
+  const query = (rawQuery ?? "").trim();
+  if (query.length > DIRECTORY_QUERY_MAX_LENGTH) {
+    throw new InvalidRequestError("q is too long");
+  }
+  const rawLimit = firstQueryString(record["limit"]);
+  if (rawLimit === null) {
+    throw new InvalidRequestError("limit must be an integer between 1 and 50");
+  }
+  let limit = DIRECTORY_DEFAULT_LIMIT;
+  if (rawLimit !== undefined && rawLimit.trim() !== "") {
+    if (!/^\d+$/.test(rawLimit.trim())) {
+      throw new InvalidRequestError("limit must be an integer between 1 and 50");
+    }
+    const parsed = Number(rawLimit.trim());
+    if (
+      !Number.isSafeInteger(parsed) ||
+      parsed < 1 ||
+      parsed > DIRECTORY_MAX_LIMIT
+    ) {
+      throw new InvalidRequestError("limit must be an integer between 1 and 50");
+    }
+    limit = parsed;
+  }
+  return { query, limit };
+}
+
+export function parseDirectChatRequest(body: unknown): DirectChatRequest {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new InvalidRequestError("request body must be a JSON object");
+  }
+  const record = body as Record<string, unknown>;
+  const readOptional = (field: string, maxLength: number): string | undefined => {
+    const value = record[field];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "string") {
+      throw new InvalidRequestError(`${field} must be a string or null`);
+    }
+    if (value.length > maxLength) {
+      throw new InvalidRequestError(`${field} is too long`);
+    }
+    const trimmed = value.trim();
+    return trimmed === "" ? undefined : trimmed;
+  };
+  const remoteId = readOptional("remote_id", 512);
+  const userId = readOptional("user_id", 512);
+  const username = readOptional("username", 256);
+  const phone = readOptional("phone", 64);
+  const title = readOptional("title", 512);
+  if (
+    remoteId === undefined &&
+    userId === undefined &&
+    username === undefined &&
+    phone === undefined
+  ) {
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
+  }
+  return {
+    ...(remoteId === undefined ? {} : { remote_id: remoteId }),
+    ...(userId === undefined ? {} : { user_id: userId }),
+    ...(username === undefined ? {} : { username }),
+    ...(phone === undefined ? {} : { phone }),
+    ...(title === undefined ? {} : { title }),
   };
 }
 
