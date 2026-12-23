@@ -605,6 +605,37 @@ export interface InstagramReelsPage {
   next_cursor: string | null;
 }
 
+export type InstagramStoryMediaType = "image" | "video";
+
+export interface InstagramStoryItem {
+  id: string;
+  pk: string | null;
+  media_type: InstagramStoryMediaType;
+  url: string;
+  thumbnail_url: string | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  /** Epoch seconds, matching the bridge's story timestamps. */
+  taken_at: number | null;
+  expiring_at: number | null;
+  has_audio: boolean;
+}
+
+export interface InstagramStoriesTrayItem {
+  user: InstagramAuthor;
+  latest_taken_at: number | null;
+  expiring_at: number | null;
+  media_count: number;
+  seen_count: number;
+  items: InstagramStoryItem[];
+}
+
+export interface InstagramStoriesPage {
+  tray: InstagramStoriesTrayItem[];
+  fetched_at: string | null;
+}
+
 export interface InstagramMediaLikeResult {
   status: "ok";
   mediaId: string;

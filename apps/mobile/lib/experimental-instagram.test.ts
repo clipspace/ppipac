@@ -10,6 +10,7 @@ import {
   INSTAGRAM_RATE_LIMITED,
   INSTAGRAM_REELS_UNAVAILABLE,
   INSTAGRAM_SESSION_EXPIRED,
+  INSTAGRAM_STORIES_UNAVAILABLE,
   instagramAccountSupportsLikes,
   instagramFeatureGate,
   instagramFeedError,
@@ -711,6 +712,21 @@ describe("honest error copy", () => {
         message: "Instagram reels are unavailable right now.",
       }),
     ).toBe(INSTAGRAM_FEED_UNAVAILABLE);
+  });
+
+  it("maps 429/501/502 story errors to the stories-unavailable copy", () => {
+    expect(
+      instagramFeedError({ status: 501, code: "unsupported_source" }, "stories"),
+    ).toBe(INSTAGRAM_STORIES_UNAVAILABLE);
+    expect(
+      instagramFeedError({ status: 502, code: "bridge_unavailable" }, "stories"),
+    ).toBe(INSTAGRAM_STORIES_UNAVAILABLE);
+    expect(
+      instagramFeedError({ status: 429, code: "rate_limited" }, "stories"),
+    ).toBe(INSTAGRAM_RATE_LIMITED);
+    expect(
+      instagramFeedError({ status: 401, code: "instagram_session_expired" }, "stories"),
+    ).toBe(INSTAGRAM_SESSION_EXPIRED);
   });
 
   it("tells offline apart from a broken feed", () => {

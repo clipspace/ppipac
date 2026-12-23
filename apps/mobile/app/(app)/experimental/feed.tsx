@@ -177,6 +177,9 @@ function ExperimentalFeedScreenContent() {
                 onInstagramKindChange={setInstagramKind}
                 onBack={goBack}
                 onOpenTikTokChats={openTikTokChats}
+                storiesSelfPk={
+                  hasInstagram ? (gate.account?.remote_account_id ?? null) : null
+                }
               />
             </View>
           )}

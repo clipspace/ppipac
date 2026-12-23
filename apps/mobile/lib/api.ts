@@ -91,6 +91,7 @@ import {
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
 } from "./experimental-instagram";
+import { normalizeInstagramStoriesPage } from "./instagram-stories";
 import {
   normalizeInstagramMediaResponse,
   type InlineInstagramMedia,
@@ -121,6 +122,7 @@ import type {
   InstagramFeedPage,
   InstagramMediaLikeResult,
   InstagramReelsPage,
+  InstagramStoriesPage,
   MessageContext,
   Poll,
   PollCreate,
@@ -1741,6 +1743,24 @@ export const api = {
       ),
     );
     return normalizeInstagramReelsPage(page);
+  },
+
+  /**
+   * Read-only Instagram Stories tray. The server returns normalized tray
+   * entries whose media URLs point at Instagram's CDN. Items with an empty
+   * `items` array (fallback unavailable) are hidden by the normalizer.
+   */
+  instagramStories: async (
+    accountId: string,
+    signal?: AbortSignal,
+  ): Promise<InstagramStoriesPage> => {
+    const page = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/stories`,
+        signal ? { signal } : undefined,
+      ),
+    );
+    return normalizeInstagramStoriesPage(page);
   },
 
   /**

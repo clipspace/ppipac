@@ -205,6 +205,9 @@ export interface ExperimentalReelsTopOverlayProps {
   showMute?: boolean;
   muted?: boolean;
   onToggleMute?: () => void;
+  showStories?: boolean;
+  storiesUnseen?: boolean;
+  onOpenStories?: () => void;
 }
 
 function ReelTopAction({
@@ -212,11 +215,13 @@ function ReelTopAction({
   label,
   onPress,
   expanded,
+  dot = false,
 }: {
   icon: IconName;
   label: string;
   onPress: () => void;
   expanded?: boolean;
+  dot?: boolean;
 }) {
   return (
     <Pressable
@@ -235,6 +240,7 @@ function ReelTopAction({
       <View style={styles.iconShadow}>
         <Icon name={icon} size={24} color={REEL_INK} strokeWidth={2} />
       </View>
+      {dot ? <View style={styles.topActionDot} /> : null}
     </Pressable>
   );
 }
@@ -254,6 +260,9 @@ export function ExperimentalReelsTopOverlay({
   showMute = false,
   muted = true,
   onToggleMute,
+  showStories = false,
+  storiesUnseen = false,
+  onOpenStories,
 }: ExperimentalReelsTopOverlayProps) {
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
@@ -339,6 +348,14 @@ export function ExperimentalReelsTopOverlay({
           })}
         </View>
         <View style={styles.topActions} pointerEvents="box-none">
+          {showStories && onOpenStories ? (
+            <ReelTopAction
+              icon="image"
+              label={t("experimental.stories.title")}
+              onPress={onOpenStories}
+              dot={storiesUnseen}
+            />
+          ) : null}
           {showTikTokInbox && onOpenTikTokChats ? (
             <ReelTopAction
               icon="chat"
@@ -1654,6 +1671,9 @@ export interface ExperimentalReelsProps {
   filtersOpen: boolean;
   onOpenTikTokChats?: () => void;
   showTikTokInbox?: boolean;
+  showStories?: boolean;
+  storiesUnseen?: boolean;
+  onOpenStories?: () => void;
   getLikeOverride: (post: FeedPost) => FeedLikeOverride | undefined;
   likeSupportedFor: (post: FeedPost) => boolean;
   savingKeys: ReadonlySet<string>;
@@ -1693,6 +1713,9 @@ export function ExperimentalReels({
   filtersOpen,
   onOpenTikTokChats,
   showTikTokInbox = true,
+  showStories = false,
+  storiesUnseen = false,
+  onOpenStories,
   getLikeOverride,
   likeSupportedFor,
   savingKeys,
@@ -2045,6 +2068,9 @@ export function ExperimentalReels({
         filtersOpen={filtersOpen}
         onOpenTikTokChats={onOpenTikTokChats}
         showTikTokInbox={showTikTokInbox}
+        showStories={showStories}
+        storiesUnseen={storiesUnseen}
+        onOpenStories={onOpenStories}
         showMute={activeHasVideo && Boolean(videoModule)}
         muted={muted}
         onToggleMute={handleToggleMute}
@@ -2133,6 +2159,17 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: "center",
     justifyContent: "center",
+  },
+  topActionDot: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: "#ec2555",
+    borderWidth: 1.5,
+    borderColor: REEL_BG,
   },
 
   bottomScrim: {

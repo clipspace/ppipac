@@ -26,6 +26,8 @@ export const INSTAGRAM_FEED_UNAVAILABLE =
   "Experimental feed isn't available yet";
 export const INSTAGRAM_REELS_UNAVAILABLE =
   "Instagram reels aren't available yet";
+export const INSTAGRAM_STORIES_UNAVAILABLE =
+  "Instagram stories aren't available yet";
 export const INSTAGRAM_PERSONAL_SESSION_REQUIRED =
   "Instagram feed needs a personal Instagram login — sign in to Instagram in Accounts.";
 export const INSTAGRAM_RATE_LIMITED =
@@ -532,7 +534,7 @@ export async function walkInstagramNextPage<
   }
 }
 
-export type InstagramFeedKind = "feed" | "reels";
+export type InstagramFeedKind = "feed" | "reels" | "stories";
 
 /**
  * Turn any failure from the feed/reels endpoints into one honest sentence.
@@ -569,7 +571,11 @@ export function instagramFeedError(
   ) {
     return INSTAGRAM_PERSONAL_SESSION_REQUIRED;
   }
-  if (status === 429 || code === "too_many_requests") {
+  if (
+    status === 429 ||
+    code === "too_many_requests" ||
+    code === "rate_limited"
+  ) {
     return INSTAGRAM_RATE_LIMITED;
   }
   if (
@@ -579,11 +585,12 @@ export function instagramFeedError(
     status === 502 ||
     code === "not_found" ||
     code === "not_implemented" ||
-    code === "bridge_unavailable"
+    code === "bridge_unavailable" ||
+    code === "unsupported_source"
   ) {
-    return kind === "reels"
-      ? INSTAGRAM_REELS_UNAVAILABLE
-      : INSTAGRAM_FEED_UNAVAILABLE;
+    if (kind === "reels") return INSTAGRAM_REELS_UNAVAILABLE;
+    if (kind === "stories") return INSTAGRAM_STORIES_UNAVAILABLE;
+    return INSTAGRAM_FEED_UNAVAILABLE;
   }
   if (status === 0) return INSTAGRAM_OFFLINE;
   return INSTAGRAM_GENERIC_ERROR;

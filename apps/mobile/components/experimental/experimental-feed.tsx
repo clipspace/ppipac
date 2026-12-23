@@ -51,6 +51,8 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ExperimentalReels, ExperimentalReelsTopOverlay } from "@/components/experimental/experimental-reels";
+import { ExperimentalStoriesTray } from "@/components/experimental/experimental-stories-tray";
+import { ExperimentalStoriesViewer } from "@/components/experimental/experimental-stories-viewer";
 import { PostActionsSheet, type PostActionItem } from "@/components/feed/post-actions-sheet";
 import { SendToChatSheet } from "@/components/feed/send-to-chat-sheet";
 import { FullscreenVideo } from "@/components/video-player";
@@ -113,11 +115,24 @@ import {
   readFeedFeedbackState,
   readFeedHidden,
   readFeedLikes,
+  readFeedStoriesCache,
+  readStoriesSeen,
   subscribeFeedCacheCleared,
   writeFeedFeedbackState,
   writeFeedHidden,
   writeFeedLikes,
+  writeFeedStoriesCache,
+  writeStoriesSeen,
 } from "@/lib/feed-cache";
+import {
+  firstUnseenStoryUserIndex,
+  isStoryUserSeen,
+  markStoriesSeen,
+  storyStartPosition,
+  type StoriesSeenMap,
+  type StoryPosition,
+} from "@/lib/instagram-stories";
+import type { InstagramStoriesTrayItem } from "@/lib/types";
 import {
   FEED_DOUBLE_TAP_WINDOW_MS,
   FEED_SWIPE_ACTIVE_X,
@@ -1390,6 +1405,7 @@ export function ExperimentalFeedView({
   onInstagramKindChange,
   onBack,
   onOpenTikTokChats,
+  storiesSelfPk,
 }: {
   accountId: string | null;
   platforms: FeedPlatform[];
@@ -1400,6 +1416,8 @@ export function ExperimentalFeedView({
   onInstagramKindChange: (kind: InstagramFeedKind) => void;
   onBack?: () => void;
   onOpenTikTokChats?: () => void;
+  /** Linked Instagram account pk, for the "Your story" label. */
+  storiesSelfPk?: string | null;
 }) {
   const router = useRouter();
   const isFocused = useIsFocused();
@@ -1443,6 +1461,15 @@ export function ExperimentalFeedView({
   const [actionsPost, setActionsPost] = useState<FeedPost | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [toast, setToast] = useState<FeedToast | null>(null);
+  const [storiesTray, setStoriesTray] = useState<InstagramStoriesTrayItem[]>(
+    [],
+  );
+  const [storiesSeen, setStoriesSeen] = useState<StoriesSeenMap>({});
+  const [storiesLoading, setStoriesLoading] = useState(false);
+  const [storiesViewer, setStoriesViewer] = useState<{
+    position: StoryPosition;
+    openKey: number;
+  } | null>(null);
   const downloadPolicy = devicePrefs.experimentalFeedDownloadPolicy;
   const tiktokUrls = devicePrefs.experimentalTikTokUrls;
   const tiktokUrlsKey = tiktokUrlSetKey(tiktokUrls);
@@ -1483,6 +1510,12 @@ export function ExperimentalFeedView({
   const pendingSendRef = useRef<FeedPost | null>(null);
   const pendingLikeRef = useRef<FeedPost | null>(null);
   const cardTargetsRef = useRef(new Map<string, FeedCardTargets>());
+  const storiesTrayRef = useRef<InstagramStoriesTrayItem[]>([]);
+  const storiesSeenRef = useRef<StoriesSeenMap>({});
+  const storiesSeenLoadedRef = useRef(false);
+  const storiesAbortRef = useRef<AbortController | null>(null);
+  const storiesRequestRef = useRef(0);
+  const storiesOpenKeyRef = useRef(0);
   const registerCardTargets = useCallback(
     (key: string, targets: FeedCardTargets | null) => {
       if (targets) cardTargetsRef.current.set(key, targets);
@@ -1612,6 +1645,183 @@ export function ExperimentalFeedView({
     }
     hiddenKeysRef.current = scoped;
   }, [accountId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const generation = getFeedCacheGeneration();
+    void readStoriesSeen()
+      .then((loaded) => {
+        if (cancelled || getFeedCacheGeneration() !== generation) return;
+        // Preserve any stories seen while the async read was in flight.
+        const pending = storiesSeenRef.current;
+        const hadPending = Object.keys(pending).length > 0;
+        const merged = hadPending ? { ...loaded, ...pending } : loaded;
+        storiesSeenRef.current = merged;
+        storiesSeenLoadedRef.current = true;
+        setStoriesSeen(merged);
+        if (hadPending) {
+          void writeStoriesSeen(merged, undefined, { generation }).catch(
+            () => {},
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) storiesSeenLoadedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const loadStories = useCallback(
+    async (refresh: boolean) => {
+      if (!hasInstagramPlatform || !accountId) return;
+      const request = storiesRequestRef.current + 1;
+      storiesRequestRef.current = request;
+      storiesAbortRef.current?.abort();
+      const controller = new AbortController();
+      storiesAbortRef.current = controller;
+      const generation = getFeedCacheGeneration();
+
+      if (!refresh) {
+        if (storiesTrayRef.current.length === 0) setStoriesLoading(true);
+        try {
+          const cached = await readFeedStoriesCache(accountId, Date.now());
+          if (
+            storiesRequestRef.current !== request ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+          if (cached.entry) {
+            storiesTrayRef.current = cached.entry.tray;
+            setStoriesTray(cached.entry.tray);
+            setStoriesLoading(false);
+            if (cached.status === "fresh") return;
+          }
+        } catch {
+          // Cache read failures fall through to the network.
+        }
+      } else if (storiesTrayRef.current.length === 0) {
+        setStoriesLoading(true);
+      }
+
+      try {
+        const page = await api.instagramStories(accountId, controller.signal);
+        if (
+          storiesRequestRef.current !== request ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        if (getFeedCacheGeneration() !== generation) {
+          setStoriesLoading(false);
+          return;
+        }
+        storiesTrayRef.current = page.tray;
+        setStoriesTray(page.tray);
+        setStoriesLoading(false);
+        void writeFeedStoriesCache(accountId, page.tray, undefined, {
+          generation,
+          nowMs: Date.now(),
+        }).catch(() => {});
+      } catch {
+        if (
+          storiesRequestRef.current !== request ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        // Stories are additive: keep any cached tray and hide the row when
+        // there is nothing to show. Pull-to-refresh retries quietly.
+        setStoriesLoading(false);
+      }
+    },
+    [accountId, hasInstagramPlatform],
+  );
+
+  useEffect(() => {
+    storiesRequestRef.current += 1;
+    storiesAbortRef.current?.abort();
+    storiesAbortRef.current = null;
+    storiesTrayRef.current = [];
+    setStoriesTray([]);
+    setStoriesLoading(false);
+    setStoriesViewer(null);
+    if (!hasInstagramPlatform || !accountId) return;
+    void loadStories(false);
+    return () => {
+      storiesRequestRef.current += 1;
+      storiesAbortRef.current?.abort();
+    };
+  }, [accountId, hasInstagramPlatform, loadStories]);
+
+  useEffect(
+    () =>
+      subscribeFeedCacheCleared(() => {
+        storiesSeenRef.current = {};
+        storiesSeenLoadedRef.current = true;
+        setStoriesSeen({});
+        storiesTrayRef.current = [];
+        setStoriesTray([]);
+        setStoriesViewer(null);
+        if (hasInstagramPlatform && accountId) void loadStories(true);
+      }),
+    [accountId, hasInstagramPlatform, loadStories],
+  );
+
+  const handleStoriesSeen = useCallback(
+    (itemIds: string[]) => {
+      if (!accountId || itemIds.length === 0) return;
+      const generation = getFeedCacheGeneration();
+      const next = markStoriesSeen(
+        storiesSeenRef.current,
+        accountId,
+        itemIds,
+        Date.now(),
+      );
+      storiesSeenRef.current = next;
+      setStoriesSeen(next);
+      if (storiesSeenLoadedRef.current) {
+        void writeStoriesSeen(next, undefined, { generation }).catch(() => {});
+      }
+    },
+    [accountId],
+  );
+
+  const openStoriesAt = useCallback(
+    (userIndex: number) => {
+      const trayNow = storiesTrayRef.current;
+      if (!accountId || trayNow.length === 0) return;
+      const position = storyStartPosition(
+        trayNow,
+        accountId,
+        userIndex,
+        storiesSeenRef.current,
+        Date.now(),
+      );
+      storiesOpenKeyRef.current += 1;
+      setStoriesViewer({
+        position,
+        openKey: storiesOpenKeyRef.current,
+      });
+    },
+    [accountId],
+  );
+
+  const openStories = useCallback(() => {
+    const trayNow = storiesTrayRef.current;
+    if (!accountId || trayNow.length === 0) return;
+    const index = firstUnseenStoryUserIndex(
+      trayNow,
+      accountId,
+      storiesSeenRef.current,
+      Date.now(),
+    );
+    openStoriesAt(index >= 0 ? index : 0);
+  }, [accountId, openStoriesAt]);
+
+  const closeStories = useCallback(() => setStoriesViewer(null), []);
 
   const clearToastTimer = useCallback(() => {
     if (toastTimerRef.current) {
@@ -2196,11 +2406,13 @@ export function ExperimentalFeedView({
   const handleRefresh = useCallback(() => {
     if (loading || refreshing) return;
     void loadFirst(true);
-  }, [loadFirst, loading, refreshing]);
+    if (hasInstagramPlatform && accountId) void loadStories(true);
+  }, [accountId, hasInstagramPlatform, loadFirst, loadStories, loading, refreshing]);
 
   const retryInitial = useCallback(() => {
     void loadFirst(false);
-  }, [loadFirst]);
+    if (hasInstagramPlatform && accountId) void loadStories(true);
+  }, [accountId, hasInstagramPlatform, loadFirst, loadStories]);
 
   const retryLoadMore = useCallback(() => {
     if (loadingMoreRef.current) return;
@@ -2764,6 +2976,31 @@ export function ExperimentalFeedView({
       {t("settings.experimental.reconnect")}
     </TextButton>
   );
+  const storiesHasUnseen = useMemo(() => {
+    if (!hasInstagramPlatform || !accountId || storiesTray.length === 0) {
+      return false;
+    }
+    const now = Date.now();
+    return storiesTray.some(
+      (entry) => !isStoryUserSeen(entry, accountId, storiesSeen, now),
+    );
+  }, [accountId, hasInstagramPlatform, storiesSeen, storiesTray]);
+  const storiesAvailable =
+    hasInstagramPlatform && Boolean(accountId) && storiesTray.length > 0;
+  const storiesViewerNode = (
+    <ExperimentalStoriesViewer
+      key={storiesViewer?.openKey ?? 0}
+      visible={storiesViewer !== null}
+      openKey={storiesViewer?.openKey ?? 0}
+      tray={storiesTray}
+      accountId={hasInstagramPlatform ? accountId : null}
+      seen={storiesSeen}
+      selfPk={storiesSelfPk ?? null}
+      initialPosition={storiesViewer?.position ?? null}
+      onClose={closeStories}
+      onSeen={handleStoriesSeen}
+    />
+  );
   const reelsStateOverlay = isReels ? (
     <ExperimentalReelsTopOverlay
       mode={mode}
@@ -2772,6 +3009,9 @@ export function ExperimentalFeedView({
       onOpenFilters={() => setFiltersOpen(true)}
       filtersOpen={filtersOpen}
       onOpenTikTokChats={onOpenTikTokChats}
+      showStories={storiesAvailable}
+      storiesUnseen={storiesHasUnseen}
+      onOpenStories={openStories}
     />
   ) : null;
 
@@ -2789,6 +3029,7 @@ export function ExperimentalFeedView({
         </View>
         {reelsStateOverlay}
         {isReels ? filtersSheet : null}
+        {storiesViewerNode}
       </View>
     );
   }
@@ -2824,6 +3065,7 @@ export function ExperimentalFeedView({
         </ScrollView>
         {reelsStateOverlay}
         {filtersSheet}
+        {storiesViewerNode}
       </View>
     );
   }
@@ -2843,6 +3085,18 @@ export function ExperimentalFeedView({
           showsVerticalScrollIndicator={false}
           alwaysBounceVertical
         >
+          {hasInstagramPlatform && accountId ? (
+            <View style={styles.emptyStories}>
+              <ExperimentalStoriesTray
+                tray={storiesTray}
+                accountId={accountId}
+                seen={storiesSeen}
+                loading={storiesLoading}
+                selfPk={storiesSelfPk ?? null}
+                onOpen={openStoriesAt}
+              />
+            </View>
+          ) : null}
           <EmptyState
             title={
               tiktokEmpty && !unavailableMessage
@@ -2880,6 +3134,7 @@ export function ExperimentalFeedView({
         </ScrollView>
         {reelsStateOverlay}
         {filtersSheet}
+        {storiesViewerNode}
       </View>
     );
   }
@@ -2970,7 +3225,12 @@ export function ExperimentalFeedView({
           resetKey={`${accountId ?? "none"}|${platformKey}|${instagramKind}|${mode}`}
           appActive={appActive}
           screenFocused={isFocused}
-          interrupted={filtersOpen || actionsPost !== null || sendTarget !== null}
+          interrupted={
+            filtersOpen ||
+            actionsPost !== null ||
+            sendTarget !== null ||
+            storiesViewer !== null
+          }
           downloadPolicy={downloadPolicy}
           network={network}
           loading={loading}
@@ -2993,6 +3253,9 @@ export function ExperimentalFeedView({
           onOpenFilters={() => setFiltersOpen(true)}
           filtersOpen={filtersOpen}
           onOpenTikTokChats={onOpenTikTokChats}
+          showStories={storiesAvailable}
+          storiesUnseen={storiesHasUnseen}
+          onOpenStories={openStories}
           getLikeOverride={getLikeOverrideForReel}
           likeSupportedFor={likeSupportedForReel}
           savingKeys={savingKeys}
@@ -3012,6 +3275,16 @@ export function ExperimentalFeedView({
             ItemSeparatorComponent={FeedSeparator}
             ListHeaderComponent={
               <View style={styles.listHeader}>
+                {hasInstagramPlatform && accountId ? (
+                  <ExperimentalStoriesTray
+                    tray={storiesTray}
+                    accountId={accountId}
+                    seen={storiesSeen}
+                    loading={storiesLoading}
+                    selfPk={storiesSelfPk ?? null}
+                    onOpen={openStoriesAt}
+                  />
+                ) : null}
                 {filterBar}
                 {error || unavailableMessage ? (
                   <Notice
@@ -3083,6 +3356,7 @@ export function ExperimentalFeedView({
         </>
       )}
       {filtersSheet}
+      {storiesViewerNode}
       <PostActionsSheet
         visible={actionsPost !== null}
         title={t("experimental.actions.actionsTitle")}
@@ -3169,6 +3443,10 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   listContent: { paddingBottom: space.xl },
+  emptyStories: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+  },
   separator: { height: rules.line, backgroundColor: colors.rule },
   listHeader: {
     paddingHorizontal: space.lg,

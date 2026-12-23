@@ -14,10 +14,28 @@ import {
   type FeedLikeMap,
 } from "./feed-actions";
 import {
+  FEED_STORIES_CACHE_MAX_ENTRIES,
+  FEED_STORIES_CACHE_TTL_MS,
+  STORIES_CACHE_STORAGE_KEY,
+  STORIES_SEEN_STORAGE_KEY,
+  parseStoriesCacheMap,
+  parseStoriesSeen,
+  putStoriesCacheEntry,
+  selectStoriesCacheEntry,
+  serializeStoriesCacheMap,
+  serializeStoriesSeen,
+  type StoriesCacheLookup,
+  type StoriesSeenMap,
+} from "./instagram-stories";
+import {
   normalizeStoredFeedPage,
   type FeedPage,
   type FeedPlatform,
 } from "./experimental-feed";
+import type { InstagramStoriesTrayItem } from "./types";
+
+export { STORIES_CACHE_STORAGE_KEY, STORIES_SEEN_STORAGE_KEY };
+export { FEED_STORIES_CACHE_TTL_MS, FEED_STORIES_CACHE_MAX_ENTRIES };
 
 /** Fresh for 15 minutes; older entries are served stale and revalidated. */
 export const FEED_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -479,6 +497,104 @@ export async function writeFeedLikes(
   });
 }
 
+export async function readStoriesSeen(
+  store?: FeedCacheStore,
+  nowMs: number = Date.now(),
+): Promise<StoriesSeenMap> {
+  const resolved = await resolveStore(store);
+  const raw = await resolved.getItem(STORIES_SEEN_STORAGE_KEY).catch(() => null);
+  return parseStoriesSeen(raw, nowMs);
+}
+
+export async function writeStoriesSeen(
+  map: StoriesSeenMap,
+  store?: FeedCacheStore,
+  options: { generation?: number } = {},
+): Promise<boolean> {
+  if (
+    options.generation !== undefined &&
+    !isFeedCacheGenerationCurrent(options.generation)
+  ) {
+    return false;
+  }
+  const resolved = await resolveStore(store);
+  return enqueueFeedCacheWrite(async () => {
+    if (
+      options.generation !== undefined &&
+      !isFeedCacheGenerationCurrent(options.generation)
+    ) {
+      return false;
+    }
+    try {
+      await resolved.setItem(
+        STORIES_SEEN_STORAGE_KEY,
+        serializeStoriesSeen(map),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export async function readFeedStoriesCache(
+  accountId: string,
+  nowMs: number = Date.now(),
+  store?: FeedCacheStore,
+): Promise<StoriesCacheLookup> {
+  const resolved = await resolveStore(store);
+  const raw = await resolved
+    .getItem(STORIES_CACHE_STORAGE_KEY)
+    .catch(() => null);
+  return selectStoriesCacheEntry(
+    parseStoriesCacheMap(raw),
+    accountId,
+    nowMs,
+  );
+}
+
+export async function writeFeedStoriesCache(
+  accountId: string,
+  tray: readonly InstagramStoriesTrayItem[],
+  store?: FeedCacheStore,
+  options: { generation?: number; nowMs?: number } = {},
+): Promise<boolean> {
+  if (
+    options.generation !== undefined &&
+    !isFeedCacheGenerationCurrent(options.generation)
+  ) {
+    return false;
+  }
+  const resolved = await resolveStore(store);
+  return enqueueFeedCacheWrite(async () => {
+    if (
+      options.generation !== undefined &&
+      !isFeedCacheGenerationCurrent(options.generation)
+    ) {
+      return false;
+    }
+    try {
+      const raw = await resolved
+        .getItem(STORIES_CACHE_STORAGE_KEY)
+        .catch(() => null);
+      const map = parseStoriesCacheMap(raw);
+      const next = putStoriesCacheEntry(
+        map,
+        accountId,
+        tray,
+        options.nowMs ?? Date.now(),
+      );
+      await resolved.setItem(
+        STORIES_CACHE_STORAGE_KEY,
+        serializeStoriesCacheMap(next),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** Clear cached posts plus seen, impression, hidden and like history from this device. */
 export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
   feedCacheGeneration += 1;
@@ -498,6 +614,8 @@ export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
       FEED_IMPRESSIONS_KEY,
       FEED_HIDDEN_KEY,
       FEED_LIKES_KEY,
+      STORIES_CACHE_STORAGE_KEY,
+      STORIES_SEEN_STORAGE_KEY,
     ]) {
       try {
         await resolved.removeItem(key);
