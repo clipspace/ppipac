@@ -11,11 +11,16 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
-import { DOCK_ORDER, findClipPalChatId, type DockItemId } from "@/lib/app-dock";
+import {
+  dockItemsForPrefs,
+  findClipPalChatId,
+  type DockItemId,
+} from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
 import { openChat, openTab } from "@/lib/chat-nav";
 import { afterGesture } from "@/lib/close-guard";
 import { tapLight } from "@/lib/haptics";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { queryKeys, useCachedData } from "@/lib/query";
 import {
   adjacentTab,
@@ -47,6 +52,8 @@ function openDestination(
   item: DockItemId,
 ) {
   if (item === "messages") openTab(router, "/(app)", { tabSwipe: true });
+  else if (item === "experimental")
+    openTab(router, "/(app)/experimental/feed", { tabSwipe: true });
   else if (item === "settings")
     openTab(router, "/(app)/settings", { tabSwipe: true });
   else if (item === "account")
@@ -86,10 +93,15 @@ export function TabSwipe({
 }) {
   const router = useRouter();
   const reduced = useReducedMotion();
+  const devicePrefs = useDevicePrefs();
+  const order = useMemo(
+    () => dockItemsForPrefs(devicePrefs.experimentalFeed),
+    [devicePrefs.experimentalFeed],
+  );
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const clipPalId = findClipPalChatId(rows);
   const opening = useRef(false);
-  const index = current ? DOCK_ORDER.indexOf(current) : -1;
+  const index = current ? order.indexOf(current) : -1;
 
   const goTo = useCallback(
     (target: DockItemId) => {
@@ -132,6 +144,7 @@ export function TabSwipe({
   const widthSV = useSharedValue(0);
   const enabledSV = useSharedValue(current !== null && index >= 0);
   const indexSV = useSharedValue(index);
+  const orderSV = useSharedValue<DockItemId[]>(order);
   const reducedSV = useSharedValue(reduced);
   const clipPalReadySV = useSharedValue(Boolean(clipPalId));
   // Touch bookkeeping for manual activation (the native offset thresholds had
@@ -145,15 +158,18 @@ export function TabSwipe({
   useEffect(() => {
     enabledSV.value = current !== null && index >= 0;
     indexSV.value = index;
+    orderSV.value = order;
     reducedSV.value = reduced;
     clipPalReadySV.value = Boolean(clipPalId);
   }, [
     current,
     index,
+    order,
     reduced,
     clipPalId,
     enabledSV,
     indexSV,
+    orderSV,
     reducedSV,
     clipPalReadySV,
   ]);
@@ -246,7 +262,7 @@ export function TabSwipe({
           const translationX = event.translationX - panOriginX.value;
           const direction = translationX < 0 ? "next" : "previous";
           const hasTarget =
-            adjacentTab(DOCK_ORDER, indexSV.value, direction) !== null;
+            adjacentTab(orderSV.value, indexSV.value, direction) !== null;
           dragX.value = swipeDragOffset(
             translationX,
             hasTarget,
@@ -266,7 +282,7 @@ export function TabSwipe({
             return;
           }
           const translationX = event.translationX - panOriginX.value;
-          const target = swipeTarget(DOCK_ORDER, indexSV.value, {
+          const target = swipeTarget(orderSV.value, indexSV.value, {
             translationX,
             velocityX: event.velocityX,
           });
@@ -321,6 +337,7 @@ export function TabSwipe({
       enabledSV,
       indexSV,
       initialSlop,
+      orderSV,
       pageTo,
       panActive,
       panOriginX,

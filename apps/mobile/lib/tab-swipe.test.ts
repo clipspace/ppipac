@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DOCK_ORDER } from "./app-dock";
+import { dockItemsForPrefs } from "./app-dock";
 import {
   SWIPE_COMMIT_DISTANCE,
   SWIPE_COMMIT_MAX_MS,
@@ -18,6 +18,9 @@ import {
   swipeDragOffset,
   swipeTarget,
 } from "./tab-swipe";
+
+/** Without the experimental feed the pager walks the four classic tabs. */
+const DOCK_ORDER = dockItemsForPrefs(false);
 
 describe("swipeDirection", () => {
   it("maps left to next and right to previous", () => {
@@ -51,6 +54,13 @@ describe("adjacentTab", () => {
     expect(adjacentTab(DOCK_ORDER, 2, "previous")).toBe("clipPal");
     expect(adjacentTab(DOCK_ORDER, 1, "previous")).toBe("messages");
     expect(adjacentTab(DOCK_ORDER, 0, "previous")).toBeNull();
+  });
+
+  it("includes the experimental feed between messages and clip pal when enabled", () => {
+    const withFeed = dockItemsForPrefs(true);
+    expect(adjacentTab(withFeed, 0, "next")).toBe("experimental");
+    expect(adjacentTab(withFeed, 1, "next")).toBe("clipPal");
+    expect(adjacentTab(withFeed, 1, "previous")).toBe("messages");
   });
 
   it("returns null outside the order", () => {

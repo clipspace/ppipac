@@ -8,16 +8,35 @@
 
 import { isSnoozed } from "./scheduling";
 
-/** The four destinations, in the order the dock draws them. */
-export type DockItemId = "messages" | "clipPal" | "settings" | "account";
+/** The five destinations, in the order the dock draws them. */
+export type DockItemId =
+  | "messages"
+  | "experimental"
+  | "clipPal"
+  | "settings"
+  | "account";
 
 /** The destinations in draw (and swipe) order: tap, dock drag and content swipe walk this. */
 export const DOCK_ORDER: readonly DockItemId[] = [
   "messages",
+  "experimental",
   "clipPal",
   "settings",
   "account",
 ];
+
+/**
+ * The dock items for the current device preferences. The experimental feed
+ * entry only exists while its Experimental toggle is on, so turning it on or
+ * off reflects live in the already-mounted dock.
+ */
+export function dockItemsForPrefs(
+  experimentalFeed: boolean,
+): DockItemId[] {
+  return experimentalFeed
+    ? [...DOCK_ORDER]
+    : DOCK_ORDER.filter((item) => item !== "experimental");
+}
 
 /** What a route needs to know besides its own segments. */
 export interface DockRouteInfo {
@@ -314,6 +333,7 @@ export function dockItemForRoute(
   if (head === "index") return "messages";
   if (head === "settings") return "settings";
   if (head === "accounts") return "account";
+  if (head === "experimental" && second === "feed") return "experimental";
   if (head === "chat") {
     if (!second || !info.clipPalChatId) return null;
     return second === info.clipPalChatId ? "clipPal" : null;

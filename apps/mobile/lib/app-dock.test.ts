@@ -5,6 +5,7 @@ import {
   SPOT,
   dockCapsuleBottomOffset,
   dockItemForRoute,
+  dockItemsForPrefs,
   dockSegments,
   dockUnreadCount,
   findClipPalChatId,
@@ -53,6 +54,27 @@ describe("dockItemForRoute", () => {
 
   it("marks the accounts screen", () => {
     expect(dockItemForRoute(["accounts"])).toBe("account");
+  });
+
+  it("marks the experimental mixed feed only, not the legacy Instagram view", () => {
+    expect(dockItemForRoute(["experimental", "feed"])).toBe("experimental");
+    expect(dockItemForRoute(["experimental", "instagram"])).toBeNull();
+  });
+
+  it("shows the experimental dock item only while its toggle is on", () => {
+    expect(dockItemsForPrefs(false)).toEqual([
+      "messages",
+      "clipPal",
+      "settings",
+      "account",
+    ]);
+    expect(dockItemsForPrefs(true)).toEqual([
+      "messages",
+      "experimental",
+      "clipPal",
+      "settings",
+      "account",
+    ]);
   });
 
   it("marks clip pal only while its conversation is open", () => {

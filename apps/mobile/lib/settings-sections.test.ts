@@ -134,6 +134,9 @@ describe("settings sections", () => {
     expect(
       valueOf(sections(state({ experimentalInstagram: false })), "experimental"),
     ).toBe("Off");
+    expect(
+      valueOf(sections(state({ experimentalFeed: true })), "experimental"),
+    ).toBe("On");
     expect(valueOf(sections(state()), "experimental")).toBe("Off");
   });
 

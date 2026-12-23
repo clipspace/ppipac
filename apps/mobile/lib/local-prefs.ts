@@ -386,7 +386,7 @@ async function loadDevicePrefs(): Promise<void> {
       const raw = await kvStore.getItem(DEVICE_PREFS_KEY);
       devicePrefs = mergeDevicePrefs(raw ? (JSON.parse(raw) as unknown) : null);
     } catch {
-      devicePrefs = { ...DEFAULT_DEVICE_PREFS };
+      devicePrefs = mergeDevicePrefs(null);
     }
     notify(deviceListeners);
   })();

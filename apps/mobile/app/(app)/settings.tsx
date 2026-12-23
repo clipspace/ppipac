@@ -90,6 +90,7 @@ export default function SettingsScreen() {
       ? null
       : preferences["messaging.scheduler"] === true,
     experimentalInstagram: devicePrefs.experimentalInstagramFeed,
+    experimentalFeed: devicePrefs.experimentalFeed,
     version,
     build,
   };

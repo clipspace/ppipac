@@ -118,12 +118,38 @@ describe("device preferences", () => {
       appIcon: "brass",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "wifi",
     });
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
       haptics: "strong",
       appIcon: "brass",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "wifi",
+    });
+  });
+
+  it("persists the experimental feed toggle, platforms and download policy", async () => {
+    const { setDevicePref, getDevicePrefs } = await import("./local-prefs");
+
+    await setDevicePref("experimentalFeed", true);
+    await setDevicePref("experimentalFeedPlatforms", ["instagram", "tiktok"]);
+    await setDevicePref("experimentalFeedDownloadPolicy", "always");
+
+    expect(getDevicePrefs().experimentalFeed).toBe(true);
+    expect(getDevicePrefs().experimentalFeedPlatforms).toEqual([
+      "instagram",
+      "tiktok",
+    ]);
+    expect(getDevicePrefs().experimentalFeedDownloadPolicy).toBe("always");
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
+      experimentalFeed: true,
+      experimentalFeedPlatforms: ["instagram", "tiktok"],
+      experimentalFeedDownloadPolicy: "always",
     });
   });
 
@@ -163,6 +189,9 @@ describe("device preferences", () => {
       appIcon: "mono",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "wifi",
     });
   });
 
@@ -177,6 +206,9 @@ describe("device preferences", () => {
       appIcon: "default",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "wifi",
     });
   });
 });

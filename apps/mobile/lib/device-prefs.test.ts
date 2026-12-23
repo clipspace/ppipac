@@ -3,10 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   APP_ICON_CHOICES,
   DEFAULT_DEVICE_PREFS,
+  FEED_DOWNLOAD_POLICIES,
   HAPTIC_STRENGTHS,
   mergeDevicePrefs,
   normalizeAppIconChoice,
+  normalizeExperimentalFeed,
+  normalizeExperimentalFeedPlatforms,
   normalizeExperimentalInstagramFeed,
+  normalizeFeedDownloadPolicy,
   normalizeHapticStrength,
   normalizePinchZoom,
 } from "./device-prefs";
@@ -34,12 +38,52 @@ describe("device preference values", () => {
       appIcon: "default",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "wifi",
     });
     expect(mergeDevicePrefs({ haptics: "off", appIcon: "mono" })).toEqual({
       haptics: "off",
       appIcon: "mono",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "wifi",
+    });
+  });
+
+  it("normalizes the experimental feed preferences", () => {
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeed).toBe(false);
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeedPlatforms).toEqual([
+      "instagram",
+    ]);
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeedDownloadPolicy).toBe("wifi");
+    expect(normalizeExperimentalFeed(true)).toBe(true);
+    expect(normalizeExperimentalFeed("true")).toBe(false);
+    expect(normalizeExperimentalFeedPlatforms(["tiktok", "instagram", "x"])).toEqual([
+      "instagram",
+      "tiktok",
+    ]);
+    expect(normalizeExperimentalFeedPlatforms([])).toEqual(["instagram"]);
+    expect(normalizeExperimentalFeedPlatforms("instagram")).toEqual([
+      "instagram",
+    ]);
+    for (const policy of FEED_DOWNLOAD_POLICIES) {
+      expect(normalizeFeedDownloadPolicy(policy)).toBe(policy);
+    }
+    expect(normalizeFeedDownloadPolicy("mobile")).toBe("wifi");
+    expect(normalizeFeedDownloadPolicy(undefined)).toBe("wifi");
+    expect(
+      mergeDevicePrefs({
+        experimentalFeed: true,
+        experimentalFeedPlatforms: ["instagram"],
+        experimentalFeedDownloadPolicy: "off",
+      }),
+    ).toMatchObject({
+      experimentalFeed: true,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalFeedDownloadPolicy: "off",
     });
   });
 

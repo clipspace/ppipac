@@ -111,7 +111,11 @@ export function dismissToChat(
   router.dismissTo(chatHref(chatId, params));
 }
 
-export type TabPath = "/(app)" | "/(app)/settings" | "/(app)/accounts";
+export type TabPath =
+  | "/(app)"
+  | "/(app)/settings"
+  | "/(app)/accounts"
+  | "/(app)/experimental/feed";
 
 export interface TabHref {
   pathname: TabPath;

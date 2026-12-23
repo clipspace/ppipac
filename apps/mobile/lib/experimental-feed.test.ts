@@ -1,0 +1,203 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  feedMediaAspect,
+  feedPostFromInstagramFeedItem,
+  feedPostFromInstagramReel,
+  feedPostKey,
+  feedPostsFromInstagramPage,
+  feedPostsFromInstagramReelsPage,
+  mergeFeedPosts,
+  normalizeStoredFeedPage,
+  normalizeStoredFeedPost,
+  type FeedPost,
+} from "./experimental-feed";
+import type {
+  InstagramFeedItem,
+  InstagramReelItem,
+} from "./types";
+
+function feedItem(overrides: Partial<InstagramFeedItem> = {}): InstagramFeedItem {
+  return {
+    id: "post-1",
+    kind: "photo",
+    caption: "hello",
+    author: {
+      pk: "42",
+      username: "ada",
+      full_name: "Ada Lovelace",
+      avatar_url: "https://cdn.example/a.jpg",
+    },
+    taken_at: "1700000000",
+    like_count: 12,
+    comment_count: 3,
+    media: [
+      {
+        id: "m1",
+        kind: "photo",
+        url: "https://cdn.example/p.jpg",
+        width: 1000,
+        height: 800,
+        video_url: null,
+        duration_ms: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function reelItem(overrides: Partial<InstagramReelItem> = {}): InstagramReelItem {
+  return {
+    id: "reel-1",
+    caption: "clip",
+    author: {
+      pk: "7",
+      username: "bob",
+      full_name: "Bob",
+      avatar_url: null,
+    },
+    taken_at: "1700000100",
+    play_count: 500,
+    like_count: 40,
+    video_url: "https://cdn.example/v.mp4",
+    thumbnail_url: "https://cdn.example/t.jpg",
+    width: 720,
+    height: 1280,
+    duration_ms: 15000,
+    ...overrides,
+  };
+}
+
+describe("experimental feed normalizers", () => {
+  it("maps an Instagram feed item into a platform-tagged FeedPost", () => {
+    const post = feedPostFromInstagramFeedItem(feedItem());
+    expect(post).toEqual({
+      id: "post-1",
+      platform: "instagram",
+      author: {
+        id: "42",
+        username: "ada",
+        displayName: "Ada Lovelace",
+        avatarUrl: "https://cdn.example/a.jpg",
+      },
+      caption: "hello",
+      media: [
+        {
+          id: "m1",
+          kind: "photo",
+          url: "https://cdn.example/p.jpg",
+          videoUrl: null,
+          width: 1000,
+          height: 800,
+          durationMs: null,
+        },
+      ],
+      likeCount: 12,
+      commentCount: 3,
+      takenAt: "1700000000",
+      sourceRef: "post-1",
+    });
+    expect(feedPostKey(post)).toBe("instagram:post-1");
+  });
+
+  it("maps reels to a single video post with poster and view count", () => {
+    const post = feedPostFromInstagramReel(reelItem());
+    expect(post.platform).toBe("instagram");
+    expect(post.sourceRef).toBe("reel-1");
+    expect(post.media).toEqual([
+      {
+        id: "reel-1-video",
+        kind: "video",
+        url: "https://cdn.example/t.jpg",
+        videoUrl: "https://cdn.example/v.mp4",
+        width: 720,
+        height: 1280,
+        durationMs: 15000,
+      },
+    ]);
+    expect(post.viewCount).toBe(500);
+    expect(post.likeCount).toBe(40);
+  });
+
+  it("maps pages and preserves order", () => {
+    const feedPosts = feedPostsFromInstagramPage({
+      items: [feedItem({ id: "a" }), feedItem({ id: "b" })],
+      next_cursor: "c1",
+    });
+    expect(feedPosts.map((post) => post.sourceRef)).toEqual(["a", "b"]);
+    const reelPosts = feedPostsFromInstagramReelsPage({
+      items: [reelItem({ id: "r1" })],
+      next_cursor: null,
+    });
+    expect(reelPosts.map((post) => post.sourceRef)).toEqual(["r1"]);
+  });
+
+  it("dedupes by platform+sourceRef when merging pools", () => {
+    const a = feedPostFromInstagramFeedItem(feedItem({ id: "same" }));
+    const b = feedPostFromInstagramFeedItem(feedItem({ id: "same", caption: "dup" }));
+    const c = feedPostFromInstagramFeedItem(feedItem({ id: "other" }));
+    const merged = mergeFeedPosts([a], [b, c]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.caption).toBe("hello");
+  });
+
+  it("validates cached posts and drops malformed ones", () => {
+    const valid = {
+      id: "cached-1",
+      platform: "instagram",
+      author: { id: "1", username: "ada" },
+      caption: "cached",
+      media: [{ id: "m", kind: "video", videoUrl: "https://cdn.example/v.mp4" }],
+      likeCount: "7",
+      takenAt: 1700000000,
+      sourceRef: "cached-1",
+      permalink: "https://instagram.com/p/cached",
+    };
+    const post = normalizeStoredFeedPost(valid);
+    expect(post).not.toBeNull();
+    expect(post?.likeCount).toBe(7);
+    expect(post?.media[0]?.kind).toBe("video");
+    expect(post?.takenAt).toBe("1700000000");
+    expect(normalizeStoredFeedPost({ ...valid, platform: "facebook" })).toBeNull();
+    expect(
+      normalizeStoredFeedPost({ ...valid, media: [{ id: "x", kind: "photo" }] }),
+    ).toBeNull();
+    expect(normalizeStoredFeedPost("junk")).toBeNull();
+  });
+
+  it("normalizes a stored page defensively", () => {
+    const good = normalizeStoredFeedPost({
+      id: "p1",
+      platform: "instagram",
+      author: { username: "ada" },
+      media: [{ id: "m", kind: "photo", url: "https://cdn.example/a.jpg" }],
+    });
+    const page = normalizeStoredFeedPage({
+      items: [good, good, null, { id: "broken" }],
+      nextCursor: "  next-1 ",
+    });
+    expect(page.items.map((post) => post.id)).toEqual(["p1"]);
+    expect(page.nextCursor).toBe("next-1");
+    expect(normalizeStoredFeedPage("nope")).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+  });
+
+  it("clamps media aspect ratios into the card range", () => {
+    const base = {
+      id: "m",
+      kind: "photo" as const,
+      url: "https://cdn.example/a.jpg",
+      videoUrl: null,
+      width: null,
+      height: null,
+      durationMs: null,
+    };
+    expect(feedMediaAspect(null)).toBe(1);
+    expect(feedMediaAspect(base)).toBe(1);
+    expect(feedMediaAspect({ ...base, width: 100, height: 100 })).toBe(1);
+    expect(feedMediaAspect({ ...base, width: 10, height: 100 })).toBe(0.6);
+    expect(feedMediaAspect({ ...base, width: 100, height: 10 })).toBe(1.91);
+  });
+});
