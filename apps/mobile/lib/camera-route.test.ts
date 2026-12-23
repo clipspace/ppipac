@@ -61,6 +61,18 @@ describe("camera route bridge", () => {
     await expect(pending).resolves.toEqual([]);
   });
 
+  it("settles as cancel and allows retry when navigation throws", async () => {
+    mocks.push.mockImplementationOnce(() => {
+      throw new Error("navigation not ready");
+    });
+    await expect(openCameraCapture(2)).resolves.toEqual([]);
+
+    const retry = openCameraCapture(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
+    takeCameraResult([asset]);
+    await expect(retry).resolves.toEqual([asset]);
+  });
+
   it("uses the system camera fallback on web without pushing a route", async () => {
     mocks.platform.OS = "web";
     mocks.pickCameraImage.mockResolvedValue(asset);

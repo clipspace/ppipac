@@ -135,6 +135,59 @@ export function recordingProgress(
 }
 
 /**
+ * Duration of a finished recording. Prefer the recorder's own progress
+ * sample (real media time); otherwise fall back to wall-clock stop minus
+ * start, where `stoppedAtMs` was captured when `recordAsync` resolved and
+ * must not include a later slow file stat. Clamped to 0..maxSeconds.
+ */
+export function recordingDurationSeconds(input: {
+  reportedSeconds?: number;
+  startedAtMs: number;
+  stoppedAtMs: number;
+  maxSeconds?: number;
+}): number {
+  const max =
+    typeof input.maxSeconds === "number" &&
+    Number.isFinite(input.maxSeconds) &&
+    input.maxSeconds > 0
+      ? input.maxSeconds
+      : CAMERA_MAX_VIDEO_SECONDS;
+  const reported = input.reportedSeconds;
+  const raw =
+    typeof reported === "number" && Number.isFinite(reported) && reported > 0
+      ? reported
+      : recordingElapsed(input.startedAtMs, input.stoppedAtMs);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(max, raw);
+}
+
+/**
+ * Whether a progress sample should abort an in-flight recording once because
+ * it exceeds the upload ceiling. `alreadyAborting` keeps repeated progress
+ * events from calling `stopRecording` more than once.
+ */
+export function shouldAbortRecordingForSize(
+  sizeBytes: number | undefined,
+  alreadyAborting: boolean,
+): boolean {
+  return !alreadyAborting && isCameraCaptureTooLarge(sizeBytes);
+}
+
+/**
+ * Temp file URI a discarded capture may be cleaned up at, or `null` when
+ * there is nothing safe to delete. Only local `file://` captures live on disk
+ * for us to own; web blob/data URIs, content URIs and empty values are left
+ * untouched. Never call this for an asset already handed to the composer.
+ */
+export function cleanupUriForDiscardedCapture(
+  uri: string | null | undefined,
+): string | null {
+  const trimmed = typeof uri === "string" ? uri.trim() : "";
+  if (!trimmed || !trimmed.startsWith("file://")) return null;
+  return trimmed;
+}
+
+/**
  * The capture shape shared by photo and video results. Mirrors the useful
  * fields of an ImagePicker asset (`uri`, `width`, `height`, `mimeType`,
  * `fileName`, `fileSize`, `duration`) while staying independent of any picker

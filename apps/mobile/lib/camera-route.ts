@@ -44,7 +44,14 @@ export function openCameraCapture(limit: number): Promise<CameraRouteResult> {
     resolve = next;
   });
   pending = { promise, resolve };
-  router.push({ pathname: "/camera", params: { limit: String(room) } });
+  try {
+    router.push({ pathname: "/camera", params: { limit: String(room) } });
+  } catch {
+    // A synchronous navigation failure must not strand the caller's promise
+    // or block future camera opens: settle as a cancel and clear the slot.
+    pending = null;
+    resolve([]);
+  }
   return promise;
 }
 

@@ -44,15 +44,19 @@ import { GalleryVideoThumb } from "@/components/gallery-video-thumb";
 import {
   CAMERA_MAX_VIDEO_SECONDS,
   CAMERA_PROGRESS_INTERVAL_SECONDS,
+  CAMERA_UPLOAD_MAX_BYTES,
   cameraAccessState,
   captureToUploadAsset,
   canSwitchCameraMode,
+  cleanupUriForDiscardedCapture,
   formatRecordingTime,
   isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
+  recordingDurationSeconds,
   recordingElapsed,
   recordingProgress,
+  shouldAbortRecordingForSize,
   videoCapture,
   zoomFromPinch,
   type CameraCapture,
@@ -79,6 +83,13 @@ interface PendingCapture {
   kind: CameraModeChoice;
 }
 
+/** Best-effort removal of a discarded capture's temp file (never uploaded). */
+function deleteTempCapture(uri: string | null | undefined): void {
+  const target = cleanupUriForDiscardedCapture(uri);
+  if (!target) return;
+  void FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+}
+
 export default function CameraScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -102,9 +113,12 @@ export default function CameraScreen() {
   const confirmingRef = useRef(false);
   const recordingRef = useRef(false);
   const recordStartedAtRef = useRef<number | null>(null);
+  const recordAbortRef = useRef(false);
+  const recordTooLargeRef = useRef(false);
   const recordProgressRef = useRef<{ duration: number; fileSize?: number }>({
     duration: 0,
   });
+  const pendingRef = useRef<PendingCapture | null>(null);
 
   const [mode, setMode] = useState<CameraModeChoice>("photo");
   const [facing, setFacing] = useState<CameraType>("back");
@@ -129,6 +143,11 @@ export default function CameraScreen() {
   const [confirming, setConfirming] = useState(false);
   const [micAllowed, setMicAllowed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const setPendingCapture = useCallback((next: PendingCapture | null) => {
+    pendingRef.current = next;
+    setPending(next);
+  }, []);
 
   const access = cameraAccessState({
     platform: Platform.OS,
@@ -203,6 +222,10 @@ export default function CameraScreen() {
 
   const closeCamera = useCallback(() => {
     if (recordingRef.current) stopRecording();
+    if (pendingRef.current) {
+      deleteTempCapture(pendingRef.current.capture.uri);
+      pendingRef.current = null;
+    }
     tapLight();
     finish([]);
   }, [finish, stopRecording]);
@@ -232,7 +255,10 @@ export default function CameraScreen() {
         if (finishedRef.current) return true;
         if (pending) {
           if (!confirmingRef.current) {
-            setPending(null);
+            if (pendingRef.current) {
+              deleteTempCapture(pendingRef.current.capture.uri);
+            }
+            setPendingCapture(null);
             setError(null);
           }
           return true;
@@ -247,7 +273,7 @@ export default function CameraScreen() {
       },
     );
     return () => subscription.remove();
-  }, [isFocused, pending, closeCamera, stopRecording]);
+  }, [isFocused, pending, closeCamera, setPendingCapture, stopRecording]);
 
   // Navigating away (gesture, programmatic pop, layout unmount) must settle
   // the composer's promise and release the recorder/camera.
@@ -262,6 +288,10 @@ export default function CameraScreen() {
         } catch {
           // Camera already unmounted.
         }
+      }
+      if (pendingRef.current) {
+        deleteTempCapture(pendingRef.current.capture.uri);
+        pendingRef.current = null;
       }
       if (!finishedRef.current) {
         finishedRef.current = true;
@@ -371,9 +401,12 @@ export default function CameraScreen() {
         quality: 1,
         exif: false,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        deleteTempCapture(picture?.uri);
+        return;
+      }
       if (!picture?.uri) throw new Error("empty capture");
-      setPending({
+      setPendingCapture({
         capture: photoCapture(picture, Date.now()),
         kind: "photo",
       });
@@ -383,7 +416,7 @@ export default function CameraScreen() {
       busyRef.current = false;
       if (mountedRef.current) setPhotoBusy(false);
     }
-  }, [mountError, pending, ready, t]);
+  }, [mountError, pending, ready, setPendingCapture, t]);
 
   const beginRecordingNow = useCallback(async () => {
     if (finishedRef.current || !mountedRef.current || !cameraRef.current) {
@@ -394,6 +427,8 @@ export default function CameraScreen() {
     const startedAt = Date.now();
     recordStartedAtRef.current = startedAt;
     recordProgressRef.current = { duration: 0 };
+    recordAbortRef.current = false;
+    recordTooLargeRef.current = false;
     setRecordDuration(0);
     setRecordStartedAt(startedAt);
     recordingRef.current = true;
@@ -402,9 +437,16 @@ export default function CameraScreen() {
     try {
       const result = await cameraRef.current.recordAsync({
         maxDuration: CAMERA_MAX_VIDEO_SECONDS,
+        maxFileSize: CAMERA_UPLOAD_MAX_BYTES,
         progressUpdateInterval: CAMERA_PROGRESS_INTERVAL_SECONDS,
       });
-      if (!mountedRef.current) return;
+      // Capture stop time before any slow file stat so the fallback duration
+      // reflects the recording, not the filesystem latency.
+      const stoppedAt = Date.now();
+      if (!mountedRef.current) {
+        deleteTempCapture(result?.uri);
+        return;
+      }
       recordingRef.current = false;
       setRecording(false);
       setRecordStartedAt(null);
@@ -420,24 +462,28 @@ export default function CameraScreen() {
       } catch {
         // Keep the last native progress sample if the stat fails.
       }
-      if (!mountedRef.current) return;
-      if (isCameraCaptureTooLarge(fileSize)) {
+      if (!mountedRef.current) {
+        deleteTempCapture(result.uri);
+        return;
+      }
+      if (recordTooLargeRef.current || isCameraCaptureTooLarge(fileSize)) {
+        deleteTempCapture(result.uri);
         setRecordDuration(0);
         setError(t("camera.videoTooLarge"));
         return;
       }
-      const reported = recordProgressRef.current.duration;
-      const duration = Math.min(
-        CAMERA_MAX_VIDEO_SECONDS,
-        reported > 0 ? reported : recordingElapsed(startedAt, Date.now()),
-      );
-      setPending({
+      const duration = recordingDurationSeconds({
+        reportedSeconds: recordProgressRef.current.duration,
+        startedAtMs: startedAt,
+        stoppedAtMs: stoppedAt,
+      });
+      setPendingCapture({
         capture: videoCapture(
           {
             uri: result.uri,
             ...(fileSize ? { fileSize } : {}),
           },
-          Date.now(),
+          stoppedAt,
           duration,
         ),
         kind: "video",
@@ -454,7 +500,7 @@ export default function CameraScreen() {
         setError(t("camera.recordFailed"));
       }
     }
-  }, [t]);
+  }, [setPendingCapture, t]);
 
   const startRecording = useCallback(async () => {
     if (
@@ -528,8 +574,16 @@ export default function CameraScreen() {
       if (mountedRef.current && Number.isFinite(event.duration)) {
         setRecordDuration(event.duration);
       }
+      if (
+        recordingRef.current &&
+        shouldAbortRecordingForSize(event.fileSize, recordAbortRef.current)
+      ) {
+        recordAbortRef.current = true;
+        recordTooLargeRef.current = true;
+        stopRecording();
+      }
     },
-    [],
+    [stopRecording],
   );
 
   const openGallery = useCallback(async () => {
@@ -565,9 +619,12 @@ export default function CameraScreen() {
   const discardPending = useCallback(() => {
     if (confirmingRef.current) return;
     tapLight();
-    setPending(null);
+    if (pendingRef.current) {
+      deleteTempCapture(pendingRef.current.capture.uri);
+    }
+    setPendingCapture(null);
     setError(null);
-  }, []);
+  }, [setPendingCapture]);
 
   const confirmPending = useCallback(async () => {
     if (!pending || confirmingRef.current) return;
@@ -583,6 +640,9 @@ export default function CameraScreen() {
     }
     if (!mountedRef.current) return;
     confirmingRef.current = false;
+    // The composer owns the returned asset's temp file from here on: clear
+    // the review ref without deleting it.
+    pendingRef.current = null;
     finish([captureToUploadAsset(pending.capture)]);
   }, [finish, pending]);
 

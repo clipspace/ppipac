@@ -7,12 +7,15 @@ import {
   captureToUploadAsset,
   clampCameraZoom,
   canSwitchCameraMode,
+  cleanupUriForDiscardedCapture,
   formatRecordingTime,
   isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
+  recordingDurationSeconds,
   recordingElapsed,
   recordingProgress,
+  shouldAbortRecordingForSize,
   videoCapture,
   zoomFromPinch,
 } from "./camera";
@@ -112,6 +115,79 @@ describe("recording timer", () => {
     expect(recordingProgress(999)).toBe(1);
     expect(recordingProgress(15, 30)).toBe(0.5);
     expect(recordingProgress(15, 0)).toBe(0.25);
+  });
+
+  it("prefers native duration and falls back to stop minus start", () => {
+    // A 2.5s clip whose stat finished 10s later still reports 2.5s.
+    expect(
+      recordingDurationSeconds({
+        startedAtMs: 1_000,
+        stoppedAtMs: 3_500,
+      }),
+    ).toBe(2.5);
+    expect(
+      recordingDurationSeconds({
+        reportedSeconds: 7.4,
+        startedAtMs: 1_000,
+        stoppedAtMs: 3_500,
+      }),
+    ).toBe(7.4);
+  });
+
+  it("clamps duration fallback to 0..60s and ignores junk", () => {
+    expect(
+      recordingDurationSeconds({
+        startedAtMs: 5_000,
+        stoppedAtMs: 1_000,
+      }),
+    ).toBe(0);
+    expect(
+      recordingDurationSeconds({
+        startedAtMs: 0,
+        stoppedAtMs: 90_000,
+      }),
+    ).toBe(CAMERA_MAX_VIDEO_SECONDS);
+    expect(
+      recordingDurationSeconds({
+        reportedSeconds: 999,
+        startedAtMs: 0,
+        stoppedAtMs: 1_000,
+      }),
+    ).toBe(CAMERA_MAX_VIDEO_SECONDS);
+    expect(
+      recordingDurationSeconds({
+        reportedSeconds: Number.NaN,
+        startedAtMs: Number.NaN,
+        stoppedAtMs: 1_000,
+      }),
+    ).toBe(0);
+  });
+
+  it("aborts an in-flight recording once when size exceeds the ceiling", () => {
+    expect(shouldAbortRecordingForSize(undefined, false)).toBe(false);
+    expect(shouldAbortRecordingForSize(CAMERA_UPLOAD_MAX_BYTES, false)).toBe(false);
+    expect(
+      shouldAbortRecordingForSize(CAMERA_UPLOAD_MAX_BYTES + 1, false),
+    ).toBe(true);
+    expect(
+      shouldAbortRecordingForSize(CAMERA_UPLOAD_MAX_BYTES + 1, true),
+    ).toBe(false);
+  });
+
+  it("only cleans up local file:// discarded captures", () => {
+    expect(cleanupUriForDiscardedCapture(" file:///cache/Camera/v.mp4 ")).toBe(
+      "file:///cache/Camera/v.mp4",
+    );
+    expect(cleanupUriForDiscardedCapture("file:///cache/p.jpg")).toBe(
+      "file:///cache/p.jpg",
+    );
+    expect(cleanupUriForDiscardedCapture("blob:https://example.test/1")).toBeNull();
+    expect(cleanupUriForDiscardedCapture("data:image/jpeg;base64,AAAA")).toBeNull();
+    expect(cleanupUriForDiscardedCapture("content://media/external/1")).toBeNull();
+    expect(cleanupUriForDiscardedCapture("https://example.test/p.jpg")).toBeNull();
+    expect(cleanupUriForDiscardedCapture("")).toBeNull();
+    expect(cleanupUriForDiscardedCapture(null)).toBeNull();
+    expect(cleanupUriForDiscardedCapture(undefined)).toBeNull();
   });
 });
 
