@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  clampReelIndex,
+  REEL_CAPTION_COLLAPSED_LINES,
+  REEL_VIEWABILITY_PERCENT,
+  reelIndexAtOffset,
+  reelPageOffset,
+  shouldShowReelCaptionToggle,
+} from "./experimental-reels";
+
+describe("reel paging geometry", () => {
+  it("uses the same 60% visibility threshold as the reference reels pager", () => {
+    expect(REEL_VIEWABILITY_PERCENT).toBe(60);
+  });
+
+  it("clamps reel indexes to the list and tolerates bad input", () => {
+    expect(clampReelIndex(0, 3)).toBe(0);
+    expect(clampReelIndex(2, 3)).toBe(2);
+    expect(clampReelIndex(5, 3)).toBe(2);
+    expect(clampReelIndex(-4, 3)).toBe(0);
+    expect(clampReelIndex(1.9, 3)).toBe(1);
+    expect(clampReelIndex(1, 0)).toBe(0);
+    expect(clampReelIndex(1, -2)).toBe(0);
+    expect(clampReelIndex(Number.NaN, 3)).toBe(0);
+  });
+
+  it("computes full-page scroll offsets and ignores unusable heights", () => {
+    expect(reelPageOffset(0, 720)).toBe(0);
+    expect(reelPageOffset(2, 720)).toBe(1440);
+    expect(reelPageOffset(5, 720, 3)).toBe(1440);
+    expect(reelPageOffset(1, 720, 0)).toBe(0);
+    expect(reelPageOffset(1, 0)).toBe(0);
+    expect(reelPageOffset(1, -10)).toBe(0);
+    expect(reelPageOffset(Number.NaN, 720)).toBe(0);
+    expect(reelPageOffset(1, Number.NaN)).toBe(0);
+  });
+
+  it("rounds momentum offsets to the nearest reel index", () => {
+    expect(reelIndexAtOffset(0, 720, 4)).toBe(0);
+    expect(reelIndexAtOffset(719, 720, 4)).toBe(1);
+    expect(reelIndexAtOffset(360, 720, 4)).toBe(1);
+    expect(reelIndexAtOffset(359, 720, 4)).toBe(0);
+    expect(reelIndexAtOffset(2400, 720, 4)).toBe(3);
+    expect(reelIndexAtOffset(-500, 720, 4)).toBe(0);
+    expect(reelIndexAtOffset(100, 0, 4)).toBe(0);
+    expect(reelIndexAtOffset(100, 720, 0)).toBe(0);
+    expect(reelIndexAtOffset(Number.NaN, 720, 4)).toBe(0);
+  });
+});
+
+describe("reel caption overflow", () => {
+  it("stays collapsed for empty and short captions", () => {
+    expect(shouldShowReelCaptionToggle("")).toBe(false);
+    expect(shouldShowReelCaptionToggle("   ")).toBe(false);
+    expect(shouldShowReelCaptionToggle("short caption")).toBe(false);
+    expect(
+      shouldShowReelCaptionToggle("one\ntwo\nthree"),
+    ).toBe(false);
+  });
+
+  it("offers expansion for long captions or many hard line breaks", () => {
+    expect(shouldShowReelCaptionToggle("a".repeat(91))).toBe(true);
+    expect(
+      shouldShowReelCaptionToggle("one\ntwo\nthree\nfour"),
+    ).toBe(true);
+    expect(
+      shouldShowReelCaptionToggle("one\ntwo\nthree\nfour", 4),
+    ).toBe(false);
+    expect(REEL_CAPTION_COLLAPSED_LINES).toBe(3);
+  });
+});

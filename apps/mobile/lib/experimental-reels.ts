@@ -1,0 +1,65 @@
+/**
+ * Pure geometry and display helpers for the full-screen feed reels pager.
+ *
+ * Kept renderer-free so paging math, active-index rounding and caption
+ * overflow can be unit tested without React Native or a device.
+ */
+
+/** A reel becomes active when at least this much of it is on screen. */
+export const REEL_VIEWABILITY_PERCENT = 60;
+
+/** Collapsed caption line count before offering "See more". */
+export const REEL_CAPTION_COLLAPSED_LINES = 3;
+
+/** Long captions always offer expansion, even on one or two lines. */
+export const REEL_CAPTION_TOGGLE_CHARS = 90;
+
+/** Clamp a reel index into `0..count-1`; any non-finite input becomes 0. */
+export function clampReelIndex(index: number, count: number): number {
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  if (!Number.isFinite(index)) return 0;
+  const max = Math.floor(count) - 1;
+  if (max <= 0) return 0;
+  return Math.max(0, Math.min(max, Math.floor(index)));
+}
+
+/** Scroll offset of one full-page reel, optionally clamped to a list count. */
+export function reelPageOffset(
+  index: number,
+  pageHeight: number,
+  count?: number,
+): number {
+  if (!Number.isFinite(pageHeight) || pageHeight <= 0) return 0;
+  const safeIndex =
+    count === undefined
+      ? Math.max(0, Math.floor(Number.isFinite(index) ? index : 0))
+      : clampReelIndex(index, count);
+  return safeIndex * pageHeight;
+}
+
+/** Round a long scroll offset to the nearest reel index, clamped to the list. */
+export function reelIndexAtOffset(
+  offsetY: number,
+  pageHeight: number,
+  count: number,
+): number {
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  if (!Number.isFinite(pageHeight) || pageHeight <= 0) return 0;
+  const raw = Number.isFinite(offsetY) ? offsetY / pageHeight : 0;
+  return clampReelIndex(Math.round(raw), count);
+}
+
+/**
+ * Whether the caption needs an expand affordance. Long text or more than
+ * `maxLines` hard line breaks get one; short captions stay clean.
+ */
+export function shouldShowReelCaptionToggle(
+  caption: string,
+  maxLines: number = REEL_CAPTION_COLLAPSED_LINES,
+): boolean {
+  const clean = caption.trim();
+  if (!clean) return false;
+  if (clean.length > REEL_CAPTION_TOGGLE_CHARS) return true;
+  const lines = clean.split(/\r?\n/).filter((line) => line.trim() !== "");
+  return lines.length > Math.max(1, maxLines);
+}

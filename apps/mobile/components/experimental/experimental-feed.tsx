@@ -50,6 +50,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ExperimentalReels, ExperimentalReelsTopOverlay } from "@/components/experimental/experimental-reels";
 import { PostActionsSheet, type PostActionItem } from "@/components/feed/post-actions-sheet";
 import { SendToChatSheet } from "@/components/feed/send-to-chat-sheet";
 import { FullscreenVideo } from "@/components/video-player";
@@ -1385,11 +1386,20 @@ export function ExperimentalFeedView({
   accountId,
   platforms,
   accountCanLike,
+  instagramKind,
+  onInstagramKindChange,
+  onBack,
+  onOpenTikTokChats,
 }: {
   accountId: string | null;
   platforms: FeedPlatform[];
   /** Account capabilities/source allow likes (personal IG user session). */
   accountCanLike?: boolean;
+  /** Lifted so the feed screen can hide its header for full-bleed Reels. */
+  instagramKind: InstagramFeedKind;
+  onInstagramKindChange: (kind: InstagramFeedKind) => void;
+  onBack?: () => void;
+  onOpenTikTokChats?: () => void;
 }) {
   const router = useRouter();
   const isFocused = useIsFocused();
@@ -1403,11 +1413,10 @@ export function ExperimentalFeedView({
   const hasTikTokPlatform = platforms.includes("tiktok");
   const likesAccountSupported = accountCanLike ?? Boolean(accountId);
 
-  const [instagramKind, setInstagramKind] =
-    useState<InstagramFeedKind>("feed");
   const [appActive, setAppActive] = useState(
     () => AppState.currentState === "active" || AppState.currentState === null,
   );
+  const isReels = instagramKind === "reels";
   const [mode, setMode] = useState<FeedMode>("forYou");
   const modeRef = useRef<FeedMode>(mode);
   modeRef.current = mode;
@@ -2621,6 +2630,35 @@ export function ExperimentalFeedView({
     />
   );
 
+  const likeSupportedForReel = useCallback(
+    (post: FeedPost) =>
+      Boolean(accountId) &&
+      likesAccountSupported &&
+      post.platform === "instagram" &&
+      !likeUnsupported &&
+      feedLikeMediaId(post) !== null,
+    [accountId, likeUnsupported, likesAccountSupported],
+  );
+  const getLikeOverrideForReel = useCallback(
+    (post: FeedPost) => likes[likeStorageKey(post)],
+    [likeStorageKey, likes],
+  );
+  const handleReelsEndReached = useCallback(() => {
+    if (hasMore && !loadMoreError && !loading && !refreshing && !loadingMore) {
+      void loadMore();
+    }
+  }, [hasMore, loadMore, loadMoreError, loading, loadingMore, refreshing]);
+  const handleKindChange = useCallback(
+    (next: InstagramFeedKind) => {
+      if (next === instagramKind) return;
+      onInstagramKindChange(next);
+    },
+    [instagramKind, onInstagramKindChange],
+  );
+  const openAccounts = useCallback(() => {
+    router.push("/(app)/accounts");
+  }, [router]);
+
   const modeOptions: Array<{ value: FeedMode; label: string }> = [
     { value: "forYou", label: t("experimental.mixed.modeForYou") },
     { value: "following", label: t("experimental.mixed.modeFollowing") },
@@ -2701,7 +2739,7 @@ export function ExperimentalFeedView({
           <Segmented
             options={kindOptions}
             value={instagramKind}
-            onChange={setInstagramKind}
+            onChange={handleKindChange}
             label={t("experimental.tabsLabel")}
             variant="pill"
           />
@@ -2719,18 +2757,35 @@ export function ExperimentalFeedView({
     </TextButton>
   );
   const reconnectAction = (
-    <TextButton onPress={() => router.push("/(app)/accounts")}>
+    <TextButton onPress={openAccounts}>
       {t("settings.experimental.reconnect")}
     </TextButton>
   );
+  const reelsStateOverlay = isReels ? (
+    <ExperimentalReelsTopOverlay
+      mode={mode}
+      onModeChange={handleModeChange}
+      onBack={onBack}
+      onOpenFilters={() => setFiltersOpen(true)}
+      filtersOpen={filtersOpen}
+      onOpenTikTokChats={onOpenTikTokChats}
+    />
+  ) : null;
 
   if (loading && items.length === 0) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="small" color={colors.muted} />
-        <AppText variant="meta" color={colors.muted}>
-          {t("experimental.mixed.loading")}
-        </AppText>
+      <View style={isReels ? styles.reelsStateRoot : styles.center}>
+        <View
+          style={styles.center}
+          pointerEvents={isReels ? "none" : "auto"}
+        >
+          <ActivityIndicator size="small" color={colors.muted} />
+          <AppText variant="meta" color={colors.muted}>
+            {t("experimental.mixed.loading")}
+          </AppText>
+        </View>
+        {reelsStateOverlay}
+        {isReels ? filtersSheet : null}
       </View>
     );
   }
@@ -2738,12 +2793,13 @@ export function ExperimentalFeedView({
   if (error && items.length === 0) {
     return (
       <View style={styles.root}>
-        <View style={styles.filterBar}>{filterBar}</View>
+        {isReels ? null : <View style={styles.filterBar}>{filterBar}</View>}
         <ScrollView
           style={styles.root}
           contentContainerStyle={[
             styles.errorContent,
             { paddingBottom: space.xl + insets.bottom },
+            isReels ? { paddingTop: insets.top + 72 } : null,
           ]}
           showsVerticalScrollIndicator={false}
         >
@@ -2763,6 +2819,7 @@ export function ExperimentalFeedView({
             {unavailableMessage ? `${unavailableMessage} ${error}` : error}
           </Notice>
         </ScrollView>
+        {reelsStateOverlay}
         {filtersSheet}
       </View>
     );
@@ -2771,12 +2828,13 @@ export function ExperimentalFeedView({
   if (items.length === 0) {
     return (
       <View style={styles.root}>
-        <View style={styles.filterBar}>{filterBar}</View>
+        {isReels ? null : <View style={styles.filterBar}>{filterBar}</View>}
         <ScrollView
           style={styles.root}
           contentContainerStyle={[
             styles.emptyContent,
             { paddingBottom: space.xl + insets.bottom },
+            isReels ? { paddingTop: insets.top + 72 } : null,
           ]}
           refreshControl={refreshControl}
           showsVerticalScrollIndicator={false}
@@ -2817,6 +2875,7 @@ export function ExperimentalFeedView({
             }
           />
         </ScrollView>
+        {reelsStateOverlay}
         {filtersSheet}
       </View>
     );
@@ -2902,82 +2961,124 @@ export function ExperimentalFeedView({
 
   return (
     <View style={styles.root}>
-      <FlashList
-        ref={listRef}
-        data={items}
-        keyExtractor={(item) => feedPostKey(item)}
-        renderItem={renderItem}
-        ItemSeparatorComponent={FeedSeparator}
-        ListHeaderComponent={
-          <View style={styles.listHeader}>
-            {filterBar}
-            {error || unavailableMessage ? (
-              <Notice
-                tone={error ? "danger" : "offline"}
-                action={
-                  error ? (
-                    sessionExpired ? (
-                      <View style={styles.noticeActions}>
-                        {reconnectAction}
-                        {errorRefreshAction}
-                      </View>
-                    ) : (
-                      errorRefreshAction
-                    )
-                  ) : undefined
-                }
-              >
-                {error && unavailableMessage
-                  ? `${unavailableMessage} ${error}`
-                  : error ?? unavailableMessage}
-              </Notice>
-            ) : null}
-          </View>
-        }
-        ListFooterComponent={
-          loadingMore ? (
-            <View style={styles.footer}>
-              <ActivityIndicator size="small" color={colors.muted} />
-              <AppText variant="micro" color={colors.muted}>
-                {t("experimental.mixed.loadingMore")}
-              </AppText>
-            </View>
-          ) : loadMoreError ? (
-            <View style={styles.footerNotice}>
-              <Notice
-                tone="danger"
-                action={<TextButton onPress={retryLoadMore}>{t("experimental.retry")}</TextButton>}
-              >
-                {loadMoreError}
-              </Notice>
-            </View>
-          ) : (
-            <View style={styles.footerSpacer} />
-          )
-        }
-        refreshControl={refreshControl}
-        onEndReached={() => {
-          if (hasMore && !loadMoreError && !loading && !refreshing) {
-            void loadMore();
-          }
-        }}
-        onEndReachedThreshold={0.6}
-        onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={FEED_VIEWABILITY}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.listContent,
-          { paddingBottom: space.xl + insets.bottom },
-        ]}
-        accessibilityLabel={t("experimental.mixed.listLabel")}
-      />
-      <FeedViewer
-        viewer={viewer}
-        reducedMotion={reducedMotion}
-        chromeVisible={chromeVisible}
-        onToggleChrome={toggleChrome}
-        onClose={closeViewer}
-      />
+      {isReels ? (
+        <ExperimentalReels
+          posts={items}
+          resetKey={`${accountId ?? "none"}|${platformKey}|${instagramKind}|${mode}`}
+          appActive={appActive}
+          screenFocused={isFocused}
+          interrupted={filtersOpen || actionsPost !== null || sendTarget !== null}
+          downloadPolicy={downloadPolicy}
+          network={network}
+          loading={loading}
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMoreError={loadMoreError}
+          onLoadMore={handleReelsEndReached}
+          onRetryLoadMore={retryLoadMore}
+          error={error}
+          unavailableMessage={unavailableMessage}
+          sessionExpired={sessionExpired}
+          onRetryError={handleRefresh}
+          onReconnect={openAccounts}
+          onViewableItemsChanged={onViewableItemsChanged}
+          mode={mode}
+          onModeChange={handleModeChange}
+          onBack={onBack}
+          onOpenFilters={() => setFiltersOpen(true)}
+          filtersOpen={filtersOpen}
+          onOpenTikTokChats={onOpenTikTokChats}
+          getLikeOverride={getLikeOverrideForReel}
+          likeSupportedFor={likeSupportedForReel}
+          savingKeys={savingKeys}
+          onLike={applyLike}
+          onSend={handleSendPost}
+          onSave={handleSavePost}
+          onOpenActions={openActions}
+          registerTargets={registerCardTargets}
+        />
+      ) : (
+        <>
+          <FlashList
+            ref={listRef}
+            data={items}
+            keyExtractor={(item) => feedPostKey(item)}
+            renderItem={renderItem}
+            ItemSeparatorComponent={FeedSeparator}
+            ListHeaderComponent={
+              <View style={styles.listHeader}>
+                {filterBar}
+                {error || unavailableMessage ? (
+                  <Notice
+                    tone={error ? "danger" : "offline"}
+                    action={
+                      error ? (
+                        sessionExpired ? (
+                          <View style={styles.noticeActions}>
+                            {reconnectAction}
+                            {errorRefreshAction}
+                          </View>
+                        ) : (
+                          errorRefreshAction
+                        )
+                      ) : undefined
+                    }
+                  >
+                    {error && unavailableMessage
+                      ? `${unavailableMessage} ${error}`
+                      : error ?? unavailableMessage}
+                  </Notice>
+                ) : null}
+              </View>
+            }
+            ListFooterComponent={
+              loadingMore ? (
+                <View style={styles.footer}>
+                  <ActivityIndicator size="small" color={colors.muted} />
+                  <AppText variant="micro" color={colors.muted}>
+                    {t("experimental.mixed.loadingMore")}
+                  </AppText>
+                </View>
+              ) : loadMoreError ? (
+                <View style={styles.footerNotice}>
+                  <Notice
+                    tone="danger"
+                    action={<TextButton onPress={retryLoadMore}>{t("experimental.retry")}</TextButton>}
+                  >
+                    {loadMoreError}
+                  </Notice>
+                </View>
+              ) : (
+                <View style={styles.footerSpacer} />
+              )
+            }
+            refreshControl={refreshControl}
+            onEndReached={() => {
+              if (hasMore && !loadMoreError && !loading && !refreshing) {
+                void loadMore();
+              }
+            }}
+            onEndReachedThreshold={0.6}
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={FEED_VIEWABILITY}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingBottom: space.xl + insets.bottom },
+            ]}
+            accessibilityLabel={t("experimental.mixed.listLabel")}
+          />
+          <FeedViewer
+            viewer={viewer}
+            reducedMotion={reducedMotion}
+            chromeVisible={chromeVisible}
+            onToggleChrome={toggleChrome}
+            onClose={closeViewer}
+          />
+        </>
+      )}
       {filtersSheet}
       <PostActionsSheet
         visible={actionsPost !== null}
@@ -3034,6 +3135,7 @@ function FeedSeparator() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.ground },
+  reelsStateRoot: { flex: 1, backgroundColor: colors.ground },
   center: {
     flex: 1,
     alignItems: "center",

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
+import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 
 import { ExperimentalFeedView } from "@/components/experimental/experimental-feed";
 import { InstagramErrorBoundary } from "@/components/experimental/instagram-error-boundary";
@@ -14,6 +16,7 @@ import {
   instagramAccountSupportsLikes,
   instagramFeatureGate,
 } from "@/lib/experimental-instagram";
+import type { InstagramFeedKind } from "@/lib/experimental-feed-source";
 import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
@@ -24,6 +27,8 @@ export default function ExperimentalFeedScreen() {
   const { t } = useI18n();
   const device = useDevicePrefs();
   const { accounts } = useAccounts();
+  const [instagramKind, setInstagramKind] =
+    useState<InstagramFeedKind>("feed");
   const enabled = device.experimentalFeed;
   const platforms = device.experimentalFeedPlatforms;
   const hasInstagram = platforms.includes("instagram");
@@ -81,54 +86,76 @@ export default function ExperimentalFeedScreen() {
     );
   }
 
+  // Reels mode owns the whole screen: no page header and no top safe-area
+  // inset, so the pager draws full-bleed and its overlay pads insets.top.
+  const fullBleed = instagramKind === "reels" && !blocked;
+
   return (
     <TabSwipe current="experimental" swipeEnabled={false}>
-      <Screen edges={["top"]}>
-        <View style={styles.header}>
-        <IconButton icon="back" label={t("common.back")} onPress={goBack} />
-        <View style={styles.headerCopy}>
-          <AppText variant="section">
-            {t("experimental.feedScreen.title")}
-          </AppText>
-          <AppText variant="micro" color={colors.moss}>
-            {t("experimental.feedScreen.lede")}
-          </AppText>
-        </View>
-        {enabled ? (
-          <TextButton
-            onPress={openTikTokChats}
-            style={styles.headerAction}
-            accessibilityLabel={t("settings.experimental.openTiktokChats")}
-          >
-            {t("experimental.feedScreen.openTiktokChats")}
-          </TextButton>
-        ) : null}
-      </View>
-      <Rule />
-
-      <InstagramErrorBoundary
-        resetKey={`${gate.account?.id ?? "none"}:${platformKey}`}
-        title={t("experimental.mixed.errorTitle")}
-        body={t("experimental.mixed.errorBody")}
-        retryLabel={t("experimental.retry")}
-        backLabel={t("common.back")}
-        onBack={goBack}
-      >
-        {blocked ? (
-          <View style={styles.blocked}>{blocked}</View>
+      <Screen edges={fullBleed ? [] : ["top"]}>
+        {fullBleed ? (
+          <StatusBar style="light" />
         ) : (
-          <View style={styles.body}>
-            <ExperimentalFeedView
-              accountId={hasInstagram ? (gate.account?.id ?? null) : null}
-              accountCanLike={
-                hasInstagram &&
-                instagramAccountSupportsLikes(gate.account)
-              }
-              platforms={platforms}
-            />
-          </View>
+          <>
+            <View style={styles.header}>
+              <IconButton
+                icon="back"
+                label={t("common.back")}
+                onPress={goBack}
+              />
+              <View style={styles.headerCopy}>
+                <AppText variant="section">
+                  {t("experimental.feedScreen.title")}
+                </AppText>
+                <AppText variant="micro" color={colors.moss}>
+                  {t("experimental.feedScreen.lede")}
+                </AppText>
+              </View>
+              {enabled ? (
+                <TextButton
+                  onPress={openTikTokChats}
+                  style={styles.headerAction}
+                  accessibilityLabel={t(
+                    "settings.experimental.openTiktokChats",
+                  )}
+                >
+                  {t("experimental.feedScreen.openTiktokChats")}
+                </TextButton>
+              ) : null}
+            </View>
+            <Rule />
+          </>
         )}
-      </InstagramErrorBoundary>
+
+        <InstagramErrorBoundary
+          resetKey={`${gate.account?.id ?? "none"}:${platformKey}`}
+          title={t("experimental.mixed.errorTitle")}
+          body={t("experimental.mixed.errorBody")}
+          retryLabel={t("experimental.retry")}
+          backLabel={t("common.back")}
+          onBack={goBack}
+        >
+          {blocked ? (
+            <View style={styles.blocked}>{blocked}</View>
+          ) : (
+            <View style={styles.body}>
+              <ExperimentalFeedView
+                accountId={
+                  hasInstagram ? (gate.account?.id ?? null) : null
+                }
+                accountCanLike={
+                  hasInstagram &&
+                  instagramAccountSupportsLikes(gate.account)
+                }
+                platforms={platforms}
+                instagramKind={instagramKind}
+                onInstagramKindChange={setInstagramKind}
+                onBack={goBack}
+                onOpenTikTokChats={openTikTokChats}
+              />
+            </View>
+          )}
+        </InstagramErrorBoundary>
       </Screen>
     </TabSwipe>
   );

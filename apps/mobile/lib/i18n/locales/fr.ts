@@ -545,6 +545,7 @@ export const fr: Record<TranslationKey, string> = {
   "experimental.mixed.modeFollowing": "Abonnements",
   "experimental.mixed.modeLabel": "Tri du fil",
   "experimental.mixed.filters": "Filters",
+  "experimental.mixed.seeMore": "See more",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "Le fil TikTok arrive bientôt.",

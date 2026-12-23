@@ -470,6 +470,7 @@ export const ko: Record<TranslationKey, string> = {
   "experimental.mixed.modeFollowing": "팔로잉",
   "experimental.mixed.modeLabel": "피드 정렬",
   "experimental.mixed.filters": "Filters",
+  "experimental.mixed.seeMore": "See more",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "TikTok 피드가 곧 출시됩니다.",

@@ -541,6 +541,7 @@ export const uk: Record<TranslationKey, string> = {
   "experimental.mixed.modeFollowing": "Підписки",
   "experimental.mixed.modeLabel": "Сортування стрічки",
   "experimental.mixed.filters": "Filters",
+  "experimental.mixed.seeMore": "See more",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "Стрічка TikTok скоро з’явиться.",

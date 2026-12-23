@@ -1,0 +1,1914 @@
+/**
+ * Full-screen vertical pager for the experimental mixed feed's Reels mode.
+ *
+ * One post owns the screen at a time, TikTok / Instagram Reels style: a
+ * vertical FlatList pages by the measured viewport height, videos autoplay
+ * muted and loop only while their page is active, the app is foregrounded,
+ * the screen is focused and no sheet is open. Right-rail actions reuse the
+ * feed's honest action model: Instagram likes/saves work through the existing
+ * optimistic handlers, TikTok has no like/save API, reels have no comment
+ * count and the model has no share count or follow API, so those are never
+ * invented. Double-tap likes from the tap point, single tap toggles pause,
+ * long-press opens the existing actions sheet.
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  View,
+  type GestureResponderEvent,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
+import { useEvent } from "expo";
+import { Image } from "expo-image";
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { AppText } from "@/components/ui/app-text";
+import { IconButton, TextButton } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
+import { Notice } from "@/components/ui/notice";
+import type { FeedDownloadPolicy } from "@/lib/device-prefs";
+import { createDoubleTapDetector } from "@/lib/double-tap";
+import {
+  feedPlatformLabelKey,
+  feedPostKey,
+  type FeedPost,
+  type FeedPostMedia,
+} from "@/lib/experimental-feed";
+import {
+  compactInstagramCount,
+  instagramRelativeTime,
+  reelShouldPlay,
+} from "@/lib/experimental-instagram";
+import {
+  clampReelIndex,
+  REEL_VIEWABILITY_PERCENT,
+  reelIndexAtOffset,
+  reelPageOffset,
+  shouldShowReelCaptionToggle,
+} from "@/lib/experimental-reels";
+import type { FeedMode } from "@/lib/feed-mix";
+import {
+  effectiveLikeState,
+  feedPlatformActionCapabilities,
+  type FeedLikeOverride,
+} from "@/lib/feed-actions";
+import {
+  FEED_DOUBLE_TAP_WINDOW_MS,
+  FEED_TAP_OPEN_DELAY_MS,
+} from "@/lib/feed-gestures";
+import {
+  getCachedFeedMedia,
+  pinFeedMedia,
+  prefetchFeedPostMedia,
+} from "@/lib/feed-media-store";
+import {
+  centerOfFlyingLikeRect,
+  fireFlyingLike,
+  flyingLikeDistance,
+  FLYING_LIKE_MIN_DISTANCE,
+  isValidFlyingLikePoint,
+  type FlyingLikePoint,
+} from "@/lib/flying-like";
+import { formatDuration, initials } from "@/lib/format";
+import { tapLight, tapMedium } from "@/lib/haptics";
+import { useI18n } from "@/lib/i18n";
+import { translateCurrent } from "@/lib/i18n/locales";
+import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
+import { motion } from "@/lib/motion";
+import { colors, fonts, radius, space } from "@/lib/theme";
+import type { UpdateNetwork } from "@/lib/update-network";
+import { sharedPlaybackArbiter } from "@/lib/video-playback";
+
+type VideoModule = typeof import("expo-video");
+
+function loadVideoModule(): VideoModule | null {
+  try {
+    return require("expo-video") as VideoModule;
+  } catch {
+    return null;
+  }
+}
+
+const videoModule = loadVideoModule();
+const playback = sharedPlaybackArbiter;
+
+/** White-on-media chrome: reels are full-bleed over any photo palette. */
+const REEL_INK = "#FFFFFF";
+const REEL_INK_MUTED = "rgba(255,255,255,0.74)";
+const REEL_INK_SOFT = "rgba(255,255,255,0.55)";
+const REEL_BG = "#000000";
+const REEL_TOP_SCRIM = "rgba(0,0,0,0.36)";
+const REEL_BOTTOM_SCRIM_A = "rgba(0,0,0,0.22)";
+const REEL_BOTTOM_SCRIM_B = "rgba(0,0,0,0.34)";
+const REEL_RAIL_BACKING = "rgba(0,0,0,0.28)";
+
+export interface ReelPageTargets {
+  likeButton: Measurable;
+  media: Measurable;
+  pulse: () => void;
+}
+
+export type ReelRegisterTargets = (
+  key: string,
+  targets: ReelPageTargets | null,
+) => void;
+
+export interface ReelViewToken {
+  isViewable?: boolean;
+  item?: FeedPost | null;
+  index?: number | null;
+}
+
+export interface ReelViewableItemsInfo {
+  viewableItems: ReelViewToken[];
+}
+
+export interface ExperimentalReelsTopOverlayProps {
+  mode: FeedMode;
+  onModeChange: (mode: FeedMode) => void;
+  onBack?: () => void;
+  onOpenFilters: () => void;
+  filtersOpen?: boolean;
+  onOpenTikTokChats?: () => void;
+  showTikTokInbox?: boolean;
+  showMute?: boolean;
+  muted?: boolean;
+  onToggleMute?: () => void;
+}
+
+/**
+ * Transparent top chrome shared by the pager and the reels loading/empty/error
+ * states, so back and Filters stay reachable even when there is no reel yet.
+ */
+export function ExperimentalReelsTopOverlay({
+  mode,
+  onModeChange,
+  onBack,
+  onOpenFilters,
+  filtersOpen = false,
+  onOpenTikTokChats,
+  showTikTokInbox = true,
+  showMute = false,
+  muted = true,
+  onToggleMute,
+}: ExperimentalReelsTopOverlayProps) {
+  const insets = useSafeAreaInsets();
+  const { t } = useI18n();
+  const tabs: Array<{ value: FeedMode; label: string }> = [
+    { value: "forYou", label: t("experimental.mixed.modeForYou") },
+    { value: "following", label: t("experimental.mixed.modeFollowing") },
+  ];
+  return (
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.topOverlay,
+        { paddingTop: insets.top + space.xs },
+      ]}
+    >
+      <View style={styles.topRow} pointerEvents="box-none">
+        {onBack ? (
+          <IconButton
+            icon="back"
+            label={t("common.back")}
+            color={REEL_INK}
+            onPress={onBack}
+            style={styles.topIcon}
+          />
+        ) : null}
+        <View style={styles.topTabs} pointerEvents="box-none">
+          {tabs.map((tab) => {
+            const active = tab.value === mode;
+            return (
+              <Pressable
+                key={tab.value}
+                accessibilityRole="button"
+                accessibilityLabel={tab.label}
+                accessibilityState={{ selected: active }}
+                hitSlop={6}
+                onPress={() => {
+                  if (active) return;
+                  tapLight();
+                  onModeChange(tab.value);
+                }}
+                style={({ pressed }) => [
+                  styles.topTab,
+                  active ? styles.topTabActive : null,
+                  pressed ? styles.topPressed : null,
+                ]}
+              >
+                <AppText
+                  variant="label"
+                  color={active ? REEL_INK : REEL_INK_MUTED}
+                  numberOfLines={1}
+                  style={styles.topTabLabel}
+                >
+                  {tab.label}
+                </AppText>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={styles.topActions} pointerEvents="box-none">
+          {showTikTokInbox && onOpenTikTokChats ? (
+            <IconButton
+              icon="chat"
+              label={t("experimental.feedScreen.openTiktokChats")}
+              color={REEL_INK}
+              onPress={onOpenTikTokChats}
+              style={styles.topIcon}
+            />
+          ) : null}
+          {showMute && onToggleMute ? (
+            <IconButton
+              icon={muted ? "volumeOff" : "volume"}
+              label={t(
+                muted ? "experimental.reels.unmute" : "experimental.reels.mute",
+              )}
+              color={REEL_INK}
+              onPress={onToggleMute}
+              style={styles.topIcon}
+            />
+          ) : null}
+          <IconButton
+            icon="settings"
+            label={t("experimental.mixed.filters")}
+            color={REEL_INK}
+            onPress={onOpenFilters}
+            style={styles.topIcon}
+            accessibilityState={{ expanded: filtersOpen }}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function pointFromReelEvent(
+  event?: GestureResponderEvent,
+): FlyingLikePoint | null {
+  const native = event?.nativeEvent;
+  if (!native) return null;
+  const point = { x: native.pageX, y: native.pageY };
+  return isValidFlyingLikePoint(point) ? point : null;
+}
+
+function useReelPress({
+  onSingleTap,
+  onDoubleTap,
+  onLongPress,
+}: {
+  onSingleTap: () => void;
+  onDoubleTap?: (point: FlyingLikePoint | null) => void;
+  onLongPress: () => void;
+}): {
+  onPress: (event?: GestureResponderEvent) => void;
+  onPressIn: () => void;
+  onLongPress: () => void;
+} {
+  const detectorRef = useRef(
+    createDoubleTapDetector(FEED_DOUBLE_TAP_WINDOW_MS),
+  );
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const consumedRef = useRef(false);
+  const callbacksRef = useRef({ onSingleTap, onDoubleTap, onLongPress });
+  callbacksRef.current = { onSingleTap, onDoubleTap, onLongPress };
+
+  const cancelPending = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelPending(), [cancelPending]);
+
+  const onPressIn = useCallback(() => {
+    consumedRef.current = false;
+  }, []);
+
+  const onPress = useCallback(
+    (event?: GestureResponderEvent) => {
+      if (consumedRef.current) {
+        consumedRef.current = false;
+        detectorRef.current.reset();
+        return;
+      }
+      const onDoubleTap = callbacksRef.current.onDoubleTap;
+      if (onDoubleTap && detectorRef.current.register(Date.now())) {
+        cancelPending();
+        onDoubleTap(pointFromReelEvent(event));
+        return;
+      }
+      cancelPending();
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        callbacksRef.current.onSingleTap();
+      }, FEED_TAP_OPEN_DELAY_MS);
+    },
+    [cancelPending],
+  );
+
+  const handleLongPress = useCallback(() => {
+    consumedRef.current = true;
+    cancelPending();
+    detectorRef.current.reset();
+    callbacksRef.current.onLongPress();
+  }, [cancelPending]);
+
+  return { onPress, onPressIn, onLongPress: handleLongPress };
+}
+
+function mediaLabel(post: FeedPost, media: FeedPostMedia | null): string {
+  if (!media) return translateCurrent("experimental.mixed.listLabel");
+  const kind =
+    media.kind === "video"
+      ? translateCurrent("media.kind.video")
+      : translateCurrent("media.kind.photo");
+  const duration =
+    media.kind === "video" ? formatDuration(media.durationMs ?? null) : "";
+  return translateCurrent("experimental.mediaLabel", {
+    kind,
+    position: "",
+    username: post.author.username,
+    duration: duration ? `, ${duration}` : "",
+  });
+}
+
+function ReelVideoPlayer({
+  video,
+  videoUri,
+  posterUri,
+  label,
+  playbackId,
+  index,
+  activeIndex,
+  appActive,
+  screenFocused,
+  interrupted,
+  muted,
+  paused,
+  onError,
+}: {
+  video: VideoModule;
+  videoUri: string;
+  posterUri: string | null;
+  label: string;
+  playbackId: string;
+  index: number;
+  activeIndex: number;
+  appActive: boolean;
+  screenFocused: boolean;
+  interrupted: boolean;
+  muted: boolean;
+  paused: boolean;
+  onError: (message: string | null) => void;
+}) {
+  const { t } = useI18n();
+  const player = video.useVideoPlayer(videoUri, (instance) => {
+    instance.loop = true;
+    instance.muted = muted;
+  });
+  const { status, error } = useEvent(player, "statusChange", {
+    status: player.status,
+  });
+  const [firstFrame, setFirstFrame] = useState(false);
+
+  useEffect(() => {
+    player.muted = muted;
+  }, [player, muted]);
+
+  useEffect(() => {
+    setFirstFrame(false);
+  }, [videoUri]);
+
+  useEffect(() => {
+    playback.register(playbackId, () => player.pause());
+    return () => {
+      player.pause();
+      playback.unregister(playbackId);
+    };
+  }, [playbackId, player]);
+
+  const eligible = reelShouldPlay(
+    index,
+    activeIndex,
+    appActive && !interrupted,
+    screenFocused,
+  );
+  const shouldPlay = eligible && !paused;
+  useEffect(() => {
+    if (shouldPlay) {
+      playback.requestPlay(playbackId);
+      player.play();
+    } else {
+      player.pause();
+      playback.requestPause(playbackId);
+    }
+  }, [playbackId, player, shouldPlay]);
+
+  const failed = status === "error";
+  const loading =
+    !failed &&
+    !paused &&
+    (status === "loading" ||
+      status === "idle" ||
+      (shouldPlay && status === "readyToPlay" && !firstFrame));
+  const playerError = error?.message?.trim();
+  const errorMessage = failed
+    ? playerError || t("experimental.reels.playbackFailed")
+    : null;
+
+  useEffect(() => {
+    onError(errorMessage);
+  }, [errorMessage, onError]);
+
+  const showPoster = Boolean(posterUri) && (!firstFrame || failed);
+  return (
+    <>
+      {showPoster && posterUri ? (
+        <Image
+          source={{ uri: posterUri }}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          accessibilityIgnoresInvertColors
+        />
+      ) : null}
+      {!failed ? (
+        <video.VideoView
+          player={player}
+          style={StyleSheet.absoluteFill}
+          nativeControls={false}
+          contentFit="cover"
+          onFirstFrameRender={() => setFirstFrame(true)}
+          accessibilityLabel={label}
+        />
+      ) : null}
+      {loading ? (
+        <View style={styles.centerOverlay} pointerEvents="none">
+          <View style={styles.spinnerBadge}>
+            <ActivityIndicator size="small" color={REEL_INK} />
+          </View>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+function ReelBottomInfo({
+  post,
+  expanded,
+  onToggleExpand,
+}: {
+  post: FeedPost;
+  expanded: boolean;
+  onToggleExpand: () => void;
+}) {
+  const { t } = useI18n();
+  const avatarUri = post.author.avatarUrl;
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUri]);
+  const showAvatar = Boolean(avatarUri) && !avatarFailed;
+  const username =
+    post.author.username.trim().replace(/^@+/, "") || "unknown";
+  const displayName = post.author.displayName.trim();
+  const showDisplayName =
+    displayName.length > 0 && displayName.toLowerCase() !== username.toLowerCase();
+  const caption = post.caption.trim();
+  const timestamp = instagramRelativeTime(post.takenAt);
+  const showExpand = shouldShowReelCaptionToggle(caption);
+  const meta = [
+    t(feedPlatformLabelKey(post.platform)),
+    timestamp,
+    post.viewCount !== undefined
+      ? t("experimental.reels.views", {
+          count: compactInstagramCount(post.viewCount),
+        })
+      : "",
+  ].filter((part) => part !== "");
+
+  return (
+    <View style={styles.bottomInfo} pointerEvents="box-none">
+      <View style={styles.authorRow} pointerEvents="none">
+        <View style={styles.authorAvatar}>
+          {showAvatar && avatarUri ? (
+            <Image
+              source={{ uri: avatarUri }}
+              style={styles.authorAvatarImage}
+              contentFit="cover"
+              onError={() => setAvatarFailed(true)}
+              accessibilityIgnoresInvertColors
+            />
+          ) : (
+            <AppText
+              variant="micro"
+              color={REEL_INK}
+              style={styles.avatarInitials}
+              accessibilityElementsHidden
+              importantForAccessibility="no"
+            >
+              {initials(showDisplayName ? displayName : username)}
+            </AppText>
+          )}
+        </View>
+        <View style={styles.authorCopy}>
+          <AppText
+            variant="label"
+            color={REEL_INK}
+            numberOfLines={1}
+            style={styles.authorUsername}
+          >
+            @{username}
+          </AppText>
+          {showDisplayName ? (
+            <AppText
+              variant="micro"
+              color={REEL_INK_MUTED}
+              numberOfLines={1}
+              style={styles.authorDisplayName}
+            >
+              {displayName}
+            </AppText>
+          ) : null}
+        </View>
+      </View>
+
+      {meta.length > 0 ? (
+        <View pointerEvents="none">
+          <AppText
+            variant="micro"
+            color={REEL_INK_MUTED}
+            numberOfLines={1}
+            style={styles.bottomMeta}
+          >
+            {meta.join(" · ")}
+          </AppText>
+        </View>
+      ) : null}
+
+      {caption ? (
+        <View style={styles.captionBlock} pointerEvents="box-none">
+          <View pointerEvents="none">
+            <AppText
+              variant="body"
+              color={REEL_INK}
+              numberOfLines={expanded ? undefined : 3}
+              style={styles.captionText}
+            >
+              {caption}
+            </AppText>
+          </View>
+          {showExpand ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                expanded ? t("chat.action.less") : t("experimental.mixed.seeMore")
+              }
+              hitSlop={6}
+              onPress={() => {
+                tapLight();
+                onToggleExpand();
+              }}
+              style={styles.seeMoreHit}
+            >
+              <AppText
+                variant="label"
+                color={REEL_INK}
+                style={styles.seeMoreText}
+              >
+                {expanded ? t("chat.action.less") : t("experimental.mixed.seeMore")}
+              </AppText>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+interface ResolvedReelMedia {
+  key: string;
+  poster: string | null;
+  video: string | null;
+}
+
+interface ReelPageProps {
+  post: FeedPost;
+  index: number;
+  activeIndex: number;
+  appActive: boolean;
+  screenFocused: boolean;
+  interrupted: boolean;
+  height: number;
+  muted: boolean;
+  downloadPolicy: FeedDownloadPolicy;
+  network: UpdateNetwork;
+  likeOverride?: FeedLikeOverride;
+  likeSupported: boolean;
+  saving: boolean;
+  onLike: (post: FeedPost, desired: boolean) => boolean;
+  onSend: (post: FeedPost) => void;
+  onSave: (post: FeedPost) => void;
+  onOpenActions: (post: FeedPost) => void;
+  registerTargets?: ReelRegisterTargets;
+}
+
+function ReelPage({
+  post,
+  index,
+  activeIndex,
+  appActive,
+  screenFocused,
+  interrupted,
+  height,
+  muted,
+  downloadPolicy,
+  network,
+  likeOverride,
+  likeSupported,
+  saving,
+  onLike,
+  onSend,
+  onSave,
+  onOpenActions,
+  registerTargets,
+}: ReelPageProps) {
+  const { t } = useI18n();
+  const reducedMotion = useReducedMotion();
+  const media = post.media[0] ?? null;
+  const postKey = feedPostKey(post);
+  const pageKey = `${postKey}:${media?.id ?? "none"}`;
+  const rawPoster = media?.url ?? null;
+  const rawVideo =
+    media && media.kind === "video" && media.videoUrl ? media.videoUrl : null;
+  const isVideo = Boolean(media && media.kind === "video" && rawVideo);
+  const nearActive = Math.abs(index - activeIndex) <= 1;
+  const isActive = index === activeIndex;
+  const eligible = reelShouldPlay(
+    index,
+    activeIndex,
+    appActive && !interrupted,
+    screenFocused,
+  );
+  const capabilities = feedPlatformActionCapabilities(post.platform);
+  const canLike = likeSupported && capabilities.like;
+  const showHeart = capabilities.like;
+  const canSave = capabilities.save;
+  const likeView = effectiveLikeState(post.likeCount, likeOverride);
+  const liked = likeView.liked;
+  const likes = compactInstagramCount(likeView.likeCount);
+  const comments =
+    post.commentCount !== undefined
+      ? compactInstagramCount(post.commentCount)
+      : null;
+  const commentWord =
+    post.commentCount === 1
+      ? t("experimental.feed.commentOne")
+      : t("experimental.feed.commentMany");
+
+  const [resolved, setResolved] = useState<ResolvedReelMedia | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const [railAvatarFailed, setRailAvatarFailed] = useState(false);
+  const railAvatarUri = post.author.avatarUrl;
+  useEffect(() => {
+    setRailAvatarFailed(false);
+  }, [railAvatarUri]);
+  const showRailAvatar = Boolean(railAvatarUri) && !railAvatarFailed;
+
+  // Resolve cached copies before mounting the video/photo, so an offline reel
+  // starts on the local file and the URI never swaps mid-playback.
+  useEffect(() => {
+    if (!media) {
+      setResolved(null);
+      return;
+    }
+    let cancelled = false;
+    setResolved(null);
+    void Promise.all([
+      rawPoster ? getCachedFeedMedia(rawPoster, "photo") : Promise.resolve(null),
+      rawVideo ? getCachedFeedMedia(rawVideo, "video") : Promise.resolve(null),
+    ])
+      .then(([poster, video]) => {
+        if (!cancelled) setResolved({ key: pageKey, poster, video });
+      })
+      .catch(() => {
+        if (!cancelled) setResolved({ key: pageKey, poster: null, video: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [media, pageKey, rawPoster, rawVideo]);
+
+  // Prefetch and pin the posters/videos of the active reel and its neighbours
+  // only; farther pages keep their players unmounted too.
+  useEffect(() => {
+    if (!nearActive) return;
+    prefetchFeedPostMedia(post, {
+      policy: downloadPolicy,
+      network,
+      visible: true,
+    });
+    const releases: Array<() => void> = [];
+    for (const entry of post.media) {
+      if (entry.url) releases.push(pinFeedMedia(entry.url, "photo"));
+      if (entry.videoUrl) releases.push(pinFeedMedia(entry.videoUrl, "video"));
+    }
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [downloadPolicy, nearActive, network, post]);
+
+  // A manual pause lasts only while this reel is the eligible active page;
+  // scrolling away, backgrounding or blurring resets it so returning autoplays.
+  useEffect(() => {
+    if (!eligible) setPaused(false);
+  }, [eligible]);
+
+  useEffect(() => {
+    setPaused(false);
+    setVideoError(null);
+    setAttempt(0);
+    setExpanded(false);
+  }, [pageKey]);
+
+  useEffect(() => {
+    if (!nearActive) {
+      setVideoError(null);
+      setPaused(false);
+    }
+  }, [nearActive]);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const activeRef = useRef(isActive);
+  activeRef.current = isActive;
+  const postKeyRef = useRef(postKey);
+  postKeyRef.current = postKey;
+
+  const heartScale = useSharedValue(1);
+  const likeButtonRef = useRef<ComponentRef<typeof View>>(null);
+  const mediaRef = useRef<ComponentRef<typeof View>>(null);
+  const pulseHeartNow = useCallback(() => {
+    cancelAnimation(heartScale);
+    heartScale.value = withSequence(
+      withTiming(1.26, { duration: motion.duration.press }),
+      withSpring(1, motion.spring.press),
+    );
+  }, [heartScale]);
+  const pulseForPost = useCallback(
+    (targetKey: string) => {
+      if (
+        !mountedRef.current ||
+        !activeRef.current ||
+        postKeyRef.current !== targetKey
+      ) {
+        return;
+      }
+      pulseHeartNow();
+    },
+    [pulseHeartNow],
+  );
+  useEffect(() => {
+    cancelAnimation(heartScale);
+    heartScale.value = 1;
+  }, [pageKey, heartScale]);
+  useEffect(
+    () => () => {
+      cancelAnimation(heartScale);
+    },
+    [heartScale],
+  );
+  const heartStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: heartScale.value }],
+  }));
+
+  const hasMedia = Boolean(media);
+  useEffect(() => {
+    if (!registerTargets) return;
+    registerTargets(postKey, {
+      likeButton: likeButtonRef.current,
+      media: mediaRef.current,
+      pulse: () => pulseForPost(postKey),
+    });
+    return () => registerTargets(postKey, null);
+  }, [canLike, hasMedia, postKey, pulseForPost, registerTargets]);
+
+  const triggerLike = useCallback(
+    (
+      desired: boolean,
+      from?: FlyingLikePoint | null,
+      fallback: "media" | "button" = "media",
+      forceAnimate = false,
+    ): boolean => {
+      const applied = onLike(post, desired);
+      if (!desired) return applied;
+      if (!applied && !forceAnimate) return applied;
+      if (reducedMotion) {
+        pulseForPost(postKey);
+        return applied;
+      }
+      measureViewInWindow(likeButtonRef.current, (buttonRect) => {
+        if (!mountedRef.current) return;
+        if (!buttonRect) {
+          pulseForPost(postKey);
+          return;
+        }
+        const to = centerOfFlyingLikeRect(buttonRect);
+        const launch = (origin: FlyingLikePoint | null) => {
+          if (!mountedRef.current) return;
+          if (
+            !origin ||
+            flyingLikeDistance(origin, to) < FLYING_LIKE_MIN_DISTANCE
+          ) {
+            pulseForPost(postKey);
+            return;
+          }
+          const reached = fireFlyingLike({
+            from: origin,
+            to,
+            emoji: "❤️",
+            onArrive: () => pulseForPost(postKey),
+          });
+          if (!reached) pulseForPost(postKey);
+        };
+        if (from) {
+          launch(from);
+          return;
+        }
+        if (fallback === "button") {
+          launch(to);
+          return;
+        }
+        measureViewInWindow(mediaRef.current, (mediaRect) => {
+          launch(mediaRect ? centerOfFlyingLikeRect(mediaRect) : null);
+        });
+      });
+      return applied;
+    },
+    [onLike, post, postKey, pulseForPost, reducedMotion],
+  );
+
+  const handleLikePress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (!canLike) return;
+      const applied = triggerLike(
+        !liked,
+        pointFromReelEvent(event),
+        "button",
+      );
+      if (applied) tapLight();
+    },
+    [canLike, liked, triggerLike],
+  );
+  const handleSendPress = useCallback(() => {
+    tapLight();
+    onSend(post);
+  }, [onSend, post]);
+  const handleSavePress = useCallback(() => {
+    if (saving) return;
+    tapLight();
+    onSave(post);
+  }, [onSave, post, saving]);
+  const handleMorePress = useCallback(() => {
+    tapLight();
+    onOpenActions(post);
+  }, [onOpenActions, post]);
+
+  const resolvedReady = resolved && resolved.key === pageKey ? resolved : null;
+  const posterUri = resolvedReady ? (resolvedReady.poster ?? rawPoster) : null;
+  const videoUri = resolvedReady ? (resolvedReady.video ?? rawVideo) : null;
+  const canTogglePlayback =
+    isVideo &&
+    Boolean(videoModule) &&
+    Boolean(videoUri) &&
+    Boolean(resolvedReady) &&
+    !videoError;
+  const label = mediaLabel(post, media);
+
+  const press = useReelPress({
+    onSingleTap: () => {
+      if (!canTogglePlayback) return;
+      setPaused((value) => !value);
+    },
+    onDoubleTap: canLike
+      ? (point) => {
+          const applied = triggerLike(true, point, "media", liked);
+          if (applied || liked) tapMedium();
+        }
+      : undefined,
+    onLongPress: () => {
+      tapMedium();
+      onOpenActions(post);
+    },
+  });
+
+  let mediaContent: ReactNode;
+  if (!media) {
+    mediaContent = (
+      <View style={styles.mediaFallback}>
+        <Icon name="image" size={30} color={REEL_INK_SOFT} />
+        <AppText variant="meta" color={REEL_INK_MUTED}>
+          {t("experimental.feed.noPreview")}
+        </AppText>
+      </View>
+    );
+  } else if (!resolvedReady) {
+    mediaContent = (
+      <View style={styles.mediaFallback}>
+        <ActivityIndicator size="small" color={REEL_INK} />
+      </View>
+    );
+  } else if (
+    isVideo &&
+    videoUri &&
+    nearActive &&
+    videoModule
+  ) {
+    mediaContent = (
+      <ReelVideoPlayer
+        key={`${pageKey}:${attempt}`}
+        video={videoModule}
+        videoUri={videoUri}
+        posterUri={posterUri}
+        label={label}
+        playbackId={`feed-reel:${postKey}`}
+        index={index}
+        activeIndex={activeIndex}
+        appActive={appActive}
+        screenFocused={screenFocused}
+        interrupted={interrupted}
+        muted={muted}
+        paused={paused}
+        onError={setVideoError}
+      />
+    );
+  } else if (posterUri) {
+    mediaContent = (
+      <Image
+        source={{ uri: posterUri }}
+        style={StyleSheet.absoluteFill}
+        contentFit={isVideo ? "cover" : "contain"}
+        transition={reducedMotion ? 0 : motion.duration.quick}
+        accessibilityIgnoresInvertColors
+        accessibilityLabel={label}
+      />
+    );
+  } else {
+    mediaContent = (
+      <View style={styles.mediaFallback}>
+        <Icon
+          name={isVideo ? "video" : "image"}
+          size={30}
+          color={REEL_INK_SOFT}
+        />
+        <AppText variant="meta" color={REEL_INK_MUTED}>
+          {t("experimental.feed.noPreview")}
+        </AppText>
+      </View>
+    );
+  }
+
+  const noVideoPlayer =
+    isVideo &&
+    Boolean(resolvedReady) &&
+    Boolean(videoUri) &&
+    !videoModule;
+  const showPausedBadge =
+    isVideo && Boolean(videoUri) && Boolean(resolvedReady) && !videoError && paused;
+
+  return (
+    <View style={[styles.page, { height }]}>
+      <View
+        ref={mediaRef}
+        collapsable={false}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      >
+        {mediaContent}
+      </View>
+
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={press.onPress}
+        onPressIn={press.onPressIn}
+        onLongPress={press.onLongPress}
+        delayLongPress={350}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+      />
+
+      <View
+        pointerEvents="none"
+        style={[styles.bottomScrim, styles.bottomScrimA]}
+      />
+      <View
+        pointerEvents="none"
+        style={[styles.bottomScrim, styles.bottomScrimB]}
+      />
+
+      {showPausedBadge ? (
+        <View style={styles.centerOverlay} pointerEvents="none">
+          <View style={styles.playBadge}>
+            <Icon name="play" size={28} color={REEL_INK} />
+          </View>
+        </View>
+      ) : null}
+
+      {noVideoPlayer ? (
+        <View style={styles.centerOverlay} pointerEvents="none">
+          <View style={styles.messageCard}>
+            <Icon name="video" size={24} color={REEL_INK} />
+            <AppText
+              variant="body"
+              color={REEL_INK}
+              style={styles.centerText}
+            >
+              {t("experimental.reels.noVideoPlayer")}
+            </AppText>
+          </View>
+        </View>
+      ) : null}
+
+      {videoError ? (
+        <View style={styles.centerOverlay} pointerEvents="box-none">
+          <View style={styles.errorCard}>
+            <Icon name="alert" size={20} color={REEL_INK} />
+            <AppText
+              variant="meta"
+              color={REEL_INK}
+              numberOfLines={4}
+              style={styles.centerText}
+            >
+              {videoError}
+            </AppText>
+            <TextButton
+              color={REEL_INK}
+              accessibilityLabel={t("experimental.retry")}
+              onPress={() => {
+                setVideoError(null);
+                setPaused(false);
+                setAttempt((value) => value + 1);
+              }}
+            >
+              {t("experimental.retry")}
+            </TextButton>
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.rail} pointerEvents="box-none">
+        <View style={styles.railAvatar} pointerEvents="none">
+          {showRailAvatar && railAvatarUri ? (
+            <Image
+              source={{ uri: railAvatarUri }}
+              style={styles.railAvatarImage}
+              contentFit="cover"
+              onError={() => setRailAvatarFailed(true)}
+              accessibilityIgnoresInvertColors
+            />
+          ) : (
+            <AppText
+              variant="micro"
+              color={REEL_INK}
+              style={styles.avatarInitials}
+              accessibilityElementsHidden
+              importantForAccessibility="no"
+            >
+              {initials(
+                post.author.displayName || post.author.username || "?",
+              )}
+            </AppText>
+          )}
+        </View>
+
+        {showHeart ? (
+          canLike ? (
+            <Pressable
+              ref={likeButtonRef}
+              collapsable={false}
+              accessibilityRole="button"
+              accessibilityLabel={t(
+                liked
+                  ? "experimental.actions.unlikeA11y"
+                  : "experimental.actions.likeA11y",
+                { count: likes },
+              )}
+              accessibilityState={{ selected: liked }}
+              hitSlop={4}
+              onPress={handleLikePress}
+              style={({ pressed }) => [
+                styles.railItem,
+                pressed ? styles.railPressed : null,
+              ]}
+            >
+              <View style={styles.railGlyph}>
+                <Animated.View style={heartStyle}>
+                  <Icon
+                    name="heart"
+                    size={26}
+                    color={liked ? colors.danger : REEL_INK}
+                    filled={liked}
+                  />
+                </Animated.View>
+              </View>
+              <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
+                {likes}
+              </AppText>
+            </Pressable>
+          ) : (
+            <View style={styles.railItem} pointerEvents="none">
+              <View style={styles.railGlyph}>
+                <Icon name="heart" size={26} color={REEL_INK_SOFT} />
+              </View>
+              <AppText
+                variant="micro"
+                color={REEL_INK_MUTED}
+                style={styles.railCount}
+              >
+                {likes}
+              </AppText>
+            </View>
+          )
+        ) : null}
+
+        {post.commentCount !== undefined && comments !== null ? (
+          <View
+            style={styles.railItem}
+            pointerEvents="none"
+            accessible
+            accessibilityLabel={`${comments} ${commentWord}`}
+          >
+            <View style={styles.railGlyph}>
+              <Icon name="chat" size={24} color={REEL_INK} />
+            </View>
+            <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
+              {comments}
+            </AppText>
+          </View>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("experimental.actions.send")}
+          hitSlop={4}
+          onPress={handleSendPress}
+          style={({ pressed }) => [
+            styles.railItem,
+            pressed ? styles.railPressed : null,
+          ]}
+        >
+          <View style={styles.railGlyph}>
+            <Icon name="send" size={24} color={REEL_INK} />
+          </View>
+        </Pressable>
+
+        {canSave ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(
+              saving ? "experimental.actions.saving" : "experimental.actions.save",
+            )}
+            accessibilityState={{ disabled: saving, busy: saving }}
+            disabled={saving}
+            hitSlop={4}
+            onPress={handleSavePress}
+            style={({ pressed }) => [
+              styles.railItem,
+              pressed ? styles.railPressed : null,
+              saving ? styles.railBusy : null,
+            ]}
+          >
+            <View style={styles.railGlyph}>
+              {saving ? (
+                <ActivityIndicator size="small" color={REEL_INK} />
+              ) : (
+                <Icon name="download" size={24} color={REEL_INK} />
+              )}
+            </View>
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("experimental.actions.more")}
+          hitSlop={4}
+          onPress={handleMorePress}
+          style={({ pressed }) => [
+            styles.railItem,
+            pressed ? styles.railPressed : null,
+          ]}
+        >
+          <View style={styles.railGlyph}>
+            <Icon name="more" size={24} color={REEL_INK} />
+          </View>
+        </Pressable>
+      </View>
+
+      <ReelBottomInfo
+        post={post}
+        expanded={expanded}
+        onToggleExpand={() => setExpanded((value) => !value)}
+      />
+    </View>
+  );
+}
+
+export interface ExperimentalReelsProps {
+  posts: readonly FeedPost[];
+  resetKey?: string;
+  appActive: boolean;
+  screenFocused: boolean;
+  interrupted?: boolean;
+  downloadPolicy: FeedDownloadPolicy;
+  network: UpdateNetwork;
+  loading: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadMoreError: string | null;
+  onLoadMore: () => void;
+  onRetryLoadMore: () => void;
+  error: string | null;
+  unavailableMessage: string | null;
+  sessionExpired: boolean;
+  onRetryError: () => void;
+  onReconnect: () => void;
+  onViewableItemsChanged: (info: ReelViewableItemsInfo) => void;
+  mode: FeedMode;
+  onModeChange: (mode: FeedMode) => void;
+  onBack?: () => void;
+  onOpenFilters: () => void;
+  filtersOpen: boolean;
+  onOpenTikTokChats?: () => void;
+  showTikTokInbox?: boolean;
+  getLikeOverride: (post: FeedPost) => FeedLikeOverride | undefined;
+  likeSupportedFor: (post: FeedPost) => boolean;
+  savingKeys: ReadonlySet<string>;
+  onLike: (post: FeedPost, desired: boolean) => boolean;
+  onSend: (post: FeedPost) => void;
+  onSave: (post: FeedPost) => void;
+  onOpenActions: (post: FeedPost) => void;
+  registerTargets?: ReelRegisterTargets;
+}
+
+export function ExperimentalReels({
+  posts,
+  resetKey,
+  appActive,
+  screenFocused,
+  interrupted = false,
+  downloadPolicy,
+  network,
+  loading,
+  refreshing,
+  onRefresh,
+  hasMore,
+  loadingMore,
+  loadMoreError,
+  onLoadMore,
+  onRetryLoadMore,
+  error,
+  unavailableMessage,
+  sessionExpired,
+  onRetryError,
+  onReconnect,
+  onViewableItemsChanged,
+  mode,
+  onModeChange,
+  onBack,
+  onOpenFilters,
+  filtersOpen,
+  onOpenTikTokChats,
+  showTikTokInbox = true,
+  getLikeOverride,
+  likeSupportedFor,
+  savingKeys,
+  onLike,
+  onSend,
+  onSave,
+  onOpenActions,
+  registerTargets,
+}: ExperimentalReelsProps) {
+  const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+  const listRef = useRef<FlatList<FeedPost>>(null);
+  const [pageHeight, setPageHeight] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [muted, setMuted] = useState(true);
+
+  const pageHeightRef = useRef(0);
+  const previousPageHeightRef = useRef(0);
+  const activeIndexRef = useRef(0);
+  const postsRef = useRef(posts);
+  postsRef.current = posts;
+  const onViewableRef = useRef(onViewableItemsChanged);
+  onViewableRef.current = onViewableItemsChanged;
+
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.height;
+    if (!Number.isFinite(next) || next <= 0 || next === pageHeightRef.current) {
+      return;
+    }
+    pageHeightRef.current = next;
+    setPageHeight(next);
+  }, []);
+
+  // Keep the active reel aligned when the measured page height changes.
+  useEffect(() => {
+    const previous = previousPageHeightRef.current;
+    previousPageHeightRef.current = pageHeight;
+    if (pageHeight <= 0 || previous <= 0 || previous === pageHeight) return;
+    if (activeIndexRef.current <= 0) return;
+    listRef.current?.scrollToOffset({
+      offset: reelPageOffset(
+        activeIndexRef.current,
+        pageHeight,
+        postsRef.current.length,
+      ),
+      animated: false,
+    });
+  }, [pageHeight]);
+
+  // Mode/platform/account switches replace the list: start from the top.
+  useEffect(() => {
+    activeIndexRef.current = 0;
+    setActiveIndex(0);
+    if (pageHeightRef.current > 0) {
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }
+  }, [resetKey]);
+
+  // Hiding a post or a shorter refresh can leave the index past the end.
+  useEffect(() => {
+    const count = posts.length;
+    if (count <= 0) {
+      if (activeIndexRef.current !== 0) {
+        activeIndexRef.current = 0;
+        setActiveIndex(0);
+      }
+      return;
+    }
+    if (activeIndexRef.current < count) return;
+    const next = clampReelIndex(activeIndexRef.current, count);
+    activeIndexRef.current = next;
+    setActiveIndex(next);
+    if (pageHeightRef.current > 0) {
+      listRef.current?.scrollToOffset({
+        offset: reelPageOffset(next, pageHeightRef.current),
+        animated: false,
+      });
+    }
+  }, [posts.length]);
+
+  const viewabilityConfig = useRef({
+    itemVisiblePercentThreshold: REEL_VIEWABILITY_PERCENT,
+  }).current;
+
+  const handleViewableItemsChanged = useRef(
+    ({ viewableItems }: ReelViewableItemsInfo) => {
+      onViewableRef.current({ viewableItems });
+      const count = postsRef.current.length;
+      if (count <= 0) return;
+      let nextIndex: number | null = null;
+      for (const token of viewableItems) {
+        if (!token.isViewable) continue;
+        if (
+          typeof token.index === "number" &&
+          Number.isFinite(token.index) &&
+          token.index >= 0
+        ) {
+          nextIndex = token.index;
+          break;
+        }
+        if (token.item) {
+          const key = feedPostKey(token.item);
+          const found = postsRef.current.findIndex(
+            (entry) => feedPostKey(entry) === key,
+          );
+          if (found >= 0) {
+            nextIndex = found;
+            break;
+          }
+        }
+      }
+      if (nextIndex === null) return;
+      const clamped = clampReelIndex(nextIndex, count);
+      if (activeIndexRef.current === clamped) return;
+      activeIndexRef.current = clamped;
+      setActiveIndex(clamped);
+    },
+  ).current;
+
+  const handleMomentumScrollEnd = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (pageHeightRef.current <= 0) return;
+      const next = reelIndexAtOffset(
+        event.nativeEvent.contentOffset.y,
+        pageHeightRef.current,
+        postsRef.current.length,
+      );
+      if (activeIndexRef.current === next) return;
+      activeIndexRef.current = next;
+      setActiveIndex(next);
+    },
+    [],
+  );
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((value) => !value);
+  }, []);
+
+  const handleEndReached = useCallback(() => {
+    if (
+      loading ||
+      refreshing ||
+      loadingMore ||
+      loadMoreError !== null ||
+      !hasMore
+    ) {
+      return;
+    }
+    onLoadMore();
+  }, [
+    hasMore,
+    loadMoreError,
+    loading,
+    loadingMore,
+    onLoadMore,
+    refreshing,
+  ]);
+
+  const renderItem = useCallback(
+    ({ item, index }: { item: FeedPost; index: number }) => (
+      <ReelPage
+        post={item}
+        index={index}
+        activeIndex={activeIndex}
+        appActive={appActive}
+        screenFocused={screenFocused}
+        interrupted={interrupted}
+        height={pageHeight}
+        muted={muted}
+        downloadPolicy={downloadPolicy}
+        network={network}
+        likeOverride={getLikeOverride(item)}
+        likeSupported={likeSupportedFor(item)}
+        saving={savingKeys.has(feedPostKey(item))}
+        onLike={onLike}
+        onSend={onSend}
+        onSave={onSave}
+        onOpenActions={onOpenActions}
+        registerTargets={registerTargets}
+      />
+    ),
+    [
+      activeIndex,
+      appActive,
+      downloadPolicy,
+      getLikeOverride,
+      interrupted,
+      likeSupportedFor,
+      muted,
+      network,
+      onLike,
+      onOpenActions,
+      onSave,
+      onSend,
+      pageHeight,
+      registerTargets,
+      savingKeys,
+      screenFocused,
+    ],
+  );
+
+  const keyExtractor = useCallback((item: FeedPost) => feedPostKey(item), []);
+
+  const getItemLayout = useCallback(
+    (_data: Readonly<ArrayLike<FeedPost>> | undefined, index: number) => ({
+      length: pageHeight,
+      offset: reelPageOffset(index, pageHeight),
+      index,
+    }),
+    [pageHeight],
+  );
+
+  const activePost =
+    posts.length > 0
+      ? posts[clampReelIndex(activeIndex, posts.length)]
+      : undefined;
+  const activeMedia = activePost?.media[0] ?? null;
+  const activeHasVideo = Boolean(
+    activeMedia && activeMedia.kind === "video" && activeMedia.videoUrl,
+  );
+  const extraData = {
+    activeIndex,
+    appActive,
+    screenFocused,
+    interrupted,
+    muted,
+    pageHeight,
+    savingKeys,
+    getLikeOverride,
+  };
+
+  const banner =
+    error || unavailableMessage ? (
+      <View style={styles.bannerCard}>
+        <Notice
+          tone={error ? "danger" : "offline"}
+          action={
+            error ? (
+              sessionExpired ? (
+                <View style={styles.noticeActions}>
+                  <TextButton onPress={onReconnect}>
+                    {t("settings.experimental.reconnect")}
+                  </TextButton>
+                  <TextButton onPress={onRetryError}>
+                    {t("experimental.retry")}
+                  </TextButton>
+                </View>
+              ) : (
+                <TextButton onPress={onRetryError}>
+                  {t("experimental.retry")}
+                </TextButton>
+              )
+            ) : undefined
+          }
+        >
+          {error && unavailableMessage
+            ? `${unavailableMessage} ${error}`
+            : error ?? unavailableMessage}
+        </Notice>
+      </View>
+    ) : loadMoreError ? (
+      <View style={styles.bannerCard}>
+        <Notice
+          tone="danger"
+          action={
+            <TextButton onPress={onRetryLoadMore}>
+              {t("experimental.retry")}
+            </TextButton>
+          }
+        >
+          {loadMoreError}
+        </Notice>
+      </View>
+    ) : null;
+
+  return (
+    <View style={styles.root} onLayout={handleLayout}>
+      {pageHeight > 0 ? (
+        <FlatList
+          ref={listRef}
+          data={posts as FeedPost[]}
+          keyExtractor={keyExtractor}
+          renderItem={renderItem}
+          extraData={extraData}
+          getItemLayout={getItemLayout}
+          pagingEnabled
+          snapToInterval={pageHeight}
+          snapToAlignment="start"
+          decelerationRate="fast"
+          disableIntervalMomentum
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews={false}
+          initialNumToRender={1}
+          maxToRenderPerBatch={2}
+          windowSize={3}
+          onViewableItemsChanged={handleViewableItemsChanged}
+          viewabilityConfig={viewabilityConfig}
+          onMomentumScrollEnd={handleMomentumScrollEnd}
+          onEndReached={handleEndReached}
+          onEndReachedThreshold={0.6}
+          alwaysBounceVertical
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={REEL_INK}
+              colors={[colors.accent]}
+              progressBackgroundColor={colors.ground}
+              progressViewOffset={insets.top}
+            />
+          }
+          style={styles.list}
+          accessibilityLabel={t("experimental.mixed.listLabel")}
+        />
+      ) : (
+        <View style={styles.fill} />
+      )}
+
+      {banner || loadingMore ? (
+        <View
+          pointerEvents="box-none"
+          style={[styles.bannerWrap, { top: insets.top + 64 }]}
+        >
+          {banner}
+          {loadingMore ? (
+            <View style={styles.loadingMorePill}>
+              <ActivityIndicator size="small" color={REEL_INK} />
+              <AppText variant="micro" color={REEL_INK}>
+                {t("experimental.mixed.loadingMore")}
+              </AppText>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      <ExperimentalReelsTopOverlay
+        mode={mode}
+        onModeChange={onModeChange}
+        onBack={onBack}
+        onOpenFilters={onOpenFilters}
+        filtersOpen={filtersOpen}
+        onOpenTikTokChats={onOpenTikTokChats}
+        showTikTokInbox={showTikTokInbox}
+        showMute={activeHasVideo && Boolean(videoModule)}
+        muted={muted}
+        onToggleMute={handleToggleMute}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: REEL_BG },
+  fill: { flex: 1 },
+  list: { flex: 1, backgroundColor: REEL_BG },
+  page: {
+    width: "100%",
+    overflow: "hidden",
+    backgroundColor: REEL_BG,
+  },
+
+  topOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: space.xs,
+    paddingBottom: space.xs,
+    backgroundColor: REEL_TOP_SCRIM,
+  },
+  topRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    minHeight: 44,
+  },
+  topIcon: { backgroundColor: "rgba(0,0,0,0.18)" },
+  topTabs: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+    minWidth: 0,
+  },
+  topTab: {
+    paddingHorizontal: 6,
+    minHeight: 34,
+    justifyContent: "center",
+    flexShrink: 1,
+    borderRadius: radius.pill,
+  },
+  topTabActive: { backgroundColor: "rgba(255,255,255,0.2)" },
+  topTabLabel: { fontFamily: fonts.uiSemibold },
+  topPressed: { opacity: 0.65 },
+  topActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+
+  bottomScrim: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  bottomScrimA: { height: 230, backgroundColor: REEL_BOTTOM_SCRIM_A },
+  bottomScrimB: { height: 130, backgroundColor: REEL_BOTTOM_SCRIM_B },
+
+  centerOverlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: space.xl,
+  },
+  spinnerBadge: {
+    width: 48,
+    height: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    backgroundColor: "rgba(0,0,0,0.35)",
+  },
+  playBadge: {
+    width: 64,
+    height: 64,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    backgroundColor: "rgba(0,0,0,0.42)",
+  },
+  messageCard: {
+    alignItems: "center",
+    gap: space.sm,
+    maxWidth: 280,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    borderRadius: radius.card,
+    backgroundColor: "rgba(0,0,0,0.65)",
+  },
+  errorCard: {
+    alignItems: "center",
+    gap: space.sm,
+    maxWidth: 300,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.18)",
+    backgroundColor: "rgba(0,0,0,0.72)",
+  },
+  centerText: { textAlign: "center" },
+
+  mediaFallback: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.sm,
+    paddingHorizontal: space.xl,
+    backgroundColor: "#111111",
+  },
+
+  rail: {
+    position: "absolute",
+    right: space.xs,
+    bottom: space.lg,
+    alignItems: "center",
+    gap: space.sm,
+    width: 64,
+  },
+  railAvatar: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: REEL_INK,
+    backgroundColor: "rgba(0,0,0,0.45)",
+    marginBottom: space.xs,
+  },
+  railAvatarImage: { width: "100%", height: "100%" },
+  railItem: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+    minWidth: 52,
+  },
+  railGlyph: {
+    width: 46,
+    height: 46,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    backgroundColor: REEL_RAIL_BACKING,
+  },
+  railCount: {
+    fontFamily: fonts.uiSemibold,
+    textShadowColor: "rgba(0,0,0,0.75)",
+    textShadowRadius: 3,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+  railPressed: { opacity: 0.6 },
+  railBusy: { opacity: 0.65 },
+  avatarInitials: { fontFamily: fonts.uiSemibold },
+
+  bottomInfo: {
+    position: "absolute",
+    left: space.md,
+    right: 78,
+    bottom: space.md,
+    gap: space.xs,
+  },
+  authorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  authorAvatar: {
+    width: 38,
+    height: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.65)",
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
+  authorAvatarImage: { width: "100%", height: "100%" },
+  authorCopy: { flex: 1, minWidth: 0, gap: 1 },
+  authorUsername: {
+    fontFamily: fonts.uiSemibold,
+    textShadowColor: "rgba(0,0,0,0.75)",
+    textShadowRadius: 3,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+  authorDisplayName: {
+    textShadowColor: "rgba(0,0,0,0.7)",
+    textShadowRadius: 3,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+  bottomMeta: {
+    textShadowColor: "rgba(0,0,0,0.7)",
+    textShadowRadius: 3,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+  captionBlock: { gap: 2 },
+  captionText: {
+    textShadowColor: "rgba(0,0,0,0.8)",
+    textShadowRadius: 4,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+  seeMoreHit: { alignSelf: "flex-start", minHeight: 24, justifyContent: "center" },
+  seeMoreText: {
+    fontFamily: fonts.uiSemibold,
+    textShadowColor: "rgba(0,0,0,0.75)",
+    textShadowRadius: 3,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+
+  bannerWrap: {
+    position: "absolute",
+    left: space.md,
+    right: space.md,
+    alignItems: "center",
+    gap: space.sm,
+  },
+  bannerCard: {
+    width: "100%",
+    maxWidth: 460,
+    padding: space.md,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    borderColor: colors.rule,
+    backgroundColor: colors.raised,
+  },
+  noticeActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  loadingMorePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.pill,
+    backgroundColor: "rgba(0,0,0,0.55)",
+  },
+});
