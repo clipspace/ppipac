@@ -654,6 +654,8 @@ export interface BridgeAccount {
   remote_account_id: string | null;
   status: AccountStatus;
   last_error: string | null;
+  /** Stable machine reason for `last_error` (`login_required`, `checkpoint_required`, ...). */
+  last_error_code?: string | null;
   capabilities: Capabilities;
   created_at: string;
   updated_at: string;
@@ -2033,6 +2035,7 @@ export interface AccountUpdatedEvent {
     source?: Source;
     status?: AccountStatus;
     last_error?: string | null;
+    last_error_code?: string | null;
     display_name?: string;
   };
 }
@@ -2045,6 +2048,7 @@ export interface ConnectionEvent {
     status?: AccountStatus;
     connected?: boolean;
     last_error?: string | null;
+    last_error_code?: string | null;
     remote_account_id?: string | null;
     qr?: string | null;
     expires_at?: string | null;

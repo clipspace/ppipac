@@ -73,6 +73,11 @@ class FakeInstagram {
       qs?: Record<string, unknown>;
       headers?: Record<string, unknown>;
     }) => {
+      // Session validation uses the authenticated inbox endpoint; tests below
+      // assert on browse endpoint calls, so keep them separate.
+      if (options.url === "/api/v1/direct_v2/inbox/") {
+        return { statusCode: 200, body: { status: "ok" } };
+      }
       this.requestCalls.push(options);
       const result = await this.handler(options);
       if (result instanceof Error) throw result;

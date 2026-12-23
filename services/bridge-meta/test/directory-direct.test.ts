@@ -164,6 +164,9 @@ class FakeInstagram {
     defaults: {} as { timeout?: number },
     sign: (form: Record<string, unknown>) => form,
     send: vi.fn(async (options: { url?: string; form?: Record<string, string> }) => {
+      if (options.url === "/api/v1/direct_v2/inbox/") {
+        return { statusCode: 200, body: { status: "ok" } };
+      }
       this.sendRequests.push(options as Record<string, unknown>);
       if (options.url?.includes("/broadcast/text/")) {
         return {

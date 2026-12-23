@@ -82,6 +82,8 @@ export interface MetaStatus {
   remote_account_id: string | null;
   display_name: string | null;
   last_error: string | null;
+  /** Stable machine reason for `last_error` (login_required, checkpoint_required, ...). */
+  last_error_code?: string;
   capabilities: Capabilities | null;
   updated_at: string;
 }
@@ -333,6 +335,7 @@ export interface ConnectionEventData {
   remote_account_id?: string;
   display_name?: string;
   last_error?: string;
+  last_error_code?: string;
 }
 
 export interface MessageDeleteEventData {

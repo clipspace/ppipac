@@ -31,6 +31,8 @@ export interface MetaConfig {
   instagramPollIntervalMs: number;
   /** Per-request timeout for the private Instagram API (login + inbox). */
   instagramRequestTimeoutMs: number;
+  /** Debounce interval for pushing rotated Instagram session state to the server. */
+  instagramSessionPersistIntervalMs: number;
   profileCacheTtlMs: number;
   resolveProfiles: boolean;
   /**
@@ -256,6 +258,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
       15_000,
       1_000,
       120_000,
+    ),
+    instagramSessionPersistIntervalMs: parseInteger(
+      "INSTAGRAM_SESSION_PERSIST_MS",
+      env["INSTAGRAM_SESSION_PERSIST_MS"],
+      30_000,
+      1_000,
+      300_000,
     ),
     profileCacheTtlMs: parseInteger(
       "PROFILE_CACHE_TTL_MS",

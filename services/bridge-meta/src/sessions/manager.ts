@@ -94,6 +94,22 @@ function credentialsEqual(
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+/**
+ * A running Instagram session may have rotated its serialized cookie state
+ * since the server last persisted it. Starting the same account with an older
+ * stored blob must not tear down the healthy session and resurrect old
+ * cookies; the bridge keeps pushing its latest state to the server.
+ */
+function credentialsEqualIgnoringSession(
+  left: MetaCredentials,
+  right: MetaCredentials,
+): boolean {
+  return (
+    JSON.stringify({ ...left, session: null }) ===
+    JSON.stringify({ ...right, session: null })
+  );
+}
+
 export function disconnectedStatus(
   source: MetaSource | null,
   capabilities: Capabilities | null = null,
@@ -204,11 +220,23 @@ export class MetaSessionManager {
     const existing = this.sessions.get(accountId);
     if (existing !== undefined) {
       const status = existing.session.status();
+      const currentCredentials = existing.session.credentials();
+      const sameCredentials = credentialsEqual(
+        currentCredentials,
+        request.credentials,
+      );
+      const sameUserSessionIdentity =
+        existing.source === "instagram" &&
+        currentCredentials.mode === "user" &&
+        request.credentials.mode === "user" &&
+        currentCredentials.session !== null &&
+        request.credentials.session !== null &&
+        credentialsEqualIgnoringSession(currentCredentials, request.credentials);
       if (
         status.state === "connected" &&
         existing.source === request.source &&
         existing.internalBaseUrl === request.internal_base_url &&
-        credentialsEqual(existing.session.credentials(), request.credentials)
+        (sameCredentials || sameUserSessionIdentity)
       ) {
         existing.eventUrl = request.event_url;
         return status;

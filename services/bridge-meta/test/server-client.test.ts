@@ -52,6 +52,34 @@ describe("HttpServerClient", () => {
     expect(calls[1]).toBe(`${BASE}/internal/accounts/${ACCOUNT_ID}/media`);
   });
 
+  it("persists rotated Instagram sessions through the account credentials route", async () => {
+    const calls: Array<{ url: string; method: string; auth: string | null; body: string }> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        auth: headers.get("authorization"),
+        body: await new Response(init?.body as BodyInit).text(),
+      });
+      return new Response(JSON.stringify({ updated: calls.length === 1 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const client = new HttpServerClient({ token: "test-token", fetchImpl });
+    const first = await client.updateInstagramSession(BASE, ACCOUNT_ID, '{"cookies":"rotated"}');
+    const second = await client.updateInstagramSession(BASE, ACCOUNT_ID, '{"cookies":"rotated"}');
+    expect(first).toEqual({ updated: true });
+    expect(second).toEqual({ updated: false });
+    expect(calls[0]).toMatchObject({
+      url: `${BASE}/internal/accounts/${ACCOUNT_ID}/instagram/credentials`,
+      method: "PUT",
+      auth: "Bearer test-token",
+    });
+    expect(JSON.parse(calls[0]!.body)).toEqual({ session: '{"cookies":"rotated"}' });
+  });
+
   it("forwards voice_note on voice uploads", async () => {
     let body = "";
     const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {

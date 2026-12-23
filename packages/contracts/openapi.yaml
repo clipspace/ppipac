@@ -4014,6 +4014,11 @@ components:
           $ref: "#/components/schemas/AccountStatus"
         last_error:
           type: [string, "null"]
+        last_error_code:
+          type: [string, "null"]
+          description: >-
+            Stable machine reason for `last_error` such as `login_required`,
+            `checkpoint_required`, or `temporarily_unavailable`.
         capabilities:
           $ref: "#/components/schemas/Capabilities"
         created_at:

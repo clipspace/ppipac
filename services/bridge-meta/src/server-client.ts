@@ -31,6 +31,12 @@ export interface ServerClient {
     accountId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef>;
+  /** Persist a rotated Instagram user-session state on the server. */
+  updateInstagramSession?(
+    baseUrl: string,
+    accountId: string,
+    session: string,
+  ): Promise<{ updated: boolean }>;
 }
 
 export interface ServerClientOptions {
@@ -118,6 +124,33 @@ export class HttpServerClient implements ServerClient {
       throw new InternalError("invalid media upload response");
     }
     return media as unknown as MediaRef;
+  }
+
+  async updateInstagramSession(
+    baseUrl: string,
+    accountId: string,
+    session: string,
+  ): Promise<{ updated: boolean }> {
+    const response = await this.request(
+      `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/instagram/credentials`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ session }),
+      },
+      "update Instagram session",
+    );
+    if (!response.ok) {
+      throw new BridgeUnavailableError(
+        "failed to update Instagram session",
+        502,
+      );
+    }
+    const body = await this.readJson(response, "update Instagram session");
+    if (!isRecord(body) || typeof body["updated"] !== "boolean") {
+      throw new InternalError("invalid Instagram session update response");
+    }
+    return { updated: body["updated"] };
   }
 
   private async request(

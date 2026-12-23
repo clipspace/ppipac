@@ -30,7 +30,7 @@ import type { InstagramClient } from "../src/instagram-user/client.js";
 import type { AdapterSessionContext } from "../src/meta/session.js";
 import type { ServerClient } from "../src/server-client.js";
 import type { BridgeEventPayload, MediaRef } from "../src/types.js";
-import { INSTAGRAM_ACCOUNT_ID, USER_ID, testConfig } from "./helpers.js";
+import { INSTAGRAM_ACCOUNT_ID, USER_ID, testConfig, waitFor } from "./helpers.js";
 
 type Json = Record<string, unknown>;
 
@@ -59,10 +59,14 @@ function fakeResponse(
     statusCode?: number;
     statusMessage?: string;
     headers?: Record<string, string>;
+    path?: string;
   } = {},
 ): never {
   return {
-    request: { method: "POST", uri: { path: "/api/v1/accounts/login/" } },
+    request: {
+      method: "POST",
+      uri: { path: overrides.path ?? "/api/v1/accounts/login/" },
+    },
     statusCode: overrides.statusCode ?? 400,
     statusMessage: overrides.statusMessage ?? "Bad Request",
     body,
@@ -199,6 +203,9 @@ class FakeInstagram {
   /** Result returned by the next raw request.send call (one-shot). */
   nextRequestBody: unknown = null;
   failRequest: Error | null = null;
+  /** Error thrown by the authenticated session-validation request. */
+  validateError: Error | null = null;
+  validationCalls = 0;
 
   readonly request = {
     defaults: {} as { timeout?: number },
@@ -213,6 +220,11 @@ class FakeInstagram {
         form?: Record<string, unknown>;
         qs?: Record<string, unknown>;
       }) => {
+        if (options.url === "/api/v1/direct_v2/inbox/") {
+          this.validationCalls += 1;
+          if (this.validateError !== null) throw this.validateError;
+          return { statusCode: 200, body: { status: "ok" } };
+        }
         this.reactionRequests.push(options);
         if (this.failRequest !== null) {
           const error = this.failRequest;
@@ -379,8 +391,9 @@ function context(
   credentials: Record<string, unknown>,
   configOverrides: Partial<MetaConfig> = {},
   uploads?: Array<{ viewOnce: boolean; kind: string }>,
+  serverOverride?: ServerClient,
 ): AdapterSessionContext {
-  const server: ServerClient = {
+  const server: ServerClient = serverOverride ?? {
     fetchMedia: async (_base, _account, mediaId) => ({
       buffer: mediaId.includes("video") ? mp4Bytes() : mediaId.includes("voice") || mediaId.includes("audio") ? mp4Bytes() : JPEG_BYTES,
       contentType: mediaId.includes("video")
@@ -3223,6 +3236,366 @@ describe("InstagramUserSession", () => {
       "9",
     ]);
     await session.stop();
+  });
+});
+
+describe("Instagram session persistence and failure classification", () => {
+  function sessionServer(
+    updates: string[],
+    failFirst = 0,
+  ): ServerClient {
+    let failures = failFirst;
+    return {
+      fetchMedia: async () => {
+        throw new Error("not used");
+      },
+      uploadMedia: async () => {
+        throw new Error("not used");
+      },
+      updateInstagramSession: async (_base, _account, session) => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error("server locked");
+        }
+        updates.push(session);
+        return { updated: true };
+      },
+    };
+  }
+
+  it("rebuilds a stale IGT header from rotated cookies and pushes rotated state", async () => {
+    events = [];
+    const updates: string[] = [];
+    const client = new FakeInstagram();
+    client.cookieValues = {
+      ds_user_id: "42",
+      sessionid: "old-sid",
+      csrftoken: "csrf",
+    };
+    client.state.authorization = webSessionAuthorization({
+      ds_user_id: "42",
+      sessionid: "stale-sid",
+    });
+    client.state.serialize.mockImplementation(async () => ({
+      cookies: [
+        `sessionid=${client.cookieValues["sessionid"]}`,
+        `ds_user_id=${client.cookieValues["ds_user_id"]}`,
+      ],
+      authorization: client.state.authorization,
+    }));
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(
+      context(
+        {},
+        { instagramSessionPersistIntervalMs: 15 },
+        undefined,
+        sessionServer(updates),
+      ),
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    expect(session.status().state).toBe("connected");
+    expect(client.state.authorization).toBe(
+      webSessionAuthorization({ ds_user_id: "42", sessionid: "old-sid" }),
+    );
+    expect(updates.some((entry) => entry.includes("old-sid"))).toBe(true);
+
+    // Unchanged state is a no-op (hash compare), no extra push.
+    const beforeNoop = updates.length;
+    await (
+      session as unknown as {
+        enqueueSessionPersist(force: boolean): Promise<void>;
+      }
+    ).enqueueSessionPersist(false);
+    expect(updates.length).toBe(beforeNoop);
+
+    client.cookieValues["sessionid"] = "rotated-sid";
+    await client.request.send({ url: "/api/v1/direct_v2/inbox/" });
+    expect(client.state.authorization).toBe(
+      webSessionAuthorization({ ds_user_id: "42", sessionid: "rotated-sid" }),
+    );
+    await waitFor(() =>
+      updates.some((entry) => entry.includes("rotated-sid")),
+    );
+
+    // Graceful stop flushes the latest rotated cookies as well.
+    client.cookieValues["sessionid"] = "stop-sid";
+    await session.stop();
+    expect(updates.at(-1)).toContain("stop-sid");
+    expect(updates.at(-1)).toContain(
+      webSessionAuthorization({ ds_user_id: "42", sessionid: "stop-sid" }),
+    );
+  });
+
+  it("retries a failed session-state push and keeps the latest state", async () => {
+    events = [];
+    const updates: string[] = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    client.state.serialize.mockImplementation(async () => ({
+      cookies: [`sessionid=${client.cookieValues["sessionid"]}`],
+      authorization: client.state.authorization,
+    }));
+    const session = new InstagramUserSession(
+      context(
+        {},
+        { instagramSessionPersistIntervalMs: 15 },
+        undefined,
+        sessionServer(updates, 2),
+      ),
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    expect(updates).toHaveLength(0);
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      client.cookieValues["sessionid"] = "retry-sid";
+      await (
+        session as unknown as {
+          enqueueSessionPersist(force: boolean): Promise<void>;
+        }
+      ).enqueueSessionPersist(false);
+      expect(updates).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: INSTAGRAM_ACCOUNT_ID,
+          attempt: expect.any(Number),
+        }),
+        "could not persist Instagram session state",
+      );
+      await (
+        session as unknown as {
+          enqueueSessionPersist(force: boolean): Promise<void>;
+        }
+      ).enqueueSessionPersist(false);
+      expect(updates.at(-1)).toContain("retry-sid");
+      await session.stop();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("retries 403 and 429 poll failures with sanitized logs instead of signing out", async () => {
+    events = [];
+    const warn = vi.spyOn(logger, "warn");
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    try {
+      await startSynced(session);
+      client.inboxErrors.push(
+        new IgResponseError(
+          fakeResponse(
+            { message: "Something broke" },
+            {
+              statusCode: 403,
+              statusMessage: "Forbidden",
+              path: "/api/v1/direct_v2/inbox/",
+            },
+          ),
+        ),
+      );
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "connected",
+        connected: true,
+        last_error: null,
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(true);
+      expect(
+        (session as unknown as { pollTimer: unknown }).pollTimer,
+      ).not.toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: INSTAGRAM_ACCOUNT_ID,
+          error: "IgResponseError",
+          statusCode: 403,
+          requestPath: "/api/v1/direct_v2/inbox/",
+          code: "temporarily_unavailable",
+        }),
+        "Instagram inbox poll failed",
+      );
+
+      client.inboxErrors.push(
+        new IgActionSpamError(
+          fakeResponse(
+            { message: "Please wait" },
+            {
+              statusCode: 429,
+              statusMessage: "Too Many Requests",
+              path: "/api/v1/direct_v2/inbox/",
+            },
+          ),
+        ),
+      );
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status().state).toBe("connected");
+      expect((session as unknown as { running: boolean }).running).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 429,
+          code: "rate_limited",
+        }),
+        "Instagram inbox poll failed",
+      );
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain("sessionid");
+      expect(logged).not.toContain("csrf-token");
+      expect(logged).not.toContain("Bearer IGT");
+      await session.stop();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("marks 401 polls as signed out but keeps checkpoint polls retryable with a distinct code", async () => {
+    events = [];
+    const loggerWarn = vi.spyOn(logger, "warn");
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    try {
+      await startSynced(session);
+      client.inboxErrors.push(
+        new IgResponseError(
+          fakeResponse(
+            { message: "login_required" },
+            {
+              statusCode: 401,
+              statusMessage: "Unauthorized",
+              path: "/api/v1/direct_v2/inbox/",
+            },
+          ),
+        ),
+      );
+      await (session as unknown as { poll(): Promise<void> }).poll();
+      expect(session.status()).toMatchObject({
+        state: "error",
+        connected: false,
+        last_error:
+          "Instagram signed this session out. Sign in again to reconnect.",
+        last_error_code: "login_required",
+      });
+      expect((session as unknown as { running: boolean }).running).toBe(false);
+      await session.stop();
+
+      const checkpoint = new FakeInstagram();
+      checkpoint.pages = [[thread([])]];
+      const checkpointSession = new InstagramUserSession(
+        context({}),
+        () => checkpoint.asClient(),
+      );
+      await startSynced(checkpointSession);
+      checkpoint.inboxErrors.push(
+        new IgCheckpointError(
+          fakeResponse(
+            {
+              message: "challenge_required",
+              challenge: { url: "https://i.instagram.com/challenge/" },
+            },
+            {
+              statusCode: 400,
+              path: "/api/v1/direct_v2/inbox/",
+            },
+          ),
+        ),
+      );
+      await (
+        checkpointSession as unknown as { poll(): Promise<void> }
+      ).poll();
+      expect(checkpointSession.status()).toMatchObject({
+        state: "error",
+        connected: false,
+        last_error_code: "checkpoint_required",
+      });
+      expect(checkpointSession.status().last_error).toMatch(
+        /security check/i,
+      );
+      expect(checkpointSession.status().last_error).not.toMatch(/signed this session out/i);
+      expect(
+        (checkpointSession as unknown as { running: boolean }).running,
+      ).toBe(true);
+      expect(
+        (checkpointSession as unknown as { pollTimer: unknown }).pollTimer,
+      ).not.toBeNull();
+      expect(loggerWarn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: "IgCheckpointError",
+          code: "checkpoint_required",
+        }),
+        "Instagram session needs a security check",
+      );
+      await checkpointSession.stop();
+    } finally {
+      loggerWarn.mockRestore();
+    }
+  });
+
+  it("does not report connected when only public profile info answers", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.validateError = new IgResponseError(
+      fakeResponse(
+        { message: "login_required" },
+        {
+          statusCode: 401,
+          statusMessage: "Unauthorized",
+          path: "/api/v1/direct_v2/inbox/",
+        },
+      ),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    expect(client.validationCalls).toBeGreaterThan(0);
+    expect(client.user.info).not.toHaveBeenCalled();
+    expect(session.status()).toMatchObject({
+      state: "error",
+      connected: false,
+      last_error_code: "login_required",
+    });
+    expect(session.status().last_error).toMatch(/signed this session out|expired/i);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "connection" &&
+          (event.data as { state?: string }).state === "connected",
+      ),
+    ).toBe(false);
+    await session.stop();
+
+    // Same guard on the browser-cookie sign-in path.
+    const loginClient = new FakeInstagram();
+    loginClient.validateError = new IgResponseError(
+      fakeResponse(
+        { message: "login_required" },
+        {
+          statusCode: 401,
+          statusMessage: "Unauthorized",
+          path: "/api/v1/direct_v2/inbox/",
+        },
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => loginClient.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: {
+        sessionid: "sid",
+        ds_user_id: "42",
+        csrftoken: "csrf",
+        mid: null,
+        ig_did: null,
+        rur: null,
+      },
+    });
+    expect(result.state).toBe("error");
+    expect(result.credentials).toBeUndefined();
+    expect(loginClient.validationCalls).toBe(1);
+    expect(loginClient.user.info).not.toHaveBeenCalled();
+    expect(result.detail).toMatch(/session/i);
   });
 });
 

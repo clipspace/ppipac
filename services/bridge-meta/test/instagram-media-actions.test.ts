@@ -43,6 +43,9 @@ class FakeInstagram {
 
   readonly request = {
     send: vi.fn(async (options: { url?: string; form?: Record<string, unknown> }) => {
+      if (options.url === "/api/v1/direct_v2/inbox/") {
+        return { statusCode: 200, body: { status: "ok" } };
+      }
       this.requestCalls.push(options);
       const result = await this.handler(options);
       if (result instanceof Error) throw result;

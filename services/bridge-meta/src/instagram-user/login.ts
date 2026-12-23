@@ -22,6 +22,8 @@ import {
   applyInstagramRequestTimeout,
   defaultInstagramClientFactory,
   instagramSelfUser,
+  instagramValidateSession,
+  syncInstagramAuthorizationFromCookies,
   type InstagramClient,
   type InstagramClientFactory,
 } from "./client.js";
@@ -398,6 +400,9 @@ export class InstagramLoginManager {
       applyInstagramAndroidProfile(ig);
       await applyWebCookies(ig, cookies);
       ig.state.authorization = webSessionAuthorization(cookies);
+      // Validate against an authenticated endpoint before trusting public
+      // profile data, which answers even for a signed-out session.
+      await instagramValidateSession(ig);
       const user = await instagramSelfUser(ig, cookies.ds_user_id);
       // The browser session is the identity: the handle comes from Instagram
       // itself, falling back to ds_user_id if the payload has no username.
@@ -512,6 +517,7 @@ export class InstagramLoginManager {
     this.pending.delete(accountId);
     let session: unknown;
     try {
+      syncInstagramAuthorizationFromCookies(ig);
       session = await ig.state.serialize();
     } catch (error) {
       this.logger.warn(

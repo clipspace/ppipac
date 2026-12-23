@@ -74,11 +74,14 @@ import {
   applyInstagramAndroidProfile,
   applyInstagramRequestTimeout,
   defaultInstagramClientFactory,
+  instagramCookieSignature,
   instagramSelfUser,
+  instagramValidateSession,
+  syncInstagramAuthorizationFromCookies,
+  trackInstagramRequests,
   type InstagramClient,
   type InstagramClientFactory,
 } from "./client.js";
-import { webSessionAuthorization } from "./web-session.js";
 import {
   broadcastInstagramImageAttachment,
   broadcastInstagramVideoAttachment,
@@ -159,25 +162,6 @@ const REACTION_NAV_CHAIN =
 
 /** Delay so the send response stores the remote id before its ack arrives. */
 const SENT_RECEIPT_DELAY_MS = 1_500;
-
-/**
- * True when the stored Authorization header is missing or predates the
- * `should_use_header_over_cookies` flag Instagram expects from browser sessions.
- */
-function authorizationNeedsRebuild(authorization: string | undefined): boolean {
-  if (authorization === undefined || authorization === "") return true;
-  if (!authorization.startsWith("Bearer IGT:2:")) return false;
-  try {
-    const payload = JSON.parse(
-      Buffer.from(authorization.slice("Bearer IGT:2:".length), "base64").toString(
-        "utf8",
-      ),
-    ) as { should_use_header_over_cookies?: unknown };
-    return payload.should_use_header_over_cookies !== true;
-  } catch {
-    return true;
-  }
-}
 
 interface ThreadUser {
   id: string;
@@ -648,6 +632,7 @@ export class InstagramUserSession implements MetaSession {
   private readonly server: ServerClient;
   private readonly config: MetaConfig;
   private readonly pollIntervalMs: number;
+  private readonly sessionPersistIntervalMs: number;
 
   private ig: InstagramClient | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -734,6 +719,15 @@ export class InstagramUserSession implements MetaSession {
   private lastPersistedAt = 0;
   private failures = 0;
 
+  /** Debounced/retried push of rotated private-API state to the server. */
+  private sessionPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionPersistChain: Promise<void> = Promise.resolve();
+  private lastPushedSessionHash: string | null = null;
+  private sessionPushFailures = 0;
+  private lastCookieSignature: string | null = null;
+  private sessionTrackingGeneration: number | null = null;
+  private sessionPushDisabled = false;
+
   constructor(
     context: AdapterSessionContext,
     clientFactory?: InstagramClientFactory,
@@ -749,6 +743,12 @@ export class InstagramUserSession implements MetaSession {
     this.server = context.server;
     this.config = context.config;
     this.pollIntervalMs = this.resolvePollInterval(context.config);
+    this.sessionPersistIntervalMs = Number.isFinite(
+      context.config.instagramSessionPersistIntervalMs,
+    )
+      ? Math.max(0, context.config.instagramSessionPersistIntervalMs)
+      : 30_000;
+    this.lastPushedSessionHash = hashSessionState(this.credentialsValue.session);
     this.statusValue = {
       state: "disconnected",
       connected: false,
@@ -776,8 +776,18 @@ export class InstagramUserSession implements MetaSession {
     this.connected = false;
     this.syncing = false;
     this.polling = false;
+    this.sessionPushDisabled = false;
     this.loadSyncState();
     this.setStatus("connecting", null, this.credentialsValue.display_name, null);
+    await this.establishSession(generation);
+  }
+
+  /**
+   * Connect, then report connected. A transient failure keeps the session
+   * alive and retries with bounded backoff; only a real logout stops polling
+   * and requires the user to sign in again.
+   */
+  private async establishSession(generation: number): Promise<void> {
     try {
       const connected = await this.connect(generation);
       if (
@@ -793,6 +803,10 @@ export class InstagramUserSession implements MetaSession {
       this.displayName =
         me.full_name.trim() === "" ? me.username : me.full_name.trim();
       this.connected = true;
+      this.failures = 0;
+      this.trackSession(ig, generation);
+      await this.enqueueSessionPersist(false);
+      if (generation !== this.generation || !this.running) return;
       this.setStatus("connected", this.selfId, this.displayName, null);
       this.logger.info(
         { accountId: this.accountId, source: this.source },
@@ -803,28 +817,93 @@ export class InstagramUserSession implements MetaSession {
       this.initialSync = this.beginInitialSync(generation);
     } catch (error) {
       if (generation !== this.generation || !this.running) return;
-      this.running = false;
       this.connected = false;
       // A 2FA or checkpoint demand is not a hard failure: the account stays in
       // `connecting` so the client opens the code dialog, exactly like the
-      // Telegram user flow. Everything else is a real error.
+      // Telegram user flow. Everything else is classified: a real logout is
+      // terminal, while transient/rate-limit/network failures retry.
       const needsCode = requiresInteractiveStep(error);
+      const failure = classifyInstagramFailure(error);
       const message = describeStartFailure(error);
+      const code =
+        error instanceof IgLoginTwoFactorRequiredError
+          ? "login_required"
+          : needsCode
+            ? "checkpoint_required"
+            : error instanceof InstagramSignInRequiredError
+              ? "login_required"
+              : failure.code;
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          ...failureLogFields(failure),
+        },
+        "Instagram user session failed to start",
+      );
+      if (needsCode) {
+        this.running = false;
+        this.setStatus(
+          "connecting",
+          null,
+          this.credentialsValue.display_name,
+          message,
+          "checkpoint_required",
+        );
+        return;
+      }
+      if (
+        error instanceof InstagramSignInRequiredError ||
+        failure.kind === "logout"
+      ) {
+        this.running = false;
+        this.setStatus(
+          "error",
+          null,
+          this.credentialsValue.display_name,
+          message,
+          "login_required",
+        );
+        return;
+      }
+      // Transient failure (403/429/network/5xx): keep trying with backoff
+      // instead of pretending the session was signed out.
+      this.failures += 1;
       this.setStatus(
-        needsCode ? "connecting" : "error",
+        "error",
         null,
         this.credentialsValue.display_name,
         message,
+        code,
       );
-      this.logger.warn(
-        { accountId: this.accountId, error: safeErrorMessage(error) },
-        "Instagram user session failed to start",
-      );
+      this.scheduleReconnect(generation, this.retryBackoffMs(this.failures));
     }
+  }
+
+  private scheduleReconnect(generation: number, delayMs: number): void {
+    if (!this.running || generation !== this.generation) return;
+    if (this.pollTimer !== null) clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      if (generation !== this.generation || !this.running) return;
+      void this.establishSession(generation);
+    }, delayMs);
+    this.pollTimer.unref?.();
+  }
+
+  private retryBackoffMs(failures: number): number {
+    const exponent = Math.min(Math.max(failures, 1), 6);
+    return Math.min(2 ** exponent, 60) * this.pollIntervalMs;
   }
 
   async stop(): Promise<void> {
     this.persistState(true);
+    if (!this.sessionPushDisabled) {
+      if (this.sessionPersistTimer !== null) {
+        clearTimeout(this.sessionPersistTimer);
+        this.sessionPersistTimer = null;
+      }
+      await this.enqueueSessionPersist(true);
+    }
     this.generation += 1;
     this.running = false;
     this.connected = false;
@@ -834,10 +913,19 @@ export class InstagramUserSession implements MetaSession {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.sessionPersistTimer !== null) {
+      clearTimeout(this.sessionPersistTimer);
+      this.sessionPersistTimer = null;
+    }
     this.setStatus("disconnected", null, null, null);
   }
 
   async logout(): Promise<void> {
+    this.sessionPushDisabled = true;
+    if (this.sessionPersistTimer !== null) {
+      clearTimeout(this.sessionPersistTimer);
+      this.sessionPersistTimer = null;
+    }
     try {
       await this.ig?.account.logout();
     } catch {
@@ -1503,12 +1591,129 @@ export class InstagramUserSession implements MetaSession {
     return 5_000;
   }
 
+  private trackSession(ig: InstagramClient, generation: number): void {
+    this.sessionTrackingGeneration = generation;
+    this.lastCookieSignature = instagramCookieSignature(ig);
+    trackInstagramRequests(ig, () => {
+      if (
+        this.sessionTrackingGeneration !== generation ||
+        generation !== this.generation ||
+        !this.running ||
+        this.sessionPushDisabled
+      ) {
+        return;
+      }
+      const signature = instagramCookieSignature(ig);
+      if (
+        signature !== null &&
+        this.lastCookieSignature !== null &&
+        signature !== this.lastCookieSignature
+      ) {
+        this.lastCookieSignature = signature;
+        // Cookies rotated: push promptly so a crash/restart cannot lose them.
+        this.scheduleSessionPersist(0);
+        return;
+      }
+      if (this.lastCookieSignature === null && signature !== null) {
+        this.lastCookieSignature = signature;
+      }
+      this.scheduleSessionPersist(this.sessionPersistIntervalMs);
+    });
+  }
+
+  private scheduleSessionPersist(delayMs = this.sessionPersistIntervalMs): void {
+    if (!this.running || this.sessionPushDisabled) return;
+    if (this.sessionPersistTimer !== null) {
+      if (delayMs > 0) return;
+      clearTimeout(this.sessionPersistTimer);
+    }
+    this.sessionPersistTimer = setTimeout(() => {
+      this.sessionPersistTimer = null;
+      void this.enqueueSessionPersist(false);
+    }, Math.max(0, delayMs));
+    this.sessionPersistTimer.unref?.();
+  }
+
+  private scheduleSessionPersistRetry(delayMs: number): void {
+    if (this.sessionPushDisabled) return;
+    if (this.sessionPersistTimer !== null) {
+      clearTimeout(this.sessionPersistTimer);
+    }
+    this.sessionPersistTimer = setTimeout(() => {
+      this.sessionPersistTimer = null;
+      void this.enqueueSessionPersist(false);
+    }, Math.max(0, delayMs));
+    this.sessionPersistTimer.unref?.();
+  }
+
+  private enqueueSessionPersist(force: boolean): Promise<void> {
+    const next = this.sessionPersistChain.then(
+      () => this.persistSessionStateOnce(force),
+      () => this.persistSessionStateOnce(force),
+    );
+    this.sessionPersistChain = next.catch(() => undefined);
+    return next;
+  }
+
+  private async persistSessionStateOnce(_force: boolean): Promise<void> {
+    if (this.sessionPushDisabled) return;
+    const ig = this.ig;
+    if (ig === null) return;
+    let sessionString: string;
+    try {
+      syncInstagramAuthorizationFromCookies(ig);
+      const serialized = await ig.state.serialize();
+      sessionString = JSON.stringify(serialized);
+    } catch (error) {
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "could not serialize Instagram session state",
+      );
+      return;
+    }
+    this.credentialsValue.session = sessionString;
+    const hash = hashSessionState(sessionString);
+    if (hash === null) return;
+    const update = this.server.updateInstagramSession;
+    if (typeof update !== "function") {
+      this.lastPushedSessionHash = hash;
+      return;
+    }
+    if (hash === this.lastPushedSessionHash) return;
+    try {
+      await update.call(
+        this.server,
+        this.context.internalBaseUrl,
+        this.accountId,
+        sessionString,
+      );
+      this.lastPushedSessionHash = hash;
+      this.sessionPushFailures = 0;
+      this.logger.debug(
+        { accountId: this.accountId },
+        "Instagram session state persisted",
+      );
+    } catch (error) {
+      this.sessionPushFailures += 1;
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          attempt: this.sessionPushFailures,
+          error: safeErrorMessage(error),
+        },
+        "could not persist Instagram session state",
+      );
+      const delay =
+        Math.min(2 ** Math.min(this.sessionPushFailures, 6), 60) *
+        Math.max(this.pollIntervalMs, 1_000);
+      this.scheduleSessionPersistRetry(delay);
+    }
+  }
+
   /**
-   * User sessions always start from a stored session. The first sign-in (and
-   * any re-login after expiry) goes through `login/start|verify`, which is the
-   * only path that can hand the server a new serialized session to persist.
-   * Signing in silently here would work once but would lose the session on the
-   * next lock/unlock and look like a new device to Instagram every time.
+   * User sessions start from a stored session. The server persists rotated
+   * state back through the internal credentials route so locks/restarts use
+   * the latest cookies instead of the ones minted at sign-in.
    */
   private async connect(
     generation: number,
@@ -1526,36 +1731,9 @@ export class InstagramUserSession implements MetaSession {
     }
     try {
       await ig.state.deserialize(session);
-      if (generation !== this.generation || !this.running) return null;
-      // Sessions serialized by an older build carry the old library app
-      // version and device sample; Instagram rejects those as unsupported.
-      applyInstagramAndroidProfile(ig);
-      if (authorizationNeedsRebuild(ig.state.authorization)) {
-        // Sessions saved before the browser sign-in set the IGT:2 header still
-        // carry the cookies; rebuild the header instead of forcing a re-login.
-        try {
-          ig.state.authorization = webSessionAuthorization({
-            ds_user_id: ig.state.extractCookieValue("ds_user_id"),
-            sessionid: ig.state.extractCookieValue("sessionid"),
-          });
-        } catch {
-          // Missing cookies: let the profile lookup report the expired session.
-        }
-      }
-      const me = await instagramSelfUser(ig);
-      if (generation !== this.generation || !this.running) return null;
-      return { ig, me };
     } catch (error) {
       if (generation !== this.generation || !this.running) return null;
-      // Network failures and interactive challenges are not an expired stored
-      // session; let start() describe them honestly.
-      if (
-        isNetworkOrTimeout(error) ||
-        requiresInteractiveStep(error)
-      ) {
-        throw error;
-      }
-      this.logger.info(
+      this.logger.warn(
         {
           accountId: this.accountId,
           error: error instanceof Error ? error.name : "unknown",
@@ -1565,6 +1743,40 @@ export class InstagramUserSession implements MetaSession {
       throw new InstagramSignInRequiredError(
         "The saved Instagram session expired. Sign in again from the connection dialog.",
       );
+    }
+    if (generation !== this.generation || !this.running) return null;
+    // Sessions serialized by an older build carry the old library app
+    // version and device sample; Instagram rejects those as unsupported.
+    applyInstagramAndroidProfile(ig);
+    // Always rebuild IGT:2 from the current cookie jar: a stale static header
+    // would otherwise keep authenticating the pre-rotation cookies.
+    syncInstagramAuthorizationFromCookies(ig);
+    try {
+      await instagramValidateSession(ig);
+      if (generation !== this.generation || !this.running) return null;
+      syncInstagramAuthorizationFromCookies(ig);
+      const me = await instagramSelfUser(ig);
+      if (generation !== this.generation || !this.running) return null;
+      syncInstagramAuthorizationFromCookies(ig);
+      return { ig, me };
+    } catch (error) {
+      if (generation !== this.generation || !this.running) return null;
+      const failure = classifyInstagramFailure(error);
+      this.logger.warn(
+        { accountId: this.accountId, ...failureLogFields(failure) },
+        "Instagram session validation failed",
+      );
+      // Network failures and interactive challenges are not an expired stored
+      // session; let start() describe and retry them honestly.
+      if (isNetworkOrTimeout(error) || failure.kind === "checkpoint") {
+        throw error;
+      }
+      if (failure.kind === "logout") {
+        throw new InstagramSignInRequiredError(
+          "Instagram signed this session out. Sign in again to reconnect.",
+        );
+      }
+      throw error;
     }
   }
 
@@ -1583,8 +1795,7 @@ export class InstagramUserSession implements MetaSession {
         "Instagram initial inbox sync failed",
       );
       if (this.running) {
-        const backoff = Math.min(this.failures + 1, 5) + 1;
-        this.schedulePoll(this.pollIntervalMs * backoff);
+        this.schedulePoll(this.retryBackoffMs(this.failures));
       }
     });
   }
@@ -1595,11 +1806,20 @@ export class InstagramUserSession implements MetaSession {
       await this.syncInbox(generation);
       if (generation !== this.generation || !this.running) return;
       this.failures = 0;
+      if (!this.connected) {
+        this.connected = true;
+        this.setStatus("connected", this.selfId, this.displayName, null);
+      }
     } catch (error) {
       if (generation !== this.generation || !this.running) return;
       failed = true;
       this.failures += 1;
-      if (isAuthFailure(error)) {
+      const failure = classifyInstagramFailure(error);
+      if (failure.kind === "logout") {
+        this.logger.warn(
+          { accountId: this.accountId, ...failureLogFields(failure) },
+          "Instagram session signed out",
+        );
         this.connected = false;
         this.running = false;
         this.setStatus(
@@ -1607,19 +1827,37 @@ export class InstagramUserSession implements MetaSession {
           this.selfId,
           this.displayName,
           "Instagram signed this session out. Sign in again to reconnect.",
+          "login_required",
         );
         return;
       }
-      this.logger.warn(
-        { accountId: this.accountId, error: safeErrorMessage(error) },
-        "Instagram initial inbox sync failed",
-      );
+      if (failure.kind === "checkpoint") {
+        this.logger.warn(
+          { accountId: this.accountId, ...failureLogFields(failure) },
+          "Instagram session needs a security check",
+        );
+        this.connected = false;
+        this.setStatus(
+          "error",
+          this.selfId,
+          this.displayName,
+          "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.",
+          "checkpoint_required",
+        );
+      } else {
+        this.logger.warn(
+          { accountId: this.accountId, ...failureLogFields(failure) },
+          "Instagram initial inbox sync failed",
+        );
+      }
     } finally {
       if (generation === this.generation) this.syncing = false;
     }
     if (generation !== this.generation || !this.running) return;
-    const backoff = (failed ? Math.min(this.failures, 5) + 1 : 1);
-    this.schedulePoll(this.pollIntervalMs * backoff);
+    const backoff = failed
+      ? this.retryBackoffMs(this.failures)
+      : this.pollIntervalMs;
+    this.schedulePoll(backoff);
   }
 
   private schedulePoll(delayMs = this.pollIntervalMs): void {
@@ -1648,14 +1886,19 @@ export class InstagramUserSession implements MetaSession {
       await this.syncInbox(generation);
       if (generation !== this.generation) return;
       this.failures = 0;
+      if (!this.connected) {
+        this.connected = true;
+        this.setStatus("connected", this.selfId, this.displayName, null);
+      }
     } catch (error) {
       if (generation !== this.generation) return;
       this.failures += 1;
-      this.logger.debug(
-        { accountId: this.accountId, error: safeErrorMessage(error) },
-        "Instagram inbox poll failed",
-      );
-      if (isAuthFailure(error)) {
+      const failure = classifyInstagramFailure(error);
+      if (failure.kind === "logout") {
+        this.logger.warn(
+          { accountId: this.accountId, ...failureLogFields(failure) },
+          "Instagram session signed out",
+        );
         this.connected = false;
         this.running = false;
         this.setStatus(
@@ -1663,15 +1906,34 @@ export class InstagramUserSession implements MetaSession {
           this.selfId,
           this.displayName,
           "Instagram signed this session out. Sign in again to reconnect.",
+          "login_required",
         );
         return;
+      }
+      if (failure.kind === "checkpoint") {
+        this.logger.warn(
+          { accountId: this.accountId, ...failureLogFields(failure) },
+          "Instagram session needs a security check",
+        );
+        this.connected = false;
+        this.setStatus(
+          "error",
+          this.selfId,
+          this.displayName,
+          "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.",
+          "checkpoint_required",
+        );
+      } else {
+        this.logger.warn(
+          { accountId: this.accountId, ...failureLogFields(failure) },
+          "Instagram inbox poll failed",
+        );
       }
     } finally {
       if (generation === this.generation) this.polling = false;
     }
     if (generation !== this.generation || !this.running) return;
-    const backoff = Math.min(this.failures, 5) + 1;
-    this.schedulePoll(this.pollIntervalMs * backoff);
+    this.schedulePoll(this.retryBackoffMs(this.failures));
   }
 
   /* ----------------------------------------------------------------------- */
@@ -1720,6 +1982,7 @@ export class InstagramUserSession implements MetaSession {
       }
       if (generation === this.generation && this.running) {
         this.persistState();
+        this.scheduleSessionPersist(this.sessionPersistIntervalMs);
       }
     }
   }
@@ -2529,11 +2792,14 @@ export class InstagramUserSession implements MetaSession {
     return mediaId;
   }
 
-  private failInstagramAuth(message: string): UnauthorizedError {
+  private failInstagramAuth(
+    message: string,
+    code: "login_required" | "checkpoint_required" = "login_required",
+  ): UnauthorizedError {
     if (this.running || this.connected) {
       this.connected = false;
       this.running = false;
-      this.setStatus("error", this.selfId, this.displayName, message);
+      this.setStatus("error", this.selfId, this.displayName, message, code);
     }
     return new UnauthorizedError(message);
   }
@@ -2543,12 +2809,18 @@ export class InstagramUserSession implements MetaSession {
     action: InstagramMediaAction,
   ): Error {
     if (error instanceof BridgeError) return error;
-    if (this.isBrowseAuthFailure(error) || error instanceof IgCheckpointError) {
-      const message =
-        error instanceof IgCheckpointError
-          ? "Instagram wants a security check. Approve the login in the Instagram app, then reconnect."
-          : "Instagram signed this session out. Sign in again to reconnect.";
-      return this.failInstagramAuth(message);
+    const failure = classifyInstagramFailure(error);
+    if (failure.kind === "logout") {
+      return this.failInstagramAuth(
+        "Instagram signed this session out. Sign in again to reconnect.",
+        "login_required",
+      );
+    }
+    if (failure.kind === "checkpoint") {
+      return this.failInstagramAuth(
+        "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.",
+        "checkpoint_required",
+      );
     }
     const response = asRecord(asRecord(error)?.["response"]);
     const statusCode = asNumber(response?.["statusCode"]);
@@ -2589,7 +2861,7 @@ export class InstagramUserSession implements MetaSession {
   }
 
   private isBrowseAuthFailure(error: unknown): boolean {
-    return isAuthFailure(error) || error instanceof IgUserHasLoggedOutError;
+    return isAuthFailure(error);
   }
 
   private isFatalBrowseError(error: unknown): boolean {
@@ -2606,12 +2878,18 @@ export class InstagramUserSession implements MetaSession {
 
   private browseError(error: unknown, kind: "feed" | "reels" | "media"): Error {
     if (error instanceof BridgeError) return error;
-    if (this.isBrowseAuthFailure(error) || error instanceof IgCheckpointError) {
-      const message =
-        error instanceof IgCheckpointError
-          ? "Instagram wants a security check. Approve the login in the Instagram app, then reconnect."
-          : "Instagram signed this session out. Sign in again to reconnect.";
-      return this.failInstagramAuth(message);
+    const failure = classifyInstagramFailure(error);
+    if (failure.kind === "logout") {
+      return this.failInstagramAuth(
+        "Instagram signed this session out. Sign in again to reconnect.",
+        "login_required",
+      );
+    }
+    if (failure.kind === "checkpoint") {
+      return this.failInstagramAuth(
+        "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.",
+        "checkpoint_required",
+      );
     }
     const response = asRecord(asRecord(error)?.["response"]);
     const statusCode = asNumber(response?.["statusCode"]);
@@ -3230,15 +3508,12 @@ export class InstagramUserSession implements MetaSession {
     }
     const response = asRecord(asRecord(error)?.["response"]);
     const status = asNumber(response?.["statusCode"]);
+    const failure = classifyInstagramFailure(error);
     return {
       status,
       spam: error instanceof IgActionSpamError || status === 429,
       notFound: status === 404,
-      unauthorized:
-        error instanceof IgLoginRequiredError ||
-        error instanceof IgUserHasLoggedOutError ||
-        status === 401 ||
-        status === 403,
+      unauthorized: failure.kind === "logout",
     };
   }
 
@@ -4290,6 +4565,7 @@ export class InstagramUserSession implements MetaSession {
     remoteId: string | null,
     displayName: string | null,
     lastError: string | null,
+    lastErrorCode: string | null = null,
   ): void {
     const updatedAt = nowIso();
     this.statusValue = {
@@ -4299,6 +4575,7 @@ export class InstagramUserSession implements MetaSession {
       remote_account_id: remoteId,
       display_name: displayName,
       last_error: lastError,
+      ...(lastErrorCode === null ? {} : { last_error_code: lastErrorCode }),
       capabilities: { ...this.capabilities },
       updated_at: updatedAt,
     };
@@ -4309,6 +4586,7 @@ export class InstagramUserSession implements MetaSession {
       ...(remoteId === null ? {} : { remote_account_id: remoteId }),
       ...(displayName === null ? {} : { display_name: displayName }),
       ...(lastError === null ? {} : { last_error: lastError }),
+      ...(lastErrorCode === null ? {} : { last_error_code: lastErrorCode }),
     };
     this.emit(
       "connection",
@@ -4497,16 +4775,90 @@ function profileUrlExpired(url: string, now = Date.now()): boolean {
   return expiresAtSeconds * 1_000 <= now;
 }
 
-function isAuthFailure(error: unknown): boolean {
+type InstagramFailureKind =
+  | "logout"
+  | "checkpoint"
+  | "rate_limited"
+  | "transient";
+
+interface InstagramFailureInfo {
+  kind: InstagramFailureKind;
+  code:
+    | "login_required"
+    | "checkpoint_required"
+    | "rate_limited"
+    | "temporarily_unavailable";
+  errorName: string;
+  statusCode: number | null;
+  requestPath: string | null;
+}
+
+function hashSessionState(session: string | null): string | null {
+  if (session === null) return null;
+  return createHash("sha256").update(session).digest("hex");
+}
+
+function failureLogFields(failure: InstagramFailureInfo): {
+  error: string;
+  statusCode: number | null;
+  requestPath: string | null;
+  code: string;
+} {
+  return {
+    error: failure.errorName,
+    statusCode: failure.statusCode,
+    requestPath: failure.requestPath,
+    code: failure.code,
+  };
+}
+
+/**
+ * Classify a private-API failure without trusting its response body for
+ * logging. Only a real login/logout signal expires the stored session; 403,
+ * checkpoints, rate limits, network errors and 5xx are retryable.
+ */
+function classifyInstagramFailure(error: unknown): InstagramFailureInfo {
+  const errorName = error instanceof Error ? error.name : "unknown";
+  const response = asRecord(asRecord(error)?.["response"]);
+  const statusCode = asNumber(response?.["statusCode"]);
+  const body = asRecord(response?.["body"]);
+  const bodyMessage = (asString(body?.["message"]) ?? "").toLowerCase();
+  const requestPath = asString(
+    asRecord(asRecord(response?.["request"])?.["uri"])?.["path"],
+  );
+  const base = { errorName, statusCode, requestPath };
+  if (
+    error instanceof IgCheckpointError ||
+    errorName === "IgCheckpointError" ||
+    bodyMessage === "checkpoint_required" ||
+    bodyMessage === "challenge_required"
+  ) {
+    return { ...base, kind: "checkpoint", code: "checkpoint_required" };
+  }
   if (
     error instanceof IgLoginRequiredError ||
-    error instanceof IgUserHasLoggedOutError
+    error instanceof IgUserHasLoggedOutError ||
+    errorName === "IgLoginRequiredError" ||
+    errorName === "IgUserHasLoggedOutError" ||
+    bodyMessage === "login_required" ||
+    bodyMessage === "user_has_logged_out" ||
+    statusCode === 401 ||
+    (statusCode === 200 && error instanceof IgResponseError)
   ) {
-    return true;
+    return { ...base, kind: "logout", code: "login_required" };
   }
-  const response = asRecord(error)?.["response"];
-  const status = asNumber(asRecord(response)?.["statusCode"]);
-  return status === 401 || status === 403;
+  if (
+    error instanceof IgActionSpamError ||
+    errorName === "IgActionSpamError" ||
+    statusCode === 429
+  ) {
+    return { ...base, kind: "rate_limited", code: "rate_limited" };
+  }
+  return { ...base, kind: "transient", code: "temporarily_unavailable" };
+}
+
+function isAuthFailure(error: unknown): boolean {
+  return classifyInstagramFailure(error).kind === "logout";
 }
 
 /** Transport failures must not be reported as an expired Instagram session. */
@@ -4530,14 +4882,24 @@ function describeStartFailure(error: unknown): string {
     return error.message;
   }
   const name = error instanceof Error ? error.name : "unknown";
-  if (name === "IgLoginRequiredError" || name === "IgUserHasLoggedOutError") {
-    return "Instagram signed this session out. Sign in again to reconnect.";
-  }
-  if (name === "IgCheckpointError") {
-    return "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.";
-  }
   if (name === "IgLoginTwoFactorRequiredError") {
     return "Instagram requires a two-factor code. Sign in again from the connection dialog.";
+  }
+  const failure = classifyInstagramFailure(error);
+  if (failure.kind === "logout") {
+    return "Instagram signed this session out. Sign in again to reconnect.";
+  }
+  if (failure.kind === "checkpoint") {
+    return "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.";
+  }
+  if (isNetworkOrTimeout(error)) {
+    return "Instagram could not be reached. The bridge will retry when you reconnect.";
+  }
+  if (failure.kind === "rate_limited") {
+    return "Instagram is rate limiting requests. The bridge will retry when you reconnect.";
+  }
+  if (failure.kind === "transient") {
+    return "Instagram is temporarily unavailable. The bridge will retry when you reconnect.";
   }
   return "Instagram could not be reached. The bridge will retry when you reconnect.";
 }
