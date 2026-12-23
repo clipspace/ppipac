@@ -510,7 +510,9 @@ fn message_preview(message: &Message) -> Option<String> {
         MessageKind::Document => Some("Document".to_owned()),
         MessageKind::Sticker => Some("Sticker".to_owned()),
         MessageKind::Voice => Some("Voice message".to_owned()),
-        MessageKind::Call => Some("Call".to_owned()),
+        MessageKind::Call => {
+            Some(call_notification_title(message.raw_metadata.as_ref()).to_owned())
+        }
         MessageKind::Poll => Some("Poll".to_owned()),
         MessageKind::Text | MessageKind::System => None,
     }
@@ -2123,15 +2125,42 @@ fn media_body(kind: MediaKind) -> &'static str {
     }
 }
 
+fn call_is_video(metadata: Option<&Value>) -> bool {
+    metadata
+        .and_then(|value| value.get("is_video"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 fn call_notification_title(metadata: Option<&Value>) -> &'static str {
-    match metadata
+    let status = metadata
         .and_then(|value| value.get("status"))
-        .and_then(Value::as_str)
-    {
-        Some("missed") => "Missed call",
-        Some("declined") => "Declined call",
+        .and_then(Value::as_str);
+    match (status, call_is_video(metadata)) {
+        (Some("missed"), true) => "Missed video call",
+        (Some("missed"), false) => "Missed call",
+        (Some("declined"), true) => "Declined video call",
+        (Some("declined"), false) => "Declined call",
+        (Some("started"), true) => "Video call started",
+        (Some("started"), false) => "Call started",
+        (Some("ended"), true) => "Video call ended",
+        (Some("ended"), false) => "Call ended",
+        (_, true) => "Video call",
         _ => "Call",
     }
+}
+
+/// Bridge `message` events of kind `call` only notify when the call needs the
+/// owner's attention. Instagram `started`, `ended` and `answered` rows are
+/// timeline entries and stay silent; WhatsApp call envelopes use
+/// `handle_call_event` and keep their own notification rules.
+fn call_message_should_notify(metadata: Option<&Value>) -> bool {
+    matches!(
+        metadata
+            .and_then(|value| value.get("status"))
+            .and_then(Value::as_str),
+        Some("missed" | "declined")
+    )
 }
 
 fn call_notification_caller(
@@ -2208,11 +2237,11 @@ fn notification_text(
     if kind == MessageKind::Call {
         let title = call_notification_title(metadata);
         let caller = call_notification_caller(metadata, sender_name, chat_title);
-        let is_video = metadata
-            .and_then(|value| value.get("is_video"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let label = if is_video { "Video call" } else { "Call" };
+        let label = if call_is_video(metadata) {
+            "Video call"
+        } else {
+            "Call"
+        };
         return (title.to_owned(), format!("{caller} · {label}"));
     }
     let sender = sender_name.map(str::trim).filter(|name| !name.is_empty());
@@ -2828,7 +2857,10 @@ async fn queue_locked_event(
             "the locked-vault queue is full and this event is older than the queued ones",
         ));
     }
-    if incoming {
+    if incoming
+        && (event.message.kind != MessageKind::Call
+            || call_message_should_notify(event.raw_metadata.as_ref()))
+    {
         // Honest limitation: while the vault is locked the chat table is
         // inaccessible, so this path cannot check the mute and will still wake
         // the phone for a muted chat. The queued copy is replayed with
@@ -14060,12 +14092,16 @@ async fn handle_bridge_message(
     broadcast_chat(state, storage, user_id, chat.clone()).await?;
 
     if notify && message.direction == Direction::Incoming {
-        let sender_name = message
-            .raw_metadata
-            .as_ref()
-            .and_then(|value| value.get("sender_name"))
-            .and_then(Value::as_str);
-        notify_incoming(state, user, chat.id, &message, &chat.title, sender_name).await;
+        let notify_call = message.kind != MessageKind::Call
+            || call_message_should_notify(message.raw_metadata.as_ref());
+        if notify_call {
+            let sender_name = message
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("sender_name"))
+                .and_then(Value::as_str);
+            notify_incoming(state, user, chat.id, &message, &chat.title, sender_name).await;
+        }
     }
     Ok(())
 }
@@ -17448,12 +17484,50 @@ mod tests {
             None,
             Some(&missed),
         );
-        assert_eq!(title, "Missed call");
+        assert_eq!(title, "Missed video call");
         assert_eq!(body, "Anna · Video call");
         assert_eq!(
             notification_content(MessageKind::Call, None, None, Some(&missed)),
-            "Missed call"
+            "Missed video call"
         );
+        let started = json!({
+            "call_id": "CALL-IG-1",
+            "status": "started",
+            "is_video": true,
+            "is_group": false,
+        });
+        let (title, body) = notification_text(
+            "Karolína",
+            Some("Karolína"),
+            MessageKind::Call,
+            None,
+            None,
+            Some(&started),
+        );
+        assert_eq!(title, "Video call started");
+        assert_eq!(body, "Karolína · Video call");
+        assert_eq!(
+            notification_content(MessageKind::Call, None, None, Some(&started)),
+            "Video call started"
+        );
+        let ended = json!({
+            "call_id": "CALL-IG-2",
+            "status": "ended",
+            "is_video": true,
+            "is_group": false,
+        });
+        assert_eq!(call_notification_title(Some(&ended)), "Video call ended");
+        assert_eq!(
+            notification_content(MessageKind::Call, None, None, Some(&ended)),
+            "Video call ended"
+        );
+        let started_audio = json!({"status": "started", "is_video": false});
+        assert_eq!(
+            call_notification_title(Some(&started_audio)),
+            "Call started"
+        );
+        let ended_audio = json!({"status": "ended", "is_video": false});
+        assert_eq!(call_notification_title(Some(&ended_audio)), "Call ended");
         let answered = json!({
             "call_id": "CALL-2",
             "status": "answered",
@@ -39068,7 +39142,7 @@ mod tests {
         let chats = body["chats"].as_array().expect("chats");
         assert_eq!(chats.len(), 1, "{body}");
         assert_eq!(chats[0]["title"], "+15550001111");
-        assert_eq!(chats[0]["last_message_preview"], "Call");
+        assert_eq!(chats[0]["last_message_preview"], "Missed video call");
         assert_eq!(chats[0]["unread_count"], 1);
         let chat_id = chats[0]["id"].as_str().expect("chat id").to_owned();
 
@@ -39271,6 +39345,171 @@ mod tests {
                 .and_then(|value| value.get("is_group")),
             Some(&json!(true))
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn instagram_call_message_events_store_broadcast_and_notify_sensibly() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "ig-calls").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let mut ws = server.state.ws.subscribe();
+        let remote = "ig-thread-call";
+        let chat = json!({"remote_id": remote, "title": "Karolína", "kind": "direct"});
+        let event =
+            |event_id: &str, item_id: &str, call_id: &str, status: &str, age_seconds: i64| {
+                let timestamp = (now() - chrono::Duration::seconds(age_seconds))
+                    .to_rfc3339_opts(SecondsFormat::Secs, true);
+                account_event_request(
+                    "message",
+                    user.id,
+                    account.id,
+                    Source::Instagram,
+                    event_id,
+                    json!({
+                        "chat": chat.clone(),
+                        "message": {
+                            "remote_id": item_id,
+                            "sender_remote_id": "4242",
+                            "sender_name": "Karolína",
+                            "timestamp": timestamp,
+                            "direction": "incoming",
+                            "kind": "call",
+                            "text": null,
+                            "view_once": false,
+                        },
+                        "raw_metadata": {
+                            "platform": "instagram",
+                            "item_id": item_id,
+                            "item_type": "video_call_event",
+                            "thread_id": remote,
+                            "call_id": call_id,
+                            "status": status,
+                            "is_video": true,
+                            "is_group": false,
+                        }
+                    }),
+                    &meta_token,
+                )
+            };
+
+        for (event_id, item_id, status, age) in [
+            ("evt-ig-call-started", "ig-call-1", "started", 30),
+            ("evt-ig-call-ended", "ig-call-2", "ended", 20),
+        ] {
+            let (code, body) = server
+                .json(event(event_id, item_id, "CALL-IG-1", status, age))
+                .await;
+            assert_eq!(code, StatusCode::OK, "{status}: {body}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "started and ended call rows stay silent"
+        );
+        let events = drain_ws_events(&mut ws);
+        assert!(
+            events.iter().any(|(_, event)| {
+                event["type"] == "message.new"
+                    && event["data"]["message"]["kind"] == "call"
+                    && event["data"]["message"]["raw_metadata"]["item_id"] == "ig-call-1"
+                    && event["data"]["message"]["raw_metadata"]["status"] == "started"
+            }),
+            "started call row must broadcast: {events:?}"
+        );
+        assert!(
+            events.iter().any(|(_, event)| {
+                event["type"] == "message.new"
+                    && event["data"]["message"]["raw_metadata"]["item_id"] == "ig-call-2"
+            }),
+            "ended call row must broadcast: {events:?}"
+        );
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1, "{body}");
+        assert_eq!(chats[0]["title"], "Karolína");
+        assert_eq!(chats[0]["last_message_preview"], "Video call ended");
+        let chat_id = chats[0]["id"].as_str().expect("chat id").to_owned();
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2, "{body}");
+        for (item_id, status) in [("ig-call-1", "started"), ("ig-call-2", "ended")] {
+            let message = messages
+                .iter()
+                .find(|message| message["raw_metadata"]["item_id"] == item_id)
+                .unwrap_or_else(|| panic!("missing {item_id}: {body}"));
+            assert_eq!(message["kind"], "call");
+            assert_eq!(message["sender_name"], "Karolína");
+            assert!(message["text"].is_null(), "{body}");
+            assert_eq!(message["raw_metadata"]["call_id"], "CALL-IG-1");
+            assert_eq!(message["raw_metadata"]["status"], status);
+            assert_eq!(message["raw_metadata"]["is_video"], true);
+            assert_eq!(message["raw_metadata"]["is_group"], false);
+        }
+
+        let (code, body) = server
+            .json(event(
+                "evt-ig-call-missed",
+                "ig-call-3",
+                "CALL-IG-2",
+                "missed",
+                10,
+            ))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a missed video call notifies once"
+        );
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(
+            body["chats"][0]["last_message_preview"],
+            "Missed video call"
+        );
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 3, "{body}");
+        let missed = messages
+            .iter()
+            .find(|message| message["raw_metadata"]["item_id"] == "ig-call-3")
+            .expect("missed call row");
+        assert_eq!(missed["kind"], "call");
+        assert!(missed["text"].is_null(), "{body}");
+        assert_eq!(missed["raw_metadata"]["call_id"], "CALL-IG-2");
+        assert_eq!(missed["raw_metadata"]["status"], "missed");
+        assert_eq!(missed["raw_metadata"]["is_video"], true);
     }
 
     #[tokio::test]
