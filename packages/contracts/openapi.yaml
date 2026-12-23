@@ -800,10 +800,38 @@ paths:
       operationId: getBootstrap
       summary: One-request client bootstrap
       description: |
-        Returns the current user, up to 500 chats with their newest message,
-        synced contacts, WhatsApp status, and a `cursor` for the first delta
-        sync. This is the first page of the chat list; use `/chats` for more.
+        Returns the current user, up to `chat_limit` chats with their newest
+        message, synced contacts, WhatsApp status, and a `cursor` for the first
+        delta sync. This is the first page of the chat list; use `/chats` for more.
         Encrypted accounts must be unlocked first (`423` otherwise).
+      parameters:
+        - name: chat_limit
+          in: query
+          required: false
+          description: Max chats (clamped to 1..500, default 500).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 500
+        - name: contacts_limit
+          in: query
+          required: false
+          description: Max contacts (clamped to 1..5000, default 5000).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5000
+            default: 5000
+        - name: compact
+          in: query
+          required: false
+          description: |
+            `1` strips `raw_metadata` from each nested last message and drops
+            its `reads` and `reactions`; inbox preview fields stay.
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: Initial client snapshot
@@ -832,8 +860,11 @@ paths:
         cursor are returned again. Clients must merge idempotently by `id`;
         re-applying a row is safe.
 
-        At most 500 messages are returned. When `has_more` is true, request the
-        next page with the returned `cursor` as `since`.
+        At most `limit` rows (default/max 500) of each collection are returned.
+        `has_more` is true when any collection was truncated; request the next
+        page with the returned `cursor` as `since`. `messages=0` skips message
+        rows (chats/contacts/deletions only). `chat_ids=` targets messages,
+        chats and deletions to a comma-separated list of up to 100 chat UUIDs.
       parameters:
         - name: since
           in: query
@@ -842,6 +873,36 @@ paths:
           schema:
             type: string
             format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Max rows per collection per page (clamped to 1..500, default 500).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 500
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from returned messages; all other fields stay.'
+          schema:
+            type: string
+            enum: ["0", "1"]
+        - name: messages
+          in: query
+          required: false
+          description: '`0` returns chats, contacts and deletions only.'
+          schema:
+            type: string
+            enum: ["0", "1"]
+            default: "1"
+        - name: chat_ids
+          in: query
+          required: false
+          description: Comma-separated chat UUIDs (max 100) for targeted sync.
+          schema:
+            type: string
       responses:
         "200":
           description: Changes since the cursor
@@ -884,6 +945,13 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from exported JSON messages.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: The account backup as a JSON attachment
@@ -954,6 +1022,20 @@ paths:
           schema:
             type: string
             enum: ["0", "1"]
+        - name: limit
+          in: query
+          required: false
+          description: Max chats per page (clamped to 1..500). Omit for the legacy full list.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page.
+          schema:
+            type: string
       responses:
         "200":
           description: Chats ordered by most recent activity
@@ -1377,6 +1459,13 @@ paths:
           schema:
             type: string
             maxLength: 256
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from each returned message.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: Page of messages
@@ -1454,6 +1543,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from exported JSON messages.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: The chat as JSON or a self-contained HTML document
@@ -1640,6 +1736,13 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from each returned message.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: Ranked search results
@@ -1769,6 +1872,13 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from each returned message.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: Saved messages
@@ -1935,6 +2045,13 @@ paths:
             minimum: 0
             maximum: 200
             default: 25
+        - name: compact
+          in: query
+          required: false
+          description: '`1` omits `raw_metadata` from the target and neighbours.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: Message context
@@ -2259,7 +2376,18 @@ paths:
       description: |
         Multipart upload. Files are encrypted on receipt in encrypted mode, with
         the magic `PPIPAC1` and a per-file nonce. The response metadata is
-        embedded in messages via `media_ids`.
+        embedded in messages via `media_ids`. Large JPEG/PNG photos (over
+        4096 px on an edge or 2 MiB for JPEG) are conservatively resized or
+        re-encoded server-side; small images and GIF/WebP are stored as sent.
+      parameters:
+        - name: optimize
+          in: query
+          required: false
+          description: '`0` disables server-side photo normalization.'
+          schema:
+            type: string
+            enum: ["0", "1"]
+            default: "1"
       requestBody:
         required: true
         content:
@@ -2308,13 +2436,23 @@ paths:
       description: |
         Returns decrypted bytes with the stored content type. View-once media is
         served once after `POST /messages/{id}/viewed`; further requests return
-        410 until the owner reveals it.
+        410 until the owner reveals it. Supports single-range `Range:
+        bytes=start-end` requests (206 / 416) for streaming large media.
       parameters:
         - $ref: "#/components/parameters/MediaId"
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Media bytes
           headers:
+            Accept-Ranges:
+              schema:
+                type: string
+                example: bytes
             Content-Disposition:
               schema:
                 type: string
@@ -2323,6 +2461,15 @@ paths:
               schema:
                 type: string
                 format: binary
+        "206":
+          description: Partial media bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "416":
+          description: Requested range is not satisfiable
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -2342,10 +2489,25 @@ paths:
       description: |
         Generated on upload for raster `image/*` media (SVG is skipped) and
         stored encrypted with the same per-user key as the original. Fits within
-        512×512. Returns `404` when the media has no thumbnail. Deleted-message
+        `w`×`w` (default 512). Cached downscaled variants are generated on
+        demand for `w=128|256`; ETag / `If-None-Match` returns 304 on repeat
+        fetches. Returns `404` when the media has no thumbnail. Deleted-message
         tombstones do not affect thumbnail availability.
       parameters:
         - $ref: "#/components/parameters/MediaId"
+        - name: w
+          in: query
+          required: false
+          description: Target max edge in pixels; one of 128, 256, 512 (default).
+          schema:
+            type: integer
+            enum: [128, 256, 512]
+            default: 512
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Thumbnail bytes
@@ -2362,10 +2524,18 @@ paths:
               schema:
                 type: string
                 format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
             image/webp:
               schema:
                 type: string
                 format: binary
+        "304":
+          description: Not modified (matching ETag)
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -2888,7 +3058,9 @@ paths:
         also used).
 
         Reconnect with exponential backoff. Events carry no replay guarantee;
-        refetch chats/messages after reconnecting.
+        refetch chats/messages after reconnecting. `compact=1` strips
+        `raw_metadata` from `message.new` / `message.updated` events on this
+        socket only.
       security: []
       parameters:
         - name: token
@@ -2897,6 +3069,13 @@ paths:
           description: Session token from login/register.
           schema:
             type: string
+        - name: compact
+          in: query
+          required: false
+          description: '`1` strips `raw_metadata` from message events.'
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "101":
           description: Switching protocols
@@ -4280,6 +4459,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Chat"
+        has_more:
+          type: boolean
+          description: Present when `limit` was supplied and more chats remain.
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor to pass back as `cursor`.
 
     LeaveChatResponse:
       type: object
@@ -4713,6 +4898,12 @@ components:
         server_time:
           type: string
           format: date-time
+        has_more:
+          type: boolean
+          description: True when more chats exist beyond `chat_limit`.
+        contacts_has_more:
+          type: boolean
+          description: True when more contacts exist beyond `contacts_limit`.
 
     SyncResponse:
       type: object

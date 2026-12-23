@@ -620,6 +620,8 @@ const SMS_COMMAND_COLUMNS: &str = "id, device_id, chat_id, message_id, client_id
 /// Longest thumbnail edge in pixels.
 const THUMBNAIL_MAX_EDGE: u32 = 512;
 const THUMBNAIL_JPEG_QUALITY: u8 = 78;
+/// Cached downscaled thumbnail widths the API serves (`512` reuses `.thumb`).
+const THUMBNAIL_VARIANT_WIDTHS: [u32; 2] = [128, 256];
 
 /* ------------------------------------------------------------------------- */
 /* Filesystem helpers                                                        */
@@ -822,6 +824,21 @@ impl UserPaths {
             .map(|key| self.avatar_dir().join(format!("sender-{key}.jpg")))
     }
 
+    /// Cached downscaled chat avatar (`s` is validated to 64/128/256).
+    #[must_use]
+    pub fn avatar_variant_file(&self, chat_id: &str, size: u32) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.s{size}.jpg")))
+    }
+
+    /// Cached downscaled group-sender avatar (`s` is validated to 64/128/256).
+    #[must_use]
+    pub fn sender_avatar_variant_file(&self, remote_id: &str, size: u32) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.s{size}.jpg")))
+    }
+
     #[must_use]
     pub fn sender_avatar_missing_file(&self, remote_id: &str) -> Option<PathBuf> {
         Self::sender_avatar_key(remote_id)
@@ -891,6 +908,16 @@ impl UserPaths {
         let stem = self.media_file(media_id)?;
         let mut name = stem.file_name()?.to_os_string();
         name.push(".thumb");
+        Some(self.media_dir().join(name))
+    }
+
+    /// Path for a cached downscaled thumbnail variant (`w` is validated by the
+    /// API to one of 128/256/512; 512 reuses the base `.thumb` file).
+    #[must_use]
+    pub fn media_thumbnail_variant_file(&self, media_id: &str, width: u32) -> Option<PathBuf> {
+        let stem = self.media_file(media_id)?;
+        let mut name = stem.file_name()?.to_os_string();
+        name.push(format!(".thumb.w{width}"));
         Some(self.media_dir().join(name))
     }
 
@@ -1226,6 +1253,8 @@ pub const AVATAR_TRANSIENT_MISS_TTL: Duration = Duration::from_secs(90);
 /// Longer window for a bridge's explicit "no avatar" answer. Still expires so
 /// a privacy change or newly uploaded photo eventually appears.
 pub const AVATAR_NO_AVATAR_MISS_TTL: Duration = Duration::from_secs(30 * 60);
+/// Allowed cached avatar downscale sizes (`?s=` on avatar routes).
+pub const AVATAR_VARIANT_SIZES: [u32; 3] = [64, 128, 256];
 
 impl UserStorage {
     async fn open(user: &User, key: Option<UserKey>, data_dir: &Path) -> Result<Self, AppError> {
@@ -1609,16 +1638,37 @@ impl UserStorage {
 
     /// Chats updated at or after `since_ms`, oldest first. Used by `/sync`.
     pub async fn chats_since(&self, since_ms: i64, limit: u32) -> Result<Vec<Chat>, AppError> {
-        let limit = i64::from(limit.clamp(1, 500));
-        let query = format!(
-            "SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= ? AND left_at IS NULL \
-             ORDER BY updated_at ASC, id ASC LIMIT ?"
-        );
-        let rows = sqlx::query(&query)
-            .bind(since_ms)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await?;
+        self.chats_since_filtered(since_ms, limit.min(500), None)
+            .await
+    }
+
+    /// [`Self::chats_since`] with an optional targeted `chat_ids` filter and a
+    /// page bound large enough for `limit + 1` `has_more` probes.
+    pub async fn chats_since_filtered(
+        &self,
+        since_ms: i64,
+        limit: u32,
+        chat_ids: Option<&[Uuid]>,
+    ) -> Result<Vec<Chat>, AppError> {
+        let limit = i64::from(limit.clamp(1, 1000));
+        let mut sql =
+            format!("SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= ? AND left_at IS NULL");
+        if let Some(ids) = chat_ids {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            sql.push_str(" AND id IN (");
+            sql.push_str(&vec!["?"; ids.len()].join(","));
+            sql.push(')');
+        }
+        sql.push_str(" ORDER BY updated_at ASC, id ASC LIMIT ?");
+        let mut query = sqlx::query(&sql).bind(since_ms);
+        if let Some(ids) = chat_ids {
+            for id in ids {
+                query = query.bind(id.to_string());
+            }
+        }
+        let rows = query.bind(limit).fetch_all(&self.pool).await?;
         rows.iter().map(chat_from_row).collect()
     }
 
@@ -1629,15 +1679,36 @@ impl UserStorage {
         since_ms: i64,
         limit: u32,
     ) -> Result<Vec<(String, i64)>, AppError> {
-        let limit = i64::from(limit.clamp(1, 500));
-        let rows = sqlx::query(
-            "SELECT chat_id, deleted_at FROM chat_deletions WHERE deleted_at >= ? \
-             ORDER BY deleted_at ASC, chat_id ASC LIMIT ?",
-        )
-        .bind(since_ms)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
+        self.deleted_chats_since_filtered(since_ms, limit.min(500), None)
+            .await
+    }
+
+    /// [`Self::deleted_chats_since`] with an optional `chat_ids` filter.
+    pub async fn deleted_chats_since_filtered(
+        &self,
+        since_ms: i64,
+        limit: u32,
+        chat_ids: Option<&[Uuid]>,
+    ) -> Result<Vec<(String, i64)>, AppError> {
+        let limit = i64::from(limit.clamp(1, 1000));
+        let mut sql =
+            String::from("SELECT chat_id, deleted_at FROM chat_deletions WHERE deleted_at >= ?");
+        if let Some(ids) = chat_ids {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            sql.push_str(" AND chat_id IN (");
+            sql.push_str(&vec!["?"; ids.len()].join(","));
+            sql.push(')');
+        }
+        sql.push_str(" ORDER BY deleted_at ASC, chat_id ASC LIMIT ?");
+        let mut query = sqlx::query(&sql).bind(since_ms);
+        if let Some(ids) = chat_ids {
+            for id in ids {
+                query = query.bind(id.to_string());
+            }
+        }
+        let rows = query.bind(limit).fetch_all(&self.pool).await?;
         let mut deletions = Vec::with_capacity(rows.len());
         for row in rows {
             deletions.push((
@@ -2514,16 +2585,36 @@ impl UserStorage {
         since_ms: i64,
         limit: u32,
     ) -> Result<Vec<Message>, AppError> {
+        self.messages_since_filtered(since_ms, limit.min(1000), None)
+            .await
+    }
+
+    /// [`Self::messages_since`] with an optional targeted `chat_ids` filter and
+    /// room for a `limit + 1` `has_more` probe.
+    pub async fn messages_since_filtered(
+        &self,
+        since_ms: i64,
+        limit: u32,
+        chat_ids: Option<&[Uuid]>,
+    ) -> Result<Vec<Message>, AppError> {
         let limit = i64::from(limit.clamp(1, 1000));
-        let query = format!(
-            "{MESSAGE_SELECT} WHERE m.updated_at >= ? AND m.hidden_at IS NULL \
-             ORDER BY m.updated_at ASC, m.id ASC LIMIT ?"
-        );
-        let rows = sqlx::query(&query)
-            .bind(since_ms)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await?;
+        let mut sql = format!("{MESSAGE_SELECT} WHERE m.updated_at >= ? AND m.hidden_at IS NULL");
+        if let Some(ids) = chat_ids {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            sql.push_str(" AND m.chat_id IN (");
+            sql.push_str(&vec!["?"; ids.len()].join(","));
+            sql.push(')');
+        }
+        sql.push_str(" ORDER BY m.updated_at ASC, m.id ASC LIMIT ?");
+        let mut query = sqlx::query(&sql).bind(since_ms);
+        if let Some(ids) = chat_ids {
+            for id in ids {
+                query = query.bind(id.to_string());
+            }
+        }
+        let rows = query.bind(limit).fetch_all(&self.pool).await?;
         let mut messages = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut message = self.message_from_row(row)?;
@@ -4571,6 +4662,78 @@ impl UserStorage {
         Ok(Some((mime.to_owned(), plaintext)))
     }
 
+    /// Read a cached downscaled thumbnail variant (`w != 512`). Returns
+    /// `Ok(None)` when the media has no thumbnail or the variant has not been
+    /// generated yet. Variants are encrypted with an AAD bound to the size.
+    pub async fn read_media_thumbnail_variant(
+        &self,
+        id: Uuid,
+        width: u32,
+    ) -> Result<Option<(String, Vec<u8>)>, AppError> {
+        if width == THUMBNAIL_MAX_EDGE {
+            return self.read_media_thumbnail(id).await;
+        }
+        let available: Option<i64> =
+            sqlx::query_scalar("SELECT thumbnail_available FROM media WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        if available.unwrap_or(0) == 0 {
+            return Ok(None);
+        }
+        let Some(path) = self
+            .paths
+            .media_thumbnail_variant_file(&id.to_string(), width)
+        else {
+            return Ok(None);
+        };
+        let stored = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let plaintext = match self.mode {
+            StorageMode::Plain => stored,
+            StorageMode::Encrypted => {
+                let record = format!("{id}.w{width}");
+                let aad = crypto::aad(&self.username, "media.thumbnail", &record);
+                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+                    AppError::internal(format_args!("could not decrypt thumbnail: {error}"))
+                })?
+            }
+        };
+        let mime = sniff_image_mime(&plaintext).unwrap_or("image/jpeg");
+        Ok(Some((mime.to_owned(), plaintext)))
+    }
+
+    /// Persist a generated downscaled thumbnail variant.
+    pub async fn store_media_thumbnail_variant(
+        &self,
+        id: Uuid,
+        width: u32,
+        bytes: &[u8],
+    ) -> Result<(), AppError> {
+        if width == THUMBNAIL_MAX_EDGE {
+            return Ok(());
+        }
+        let stored = match self.mode {
+            StorageMode::Plain => bytes.to_vec(),
+            StorageMode::Encrypted => {
+                let record = format!("{id}.w{width}");
+                let aad = crypto::aad(&self.username, "media.thumbnail", &record);
+                crypto::encrypt_file(self.key()?, &aad, bytes)
+            }
+        };
+        let Some(path) = self
+            .paths
+            .media_thumbnail_variant_file(&id.to_string(), width)
+        else {
+            return Ok(());
+        };
+        atomic_write_private(&path, &stored)?;
+        Ok(())
+    }
+
     pub async fn mark_media_viewed(
         &self,
         id: Uuid,
@@ -4601,8 +4764,14 @@ impl UserStorage {
     pub fn delete_media_file(&self, id: Uuid) -> Result<(), AppError> {
         let path = self.media_path(id)?;
         let mut targets = vec![path];
-        if let Some(thumbnail) = self.paths.media_thumbnail_file(&id.to_string()) {
+        let id_string = id.to_string();
+        if let Some(thumbnail) = self.paths.media_thumbnail_file(&id_string) {
             targets.push(thumbnail);
+        }
+        for width in THUMBNAIL_VARIANT_WIDTHS {
+            if let Some(variant) = self.paths.media_thumbnail_variant_file(&id_string, width) {
+                targets.push(variant);
+            }
         }
         for target in targets {
             match std::fs::remove_file(&target) {
@@ -4680,6 +4849,47 @@ impl UserStorage {
         if let Some(missing) = self.paths.avatar_missing_file(&chat_id.to_string()) {
             let _ = std::fs::remove_file(missing);
         }
+        self.remove_avatar_variants(chat_id);
+        Ok(atomic_write_private(&path, bytes)?)
+    }
+
+    fn remove_avatar_variants(&self, chat_id: Uuid) {
+        for size in AVATAR_VARIANT_SIZES {
+            if let Some(path) = self.paths.avatar_variant_file(&chat_id.to_string(), size) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    fn read_fresh_avatar_file(path: &Path) -> Option<Vec<u8>> {
+        let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        if age > Duration::from_secs(7 * 24 * 60 * 60) {
+            return None;
+        }
+        std::fs::read(path).ok()
+    }
+
+    pub fn cached_avatar_variant(&self, chat_id: Uuid, size: u32) -> Option<Vec<u8>> {
+        let path = self.paths.avatar_variant_file(&chat_id.to_string(), size)?;
+        Self::read_fresh_avatar_file(&path)
+    }
+
+    pub fn store_avatar_variant(
+        &self,
+        chat_id: Uuid,
+        size: u32,
+        bytes: &[u8],
+    ) -> Result<(), AppError> {
+        let path = self
+            .paths
+            .avatar_variant_file(&chat_id.to_string(), size)
+            .ok_or_else(|| AppError::internal("invalid chat id"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         Ok(atomic_write_private(&path, bytes)?)
     }
 
@@ -4734,6 +4944,7 @@ impl UserStorage {
         if let Some(path) = self.paths.avatar_file(&chat_id.to_string()) {
             let _ = std::fs::remove_file(path);
         }
+        self.remove_avatar_variants(chat_id);
         self.clear_avatar_missing(chat_id);
     }
 
@@ -4785,6 +4996,32 @@ impl UserStorage {
         }
         if let Some(missing) = self.paths.sender_avatar_missing_file(remote_id) {
             let _ = std::fs::remove_file(missing);
+        }
+        for size in AVATAR_VARIANT_SIZES {
+            if let Some(variant) = self.paths.sender_avatar_variant_file(remote_id, size) {
+                let _ = std::fs::remove_file(variant);
+            }
+        }
+        Ok(atomic_write_private(&path, bytes)?)
+    }
+
+    pub fn cached_sender_avatar_variant(&self, remote_id: &str, size: u32) -> Option<Vec<u8>> {
+        let path = self.paths.sender_avatar_variant_file(remote_id, size)?;
+        Self::read_fresh_avatar_file(&path)
+    }
+
+    pub fn store_sender_avatar_variant(
+        &self,
+        remote_id: &str,
+        size: u32,
+        bytes: &[u8],
+    ) -> Result<(), AppError> {
+        let path = self
+            .paths
+            .sender_avatar_variant_file(remote_id, size)
+            .ok_or_else(|| AppError::internal("invalid sender id"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
         Ok(atomic_write_private(&path, bytes)?)
     }
@@ -5481,7 +5718,17 @@ impl UserStorage {
         since_ms: i64,
         limit: u32,
     ) -> Result<Vec<Contact>, AppError> {
-        let limit = i64::from(limit.clamp(1, 500));
+        self.contacts_since_limited(since_ms, limit.min(500)).await
+    }
+
+    /// [`Self::contacts_since`] with a page bound large enough for a
+    /// `limit + 1` `has_more` probe.
+    pub async fn contacts_since_limited(
+        &self,
+        since_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<Contact>, AppError> {
+        let limit = i64::from(limit.clamp(1, 1000));
         let rows = sqlx::query(
             "SELECT id, remote_id, name, nickname, phone_number, avatar_url, updated_at \
              FROM contacts WHERE updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT ?",

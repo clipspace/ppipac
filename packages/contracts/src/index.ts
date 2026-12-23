@@ -816,6 +816,10 @@ export interface ChatParticipantsResponse {
 
 export interface ChatsResponse {
   chats: Chat[];
+  /** Present when `limit` was supplied and more chats remain. */
+  has_more?: boolean;
+  /** Opaque cursor to pass as `cursor` with the same filters/limit. */
+  next_cursor?: string | null;
 }
 
 /** Open (or reuse) a 1:1 ppipac room with another account on this instance. */
@@ -998,7 +1002,7 @@ export interface RemindersResponse {
  */
 export type InternalUpdatedAt = string;
 
-/** One-request client bootstrap. `chats` holds at most the first 500 entries. */
+/** One-request client bootstrap. `chats` holds at most `chat_limit` entries (default/max 500). */
 export interface BootstrapResponse {
   user: User;
   chats: ChatWithLastMessage[];
@@ -1007,6 +1011,23 @@ export interface BootstrapResponse {
   /** RFC 3339 with milliseconds; pass as `since` to `/sync`. */
   cursor: string;
   server_time: string;
+  /** True when more chats exist beyond `chat_limit`; page with `/chats`. */
+  has_more?: boolean;
+  /** True when more contacts exist beyond `contacts_limit`. */
+  contacts_has_more?: boolean;
+}
+
+/** Query parameters for `GET /api/v1/bootstrap`. */
+export interface BootstrapQuery {
+  /** Clamped to 1..500; default 500. */
+  chat_limit?: number;
+  /** Clamped to 1..5000; default 5000. */
+  contacts_limit?: number;
+  /**
+   * `1` strips `raw_metadata` from each nested last message and drops its
+   * `reads` and `reactions` (inbox preview fields stay).
+   */
+  compact?: boolean | 0 | 1 | "0" | "1";
 }
 
 /**
@@ -1022,7 +1043,7 @@ export interface SyncResponse {
   whatsapp: WhatsAppStatus;
   /** Max `updated_at` among returned rows, or `since` when nothing changed. */
   cursor: string;
-  /** True when the 500-message cap was hit; page with `cursor`. */
+  /** True when any collection was truncated; page with `cursor`. */
   has_more: boolean;
   /**
    * Chats that no longer exist (merged LID aliases, deleted accounts). They
@@ -1035,6 +1056,25 @@ export interface SyncResponse {
 export interface SyncQuery {
   /** RFC 3339 timestamp, normally the previous response's `cursor`. */
   since: string;
+  /** Max rows per collection per page; clamped to 1..500 (default 500). */
+  limit?: number;
+  /** `1` omits `raw_metadata` from returned messages (all other fields stay). */
+  compact?: boolean | 0 | 1 | "0" | "1";
+  /** `messages=0` returns chats/contacts/deletions only. */
+  messages?: boolean | 0 | 1 | "0" | "1";
+  /** Comma-separated chat UUIDs (max 100) for targeted sync. */
+  chat_ids?: string;
+}
+
+/** Query parameters for `GET /api/v1/chats` pagination. */
+export interface ChatsQuery {
+  source?: string;
+  account_id?: string;
+  include_snoozed?: boolean | 0 | 1 | "0" | "1";
+  /** Clamped to 1..500; omit to keep the legacy full list. */
+  limit?: number;
+  /** Opaque cursor from a previous `next_cursor`. */
+  cursor?: string;
 }
 
 export type Direction = "incoming" | "outgoing";
@@ -1289,6 +1329,14 @@ export interface SavedMessages {
   next_offset: number | null;
 }
 
+export interface SavedMessagesQuery {
+  limit?: number;
+  offset?: number;
+  include_deleted?: boolean;
+  /** `1` omits `raw_metadata` from each message. */
+  compact?: boolean | 0 | 1 | "0" | "1";
+}
+
 /* ------------------------------------------------------------------------- */
 /* Rules engine                                                              */
 /* ------------------------------------------------------------------------- */
@@ -1472,6 +1520,8 @@ export type MessageListQuery = {
   limit?: number;
   include_deleted?: "1";
   thread_id?: string;
+  /** `1` omits `raw_metadata` from each message. */
+  compact?: boolean | 0 | 1 | "0" | "1";
 };
 
 /** Chat metadata attached to search results so they render without a chat list. */
@@ -1537,6 +1587,8 @@ export interface SearchQuery {
   limit?: number;
   offset?: number;
   include_deleted?: boolean;
+  /** `1` omits `raw_metadata` from each message. */
+  compact?: boolean | 0 | 1 | "0" | "1";
 }
 
 /** A message plus its nearest neighbours in the same chat. */
@@ -1609,6 +1661,20 @@ export interface ChatMediaPage {
   /** Opaque cursor to pass as `before` for the next page. */
   next_cursor: string | null;
   counts: ChatMediaCounts;
+}
+
+/**
+ * Authenticated playback query for media byte routes. `w` on the thumbnail
+ * route is one of 128/256/512 (default 512).
+ */
+export interface ThumbnailQuery {
+  w?: 128 | 256 | 512;
+}
+
+/** Authenticated group-sender avatar route (`s` is 64/128/256). */
+export interface SenderAvatarQuery {
+  s?: 64 | 128 | 256;
+  refresh?: boolean | 0 | 1 | "0" | "1";
 }
 
 export interface ChatMediaQuery {

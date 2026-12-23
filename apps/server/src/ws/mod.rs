@@ -20,6 +20,9 @@ use crate::state::AppState;
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
     pub token: Option<String>,
+    /// `compact=1` strips provider `raw_metadata` from message events on this
+    /// socket; other clients keep the full payload.
+    pub compact: Option<String>,
 }
 
 /// Validate the query token before the upgrade requirements are checked, so a
@@ -27,6 +30,7 @@ pub struct WsQuery {
 pub struct WsAuth {
     pub user_id: Uuid,
     pub token_hash: [u8; 32],
+    pub compact: bool,
 }
 
 impl FromRequestParts<Arc<AppState>> for WsAuth {
@@ -45,9 +49,14 @@ impl FromRequestParts<Arc<AppState>> for WsAuth {
             .filter(|token| !token.is_empty())
             .ok_or_else(|| AppError::unauthorized("missing session token"))?;
         let session = state.auth.validate_token(token).await?;
+        let compact = query
+            .compact
+            .as_deref()
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
         Ok(Self {
             user_id: session.user.id,
             token_hash: session.token_hash,
+            compact,
         })
     }
 }
@@ -124,15 +133,45 @@ pub async fn handler(
     WsAuth {
         user_id,
         token_hash,
+        compact,
     }: WsAuth,
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, AppError> {
     let hub = state.ws.clone();
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, hub, user_id, token_hash)))
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, hub, user_id, token_hash, compact)))
 }
 
-async fn handle_socket(mut socket: WebSocket, hub: WsHub, user_id: Uuid, token_hash: [u8; 32]) {
+/// Strip `raw_metadata` from message event payloads for a compact socket.
+/// Other event types pass through unchanged; malformed payloads are forwarded
+/// verbatim so a formatting change cannot drop an event.
+fn compact_event_payload(payload: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return payload.to_owned();
+    };
+    let kind = value.get("type").and_then(serde_json::Value::as_str);
+    if matches!(kind, Some("message.new" | "message.updated")) {
+        if let Some(message) = value
+            .get_mut("data")
+            .and_then(|data| data.get_mut("message"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if message.remove("raw_metadata").is_none() {
+                return payload.to_owned();
+            }
+            return value.to_string();
+        }
+    }
+    payload.to_owned()
+}
+
+async fn handle_socket(
+    mut socket: WebSocket,
+    hub: WsHub,
+    user_id: Uuid,
+    token_hash: [u8; 32],
+    compact: bool,
+) {
     let ready = serde_json::json!({
         "type": "ready",
         "data": {
@@ -176,7 +215,12 @@ async fn handle_socket(mut socket: WebSocket, hub: WsHub, user_id: Uuid, token_h
             event = events.recv() => {
                 match event {
                     Ok(event) if event.user_id == user_id => {
-                        if socket.send(Message::Text(event.payload.into())).await.is_err() {
+                        let payload = if compact {
+                            compact_event_payload(&event.payload)
+                        } else {
+                            event.payload
+                        };
+                        if socket.send(Message::Text(payload.into())).await.is_err() {
                             break;
                         }
                     }
@@ -204,4 +248,32 @@ fn is_ping(text: &str) -> bool {
                 .map(str::to_owned)
         })
         .is_some_and(|kind| kind == "ping")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compact_event_payload;
+
+    #[test]
+    fn compact_event_payload_strips_message_raw_metadata_only_for_compact_sockets() {
+        let payload = serde_json::json!({
+            "type": "message.new",
+            "data": {
+                "message": {
+                    "id": "m1",
+                    "text": "hello",
+                    "raw_metadata": {"huge": "x".repeat(1024)}
+                }
+            }
+        })
+        .to_string();
+        let compacted: serde_json::Value =
+            serde_json::from_str(&compact_event_payload(&payload)).expect("json");
+        assert!(compacted["data"]["message"].get("raw_metadata").is_none());
+        assert_eq!(compacted["data"]["message"]["text"], "hello");
+
+        let other = serde_json::json!({"type": "chat.updated", "data": {}}).to_string();
+        assert_eq!(compact_event_payload(&other), other);
+        assert_eq!(compact_event_payload("not json"), "not json");
+    }
 }

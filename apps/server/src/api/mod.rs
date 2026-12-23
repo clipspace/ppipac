@@ -12,9 +12,12 @@ use axum::body::Body;
 use axum::extract::multipart::Multipart;
 use axum::extract::Extension;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG};
+use axum::http::header::{
+    ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE,
+};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -66,9 +69,17 @@ const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const CREDS_MAX_BYTES: usize = 2 * 1024 * 1024;
 const BRIDGE_READ_LIMIT: u32 = 200;
 /// Bootstrap is the first chat-list page; clients use `/chats` for more.
-const BOOTSTRAP_CHAT_LIMIT: usize = 500;
+const BOOTSTRAP_CHAT_LIMIT: u32 = 500;
+const BOOTSTRAP_DEFAULT_CONTACTS_LIMIT: u32 = 5_000;
 /// Maximum number of changed messages returned by one `/sync` call.
 const SYNC_MESSAGE_LIMIT: u32 = 500;
+const SYNC_MAX_CHAT_IDS: usize = 100;
+const CHATS_PAGE_MAX_LIMIT: u32 = 500;
+/// Allowed `?w=` values on `GET /media/{id}/thumbnail` (512 reuses `.thumb`).
+const THUMBNAIL_VARIANT_WIDTHS: [u32; 3] = [128, 256, 512];
+/// Conservative server-side upload normalization caps for public photo uploads.
+const UPLOAD_IMAGE_MAX_EDGE: u32 = 4096;
+const UPLOAD_IMAGE_RECOMPRESS_BYTES: usize = 2 * 1024 * 1024;
 
 /// Build the public HTTP router and the internal bridge router.
 pub fn router(state: Arc<AppState>) -> Router {
@@ -930,6 +941,58 @@ fn parse_optional_flag(value: Option<&str>) -> bool {
     value.is_some_and(parse_flag)
 }
 
+/// `compact=1` omits provider `raw_metadata` from message rows; all other
+/// fields (ids, media references, timestamps, status, reactions) stay.
+fn strip_message_raw_metadata(message: &mut Message) {
+    message.raw_metadata = None;
+}
+
+fn compact_messages(messages: &mut [Message]) {
+    for message in messages {
+        strip_message_raw_metadata(message);
+    }
+}
+
+/// Bootstrap's compact chat-row last message also drops read receipts and
+/// reactions, which the inbox preview never needs.
+fn strip_bootstrap_last_message(message: &mut Message) {
+    strip_message_raw_metadata(message);
+    message.reads.clear();
+    message.reactions.clear();
+}
+
+/// Parse `chat_ids=uuid,uuid,...` for targeted `/sync`. Bounded so one request
+/// cannot turn into an unbounded SQL `IN (...)` list.
+fn parse_sync_chat_ids(value: Option<&str>) -> Result<Option<Vec<Uuid>>, AppError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(AppError::bad_request(
+            "chat_ids must be comma-separated UUIDs",
+        ));
+    }
+    if parts.len() > SYNC_MAX_CHAT_IDS {
+        return Err(AppError::bad_request(format!(
+            "too many chat_ids (max {SYNC_MAX_CHAT_IDS})"
+        )));
+    }
+    let mut ids = Vec::with_capacity(parts.len());
+    for part in parts {
+        let id = Uuid::parse_str(part)
+            .map_err(|_| AppError::bad_request("chat_ids must be comma-separated UUIDs"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(Some(ids))
+}
+
 fn media_kind_to_message_kind(kind: MediaKind) -> MessageKind {
     match kind {
         MediaKind::Image => MessageKind::Image,
@@ -957,13 +1020,149 @@ fn bridge_media_kind(kind: MediaKind, voice_note: bool) -> String {
 }
 
 fn bytes_response(media: &Media, bytes: Vec<u8>) -> Response {
+    media_bytes_response(media, bytes, None)
+}
+
+fn media_bytes_response(media: &Media, bytes: Vec<u8>, range: Option<&HeaderValue>) -> Response {
+    let total = bytes.len();
+    let header = |response: &mut Response| {
+        let content_type = HeaderValue::from_str(&media.mime_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        response.headers_mut().insert(CONTENT_TYPE, content_type);
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response.headers_mut().insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        response
+            .headers_mut()
+            .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        response
+            .headers_mut()
+            .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        // Only render media types that are safe inline; everything else is a
+        // download so the API origin cannot serve HTML/script content.
+        let safe_inline = media.mime_type.starts_with("image/")
+            || media.mime_type.starts_with("video/")
+            || media.mime_type.starts_with("audio/");
+        if !safe_inline {
+            response.headers_mut().insert(
+                "content-disposition",
+                HeaderValue::from_static("attachment"),
+            );
+        }
+    };
+    let range_result = range
+        .and_then(|value| value.to_str().ok())
+        .map(|range| parse_byte_range(range, total));
+    match range_result {
+        Some(Some(Ok((start, end)))) => {
+            let length = end - start + 1;
+            let mut response = Body::from(bytes[start..=end].to_vec()).into_response();
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                response.headers_mut().insert(CONTENT_RANGE, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+                response.headers_mut().insert(CONTENT_LENGTH, value);
+            }
+            header(&mut response);
+            return response;
+        }
+        Some(Some(Err(()))) => {
+            let mut unsatisfied = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                unsatisfied.headers_mut().insert(CONTENT_RANGE, value);
+            }
+            header(&mut unsatisfied);
+            return unsatisfied;
+        }
+        // Malformed or multi-range requests fall back to the full body, which
+        // is allowed for single-range servers and keeps the view-once flow
+        // simple.
+        Some(None) | None => {}
+    }
     let mut response = Body::from(bytes).into_response();
-    let content_type = HeaderValue::from_str(&media.mime_type)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    response.headers_mut().insert(CONTENT_TYPE, content_type);
+    header(&mut response);
+    response
+}
+
+/// Parse one `bytes=start-end` / `bytes=start-` / `bytes=-suffix` range.
+/// Outer `None` means "not a bytes range or a multi-range request"; outer
+/// `Some(Err(()))` means unsatisfiable (416).
+fn parse_byte_range(header: &str, total: usize) -> Option<Result<(usize, usize), ()>> {
+    let value = header.trim();
+    if !value
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bytes="))
+    {
+        return None;
+    }
+    let spec = &value[6..];
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_raw, end_raw) = spec.split_once('-')?;
+    let start_raw = start_raw.trim();
+    let end_raw = end_raw.trim();
+    if start_raw.is_empty() {
+        let suffix = end_raw.parse::<usize>().ok()?;
+        if suffix == 0 || total == 0 {
+            return Some(Err(()));
+        }
+        let start = total.saturating_sub(suffix);
+        return Some(Ok((start, total - 1)));
+    }
+    let start = start_raw.parse::<usize>().ok()?;
+    if start >= total {
+        return Some(Err(()));
+    }
+    let end = if end_raw.is_empty() {
+        total - 1
+    } else {
+        end_raw.parse::<usize>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end)))
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|raw| {
+            raw.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+            })
+        })
+}
+
+/// Shared conditional GET response for cacheable bytes (thumbnails, avatars):
+/// strong ETag, `Cache-Control`, `If-None-Match` → 304 without a body.
+fn cached_bytes_response(
+    headers: &HeaderMap,
+    mime_type: &str,
+    bytes: Vec<u8>,
+    cache_control: &'static str,
+) -> Response {
+    let etag = format!("\"{}\"", crypto::sha256_hex(&bytes));
+    let mut response = if if_none_match_matches(headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut response = Body::from(bytes).into_response();
+        if let Ok(value) = HeaderValue::from_str(mime_type) {
+            response.headers_mut().insert(CONTENT_TYPE, value);
+        }
+        response
+    };
     response
         .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
     response.headers_mut().insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -971,16 +1170,8 @@ fn bytes_response(media: &Media, bytes: Vec<u8>) -> Response {
     response
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    // Only render media types that are safe inline; everything else is a
-    // download so the API origin cannot serve HTML/script content.
-    let safe_inline = media.mime_type.starts_with("image/")
-        || media.mime_type.starts_with("video/")
-        || media.mime_type.starts_with("audio/");
-    if !safe_inline {
-        response.headers_mut().insert(
-            "content-disposition",
-            HeaderValue::from_static("attachment"),
-        );
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(ETAG, value);
     }
     response
 }
@@ -3019,6 +3210,17 @@ struct BootstrapResponse {
     whatsapp: WhatsAppStatus,
     cursor: String,
     server_time: String,
+    /// True when more chats exist beyond `chat_limit`; page with `/chats`.
+    has_more: bool,
+    /// True when more contacts exist beyond `contacts_limit`.
+    contacts_has_more: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BootstrapQuery {
+    chat_limit: Option<u32>,
+    contacts_limit: Option<u32>,
+    compact: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -3059,8 +3261,18 @@ async fn current_whatsapp_status(
 async fn bootstrap(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
+    Query(query): Query<BootstrapQuery>,
 ) -> Result<Json<BootstrapResponse>, AppError> {
     let user_id = session.user.id;
+    let compact = parse_optional_flag(query.compact.as_deref());
+    let chat_limit = query
+        .chat_limit
+        .unwrap_or(BOOTSTRAP_CHAT_LIMIT)
+        .clamp(1, BOOTSTRAP_CHAT_LIMIT);
+    let contacts_limit = query
+        .contacts_limit
+        .unwrap_or(BOOTSTRAP_DEFAULT_CONTACTS_LIMIT)
+        .clamp(1, BOOTSTRAP_DEFAULT_CONTACTS_LIMIT);
     let storage = state.storage_for(&session.user).await?;
     if let Err(error) =
         crate::sms::expire_stale_for_storage(&state, &storage, user_id, crate::models::now_ms())
@@ -3080,20 +3292,33 @@ async fn bootstrap(
     // newer than that row, and the row would be in neither the snapshot it
     // missed nor any delta — the inbox would skip it until the app restarts.
     let since = now();
-    let mut chats = Vec::new();
-    for ChatWithLastMessage { chat, last_message } in storage
-        .list_chats_with_last_message()
-        .await?
-        .into_iter()
-        .take(BOOTSTRAP_CHAT_LIMIT)
+    let mut summaries = storage.list_chats_with_last_message().await?;
+    let has_more = summaries.len() > usize::try_from(chat_limit).unwrap_or(usize::MAX);
+    if has_more {
+        summaries.truncate(usize::try_from(chat_limit).unwrap_or(usize::MAX));
+    }
+    let mut chats = Vec::with_capacity(summaries.len());
+    for ChatWithLastMessage {
+        chat,
+        mut last_message,
+    } in summaries
     {
+        if compact {
+            if let Some(message) = last_message.as_mut() {
+                strip_bootstrap_last_message(message);
+            }
+        }
         let native_polls = chat_native_polls(&state, user_id, &chat).await?;
         chats.push(ChatWithLastMessageDto {
             chat: ChatDto::new(chat, last_message.as_ref(), native_polls),
             last_message,
         });
     }
-    let contacts = storage.list_contacts().await?;
+    let mut contacts = storage.list_contacts().await?;
+    let contacts_has_more = contacts.len() > usize::try_from(contacts_limit).unwrap_or(usize::MAX);
+    if contacts_has_more {
+        contacts.truncate(usize::try_from(contacts_limit).unwrap_or(usize::MAX));
+    }
     let whatsapp = current_whatsapp_status(&state, user_id).await?;
 
     let cursor = rfc3339_ms(since);
@@ -3104,18 +3329,29 @@ async fn bootstrap(
         whatsapp,
         server_time: cursor.clone(),
         cursor,
+        has_more,
+        contacts_has_more,
     }))
 }
 
 #[derive(Debug, Deserialize)]
 struct SyncQuery {
     since: Option<String>,
+    limit: Option<u32>,
+    compact: Option<String>,
+    /// `messages=0` returns only chats, contacts and deletions.
+    messages: Option<String>,
+    /// Comma-separated chat UUIDs for targeted sync (max 100).
+    chat_ids: Option<String>,
 }
 
 /// Delta sync for reconnecting clients.
 ///
 /// Uses `updated_at >= since` on purpose: updates that share the cursor
 /// millisecond are returned again, and clients merge idempotently by id.
+/// `limit` bounds each collection per page (default/max 500); `has_more` is
+/// true when any collection was truncated. `messages=0` skips message rows and
+/// `chat_ids=` scopes messages/chats/deletions to those chats.
 async fn sync(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -3130,6 +3366,19 @@ async fn sync(
         .map_err(|_| AppError::bad_request("invalid since timestamp"))?
         .with_timezone(&Utc);
     let since_ms = since.timestamp_millis();
+    let compact = parse_optional_flag(query.compact.as_deref());
+    let include_messages = query
+        .messages
+        .as_deref()
+        .is_none_or(|value| parse_flag(value.trim()));
+    let explicit_limit = query.limit.is_some();
+    let limit = query
+        .limit
+        .unwrap_or(SYNC_MESSAGE_LIMIT)
+        .clamp(1, SYNC_MESSAGE_LIMIT);
+    let fetch_limit = limit.saturating_add(1);
+    let chat_ids = parse_sync_chat_ids(query.chat_ids.as_deref())?;
+    let chat_ids_slice = chat_ids.as_deref();
 
     let storage = state.storage_for(&session.user).await?;
     if let Err(error) = crate::sms::expire_stale_for_storage(
@@ -3149,46 +3398,114 @@ async fn sync(
         .expire_platform_mutes(crate::models::now_ms())
         .await?;
 
-    let mut messages = storage
-        .messages_since(since_ms, SYNC_MESSAGE_LIMIT + 1)
-        .await?;
-    let has_more = messages.len() > usize::try_from(SYNC_MESSAGE_LIMIT).unwrap_or(usize::MAX);
-    if has_more {
-        messages.truncate(usize::try_from(SYNC_MESSAGE_LIMIT).unwrap_or(usize::MAX));
+    let mut messages = if include_messages {
+        storage
+            .messages_since_filtered(since_ms, fetch_limit, chat_ids_slice)
+            .await?
+    } else {
+        Vec::new()
+    };
+    let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+    let has_more_messages = messages.len() > limit_usize;
+    let next_message_cursor = has_more_messages
+        .then(|| messages.get(limit_usize).map(|message| message.updated_at))
+        .flatten();
+    if has_more_messages {
+        messages.truncate(limit_usize);
+    }
+    let message_cursor = messages.iter().map(|message| message.updated_at).max();
+    if compact {
+        compact_messages(&mut messages);
     }
 
-    let changed_chats = storage.chats_since(since_ms, SYNC_MESSAGE_LIMIT).await?;
-    let deleted_chats = storage
-        .deleted_chats_since(since_ms, SYNC_MESSAGE_LIMIT)
+    let mut changed_chats = storage
+        .chats_since_filtered(since_ms, fetch_limit, chat_ids_slice)
         .await?;
-    let contacts = storage.contacts_since(since_ms, SYNC_MESSAGE_LIMIT).await?;
+    let has_more_chats = changed_chats.len() > limit_usize;
+    let next_chat_cursor = has_more_chats
+        .then(|| changed_chats.get(limit_usize).map(|chat| chat.updated_at))
+        .flatten();
+    if has_more_chats {
+        changed_chats.truncate(limit_usize);
+    }
+    let chat_cursor = changed_chats.iter().map(|chat| chat.updated_at).max();
+
+    let mut deleted_chats = storage
+        .deleted_chats_since_filtered(since_ms, fetch_limit, chat_ids_slice)
+        .await?;
+    let has_more_deletions = deleted_chats.len() > limit_usize;
+    let next_deletion_cursor = has_more_deletions
+        .then(|| {
+            deleted_chats
+                .get(limit_usize)
+                .map(|(_, deleted_at)| *deleted_at)
+                .and_then(DateTime::from_timestamp_millis)
+        })
+        .flatten();
+    if has_more_deletions {
+        deleted_chats.truncate(limit_usize);
+    }
+    let deletion_cursor = deleted_chats
+        .iter()
+        .map(|(_, deleted_at)| *deleted_at)
+        .max()
+        .and_then(DateTime::from_timestamp_millis);
+
+    let mut contacts = storage
+        .contacts_since_limited(since_ms, fetch_limit)
+        .await?;
+    let has_more_contacts = contacts.len() > limit_usize;
+    let next_contact_cursor = has_more_contacts
+        .then(|| contacts.get(limit_usize).map(|contact| contact.updated_at))
+        .flatten();
+    if has_more_contacts {
+        contacts.truncate(limit_usize);
+    }
+    let contact_cursor = contacts.iter().map(|contact| contact.updated_at).max();
+
     let whatsapp = current_whatsapp_status(&state, session.user.id).await?;
 
     let mut chats = Vec::with_capacity(changed_chats.len());
     for chat in changed_chats {
         chats.push(chat_dto(&state, session.user.id, &storage, chat).await?);
     }
+    let chat_cursor = chat_cursor.max(chats.iter().map(|chat| chat.chat.updated_at).max());
 
-    // When the message cap is hit, the cursor must stay on the newest message
-    // we actually returned so the next page does not skip changes.
-    let message_cursor = messages.iter().map(|message| message.updated_at).max();
-    let deletion_cursor = deleted_chats
-        .iter()
-        .map(|(_, deleted_at)| *deleted_at)
-        .max()
-        .and_then(DateTime::from_timestamp_millis);
-    let other_cursor = chats
-        .iter()
-        .map(|chat| chat.chat.updated_at)
-        .chain(contacts.iter().map(|contact| contact.updated_at))
-        .chain(deletion_cursor)
-        .max();
+    let has_more = has_more_messages || has_more_chats || has_more_contacts || has_more_deletions;
+    let other_cursor = chat_cursor.max(contact_cursor).max(deletion_cursor);
+    // If any stream was truncated, the cursor may only advance to the oldest
+    // of the truncated streams' newest returned rows so no unreturned row is
+    // skipped; the next page re-sends later rows from other streams
+    // idempotently. When nothing was truncated, advance over everything.
+    //
+    // With an explicit `limit`, a truncated stream also knows the timestamp of
+    // the first row it did not return. Advancing the cursor to that timestamp
+    // (when it is strictly newer) keeps `>= since` and avoids re-returning a
+    // full page at the boundary row, so small limits (even `limit=1`) loop.
     let cursor_at = if has_more {
-        message_cursor
+        let advance = |has_more: bool, max: Option<DateTime<Utc>>, next: Option<DateTime<Utc>>| {
+            if !has_more {
+                return None;
+            }
+            if explicit_limit {
+                match (max, next) {
+                    (Some(max), Some(next)) if next > max => Some(next),
+                    (max, _) => max,
+                }
+            } else {
+                max
+            }
+        };
+        let truncated = [
+            advance(has_more_messages, message_cursor, next_message_cursor),
+            advance(has_more_chats, chat_cursor, next_chat_cursor),
+            advance(has_more_contacts, contact_cursor, next_contact_cursor),
+            advance(has_more_deletions, deletion_cursor, next_deletion_cursor),
+        ];
+        truncated.into_iter().flatten().min().unwrap_or(since)
     } else {
-        message_cursor.max(other_cursor)
-    }
-    .unwrap_or(since);
+        message_cursor.max(other_cursor).unwrap_or(since)
+    };
 
     // Upserts win over deletions if an id ever appears in both sets: a live
     // chat must never be dropped by a stale tombstone.
@@ -3220,6 +3537,72 @@ async fn sync(
 #[derive(Debug, Serialize)]
 struct ChatsResponse {
     chats: Vec<ChatDto>,
+    /// Present when `limit` was supplied; omitted for the legacy full list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_more: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+}
+
+/// Sort key matching `/chats`: pinned desc, last activity desc (null last), id asc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChatSortKey {
+    pinned: bool,
+    last_message_at_ms: Option<i64>,
+    id: Uuid,
+}
+
+impl ChatSortKey {
+    fn from_chat(chat: &Chat) -> Self {
+        Self {
+            pinned: chat.pinned,
+            last_message_at_ms: chat.last_message_at.map(|at| at.timestamp_millis()),
+            id: chat.id,
+        }
+    }
+
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .pinned
+            .cmp(&self.pinned)
+            .then_with(|| {
+                self.last_message_at_ms
+                    .is_none()
+                    .cmp(&other.last_message_at_ms.is_none())
+            })
+            .then_with(|| other.last_message_at_ms.cmp(&self.last_message_at_ms))
+            .then_with(|| self.id.cmp(&other.id))
+    }
+
+    fn encode(&self) -> String {
+        format!(
+            "{}.{}.{}",
+            u8::from(self.pinned),
+            self.last_message_at_ms
+                .map_or_else(|| "-".to_owned(), |at| at.to_string()),
+            self.id
+        )
+    }
+
+    fn decode(raw: &str) -> Result<Self, AppError> {
+        let invalid = || AppError::bad_request("invalid cursor");
+        let mut parts = raw.splitn(3, '.');
+        let pinned = match parts.next().ok_or_else(invalid)? {
+            "0" => false,
+            "1" => true,
+            _ => return Err(invalid()),
+        };
+        let last_message_at_ms = match parts.next().ok_or_else(invalid)? {
+            "-" => None,
+            value => Some(value.parse::<i64>().map_err(|_| invalid())?),
+        };
+        let id = Uuid::parse_str(parts.next().ok_or_else(invalid)?).map_err(|_| invalid())?;
+        Ok(Self {
+            pinned,
+            last_message_at_ms,
+            id,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -3227,6 +3610,8 @@ struct ChatsQuery {
     source: Option<String>,
     account_id: Option<Uuid>,
     include_snoozed: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
 }
 
 async fn list_chats(
@@ -3259,19 +3644,50 @@ async fn list_chats(
             tracing::debug!(code = error.code(), "could not create the lobby chat");
         }
     }
-    let summaries = storage
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ChatSortKey::decode)
+        .transpose()?;
+    let mut summaries = storage
         .list_chats_with_last_message_filtered(
             source,
             query.account_id,
             parse_optional_flag(query.include_snoozed.as_deref()),
         )
         .await?;
+    if let Some(cursor) = cursor.as_ref() {
+        summaries.retain(|entry| {
+            cursor.compare(&ChatSortKey::from_chat(&entry.chat)) == std::cmp::Ordering::Less
+        });
+    }
+    let limit = query
+        .limit
+        .map(|limit| usize::try_from(limit.clamp(1, CHATS_PAGE_MAX_LIMIT)).unwrap_or(usize::MAX));
+    let page_requested = limit.is_some();
+    let has_more = limit.is_some_and(|limit| summaries.len() > limit);
+    if let Some(limit) = limit {
+        summaries.truncate(limit);
+    }
+    let next_cursor = has_more
+        .then(|| {
+            summaries
+                .last()
+                .map(|entry| ChatSortKey::from_chat(&entry.chat).encode())
+        })
+        .flatten();
     let mut chats = Vec::with_capacity(summaries.len());
     for ChatWithLastMessage { chat, last_message } in summaries {
         let native_polls = chat_native_polls(&state, session.user.id, &chat).await?;
         chats.push(ChatDto::new(chat, last_message.as_ref(), native_polls));
     }
-    Ok(Json(ChatsResponse { chats }))
+    Ok(Json(ChatsResponse {
+        chats,
+        has_more: page_requested.then_some(has_more),
+        next_cursor,
+    }))
 }
 
 async fn get_chat(
@@ -4835,6 +5251,7 @@ struct MessagesQuery {
     include_deleted: Option<String>,
     /// Restrict the page to one network thread. Requires `threads`.
     thread_id: Option<String>,
+    compact: Option<String>,
 }
 
 async fn list_messages(
@@ -4868,7 +5285,7 @@ async fn list_messages(
             ));
         }
     }
-    let page = storage
+    let mut page = storage
         .list_messages(
             id,
             query.before,
@@ -4877,6 +5294,9 @@ async fn list_messages(
             thread_id,
         )
         .await?;
+    if parse_optional_flag(query.compact.as_deref()) {
+        compact_messages(&mut page.messages);
+    }
     Ok(Json(page))
 }
 
@@ -6165,7 +6585,11 @@ async fn mark_all_chats_read(
     for chat in chats {
         updated.push(broadcast_chat(&state, &storage, session.user.id, chat).await?);
     }
-    Ok(Json(ChatsResponse { chats: updated }))
+    Ok(Json(ChatsResponse {
+        chats: updated,
+        has_more: None,
+        next_cursor: None,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -8514,6 +8938,7 @@ struct SearchQuery {
     limit: Option<u32>,
     offset: Option<u32>,
     include_deleted: Option<String>,
+    compact: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -8596,6 +9021,7 @@ async fn search_messages(
         until_ms: parse_time_filter(query.until.as_deref())?,
     };
     let include_deleted = parse_optional_flag(query.include_deleted.as_deref());
+    let compact = parse_optional_flag(query.compact.as_deref());
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).min(100_000);
     let needle = query.q.trim().to_owned();
@@ -8666,6 +9092,9 @@ async fn search_messages(
                         }
                         let has_more = messages.len() > limit_rows;
                         messages.truncate(limit_rows);
+                        if compact {
+                            compact_messages(&mut messages);
+                        }
                         return Ok(Json(SearchResponse {
                             messages,
                             snippets,
@@ -8722,6 +9151,9 @@ async fn search_messages(
             }
         }
     }
+    if compact {
+        compact_messages(&mut messages);
+    }
     Ok(Json(SearchResponse {
         messages,
         snippets,
@@ -8738,6 +9170,7 @@ async fn search_messages(
 struct MessageContextQuery {
     before: Option<u32>,
     after: Option<u32>,
+    compact: Option<String>,
 }
 
 async fn message_context(
@@ -8747,13 +9180,18 @@ async fn message_context(
     Query(query): Query<MessageContextQuery>,
 ) -> Result<Json<crate::models::MessageContext>, AppError> {
     let storage = state.storage_for(&session.user).await?;
-    let context = storage
+    let mut context = storage
         .message_context(
             id,
             query.before.unwrap_or(25).min(200),
             query.after.unwrap_or(25).min(200),
         )
         .await?;
+    if parse_optional_flag(query.compact.as_deref()) {
+        strip_message_raw_metadata(&mut context.message);
+        compact_messages(&mut context.before);
+        compact_messages(&mut context.after);
+    }
     Ok(Json(context))
 }
 
@@ -9064,6 +9502,7 @@ struct ExportQuery {
     format: Option<String>,
     include_deleted: Option<String>,
     include_media: Option<String>,
+    compact: Option<String>,
 }
 
 fn escape_html(value: &str) -> String {
@@ -9086,9 +9525,12 @@ async fn export_chat(
     // gate this used to carry was simply wrong.
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
-    let messages = storage
+    let mut messages = storage
         .export_messages(id, parse_optional_flag(query.include_deleted.as_deref()))
         .await?;
+    if parse_optional_flag(query.compact.as_deref()) {
+        compact_messages(&mut messages);
+    }
     let format = query.format.as_deref().unwrap_or("json");
     match format {
         "json" => Ok(Json(json!({"chat": chat, "messages": messages})).into_response()),
@@ -9141,6 +9583,7 @@ async fn export_account(
     let storage = state.storage_for(&session.user).await?;
     let include_deleted = query.include_deleted.as_deref().map_or(true, parse_flag);
     let include_media = parse_optional_flag(query.include_media.as_deref());
+    let compact = parse_optional_flag(query.compact.as_deref());
 
     let chats = storage.list_chats_with_last_message().await?;
     let mut exported = Vec::with_capacity(chats.len());
@@ -9148,9 +9591,12 @@ async fn export_account(
     let mut seen_media = std::collections::HashSet::new();
 
     for entry in chats {
-        let messages = storage
+        let mut messages = storage
             .export_messages(entry.chat.id, include_deleted)
             .await?;
+        if compact {
+            compact_messages(&mut messages);
+        }
         if include_media {
             for message in &messages {
                 let Some(media) = message.media.as_ref() else {
@@ -9244,6 +9690,7 @@ struct SavedQuery {
     limit: Option<u32>,
     offset: Option<u32>,
     include_deleted: Option<String>,
+    compact: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -9275,6 +9722,9 @@ async fn list_saved_messages(
     let has_more = messages.len() > usize::try_from(limit).unwrap_or(usize::MAX);
     if has_more {
         messages.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    }
+    if parse_optional_flag(query.compact.as_deref()) {
+        compact_messages(&mut messages);
     }
     let next_offset =
         has_more.then(|| offset.saturating_add(u32::try_from(messages.len()).unwrap_or(u32::MAX)));
@@ -9712,24 +10162,143 @@ async fn message_transcript(
 /* Chat avatars                                                              */
 /* ------------------------------------------------------------------------- */
 
-fn avatar_response(bytes: Vec<u8>) -> Response {
+fn avatar_response(headers: &HeaderMap, bytes: Vec<u8>) -> Response {
     // Bridged photos are JPEG; the assistant's bundled mark is a PNG.
-    let content_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else {
-        "image/jpeg"
+    let content_type = crate::storage::sniff_image_mime(&bytes).unwrap_or("image/jpeg");
+    cached_bytes_response(headers, content_type, bytes, "private, max-age=86400")
+}
+
+#[derive(Clone, Copy)]
+enum AvatarVariantTarget<'a> {
+    Chat(Uuid),
+    Sender(&'a str),
+}
+
+fn avatar_size_param(query: &HashMap<String, String>) -> Result<Option<u32>, AppError> {
+    let Some(raw) = query.get("s") else {
+        return Ok(None);
     };
-    (
-        [
-            (CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (
-                CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=86400"),
-            ),
-        ],
-        bytes,
-    )
-        .into_response()
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let size: u32 = raw
+        .parse()
+        .map_err(|_| AppError::bad_request("s must be 64, 128, or 256"))?;
+    if crate::storage::AVATAR_VARIANT_SIZES.contains(&size) {
+        Ok(Some(size))
+    } else {
+        Err(AppError::bad_request("s must be 64, 128, or 256"))
+    }
+}
+
+fn cached_avatar_variant_bytes(
+    storage: &UserStorage,
+    target: AvatarVariantTarget<'_>,
+    size: u32,
+) -> Option<Vec<u8>> {
+    match target {
+        AvatarVariantTarget::Chat(chat_id) => storage.cached_avatar_variant(chat_id, size),
+        AvatarVariantTarget::Sender(remote_id) => {
+            storage.cached_sender_avatar_variant(remote_id, size)
+        }
+    }
+}
+
+fn store_avatar_variant_bytes(
+    storage: &UserStorage,
+    target: AvatarVariantTarget<'_>,
+    size: u32,
+    bytes: &[u8],
+) -> Result<(), AppError> {
+    match target {
+        AvatarVariantTarget::Chat(chat_id) => storage.store_avatar_variant(chat_id, size, bytes),
+        AvatarVariantTarget::Sender(remote_id) => {
+            storage.store_sender_avatar_variant(remote_id, size, bytes)
+        }
+    }
+}
+
+/// Decode an image and shrink it to fit `max_edge` on both axes, preserving
+/// PNG alpha by keeping PNG for PNG sources and encoding JPEG otherwise.
+/// `Ok(None)` means the image already fits; `Err(())` means it could not be
+/// decoded and the caller should serve the original bytes.
+async fn shrink_image_fit(
+    bytes: Vec<u8>,
+    max_edge: u32,
+    quality: u8,
+) -> Result<Option<Vec<u8>>, ()> {
+    tokio::task::spawn_blocking(move || shrink_image_fit_blocking(&bytes, max_edge, quality))
+        .await
+        .map_err(|_| ())?
+}
+
+fn shrink_image_fit_blocking(
+    bytes: &[u8],
+    max_edge: u32,
+    quality: u8,
+) -> Result<Option<Vec<u8>>, ()> {
+    use image::ImageEncoder as _;
+
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| ())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|_| ())?;
+    if image.width() <= max_edge && image.height() <= max_edge {
+        return Ok(None);
+    }
+    let resized = image.thumbnail(max_edge.max(1), max_edge.max(1));
+    let mut output = Vec::new();
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let rgba = resized.to_rgba8();
+        image::codecs::png::PngEncoder::new(&mut output)
+            .write_image(
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|_| ())?;
+    } else {
+        let rgb = resized.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|_| ())?;
+    }
+    Ok(Some(output))
+}
+
+async fn apply_avatar_variant(
+    storage: &UserStorage,
+    target: AvatarVariantTarget<'_>,
+    size: Option<u32>,
+    base: Vec<u8>,
+) -> Vec<u8> {
+    let Some(size) = size else {
+        return base;
+    };
+    if let Some(cached) = cached_avatar_variant_bytes(storage, target, size) {
+        return cached;
+    }
+    match shrink_image_fit(base.clone(), size, 82).await {
+        Ok(Some(resized)) => {
+            if let Err(error) = store_avatar_variant_bytes(storage, target, size, &resized) {
+                tracing::debug!(%error, "could not cache avatar size variant");
+            }
+            resized
+        }
+        _ => base,
+    }
 }
 
 const AVATAR_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -9961,22 +10530,25 @@ async fn chat_avatar(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let size = avatar_size_param(&query)?;
     let storage = state.storage_for(&session.user).await?;
     let chat = storage
         .get_chat(id)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
-    Ok(avatar_response(
-        resolve_chat_avatar(
-            &state,
-            &session.user,
-            &storage,
-            &chat,
-            avatar_refresh_requested(&query),
-        )
-        .await?,
-    ))
+    let base = resolve_chat_avatar(
+        &state,
+        &session.user,
+        &storage,
+        &chat,
+        avatar_refresh_requested(&query),
+    )
+    .await?;
+    let bytes =
+        apply_avatar_variant(&storage, AvatarVariantTarget::Chat(chat.id), size, base).await;
+    Ok(avatar_response(&headers, bytes))
 }
 
 /// Clients append `v=N` to bust their own image cache, or `refresh=1` for an
@@ -10254,7 +10826,9 @@ async fn notify_chat_avatar(
     State(state): State<Arc<AppState>>,
     Path((user_id, chat_id, token)): Path<(Uuid, Uuid, String)>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let size = avatar_size_param(&query)?;
     let expected = notification_avatar_token(&state.config.bridge_token, user_id, chat_id);
     if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
         return Err(AppError::not_found("avatar not available"));
@@ -10270,16 +10844,17 @@ async fn notify_chat_avatar(
         .get_chat(chat_id)
         .await?
         .ok_or_else(|| AppError::not_found("avatar not available"))?;
-    Ok(avatar_response(
-        resolve_chat_avatar(
-            &state,
-            &user,
-            &storage,
-            &chat,
-            avatar_refresh_requested(&query),
-        )
-        .await?,
-    ))
+    let base = resolve_chat_avatar(
+        &state,
+        &user,
+        &storage,
+        &chat,
+        avatar_refresh_requested(&query),
+    )
+    .await?;
+    let bytes =
+        apply_avatar_variant(&storage, AvatarVariantTarget::Chat(chat.id), size, base).await;
+    Ok(avatar_response(&headers, bytes))
 }
 
 /// The sender's photo behind a notification banner.
@@ -10292,9 +10867,11 @@ async fn notify_sender_avatar(
     State(state): State<Arc<AppState>>,
     Path((user_id, chat_id, sender, token)): Path<(Uuid, Uuid, String, String)>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let unavailable = || AppError::not_found("avatar not available");
     let sender = hex_decode(&sender).ok_or_else(unavailable)?;
+    let size = avatar_size_param(&query)?;
     let expected = notification_sender_token(&state.config.bridge_token, user_id, chat_id, &sender);
     if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
         return Err(unavailable());
@@ -10306,17 +10883,18 @@ async fn notify_sender_avatar(
         .ok_or_else(unavailable)?;
     let storage = state.storage_for(&user).await?;
     let chat = storage.get_chat(chat_id).await?.ok_or_else(unavailable)?;
-    Ok(avatar_response(
-        resolve_sender_avatar(
-            &state,
-            &user,
-            &storage,
-            &chat,
-            &sender,
-            avatar_refresh_requested(&query),
-        )
-        .await?,
-    ))
+    let base = resolve_sender_avatar(
+        &state,
+        &user,
+        &storage,
+        &chat,
+        &sender,
+        avatar_refresh_requested(&query),
+    )
+    .await?;
+    let bytes =
+        apply_avatar_variant(&storage, AvatarVariantTarget::Sender(&sender), size, base).await;
+    Ok(avatar_response(&headers, bytes))
 }
 
 /// 24 hex characters (96 bits) of an HMAC over both ids: long enough that a
@@ -10497,8 +11075,11 @@ fn notification_picture_url(state: &AppState, user: &User, media: &MediaRef) -> 
 async fn notify_message_picture(
     State(state): State<Arc<AppState>>,
     Path((user_id, media_id, token)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let unavailable = || AppError::not_found("image not available");
+    let width = thumbnail_width_param(&query).map_err(|_| unavailable())?;
     let (expires_hex, signature) = token.split_once('.').ok_or_else(unavailable)?;
     let expires_at_ms = i64::from_str_radix(expires_hex, 16).map_err(|_| unavailable())?;
     let expected =
@@ -10534,19 +11115,15 @@ async fn notify_message_picture(
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(media_id).await? else {
         return Err(unavailable());
     };
-    let content_type = HeaderValue::from_str(&mime_type)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    Ok((
-        [
-            (CONTENT_TYPE, content_type),
-            (
-                CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=86400"),
-            ),
-        ],
+    let (mime_type, bytes) = thumbnail_variant_bytes(&storage, media_id, width, mime_type, bytes)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(cached_bytes_response(
+        &headers,
+        &mime_type,
         bytes,
-    )
-        .into_response())
+        "private, max-age=86400",
+    ))
 }
 
 /// A group participant's photo, shown next to their messages.
@@ -10559,23 +11136,26 @@ async fn sender_avatar(
     AuthUser(session): AuthUser,
     Path((id, sender)): Path<(Uuid, String)>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let size = avatar_size_param(&query)?;
     let storage = state.storage_for(&session.user).await?;
     let chat = storage
         .get_chat(id)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
-    Ok(avatar_response(
-        resolve_sender_avatar(
-            &state,
-            &session.user,
-            &storage,
-            &chat,
-            &sender,
-            avatar_refresh_requested(&query),
-        )
-        .await?,
-    ))
+    let base = resolve_sender_avatar(
+        &state,
+        &session.user,
+        &storage,
+        &chat,
+        &sender,
+        avatar_refresh_requested(&query),
+    )
+    .await?;
+    let bytes =
+        apply_avatar_variant(&storage, AvatarVariantTarget::Sender(&sender), size, base).await;
+    Ok(avatar_response(&headers, bytes))
 }
 
 /// The bytes behind [`sender_avatar`], cached on disk like the chat photo.
@@ -10968,14 +11548,129 @@ fn resolve_kind_with(
     Ok(kind)
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct UploadQuery {
+    /// Disable conservative upload normalization with `optimize=0`.
+    optimize: Option<String>,
+}
+
+/// Conservative server-side photo normalization for public uploads only.
+/// GIF/WebP are never touched (animations/stickers), and small JPEG/PNG files
+/// within the edge cap are returned byte-for-byte unchanged. Large photos are
+/// capped at [`UPLOAD_IMAGE_MAX_EDGE`]; JPEGs over 2 MiB are re-encoded at
+/// quality 86 only when the result is actually smaller.
+fn optimize_uploaded_image_blocking(
+    mime: &str,
+    bytes: &[u8],
+) -> Option<(Vec<u8>, u32, u32, String)> {
+    use image::ImageEncoder as _;
+
+    let lower = mime.to_ascii_lowercase();
+    let is_jpeg = lower == "image/jpeg";
+    let is_png = lower == "image/png";
+    if !is_jpeg && !is_png {
+        return None;
+    }
+    let make_reader = || {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(16_384);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        Some(reader)
+    };
+    let (width, height) = make_reader()?.into_dimensions().ok()?;
+    let needs_resize = width > UPLOAD_IMAGE_MAX_EDGE || height > UPLOAD_IMAGE_MAX_EDGE;
+    // Only oversized JPEGs are recompressed by byte size; PNG stays lossless
+    // unless it needs resizing (and arbitrary padded PNGs keep their bytes).
+    let needs_recompress = is_jpeg && bytes.len() > UPLOAD_IMAGE_RECOMPRESS_BYTES;
+    if !needs_resize && !needs_recompress {
+        return None;
+    }
+    let image = make_reader()?.decode().ok()?;
+    let resized = if needs_resize {
+        image.thumbnail(UPLOAD_IMAGE_MAX_EDGE, UPLOAD_IMAGE_MAX_EDGE)
+    } else {
+        image
+    };
+    let (out_width, out_height) = (resized.width(), resized.height());
+    let mut output = Vec::new();
+    if is_jpeg {
+        let rgb = resized.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 86)
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .ok()?;
+    } else {
+        let rgba = resized.to_rgba8();
+        image::codecs::png::PngEncoder::new(&mut output)
+            .write_image(
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .ok()?;
+    }
+    if !needs_resize && output.len() >= bytes.len() {
+        return None;
+    }
+    let out_mime = if is_jpeg {
+        "image/jpeg".to_owned()
+    } else {
+        "image/png".to_owned()
+    };
+    Some((output, out_width, out_height, out_mime))
+}
+
+async fn optimize_uploaded_image(parts: &mut UploadParts, kind: MediaKind) {
+    if kind != MediaKind::Image {
+        return;
+    }
+    let mime = parts.mime_type.clone();
+    if !matches!(
+        mime.to_ascii_lowercase().as_str(),
+        "image/jpeg" | "image/png"
+    ) {
+        return;
+    }
+    let source = parts.bytes.clone();
+    let result =
+        tokio::task::spawn_blocking(move || optimize_uploaded_image_blocking(&mime, &source))
+            .await
+            .ok()
+            .flatten();
+    if let Some((bytes, width, height, mime_type)) = result {
+        parts.bytes = bytes;
+        parts.mime_type = mime_type;
+        parts.width = Some(width);
+        parts.height = Some(height);
+    }
+}
+
 async fn upload_media(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
+    Query(query): Query<UploadQuery>,
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
     let storage = state.storage_for(&session.user).await?;
     let mut parts = parse_upload(multipart).await?;
     let kind = resolve_kind(&mut parts)?;
+    let optimize = query
+        .optimize
+        .as_deref()
+        .is_none_or(|value| !matches!(value.trim(), "0" | "false" | "no"));
+    if optimize {
+        optimize_uploaded_image(&mut parts, kind).await;
+    }
     let media = storage
         .insert_media(
             NewMedia {
@@ -11044,6 +11739,7 @@ async fn download_media(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
     Query(query): Query<MediaQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let media = storage
@@ -11111,14 +11807,71 @@ async fn download_media(
         }
     }
 
-    Ok(bytes_response(&media, bytes))
+    Ok(media_bytes_response(&media, bytes, headers.get(RANGE)))
+}
+
+fn thumbnail_width_param(query: &HashMap<String, String>) -> Result<Option<u32>, AppError> {
+    let Some(raw) = query.get("w") else {
+        return Ok(None);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let width: u32 = raw
+        .parse()
+        .map_err(|_| AppError::bad_request("w must be 128, 256, or 512"))?;
+    if THUMBNAIL_VARIANT_WIDTHS.contains(&width) {
+        Ok(Some(width))
+    } else {
+        Err(AppError::bad_request("w must be 128, 256, or 512"))
+    }
+}
+
+async fn thumbnail_variant_bytes(
+    storage: &UserStorage,
+    id: Uuid,
+    width: Option<u32>,
+    mime_type: String,
+    bytes: Vec<u8>,
+) -> Result<(String, Vec<u8>), AppError> {
+    let mut mime_type = mime_type;
+    let mut bytes = bytes;
+    if let Some(width) = width {
+        if width < 512 {
+            if let Some((cached_mime, cached)) =
+                storage.read_media_thumbnail_variant(id, width).await?
+            {
+                mime_type = cached_mime;
+                bytes = cached;
+            } else {
+                match shrink_image_fit(bytes.clone(), width, 75).await {
+                    Ok(Some(resized)) => {
+                        if let Err(error) = storage
+                            .store_media_thumbnail_variant(id, width, &resized)
+                            .await
+                        {
+                            tracing::debug!(%error, "could not cache thumbnail size variant");
+                        }
+                        mime_type = "image/jpeg".to_owned();
+                        bytes = resized;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok((mime_type, bytes))
 }
 
 async fn media_thumbnail(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let width = thumbnail_width_param(&query)?;
     let storage = state.storage_for(&session.user).await?;
     let media = storage
         .get_media(id)
@@ -11153,27 +11906,13 @@ async fn media_thumbnail(
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
         return Err(AppError::not_found("thumbnail not available"));
     };
-
-    let etag = format!("\"{}\"", crypto::sha256_hex(&bytes));
-    let mut response = Body::from(bytes).into_response();
-    let content_type = HeaderValue::from_str(&mime_type)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    response.headers_mut().insert(CONTENT_TYPE, content_type);
-    response.headers_mut().insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=86400"),
-    );
-    response.headers_mut().insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    response
-        .headers_mut()
-        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    if let Ok(value) = HeaderValue::from_str(&etag) {
-        response.headers_mut().insert(ETAG, value);
-    }
-    Ok(response)
+    let (mime_type, bytes) = thumbnail_variant_bytes(&storage, id, width, mime_type, bytes).await?;
+    Ok(cached_bytes_response(
+        &headers,
+        &mime_type,
+        bytes,
+        "private, max-age=86400",
+    ))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -15076,6 +15815,17 @@ mod tests {
         let mut bytes = Vec::new();
         image::codecs::png::PngEncoder::new(&mut bytes)
             .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .expect("png");
+        bytes
+    }
+
+    fn solid_png(width: u32, height: u32) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let pixels =
+            [96_u8, 160, 220, 255].repeat(usize::try_from(width * height).expect("pixels"));
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
             .expect("png");
         bytes
     }
@@ -22720,6 +23470,777 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bootstrap_honors_chat_limit_contacts_limit_and_compact() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "bootopts").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        let old_one = seed_chat(&storage, "Old one").await;
+        seed_message_at(
+            &storage,
+            old_one.id,
+            "old-1",
+            "old one",
+            now() - chrono::Duration::seconds(20),
+        )
+        .await;
+        let old_two = seed_chat(&storage, "Old two").await;
+        seed_message_at(
+            &storage,
+            old_two.id,
+            "old-2",
+            "old two",
+            now() - chrono::Duration::seconds(10),
+        )
+        .await;
+        let rich = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("rich@g.us".to_owned()),
+                title: "Rich".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("rich chat");
+        let rich_message = storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: rich.id,
+                remote_id: Some("rich-1".to_owned()),
+                sender_id: Some("me".to_owned()),
+                sender_name: Some("Me".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Text,
+                text: Some("hello rich".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Read,
+                raw_metadata: Some(json!({
+                    "provider_blob": "x".repeat(500),
+                    "media_group_id": "g1",
+                })),
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("rich message");
+        storage
+            .set_reactions(
+                rich_message.id,
+                &json!([{
+                    "emoji": "👍",
+                    "sender_id": "peer@s.whatsapp.net",
+                    "timestamp": "2026-01-01T00:00:00Z",
+                }]),
+            )
+            .await
+            .expect("reactions");
+        storage
+            .record_message_reads(
+                rich_message.id,
+                &[MessageRead {
+                    remote_id: "peer@s.whatsapp.net".to_owned(),
+                    name: Some("Peer".to_owned()),
+                    read_at: now(),
+                }],
+            )
+            .await
+            .expect("reads");
+        storage
+            .upsert_contacts(vec![
+                NewContact {
+                    remote_id: Some("c1@s.whatsapp.net".to_owned()),
+                    name: Some("C1".to_owned()),
+                    phone_number: None,
+                    avatar_url: None,
+                },
+                NewContact {
+                    remote_id: Some("c2@s.whatsapp.net".to_owned()),
+                    name: Some("C2".to_owned()),
+                    phone_number: None,
+                    avatar_url: None,
+                },
+            ])
+            .await
+            .expect("contacts");
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/bootstrap?chat_limit=1&contacts_limit=1&compact=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1);
+        assert_eq!(body["has_more"], true);
+        assert_eq!(chats[0]["chat"]["title"], "Rich");
+        assert_eq!(chats[0]["chat"]["last_message_preview"], "hello rich");
+        let last = &chats[0]["last_message"];
+        assert_eq!(last["text"], "hello rich");
+        assert!(last["raw_metadata"].is_null(), "compact drops raw_metadata");
+        assert!(last["reactions"].as_array().is_some_and(Vec::is_empty));
+        assert!(last.get("reads").is_none_or(Value::is_null));
+        let contacts = body["contacts"].as_array().expect("contacts");
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(body["contacts_has_more"], true);
+
+        let (status, body) = server.json(get_request("/api/v1/bootstrap", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 3);
+        assert_eq!(body["has_more"], false);
+        assert_eq!(body["contacts"].as_array().expect("contacts").len(), 2);
+        assert_eq!(body["contacts_has_more"], false);
+        let rich_entry = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["chat"]["title"] == "Rich")
+            .expect("rich entry");
+        let last = &rich_entry["last_message"];
+        assert_eq!(
+            last["raw_metadata"]["provider_blob"]
+                .as_str()
+                .expect("blob")
+                .len(),
+            500
+        );
+        assert_eq!(last["reactions"].as_array().expect("reactions").len(), 1);
+        assert_eq!(last["reads"].as_array().expect("reads").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sync_honors_compact_messages_flag_and_chat_ids() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "syncopts").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_a = seed_chat(&storage, "A").await;
+        let chat_b = seed_chat(&storage, "B").await;
+        for (chat, remote, text) in [(chat_a.id, "a-1", "hello a"), (chat_b.id, "b-1", "hello b")] {
+            storage
+                .insert_message(NewMessage {
+                    client_id: None,
+                    id: None,
+                    chat_id: chat,
+                    remote_id: Some(remote.to_owned()),
+                    sender_id: Some("bob".to_owned()),
+                    sender_name: Some("Bob".to_owned()),
+                    sender_avatar: None,
+                    direction: Direction::Incoming,
+                    kind: MessageKind::Text,
+                    text: Some(text.to_owned()),
+                    media_id: None,
+                    timestamp: now(),
+                    view_once: false,
+                    reply_to: None,
+                    status: DeliveryStatus::Delivered,
+                    raw_metadata: Some(json!({
+                        "provider_blob": "x".repeat(500),
+                        "media_group_id": "g1",
+                    })),
+                    poll: None,
+                    thread_id: None,
+                    source: Source::Whatsapp,
+                    account_id: None,
+                })
+                .await
+                .expect("message");
+        }
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/sync?since=1970-01-01T00:00:00Z&compact=1&chat_ids={}",
+                    chat_a.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["chat_id"], chat_a.id.to_string());
+        assert_eq!(messages[0]["text"], "hello a");
+        assert!(messages[0]["raw_metadata"].is_null());
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0]["id"], chat_a.id.to_string());
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/sync?since=1970-01-01T00:00:00Z&chat_ids={}",
+                    chat_a.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["raw_metadata"]["media_group_id"], "g1");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/sync?since=1970-01-01T00:00:00Z&messages=0&chat_ids={}",
+                    chat_a.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["messages"].as_array().expect("messages").is_empty());
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+        assert_eq!(body["has_more"], false);
+
+        for uri in [
+            "/api/v1/sync?since=1970-01-01T00:00:00Z&chat_ids=not-a-uuid".to_owned(),
+            format!(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z&chat_ids={}",
+                (0..101)
+                    .map(|_| Uuid::new_v4().to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ] {
+            let (status, body) = server.json(get_request(&uri, &token)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_explicit_limit_pages_without_stalling() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "syncloop").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Looping").await;
+        let chat_id = chat.id.to_string();
+        for index in 0_i64..5 {
+            sqlx::query(
+                "INSERT INTO messages \
+                 (id, chat_id, direction, kind, timestamp, status, created_at, updated_at) \
+                 VALUES (?, ?, 'incoming', 'text', ?, 'delivered', ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&chat_id)
+            .bind(index)
+            .bind(index)
+            .bind(1_000 + index)
+            .execute(storage.pool())
+            .await
+            .expect("insert message");
+        }
+
+        let mut cursor = "1970-01-01T00:00:00Z".to_owned();
+        let mut seen = HashSet::new();
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            assert!(pages < 10, "sync loop did not terminate");
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/sync?since={cursor}&limit=2&compact=1"),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            for message in body["messages"].as_array().expect("messages") {
+                assert!(message["raw_metadata"].is_null());
+                seen.insert(message["id"].as_str().expect("id").to_owned());
+            }
+            if body["has_more"] != true {
+                break;
+            }
+            cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(seen.len(), 5);
+
+        // `messages=0&limit=1` must also progress across changed chats.
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "chatloop").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let mut expected = HashSet::new();
+        for (index, title) in ["P1", "P2", "P3"].iter().enumerate() {
+            let chat = seed_chat(&storage, title).await;
+            expected.insert(chat.id.to_string());
+            sqlx::query("UPDATE chats SET updated_at = ? WHERE id = ?")
+                .bind(100_i64 + i64::try_from(index).expect("index") * 100)
+                .bind(chat.id.to_string())
+                .execute(storage.pool())
+                .await
+                .expect("backdate chat");
+        }
+        let mut cursor = "1970-01-01T00:00:00Z".to_owned();
+        let mut seen = HashSet::new();
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            assert!(pages < 10, "chat sync loop did not terminate");
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/sync?since={cursor}&limit=1&messages=0"),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body["messages"].as_array().expect("messages").is_empty());
+            for chat in body["chats"].as_array().expect("chats") {
+                seen.insert(chat["id"].as_str().expect("id").to_owned());
+            }
+            if body["has_more"] != true {
+                break;
+            }
+            cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(seen, expected);
+    }
+
+    #[tokio::test]
+    async fn chats_pagination_honors_limit_and_cursor() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "chatpages").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let mut expected = HashSet::new();
+        for index in 0..3 {
+            let chat = seed_chat(&storage, &format!("Page {index}")).await;
+            expected.insert(chat.id.to_string());
+            seed_message_at(
+                &storage,
+                chat.id,
+                &format!("page-{index}"),
+                "message",
+                now() - chrono::Duration::seconds(30 - index),
+            )
+            .await;
+        }
+
+        let (status, legacy) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{legacy}");
+        assert_eq!(legacy["chats"].as_array().expect("chats").len(), 3);
+        assert!(legacy.get("has_more").is_none());
+
+        let (status, first) = server
+            .json(get_request("/api/v1/chats?limit=2", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let first_chats = first["chats"].as_array().expect("chats");
+        assert_eq!(first_chats.len(), 2);
+        assert_eq!(first["has_more"], true);
+        let cursor = first["next_cursor"]
+            .as_str()
+            .expect("next cursor")
+            .to_owned();
+        let mut seen: HashSet<String> = first_chats
+            .iter()
+            .map(|chat| chat["id"].as_str().expect("id").to_owned())
+            .collect();
+        let (status, second) = server
+            .json(get_request(
+                &format!("/api/v1/chats?limit=2&cursor={cursor}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        let second_chats = second["chats"].as_array().expect("chats");
+        assert_eq!(second_chats.len(), 1);
+        assert_eq!(second["has_more"], false);
+        assert!(second.get("next_cursor").is_none_or(Value::is_null));
+        for chat in second_chats {
+            seen.insert(chat["id"].as_str().expect("id").to_owned());
+        }
+        assert_eq!(seen, expected);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/chats?limit=2&cursor=bogus", &token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn compact_strips_raw_metadata_on_message_routes() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "msgroutes").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Routes").await;
+        let target = seed_message_at(
+            &storage,
+            chat.id,
+            "target-1",
+            "hello compact",
+            now() - chrono::Duration::seconds(10),
+        )
+        .await;
+        let neighbor = seed_message_at(&storage, chat.id, "neighbor-1", "neighbour", now()).await;
+        for message in [&target, &neighbor] {
+            storage
+                .set_raw_metadata(message.id, &json!({"provider_blob": "x".repeat(300)}))
+                .await
+                .expect("metadata");
+        }
+        let star = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/star", target.id),
+                &json!({"starred": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(star.0, StatusCode::OK, "{}", star.1);
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["messages"][0]["raw_metadata"].is_object());
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?compact=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .all(|message| message["raw_metadata"].is_null()));
+
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=he&compact=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body["messages"].as_array().expect("messages").is_empty());
+        assert!(body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .all(|message| message["raw_metadata"].is_null()));
+
+        let (status, body) = server
+            .json(get_request("/api/v1/messages/starred?compact=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let saved = body["messages"].as_array().expect("messages");
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0]["raw_metadata"].is_null());
+
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/messages/{}/context?compact=1&before=5&after=5",
+                    target.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["message"]["raw_metadata"].is_null());
+        assert!(!body["after"].as_array().expect("after").is_empty());
+        assert!(body["after"]
+            .as_array()
+            .expect("after")
+            .iter()
+            .all(|message| message["raw_metadata"].is_null()));
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/export?compact=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .all(|message| message["raw_metadata"].is_null()));
+
+        let (status, body) = server
+            .json(get_request("/api/v1/export?compact=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for entry in body["chats"].as_array().expect("chats") {
+            assert!(entry["messages"]
+                .as_array()
+                .expect("messages")
+                .iter()
+                .all(|message| message["raw_metadata"].is_null()));
+        }
+    }
+
+    #[tokio::test]
+    async fn media_thumbnail_variants_etag_304_and_range_requests() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "thumbvariants").await;
+        let png = solid_png(600, 300);
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        let (status, headers, base) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let base_image = image::load_from_memory(&base).expect("base image");
+        assert_eq!((base_image.width(), base_image.height()), (512, 256));
+        let base_etag = headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("etag")
+            .to_owned();
+
+        let (status, headers, small) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=256",),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let small_image = image::load_from_memory(&small).expect("small image");
+        assert_eq!((small_image.width(), small_image.height()), (256, 128));
+        assert_ne!(small, base);
+        assert_ne!(
+            headers
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok())
+                .expect("etag"),
+            base_etag
+        );
+        let small_etag = headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("etag")
+            .to_owned();
+        let (status, _, again) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=256"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again, small, "size variant is cached");
+
+        let paths = UserPaths::new(&server.state.config.data_dir, "thumbvariants").expect("paths");
+        assert!(paths
+            .media_thumbnail_variant_file(&media_id, 256)
+            .expect("variant path")
+            .exists());
+
+        let (status, _, tiny) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=128"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let tiny_image = image::load_from_memory(&tiny).expect("tiny image");
+        assert_eq!((tiny_image.width(), tiny_image.height()), (128, 64));
+
+        let (status, _, w512) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=512"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(w512, base);
+
+        let conditional = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/media/{media_id}/thumbnail?w=256"))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(IF_NONE_MATCH, &small_etag)
+            .body(Body::empty())
+            .expect("request");
+        let (status, headers, body) = server.raw(conditional).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(body.is_empty());
+        assert_eq!(
+            headers
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok())
+                .expect("etag"),
+            small_etag
+        );
+
+        for width in ["100", "abc"] {
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/media/{media_id}/thumbnail?w={width}"),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{width}: {body}");
+        }
+
+        // Range support on the full media route.
+        let (status, _, full) = server
+            .raw(get_request(&format!("/api/v1/media/{media_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let range_request = |range: &str| {
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/v1/media/{media_id}"))
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(RANGE, range)
+                .body(Body::empty())
+                .expect("request")
+        };
+        let (status, headers, part) = server.raw(range_request("bytes=0-9")).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part, full[..10]);
+        assert_eq!(
+            headers
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .expect("content-range"),
+            format!("bytes 0-9/{}", full.len())
+        );
+        assert_eq!(
+            headers
+                .get(ACCEPT_RANGES)
+                .and_then(|value| value.to_str().ok()),
+            Some("bytes")
+        );
+        let (status, _, tail) = server.raw(range_request("bytes=-5")).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(tail, full[full.len() - 5..]);
+        let (status, headers, body) = server.raw(range_request("bytes=999999-")).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert!(body.is_empty());
+        assert_eq!(
+            headers
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok()),
+            Some(format!("bytes */{}", full.len()).as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn avatar_size_variants_validate_and_revalidate_with_etag() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "avatarvariants").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Avatar").await;
+        let png = solid_png(600, 600);
+        storage.store_avatar(chat.id, &png).expect("avatar");
+        let sender = "15550001111";
+        storage
+            .store_sender_avatar(sender, &png)
+            .expect("sender avatar");
+
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?s=64", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/png");
+        let image = image::load_from_memory(&bytes).expect("avatar image");
+        assert_eq!((image.width(), image.height()), (64, 64));
+        assert!(bytes.len() < png.len());
+        let etag = headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("etag")
+            .to_owned();
+        let paths = UserPaths::new(&server.state.config.data_dir, "avatarvariants").expect("paths");
+        assert!(paths
+            .avatar_variant_file(&chat.id.to_string(), 64)
+            .expect("variant path")
+            .exists());
+
+        let conditional = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/chats/{}/avatar?s=64", chat.id))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .expect("request");
+        let (status, _, body) = server.raw(conditional).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(body.is_empty());
+
+        let (status, _, sender_bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/{sender}/avatar?s=128", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let sender_image = image::load_from_memory(&sender_bytes).expect("sender image");
+        assert_eq!((sender_image.width(), sender_image.height()), (128, 128));
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/avatar?s=100", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn large_upload_photos_are_capped_and_small_ones_are_untouched() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "uploadcap").await;
+        let big = solid_png(4160, 16);
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &big, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["width"], 4096);
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+        let (status, _, stored) = server
+            .raw(get_request(&format!("/api/v1/media/{media_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let decoded = image::load_from_memory(&stored).expect("stored image");
+        assert!(decoded.width() <= 4096);
+        assert_eq!(decoded.width(), 4096);
+
+        let (status, body) = server
+            .json(upload_request(
+                "/api/v1/media?optimize=0",
+                &token,
+                &big,
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let original_id = body["media"]["id"].as_str().expect("media id").to_owned();
+        let (status, _, stored) = server
+            .raw(get_request(&format!("/api/v1/media/{original_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let decoded = image::load_from_memory(&stored).expect("original image");
+        assert_eq!(decoded.width(), 4160);
+    }
+
+    #[tokio::test]
     async fn image_upload_generates_a_private_thumbnail() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "pia").await;
@@ -25041,6 +26562,15 @@ mod tests {
 
         let (status, headers, _body) = server
             .raw(get_request_accept("/api/v1/bootstrap", &token, "gzip"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_ENCODING], "gzip");
+        let (status, headers, _body) = server
+            .raw(get_request_accept(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z&compact=1",
+                &token,
+                "gzip",
+            ))
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[CONTENT_ENCODING], "gzip");
