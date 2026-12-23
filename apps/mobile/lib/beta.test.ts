@@ -1181,6 +1181,7 @@ describe("connections", () => {
     expect(supportsInteractiveLogin("telegram")).toBe(true);
     expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("discord")).toBe(true);
+    expect(supportsInteractiveLogin("slack")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 
@@ -1575,7 +1576,8 @@ describe("reconnect", () => {
   it("keeps the plain start where a stored session can work", () => {
     expect(reconnectNeedsLogin({ source: "whatsapp", mode: null })).toBe(false);
     expect(reconnectNeedsLogin({ source: "telegram", mode: "user" })).toBe(false);
-    expect(reconnectNeedsLogin({ source: "slack", mode: "user" })).toBe(false);
+    expect(reconnectNeedsLogin({ source: "slack", mode: "user" })).toBe(true);
+    expect(reconnectNeedsLogin({ source: "slack", mode: "bot" })).toBe(false);
   });
 });
 

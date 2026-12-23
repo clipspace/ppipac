@@ -8,6 +8,7 @@ import {
   DISCORD_QR_FALLBACK_SENTENCE,
   isIncompleteCredentialsError,
   isInstagramSignInRequiredError,
+  isSlackAuthFailureError,
   isTimeoutFailure,
   qrFailureCopy,
   SIGN_IN_AGAIN_SENTENCE,
@@ -132,6 +133,33 @@ describe("accounts copy", () => {
       label: "Reconnect",
       disabled: true,
     });
+  });
+
+  it("offers Sign in again for a rejected Slack session and hides the raw error", () => {
+    const row = account({
+      source: "slack",
+      status: "error",
+      last_error: "Slack: slack authentication failed",
+    });
+    expect(isSlackAuthFailureError(row.last_error)).toBe(true);
+    expect(accountDisplayError(row)).toBe(
+      translate("en", "slack.sessionRejected"),
+    );
+    expect(accountNeedsSignInAgain(row)).toBe(true);
+    expect(accountRowAction(row)).toEqual({
+      kind: "sign_in_again",
+      label: "Sign in again",
+      disabled: false,
+    });
+    // A Slack bot is not a web session and should not be sent to browser login.
+    const bot = account({
+      source: "slack",
+      mode: "bot",
+      status: "error",
+      last_error: "Slack: slack authentication failed",
+    });
+    expect(accountNeedsSignInAgain(bot)).toBe(false);
+    expect(accountRowAction(bot).kind).toBe("reconnect");
   });
 
   it("keeps generic errors readable and connected rows as logout", () => {

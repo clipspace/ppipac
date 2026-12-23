@@ -65,6 +65,20 @@ export function isInstagramSignInRequiredError(
   );
 }
 
+/**
+ * Slack's bridge says the web session was rejected (expired xoxc token or d
+ * cookie). Old rows may carry the raw adapter text; keep matching both.
+ */
+export function isSlackAuthFailureError(
+  message: string | null | undefined,
+): boolean {
+  const text = (message ?? "").trim();
+  if (!text) return false;
+  return /slack authentication failed|slack user credentials require|invalid_auth|not_authed|token_revoked|token_expired|account_inactive|invalid_cookie/i.test(
+    text,
+  );
+}
+
 /** True when the row must offer a fresh sign-in instead of a plain Reconnect. */
 export function accountNeedsSignInAgain(
   account: Pick<BridgeAccount, "source" | "status" | "mode" | "last_error">,
@@ -80,7 +94,11 @@ export function accountNeedsSignInAgain(
     );
   }
   if (account.source === "slack") {
-    return isIncompleteCredentialsError(error);
+    return (
+      account.mode !== "bot" &&
+      (isIncompleteCredentialsError(error) ||
+        isSlackAuthFailureError(error))
+    );
   }
   return false;
 }
@@ -101,6 +119,13 @@ export function accountDisplayError(
     isInstagramSignInRequiredError(raw)
   ) {
     return translateCurrent("accounts.signInAgainFinish");
+  }
+  if (
+    account.source === "slack" &&
+    account.mode !== "bot" &&
+    isSlackAuthFailureError(raw)
+  ) {
+    return translateCurrent("slack.sessionRejected");
   }
   return raw;
 }

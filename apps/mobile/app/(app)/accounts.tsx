@@ -15,6 +15,11 @@ import {
   InstagramLoginSheet,
   instagramBrowserAvailable,
 } from "@/components/instagram-login-sheet";
+import {
+  SlackLoginSheet,
+  slackBrowserAvailable,
+  type SlackConnectOutcome,
+} from "@/components/slack-login-sheet";
 import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
@@ -73,6 +78,12 @@ import {
   instagramSessionError,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
+import {
+  slackAccountCredentials,
+  slackAccountFailure,
+  slackSessionError,
+  type SlackWebSession,
+} from "@/lib/slack-session";
 import { useRealtime } from "@/lib/realtime";
 import { isSmsEnabled } from "@/lib/sms";
 import { colors, fonts, radius } from "@/lib/theme";
@@ -133,6 +144,10 @@ export default function AccountsScreen() {
   const [captchaOpen, setCaptchaOpen] = useState(false);
   /** Instagram's own sign-in page is open over the form. */
   const [instagramOpen, setInstagramOpen] = useState(false);
+  /** Slack's own sign-in page is open over the form. */
+  const [slackOpen, setSlackOpen] = useState(false);
+  /** Slack manual token/cookie fallback instead of the browser flow. */
+  const [slackManual, setSlackManual] = useState(false);
   const [loginPhone, setLoginPhone] = useState("");
   /** A QR sign-in needs an account first; it stays here while the sheet polls. */
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
@@ -198,11 +213,17 @@ export default function AccountsScreen() {
   // the account, and the bridge resolves the handle from the cookies.
   const browserOnly =
     selected === "instagram" && activeMode === "user";
+  const slackBrowserMode =
+    selected === "slack" && activeMode === "user" && !slackManual;
   const formFields = fields.filter(
     (field) =>
       !(
         browserOnly &&
         (field.name === "password" || field.name === "username")
+      ) &&
+      !(
+        slackBrowserMode &&
+        (field.name === "user_token" || field.name === "cookie")
       ),
   );
   const requiredFields = formFields.filter((field) => field.required);
@@ -216,6 +237,8 @@ export default function AccountsScreen() {
     setLoginError(null);
     setCaptchaOpen(false);
     setInstagramOpen(false);
+    setSlackOpen(false);
+    setSlackManual(false);
     setLoginPhone("");
     setReloginAccount(null);
   }
@@ -375,7 +398,19 @@ export default function AccountsScreen() {
       // The password is dropped once it has been used; the login step keeps
       // its own state.
       setCredentials({});
+      // Slack manual fallback: a rejected token/cookie comes back as an
+      // account in error. Remove the dead row and show a friendly sentence
+      // instead of leaving a broken account in the list.
+      if (selected === "slack" && account.status === "error") {
+        const message = slackAccountFailure(account) ?? t("slack.sessionRejected");
+        removeAccountCache(account.id);
+        void api.deleteAccount(account.id).then(refetch).catch(refetch);
+        setError(message);
+        refetch();
+        return;
+      }
       if (
+        selected !== "slack" &&
         supportsInteractiveLogin(selected) &&
         activeMode === "user" &&
         (account.status === "connecting" || account.status === "error")
@@ -508,6 +543,25 @@ export default function AccountsScreen() {
     setInstagramOpen(true);
   }
 
+  /**
+   * Open Slack's own page. The workspace screen comes first; the browser then
+   * captures `xoxc` + `d`, and manual token/cookie paste stays as fallback.
+   */
+  function openSlackLogin(account?: BridgeAccount) {
+    if (account) {
+      prepareSource("slack");
+      setReloginAccount(account);
+      setAddAppsAnchor(null);
+      setAddAppsDirect(true);
+      setAddApps({ phase: "login", source: "slack" });
+    } else if (selected !== "slack") {
+      prepareSource("slack");
+    }
+    setSlackManual(false);
+    setError(null);
+    setSlackOpen(true);
+  }
+
   /** Leave the refused QR sheet and offer Discord's password path instead. */
   function usePasswordInsteadOfQr() {
     const pending = qrAccount;
@@ -562,6 +616,88 @@ export default function AccountsScreen() {
       } else {
         setError(instagramSessionError(cause) ?? describeError(cause));
       }
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
+  /**
+   * The Slack browser produced a session: create the account with the token
+   * and `d` cookie, clean up a rejected attempt, and close on success. The
+   * returned outcome lets the sheet keep showing a rejected-session message.
+   */
+  async function connectWithSlackSession(
+    session: SlackWebSession,
+  ): Promise<SlackConnectOutcome> {
+    const replacing =
+      reloginAccount && reloginAccount.source === "slack"
+        ? reloginAccount
+        : null;
+    if (!selectedInfo && !replacing) {
+      return { ok: false, error: t("slack.notSignedIn") };
+    }
+    setFormBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const workspaceName = (
+        session.workspaceName ??
+        session.workspace ??
+        ""
+      ).trim();
+      const displayName =
+        replacing?.display_name ??
+        (workspaceName || selectedInfo?.label || sourceLabel("slack"));
+      if (!replacing && workspaceName) {
+        const names = new Set(
+          [workspaceName, session.workspace, session.teamId]
+            .filter((value): value is string => Boolean(value && value.trim()))
+            .map((value) => value.trim().toLowerCase()),
+        );
+        const duplicate = accounts.find(
+          (account) =>
+            account.source === "slack" &&
+            names.has(account.display_name.trim().toLowerCase()),
+        );
+        if (duplicate) {
+          const message = t("slack.alreadyConnected");
+          setError(message);
+          return { ok: false, error: message };
+        }
+      }
+      const account = await api.createAccount({
+        source: "slack",
+        display_name: displayName,
+        credentials: slackAccountCredentials(session),
+      });
+      upsertAccountCache(account);
+      setCredentials({});
+      if (account.status === "error") {
+        const message =
+          slackAccountFailure(account) ?? t("slack.sessionRejected");
+        removeAccountCache(account.id);
+        void api.deleteAccount(account.id).then(refetch).catch(refetch);
+        setError(message);
+        refetch();
+        return { ok: false, error: message };
+      }
+      retireReplacedAccount(replacing, account.id);
+      clearForm();
+      setNotice(t("accounts.accountAdded", { account: displayName }));
+      setAddApps(ADD_APPS_CLOSED);
+      setSlackOpen(false);
+      refetch();
+      return { ok: true };
+    } catch (cause) {
+      if (isTimeoutFailure(cause)) {
+        const message = t("accounts.stillConnecting");
+        setError(message);
+        refetch();
+        return { ok: false, error: message };
+      }
+      const message = slackSessionError(cause) ?? describeError(cause);
+      setError(message);
+      return { ok: false, error: message };
     } finally {
       setFormBusy(false);
     }
@@ -738,7 +874,13 @@ export default function AccountsScreen() {
    */
   function reconnect(account: BridgeAccount) {
     if (reconnectNeedsLogin(account)) {
-      // The QR sheet lives on the screen, so the window must close first.
+      // Slack user sessions and Discord botless accounts must sign in again
+      // rather than replaying a dead stored token. Slack opens its browser
+      // sheet; Discord opens the QR sheet on the screen.
+      if (account.source === "slack") {
+        openSlackLogin(account);
+        return;
+      }
       setAddApps(ADD_APPS_CLOSED);
       setQrReconnect(true);
       setQrAccount(account);
@@ -751,6 +893,10 @@ export default function AccountsScreen() {
   function signInAgain(account: BridgeAccount) {
     if (account.source === "instagram") {
       openInstagramLogin(account);
+      return;
+    }
+    if (account.source === "slack" && account.mode !== "bot") {
+      openSlackLogin(account);
       return;
     }
     if (account.source === "discord") {
@@ -1070,6 +1216,24 @@ export default function AccountsScreen() {
               <AppText variant="micro">{t("accounts.discordPasswordHint")}</AppText>
             </Reveal>
           ) : null}
+          {selected === "slack" && activeMode === "user" ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <AppText variant="micro">{t("slack.hint")}</AppText>
+            </Reveal>
+          ) : null}
+          {selected === "slack" &&
+          activeMode === "user" &&
+          slackBrowserMode &&
+          !slackBrowserAvailable ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <Notice tone="warn">{t("slack.unavailable")}</Notice>
+            </Reveal>
+          ) : null}
+          {selected === "slack" && activeMode === "user" && slackManual ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <AppText variant="micro">{t("slack.manualHint")}</AppText>
+            </Reveal>
+          ) : null}
 
           {requiredFields.length > 0 ? (
             <View style={styles.fieldGroup}>
@@ -1119,6 +1283,20 @@ export default function AccountsScreen() {
 
           {error ? <Notice tone="danger">{error}</Notice> : null}
 
+          {selected === "slack" && activeMode === "user" ? (
+            <TextButton
+              onPress={() => {
+                setSlackManual((current) => !current);
+                setError(null);
+              }}
+              disabled={formBusy}
+              color={colors.moss}
+            >
+              {slackManual
+                ? t("accounts.signInWithSlack")
+                : t("slack.manualFallback")}
+            </TextButton>
+          ) : null}
           {supportsQrLogin(selected) ? (
             <TextButton
               onPress={() => void connectWithQr()}
@@ -1178,6 +1356,17 @@ export default function AccountsScreen() {
         >
           <AppText variant="button" color={colors.accentInk}>
             {t("accounts.signInWithInstagram")}
+          </AppText>
+        </Button>
+      ) : selected === "slack" && activeMode === "user" && !slackManual ? (
+        <Button
+          variant="signal"
+          onPress={() => openSlackLogin()}
+          loading={formBusy}
+          disabled={!supported}
+        >
+          <AppText variant="button" color={colors.accentInk}>
+            {t("accounts.signInWithSlack")}
           </AppText>
         </Button>
       ) : (
@@ -1352,6 +1541,32 @@ export default function AccountsScreen() {
           setInstagramOpen(false);
           void connectWithInstagramSession(session);
         }}
+      />
+
+      <SlackLoginSheet
+        visible={slackOpen}
+        initialWorkspace={
+          reloginAccount?.source === "slack" &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(
+            reloginAccount.display_name.trim(),
+          ) &&
+          reloginAccount.display_name.trim().toLowerCase() !== "slack"
+            ? reloginAccount.display_name.trim()
+            : ""
+        }
+        onCancel={() => {
+          setSlackOpen(false);
+          if (reloginAccount && !loginAccount) {
+            clearForm();
+            setAddApps(ADD_APPS_CLOSED);
+          }
+        }}
+        onFallback={() => {
+          setSlackOpen(false);
+          setSlackManual(true);
+          setError(null);
+        }}
+        onDone={(session) => connectWithSlackSession(session)}
       />
     </Screen>
     </TabSwipe>

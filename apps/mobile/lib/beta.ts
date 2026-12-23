@@ -439,11 +439,13 @@ export function signInModeFor(
   return "user";
 }
 
-/** Sources whose sign-in finishes with a code or password conversation. */
+/** Sources whose sign-in can run interactively in the app (code/password or
+ * an in-app browser conversation). */
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "telegram",
   "instagram",
   "discord",
+  "slack",
 ]);
 
 /** Sources whose sign-in can start from a scanned QR instead of a password. */
@@ -1271,6 +1273,9 @@ export function accountsForSource(
 export function reconnectNeedsLogin(
   account: Pick<BridgeAccount, "source" | "mode">,
 ): boolean {
+  // Slack's personal path stores the browser's xoxc token + d cookie; replaying
+  // an expired pair never helps, so reconnect opens the browser sign-in again.
+  if (account.source === "slack") return account.mode !== "bot";
   return account.source === "discord" && account.mode !== "bot";
 }
 
