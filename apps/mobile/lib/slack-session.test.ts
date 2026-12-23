@@ -293,6 +293,16 @@ describe("Slack injected probe", () => {
       workspaceName: "My Team",
       url: null,
     });
+    // A probe cannot point the URL at an unrelated host.
+    expect(
+      parseSlackSessionProbe(
+        JSON.stringify({
+          type: SLACK_SESSION_PROBE_TYPE,
+          token: "xoxc-abc",
+          url: "https://evil.example/client/T1",
+        }),
+      )?.url,
+    ).toBeNull();
   });
 
   it("rejects wrong types, non-xoxc tokens and invalid JSON", () => {
@@ -485,6 +495,11 @@ describe("Slack cookie reader and credentials", () => {
     expect(origins[0]).toBe(SLACK_APP_ORIGIN);
     expect(origins).toContain("https://acme.slack.com/");
     expect(new Set(origins).size).toBe(origins.length);
+    const teamIdOrigins = slackCookieOrigins("https://app.slack.com/client/T123ABC", {
+      workspace: "T123ABC",
+      teamId: "T123ABC",
+    });
+    expect(teamIdOrigins).not.toContain("https://t123abc.slack.com/");
   });
 });
 

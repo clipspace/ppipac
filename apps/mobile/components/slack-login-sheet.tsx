@@ -264,6 +264,7 @@ export function SlackLoginSheet({
     if (!visible) {
       activeCheck.current += 1;
       checking.current = false;
+      resetCaptureState();
       updateRecovery(slackRecoveryReset);
       return;
     }
@@ -398,7 +399,8 @@ export function SlackLoginSheet({
       const parsed = parseSlackSessionProbe(data);
       if (!parsed) return;
       probeRef.current = parsed;
-      if (parsed.url) currentUrlRef.current = parsed.url;
+      // The probe's URL is informational only; readiness always uses the
+      // WebView's actual navigation URL so a page cannot spoof it.
       void checkSession();
     } catch (cause) {
       noteIssue("message", cause);
@@ -418,6 +420,10 @@ export function SlackLoginSheet({
   }
 
   function startBrowser() {
+    if (!slackBrowserAvailable) {
+      setError(t("slack.unavailable"));
+      return;
+    }
     const result = normalizeSlackWorkspace(workspaceInput);
     if (!result.ok) {
       setError(t("slack.workspaceInvalid"));
@@ -493,8 +499,15 @@ export function SlackLoginSheet({
         setError(t("slack.missingToken"));
         return;
       }
+      // Clear the WebView while it is still mounted; the parent closes the
+      // sheet as soon as onDone succeeds and would detach the ref first.
+      clearBrowserData(webRef.current);
+      cookieJarRef.current = null;
+      probeRef.current = null;
       const outcome = await onDone(session);
       if (outcome && outcome.ok === false) {
+        setCaptured(null);
+        setReadiness(EMPTY_READINESS);
         setError(
           outcome.error?.trim()
             ? outcome.error
@@ -678,7 +691,7 @@ export function SlackLoginSheet({
                 {t("slack.detecting")}
               </AppText>
             ) : null}
-            {phase === "signingIn" && !Browser ? (
+            {phase === "signingIn" ? (
               <TextButton onPress={useManualFallback} color={colors.moss}>
                 {t("slack.manualFallback")}
               </TextButton>
@@ -792,7 +805,11 @@ export function SlackLoginSheet({
                 javaScriptEnabled
                 domStorageEnabled
                 cacheEnabled={false}
-                incognito
+                // Not `incognito`: on iOS that selects WKWebsiteDataStore's
+                // non-persistent store while RNCookieManagerIOS reads the
+                // default store, so the native reader could never see `d`.
+                // The sheet keeps its own sandbox and clears the store on
+                // close/success.
                 saveFormDataDisabled
                 // No cookies are shared with other WebViews; the Slack sign-in
                 // gets its own sandbox and is cleared on close.
@@ -833,13 +850,6 @@ export function SlackLoginSheet({
                       })
                     : t("slack.detectedFallback")}
                 </AppText>
-                {captured?.teamId && workspaceLabel !== captured.teamId ? (
-                  <AppText variant="micro">
-                    {t("slack.detectedWorkspace", {
-                      workspace: captured.teamId,
-                    })}
-                  </AppText>
-                ) : null}
               </View>
               {error ? <Notice tone="danger">{error}</Notice> : null}
               {collapsedError && collapsedError !== error ? (

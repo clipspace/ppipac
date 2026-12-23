@@ -449,9 +449,15 @@ export function slackCookieOrigins(
       addHost(parsed.host);
     }
   }
-  const workspace = probe?.workspace?.trim().toLowerCase();
-  if (workspace && WORKSPACE_SLUG_RE.test(workspace)) {
-    addHost(`${workspace}.slack.com`);
+  const rawWorkspace = probe?.workspace?.trim();
+  // `workspace` is often a Slack team id (T123ABC), not a subdomain slug;
+  // reading `t123abc.slack.com` just adds a pointless native cookie read.
+  if (
+    rawWorkspace &&
+    !/^[TGE][0-9A-Z]{5,}$/.test(rawWorkspace) &&
+    WORKSPACE_SLUG_RE.test(rawWorkspace.toLowerCase())
+  ) {
+    addHost(`${rawWorkspace.toLowerCase()}.slack.com`);
   }
   return origins;
 }
@@ -513,8 +519,11 @@ export const SLACK_PAGE_PROBE_SCRIPT = `(function () {
     }
     if (!token) {
       try {
-        if (!window.__ppipacSlackHtmlScanned) {
-          window.__ppipacSlackHtmlScanned = true;
+        // Scan the document HTML on the first probe and periodically after an
+        // SPA transition, without re-serialising the DOM every 500 ms.
+        var htmlScans = (window.__ppipacSlackHtmlScans || 0) + 1;
+        window.__ppipacSlackHtmlScans = htmlScans;
+        if (htmlScans === 1 || htmlScans % 10 === 0) {
           var html = document.documentElement ? document.documentElement.innerHTML : "";
           scan(html);
         }
@@ -624,11 +633,12 @@ export function parseSlackSessionProbe(
     cleanWorkspaceName(record.teamName) ??
     cleanWorkspaceName(record.team_name) ??
     cleanWorkspaceName(record.team);
+  const probeUrl = typeof record.url === "string" ? parseHttpsUrl(record.url) : null;
   const url =
     typeof record.url === "string" &&
     record.url.length <= 2048 &&
-    /^https:\/\//i.test(record.url) &&
-    parseHttpsUrl(record.url) !== null
+    probeUrl !== null &&
+    (isSlackHost(probeUrl.host) || isSlackAuthHost(probeUrl.host))
       ? record.url
       : null;
   return {
