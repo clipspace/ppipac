@@ -2204,6 +2204,7 @@ export const en = {
   "camera.usePhoto": "Use photo",
   "camera.useVideo": "Use video",
   "camera.zoomReset": "Reset zoom",
+  "camera.videoTooLarge": "The video is too large to send. Record a shorter clip.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

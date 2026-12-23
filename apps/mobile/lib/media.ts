@@ -160,6 +160,9 @@ export async function uploadAsset(
     kind: options.kind ?? kindForMime(asset.type),
     ...(options.viewOnce ? { viewOnce: true } : {}),
     ...(options.voiceNote ? { voiceNote: true } : {}),
+    ...(asset.width !== undefined ? { width: asset.width } : {}),
+    ...(asset.height !== undefined ? { height: asset.height } : {}),
+    ...(asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });
 }

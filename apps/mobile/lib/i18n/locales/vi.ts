@@ -2199,4 +2199,5 @@ export const vi: Record<TranslationKey, string> = {
   "camera.usePhoto": "Dùng ảnh",
   "camera.useVideo": "Dùng video",
   "camera.zoomReset": "Đặt lại thu phóng",
+  "camera.videoTooLarge": "Video quá lớn để gửi. Hãy quay đoạn ngắn hơn.",
 };

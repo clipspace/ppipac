@@ -81,4 +81,23 @@ describe("uploadAsset options", () => {
       voiceNote: true,
     });
   });
+
+  it("forwards camera dimensions and duration to the upload", async () => {
+    const video = {
+      uri: "file:///cache/Camera/video.mp4",
+      name: "video-1.mp4",
+      type: "video/mp4",
+      size: 2048,
+      width: 1280,
+      height: 720,
+      durationMs: 7400,
+    };
+    await uploadAsset(video);
+    expect(apiMocks.uploadMedia).toHaveBeenCalledWith(video, {
+      kind: "video",
+      width: 1280,
+      height: 720,
+      durationMs: 7400,
+    });
+  });
 });

@@ -2212,4 +2212,5 @@ export const ru: Record<TranslationKey, string> = {
   "camera.usePhoto": "Использовать фото",
   "camera.useVideo": "Использовать видео",
   "camera.zoomReset": "Сбросить масштаб",
+  "camera.videoTooLarge": "Видео слишком большое для отправки. Запишите более короткий ролик.",
 };

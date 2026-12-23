@@ -2199,4 +2199,5 @@ export const nl: Record<TranslationKey, string> = {
   "camera.usePhoto": "Foto gebruiken",
   "camera.useVideo": "Video gebruiken",
   "camera.zoomReset": "Zoom resetten",
+  "camera.videoTooLarge": "De video is te groot om te versturen. Neem een kortere clip op.",
 };

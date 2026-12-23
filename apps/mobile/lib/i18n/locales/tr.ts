@@ -2199,4 +2199,5 @@ export const tr: Record<TranslationKey, string> = {
   "camera.usePhoto": "Fotoğrafı kullan",
   "camera.useVideo": "Videoyu kullan",
   "camera.zoomReset": "Yakınlaştırmayı sıfırla",
+  "camera.videoTooLarge": "Video göndermek için çok büyük. Daha kısa bir klip kaydet.",
 };

@@ -2142,4 +2142,5 @@ export const zh: Record<TranslationKey, string> = {
   "camera.usePhoto": "使用照片",
   "camera.useVideo": "使用视频",
   "camera.zoomReset": "重置缩放",
+  "camera.videoTooLarge": "视频太大，无法发送。请录制更短的片段。",
 };

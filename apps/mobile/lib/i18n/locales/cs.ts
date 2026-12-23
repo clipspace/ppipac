@@ -2197,4 +2197,5 @@ export const cs: Record<TranslationKey, string> = {
   "camera.usePhoto": "Použít fotku",
   "camera.useVideo": "Použít video",
   "camera.zoomReset": "Zrušit přiblížení",
+  "camera.videoTooLarge": "Video je na odeslání příliš velké. Nahraj kratší klip.",
 };

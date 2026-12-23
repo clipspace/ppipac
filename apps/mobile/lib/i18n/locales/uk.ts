@@ -2213,4 +2213,5 @@ export const uk: Record<TranslationKey, string> = {
   "camera.usePhoto": "Використати фото",
   "camera.useVideo": "Використати відео",
   "camera.zoomReset": "Скинути масштаб",
+  "camera.videoTooLarge": "Відео занадто велике для надсилання. Запишіть коротший кліп.",
 };

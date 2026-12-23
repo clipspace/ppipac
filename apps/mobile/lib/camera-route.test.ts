@@ -35,10 +35,22 @@ describe("camera route bridge", () => {
     await expect(pending).resolves.toEqual([asset]);
   });
 
-  it("resolves a second open with [] so the first promise cannot hang", async () => {
+  it("joins the open camera instead of pushing a second screen", async () => {
     const first = openCameraCapture(1);
     const second = openCameraCapture(3);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+    takeCameraResult([asset]);
+    await expect(first).resolves.toEqual([asset]);
+    await expect(second).resolves.toEqual([asset]);
+  });
+
+  it("can open again after the previous camera settled", async () => {
+    const first = openCameraCapture(1);
+    takeCameraResult(null);
     await expect(first).resolves.toEqual([]);
+    const second = openCameraCapture(2);
+    expect(mocks.push).toHaveBeenCalledTimes(2);
     takeCameraResult([asset]);
     await expect(second).resolves.toEqual([asset]);
   });

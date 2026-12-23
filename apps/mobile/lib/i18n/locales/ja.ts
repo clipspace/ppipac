@@ -2199,4 +2199,5 @@ export const ja: Record<TranslationKey, string> = {
   "camera.usePhoto": "写真を使う",
   "camera.useVideo": "動画を使う",
   "camera.zoomReset": "ズームをリセット",
+  "camera.videoTooLarge": "動画が大きすぎて送信できません。短いクリップを録画してください。",
 };

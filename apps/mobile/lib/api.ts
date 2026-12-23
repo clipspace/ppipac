@@ -1113,6 +1113,9 @@ export const api = {
       kind?: MediaKind;
       viewOnce?: boolean;
       voiceNote?: boolean;
+      width?: number;
+      height?: number;
+      durationMs?: number;
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {

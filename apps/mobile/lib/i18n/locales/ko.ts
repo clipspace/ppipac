@@ -2142,4 +2142,5 @@ export const ko: Record<TranslationKey, string> = {
   "camera.usePhoto": "사진 사용",
   "camera.useVideo": "동영상 사용",
   "camera.zoomReset": "줌 초기화",
+  "camera.videoTooLarge": "동영상이 너무 커서 보낼 수 없습니다. 더 짧은 클립을 녹화하세요.",
 };

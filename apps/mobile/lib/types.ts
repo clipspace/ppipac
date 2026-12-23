@@ -474,6 +474,11 @@ export interface UploadAsset {
   name: string;
   type: string;
   size?: number;
+  /** Pixel dimensions when known (camera captures, some pickers). */
+  width?: number;
+  height?: number;
+  /** Clip length in milliseconds when known (camera recordings). */
+  durationMs?: number;
   file?: File;
 }
 

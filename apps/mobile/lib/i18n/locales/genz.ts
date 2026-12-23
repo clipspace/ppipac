@@ -2131,4 +2131,5 @@ export const genz: Record<TranslationKey, string> = {
   "camera.usePhoto": "Use photo",
   "camera.useVideo": "Use video",
   "camera.zoomReset": "Reset zoom",
+  "camera.videoTooLarge": "That vid's too big to send. Record a shorter clip.",
 };

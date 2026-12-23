@@ -2217,4 +2217,5 @@ export const fr: Record<TranslationKey, string> = {
   "camera.usePhoto": "Utiliser la photo",
   "camera.useVideo": "Utiliser la vidéo",
   "camera.zoomReset": "Réinitialiser le zoom",
+  "camera.videoTooLarge": "La vidéo est trop volumineuse pour être envoyée. Enregistrez un clip plus court.",
 };

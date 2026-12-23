@@ -367,6 +367,8 @@ export const Composer = memo(function Composer({
   const stagedRef = useRef<Staged[]>([]);
   /** False once the composer unmounts, so a camera result cannot upload into a dead screen. */
   const mountedRef = useRef(true);
+  /** Guards against two rapid camera taps stacking two camera modals. */
+  const cameraOpeningRef = useRef(false);
   /** How many upload batches/attachments are active; `uploading` stays true until 0. */
   const pendingUploadsRef = useRef(0);
   /** Photo uploads run one batch at a time so progress and slots stay honest. */
@@ -964,6 +966,7 @@ export const Composer = memo(function Composer({
 
   /** One photo or video straight from our in-app camera. */
   async function attachCamera() {
+    if (cameraOpeningRef.current) return;
     const fromPicker = pickerOpen;
     setPickerOpen(false);
     setError(null);
@@ -972,6 +975,7 @@ export const Composer = memo(function Composer({
       setError(offlineCopy("send-media"));
       return;
     }
+    cameraOpeningRef.current = true;
     try {
       // Let the attachment sheet finish closing before pushing the camera
       // modal, so two modals are never on screen at once.
@@ -979,11 +983,17 @@ export const Composer = memo(function Composer({
         await new Promise((resolve) => setTimeout(resolve, SHEET_CLOSE_MS));
       }
       if (!mountedRef.current) return;
-      const assets = await openCameraCapture(photoRoom);
+      let assets: UploadAsset[];
+      try {
+        assets = await openCameraCapture(photoRoom);
+      } finally {
+        cameraOpeningRef.current = false;
+      }
       if (!mountedRef.current) return;
       if (assets.length === 0) return;
       await uploadPhotos(assets);
     } catch (cause) {
+      cameraOpeningRef.current = false;
       if (!mountedRef.current) return;
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     }

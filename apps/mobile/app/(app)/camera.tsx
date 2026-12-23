@@ -24,6 +24,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Image } from "expo-image";
+import * as FileSystem from "expo-file-system/legacy";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -47,6 +48,7 @@ import {
   captureToUploadAsset,
   canSwitchCameraMode,
   formatRecordingTime,
+  isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
   recordingElapsed,
@@ -117,6 +119,10 @@ export default function CameraScreen() {
   const [mountError, setMountError] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [recording, setRecording] = useState(false);
+  /** Mic just changed: wait for `mute` to commit before recordAsync. */
+  const [pendingRecordMute, setPendingRecordMute] = useState<boolean | null>(
+    null,
+  );
   const [recordStartedAt, setRecordStartedAt] = useState<number | null>(null);
   const [recordDuration, setRecordDuration] = useState(0);
   const [pending, setPending] = useState<PendingCapture | null>(null);
@@ -177,6 +183,8 @@ export default function CameraScreen() {
       if (finishedRef.current) return;
       finishedRef.current = true;
       recordingRef.current = false;
+      setPendingRecordMute(null);
+      setTorch(false);
       takeCameraResult(assets);
       if (router.canGoBack()) router.back();
       else router.replace("/(app)");
@@ -308,6 +316,10 @@ export default function CameraScreen() {
       setTorch(false);
       resetZoom();
       setRecordDuration(0);
+      // Remount CameraView so onCameraReady fires for the reconfigured
+      // session; otherwise the shutter could fire before the camera binds.
+      setReady(false);
+      setCameraKey((key) => key + 1);
       if (next === "video") void ensureMicrophone();
     },
     [ensureMicrophone, mode, resetZoom],
@@ -319,6 +331,8 @@ export default function CameraScreen() {
     setFacing((current) => (current === "back" ? "front" : "back"));
     setTorch(false);
     resetZoom();
+    setReady(false);
+    setCameraKey((key) => key + 1);
   }, [pending, resetZoom]);
 
   const cycleLight = useCallback(() => {
@@ -371,6 +385,77 @@ export default function CameraScreen() {
     }
   }, [mountError, pending, ready, t]);
 
+  const beginRecordingNow = useCallback(async () => {
+    if (finishedRef.current || !mountedRef.current || !cameraRef.current) {
+      busyRef.current = false;
+      if (mountedRef.current) setPendingRecordMute(null);
+      return;
+    }
+    const startedAt = Date.now();
+    recordStartedAtRef.current = startedAt;
+    recordProgressRef.current = { duration: 0 };
+    setRecordDuration(0);
+    setRecordStartedAt(startedAt);
+    recordingRef.current = true;
+    setRecording(true);
+    busyRef.current = false;
+    try {
+      const result = await cameraRef.current.recordAsync({
+        maxDuration: CAMERA_MAX_VIDEO_SECONDS,
+        progressUpdateInterval: CAMERA_PROGRESS_INTERVAL_SECONDS,
+      });
+      if (!mountedRef.current) return;
+      recordingRef.current = false;
+      setRecording(false);
+      setRecordStartedAt(null);
+      recordStartedAtRef.current = null;
+      setTorch(false);
+      if (!result?.uri) throw new Error("empty recording");
+      let fileSize = recordProgressRef.current.fileSize;
+      try {
+        const info = await FileSystem.getInfoAsync(result.uri);
+        if (info.exists && typeof info.size === "number" && info.size > 0) {
+          fileSize = info.size;
+        }
+      } catch {
+        // Keep the last native progress sample if the stat fails.
+      }
+      if (!mountedRef.current) return;
+      if (isCameraCaptureTooLarge(fileSize)) {
+        setRecordDuration(0);
+        setError(t("camera.videoTooLarge"));
+        return;
+      }
+      const reported = recordProgressRef.current.duration;
+      const duration = Math.min(
+        CAMERA_MAX_VIDEO_SECONDS,
+        reported > 0 ? reported : recordingElapsed(startedAt, Date.now()),
+      );
+      setPending({
+        capture: videoCapture(
+          {
+            uri: result.uri,
+            ...(fileSize ? { fileSize } : {}),
+          },
+          Date.now(),
+          duration,
+        ),
+        kind: "video",
+      });
+      setRecordDuration(0);
+    } catch {
+      if (mountedRef.current) {
+        recordingRef.current = false;
+        setRecording(false);
+        setRecordStartedAt(null);
+        recordStartedAtRef.current = null;
+        setTorch(false);
+        setRecordDuration(0);
+        setError(t("camera.recordFailed"));
+      }
+    }
+  }, [t]);
+
   const startRecording = useCallback(async () => {
     if (
       !ready ||
@@ -392,77 +477,35 @@ export default function CameraScreen() {
         busyRef.current = false;
         return;
       }
-      if (mic) {
-        setMicAllowed(true);
-        // Let the `mute` prop reach the native view before recordAsync.
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
     }
-    if (!mountedRef.current) {
-      busyRef.current = false;
+    if (mic !== micAllowed) {
+      // `mute` is a native prop read when record() is called; arm the
+      // recording and let the effect start it once the prop has committed.
+      setMicAllowed(mic);
+      setPendingRecordMute(mic);
       return;
     }
-    if (!micAllowed && mic) setMicAllowed(true);
-    if (!cameraRef.current) {
-      busyRef.current = false;
-      return;
-    }
-    const startedAt = Date.now();
-    recordStartedAtRef.current = startedAt;
-    recordProgressRef.current = { duration: 0 };
-    setRecordDuration(0);
-    setRecordStartedAt(startedAt);
-    recordingRef.current = true;
-    setRecording(true);
-    busyRef.current = false;
-    try {
-      const result = await cameraRef.current.recordAsync({
-        maxDuration: CAMERA_MAX_VIDEO_SECONDS,
-        progressUpdateInterval: CAMERA_PROGRESS_INTERVAL_SECONDS,
-      });
-      if (!mountedRef.current) return;
-      recordingRef.current = false;
-      setRecording(false);
-      setRecordStartedAt(null);
-      recordStartedAtRef.current = null;
-      if (!result?.uri) throw new Error("empty recording");
-      const reported = recordProgressRef.current.duration;
-      const duration = Math.min(
-        CAMERA_MAX_VIDEO_SECONDS,
-        reported > 0 ? reported : recordingElapsed(startedAt, Date.now()),
-      );
-      setPending({
-        capture: videoCapture(
-          {
-            uri: result.uri,
-            ...(recordProgressRef.current.fileSize
-              ? { fileSize: recordProgressRef.current.fileSize }
-              : {}),
-          },
-          Date.now(),
-          duration,
-        ),
-        kind: "video",
-      });
-      setRecordDuration(0);
-    } catch {
-      if (mountedRef.current) {
-        recordingRef.current = false;
-        setRecording(false);
-        setRecordStartedAt(null);
-        recordStartedAtRef.current = null;
-        setError(t("camera.recordFailed"));
-      }
-    }
+    await beginRecordingNow();
   }, [
+    beginRecordingNow,
     ensureMicrophone,
     micAllowed,
     micPermission?.granted,
     mountError,
     pending,
     ready,
-    t,
   ]);
+
+  useEffect(() => {
+    if (pendingRecordMute === null) return;
+    if (micAllowed !== pendingRecordMute) return;
+    setPendingRecordMute(null);
+    if (finishedRef.current || !mountedRef.current) {
+      busyRef.current = false;
+      return;
+    }
+    void beginRecordingNow();
+  }, [beginRecordingNow, micAllowed, pendingRecordMute]);
 
   // Smooth local clock while recording; native progress events refine it.
   useEffect(() => {
@@ -704,6 +747,7 @@ export default function CameraScreen() {
             flash={mode === "photo" ? (flash as FlashMode) : "off"}
             enableTorch={mode === "video" && facing === "back" && torch}
             zoom={zoom}
+            videoQuality="720p"
             mute={!micAllowed}
             active={isFocused && !pending}
             onCameraReady={() => setReady(true)}

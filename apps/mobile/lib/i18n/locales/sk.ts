@@ -2199,4 +2199,5 @@ export const sk: Record<TranslationKey, string> = {
   "camera.usePhoto": "Použiť fotku",
   "camera.useVideo": "Použiť video",
   "camera.zoomReset": "Zrušiť priblíženie",
+  "camera.videoTooLarge": "Video je príliš veľké na odoslanie. Nahraj kratší klip.",
 };

@@ -7,6 +7,10 @@
  * The camera screen calls `takeCameraResult` once; the promise is dropped on
  * unmount otherwise.
  *
+ * Only one camera modal can be pending: a second call while the first is
+ * still open joins the same promise instead of pushing a stacked screen (and
+ * dropping the first capture).
+ *
  * Web keeps the system camera through `pickCameraImage`: CameraView's web
  * capture returns a data URL that the native upload path cannot send as a
  * file, and the route is native-only.
@@ -20,31 +24,33 @@ import type { UploadAsset } from "./types";
 
 export type CameraRouteResult = UploadAsset[];
 
-let pending: ((assets: CameraRouteResult) => void) | null = null;
+interface PendingCamera {
+  promise: Promise<CameraRouteResult>;
+  resolve: (assets: CameraRouteResult) => void;
+}
+
+let pending: PendingCamera | null = null;
 
 export function openCameraCapture(limit: number): Promise<CameraRouteResult> {
   if (Platform.OS === "web") {
     return pickCameraImage().then((asset) => (asset ? [asset] : []));
   }
 
-  // Opening twice would leave the first promise hanging; the route only ever
-  // has one result queue.
-  settlePending([]);
+  if (pending) return pending.promise;
 
   const room = Math.max(1, Math.floor(limit));
-  return new Promise<CameraRouteResult>((resolve) => {
-    pending = resolve;
-    router.push({ pathname: "/camera", params: { limit: String(room) } });
+  let resolve!: (assets: CameraRouteResult) => void;
+  const promise = new Promise<CameraRouteResult>((next) => {
+    resolve = next;
   });
+  pending = { promise, resolve };
+  router.push({ pathname: "/camera", params: { limit: String(room) } });
+  return promise;
 }
 
 /** Called by the camera screen; `null` behaves like a cancel. */
 export function takeCameraResult(assets: CameraRouteResult | null): void {
-  settlePending(assets ?? []);
-}
-
-function settlePending(assets: CameraRouteResult) {
-  const resolve = pending;
+  const current = pending;
   pending = null;
-  resolve?.(assets);
+  current?.resolve(assets ?? []);
 }

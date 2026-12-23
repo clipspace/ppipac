@@ -18,6 +18,18 @@ export const CAMERA_MAX_VIDEO_SECONDS = 60;
 /** How often `recordAsync` reports the real recorded duration and size. */
 export const CAMERA_PROGRESS_INTERVAL_SECONDS = 0.2;
 
+/** Server upload ceiling (`DEFAULT_MAX_UPLOAD_BYTES`, 50 MiB). */
+export const CAMERA_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+
+/** A file larger than the server limit cannot be uploaded; catch it early. */
+export function isCameraCaptureTooLarge(sizeBytes: number | undefined): boolean {
+  return (
+    typeof sizeBytes === "number" &&
+    Number.isFinite(sizeBytes) &&
+    sizeBytes > CAMERA_UPLOAD_MAX_BYTES
+  );
+}
+
 /** Pinch scale → zoom fraction is logarithmic so 2× feels like a 2× lens. */
 const ZOOM_PINCH_SENSITIVITY = 0.35;
 
@@ -211,6 +223,12 @@ export function videoCapture(
  * `uri`, `name` (with an extension) and `type` (MIME), plus `size` when known.
  */
 export function captureToUploadAsset(capture: CameraCapture): UploadAsset {
+  const durationMs =
+    capture.duration !== undefined &&
+    Number.isFinite(capture.duration) &&
+    capture.duration > 0
+      ? Math.round(capture.duration * 1000)
+      : undefined;
   return {
     uri: capture.uri,
     name: capture.fileName,
@@ -218,5 +236,12 @@ export function captureToUploadAsset(capture: CameraCapture): UploadAsset {
     ...(capture.fileSize !== undefined && capture.fileSize > 0
       ? { size: capture.fileSize }
       : {}),
+    ...(capture.width !== undefined && capture.width > 0
+      ? { width: capture.width }
+      : {}),
+    ...(capture.height !== undefined && capture.height > 0
+      ? { height: capture.height }
+      : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
   };
 }

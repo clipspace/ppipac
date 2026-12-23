@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   CAMERA_MAX_VIDEO_SECONDS,
+  CAMERA_UPLOAD_MAX_BYTES,
   cameraAccessState,
   captureToUploadAsset,
   clampCameraZoom,
   canSwitchCameraMode,
   formatRecordingTime,
+  isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
   recordingElapsed,
@@ -130,7 +132,16 @@ describe("capture mapping", () => {
       uri: "file:///cache/Camera/photo.jpg",
       name: "photo-1700000000000.jpg",
       type: "image/jpeg",
+      width: 1080,
+      height: 1920,
     });
+  });
+
+  it("flags files above the server upload ceiling", () => {
+    expect(isCameraCaptureTooLarge(undefined)).toBe(false);
+    expect(isCameraCaptureTooLarge(CAMERA_UPLOAD_MAX_BYTES)).toBe(false);
+    expect(isCameraCaptureTooLarge(CAMERA_UPLOAD_MAX_BYTES + 1)).toBe(true);
+    expect(isCameraCaptureTooLarge(Number.NaN)).toBe(false);
   });
 
   it("keeps a PNG capture honest if the platform returns one", () => {
@@ -160,6 +171,7 @@ describe("capture mapping", () => {
       name: "video-1000.mp4",
       type: "video/mp4",
       size: 2048,
+      durationMs: 7400,
     });
 
     const ios = videoCapture(
