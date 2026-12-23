@@ -10,10 +10,7 @@ import { Button, IconButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
-import {
-  INSTAGRAM_PERSONAL_SESSION_REQUIRED,
-  instagramFeatureGate,
-} from "@/lib/experimental-instagram";
+import { instagramFeatureGate } from "@/lib/experimental-instagram";
 import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
@@ -58,11 +55,15 @@ export default function ExperimentalFeedScreen() {
     const needsAccount = gate.reason === "no-account";
     blocked = (
       <EmptyState
-        title={t("experimental.mixed.noAccountTitle")}
+        title={
+          needsAccount
+            ? t("experimental.mixed.noAccountTitle")
+            : t("settings.experimental.reconnect")
+        }
         body={
           needsAccount
             ? t("experimental.mixed.noAccountBody")
-            : INSTAGRAM_PERSONAL_SESSION_REQUIRED
+            : t("settings.experimental.personalSessionRequired")
         }
         action={
           <Button onPress={() => router.push("/(app)/accounts")}>

@@ -62,8 +62,8 @@ function openDestination(
 
 /**
  * Wraps a primary destination screen so a horizontal swipe moves to the
- * neighbouring destination in `DOCK_ORDER` (Messages → clip pal → Settings →
- * Account), like yotim's pager.
+ * neighbouring destination in `DOCK_ORDER` (Messages → Feed when enabled →
+ * clip pal → Settings → Account), like yotim's pager.
  *
  * Like the pager, the page follows the finger 1:1 on the UI thread (no JS
  * per frame), the ends rubber-band instead of wrapping, and release animates

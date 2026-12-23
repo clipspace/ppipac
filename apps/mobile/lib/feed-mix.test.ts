@@ -7,6 +7,7 @@ import {
   engagementScore,
   feedTimestampMs,
   hashString,
+  mergeRefreshedMix,
   mixFeedPosts,
   recencyDecay,
 } from "./feed-mix";
@@ -125,7 +126,7 @@ describe("mixFeedPosts", () => {
       posts.push(
         post(`i${index}`, {
           platform: "instagram",
-          author: index % 2 === 0 ? "ada" : "ada",
+          author: `iuser${index}`,
           hoursAgo: index * 0.1,
           likeCount: 100 - index,
         }),
@@ -152,6 +153,81 @@ describe("mixFeedPosts", () => {
     );
     expect(maxRuns(mixed, (p) => p.author.username)).toBeLessThanOrEqual(
       MAX_CONSECUTIVE_SAME_AUTHOR,
+    );
+  });
+
+  it("caps consecutive posts by one author when distinct authors are available", () => {
+    const posts: FeedPost[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      posts.push(
+        post(`i-ada-${index}`, {
+          platform: "instagram",
+          author: "ada",
+          hoursAgo: index * 0.1,
+          likeCount: 1000,
+        }),
+      );
+      posts.push(
+        post(`i-other-${index}`, {
+          platform: "instagram",
+          author: `other${index}`,
+          hoursAgo: 5 + index,
+          likeCount: 1,
+        }),
+      );
+      posts.push(
+        post(`t-ada-${index}`, {
+          platform: "tiktok",
+          author: "ada",
+          hoursAgo: index * 0.2,
+          likeCount: 1000,
+        }),
+      );
+      posts.push(
+        post(`t-other-${index}`, {
+          platform: "tiktok",
+          author: `tother${index}`,
+          hoursAgo: 6 + index,
+          likeCount: 1,
+        }),
+      );
+    }
+    const mixed = mixFeedPosts(posts, { seed: "author-cap", nowMs: NOW });
+    expect(mixed).toHaveLength(16);
+    expect(maxRuns(mixed, (p) => p.author.username)).toBeLessThanOrEqual(
+      MAX_CONSECUTIVE_SAME_AUTHOR,
+    );
+  });
+
+  it("lookahead keeps 2:1 weighted equal queues interleaved instead of a tail", () => {
+    const posts: FeedPost[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      posts.push(
+        post(`i${index}`, {
+          platform: "instagram",
+          author: `ia${index}`,
+          hoursAgo: 1,
+          likeCount: 10,
+        }),
+      );
+      posts.push(
+        post(`t${index}`, {
+          platform: "tiktok",
+          author: `ta${index}`,
+          hoursAgo: 1,
+          likeCount: 10,
+        }),
+      );
+    }
+    const mixed = mixFeedPosts(posts, {
+      seed: "lookahead",
+      nowMs: NOW,
+      platformWeights: { instagram: 2, tiktok: 1 },
+    });
+    const pattern = mixed.map((p) => (p.platform === "instagram" ? "I" : "T"));
+    expect(pattern).toEqual(["I", "T", "I", "I", "T", "I", "T", "T"]);
+    expect(maxRuns(mixed, (p) => p.platform)).toBeLessThanOrEqual(
+      MAX_CONSECUTIVE_SAME_PLATFORM,
     );
   });
 
@@ -273,5 +349,47 @@ describe("mixFeedPosts", () => {
     const mixed = mixFeedPosts(only, { seed: "s", nowMs: NOW });
     expect(mixed).toHaveLength(3);
     expect(maxRuns(mixed, (p) => p.platform)).toBeLessThanOrEqual(3);
+  });
+
+  it("merges a refreshed mix near the top without jumping a scrolled anchor", () => {
+    const a = post("a");
+    const b = post("b");
+    const c = post("c");
+    const current = [a, b, c];
+    const refreshedA = { ...a, caption: "refreshed a" };
+    const mixed = [
+      post("new1"),
+      post("new2"),
+      refreshedA,
+      b,
+      c,
+    ];
+    // No anchor (at top): the fresh mix leads with new posts.
+    expect(mergeRefreshedMix(current, mixed).map((p) => p.id)).toEqual([
+      "new1",
+      "new2",
+      "a",
+      "b",
+      "c",
+    ]);
+    // Scrolled to b: up through b keeps its index; new posts follow it and
+    // the refreshed version of a is used.
+    const preserved = mergeRefreshedMix(
+      current,
+      mixed,
+      feedPostKey(b),
+    );
+    expect(preserved.map((p) => p.id)).toEqual([
+      "a",
+      "b",
+      "new1",
+      "new2",
+      "c",
+    ]);
+    expect(preserved[0]?.caption).toBe("refreshed a");
+    // Missing anchor falls back to the fresh mixed order.
+    expect(
+      mergeRefreshedMix(current, mixed, "instagram:missing").map((p) => p.id),
+    ).toEqual(["new1", "new2", "a", "b", "c"]);
   });
 });

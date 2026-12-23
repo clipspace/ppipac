@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Modal,
   Pressable,
   RefreshControl,
@@ -22,6 +23,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { FlashList, useRecyclingState } from "@shopify/flash-list";
+import { useIsFocused, useRouter } from "expo-router";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -46,18 +48,23 @@ import {
   createFeedSourceForPlatform,
   loadFeedPageWithCache,
   type FeedSource,
+  type InstagramFeedKind,
 } from "@/lib/experimental-feed-source";
 import {
   compactInstagramCount,
+  INSTAGRAM_SESSION_EXPIRED,
   instagramFeedError,
   instagramRelativeTime,
 } from "@/lib/experimental-instagram";
 import {
+  getFeedCacheGeneration,
   readFeedFeedbackState,
+  subscribeFeedCacheCleared,
   writeFeedFeedbackState,
 } from "@/lib/feed-cache";
 import {
   createFeedSessionSeed,
+  mergeRefreshedMix,
   mixFeedPosts,
   type FeedMode,
 } from "@/lib/feed-mix";
@@ -564,13 +571,21 @@ export function ExperimentalFeedView({
   accountId: string | null;
   platforms: FeedPlatform[];
 }) {
+  const router = useRouter();
+  const isFocused = useIsFocused();
   const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const cardWidth = Math.max(1, windowWidth);
   const reducedMotion = useReducedMotion();
   const platformKey = platforms.join(",");
+  const hasInstagramPlatform = platforms.includes("instagram");
 
+  const [instagramKind, setInstagramKind] =
+    useState<InstagramFeedKind>("feed");
+  const [appActive, setAppActive] = useState(
+    () => AppState.currentState === "active" || AppState.currentState === null,
+  );
   const [mode, setMode] = useState<FeedMode>("forYou");
   const modeRef = useRef<FeedMode>(mode);
   modeRef.current = mode;
@@ -595,27 +610,39 @@ export function ExperimentalFeedView({
   const seenRef = useRef<Set<string>>(new Set());
   const impressionsRef = useRef<Set<string>>(new Set());
   const feedbackLoadedRef = useRef(false);
+  const feedbackDirtyRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewableRef = useRef<Set<string>>(new Set());
+  const firstViewableKeyRef = useRef<string | null>(null);
   const impressionTimersRef = useRef<
     Map<string, ReturnType<typeof setTimeout>>
   >(new Map());
   const requestRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
+  const trackingActive = isFocused && appActive;
+  const trackingActiveRef = useRef(trackingActive);
+  trackingActiveRef.current = trackingActive;
 
   const sources = useMemo(
     () =>
       platforms.map((platform) =>
         createFeedSourceForPlatform(platform, {
           accountId,
-          kind: "feed",
+          kind: instagramKind,
         }),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [platformKey, accountId],
+    [platformKey, accountId, instagramKind],
   );
   sourcesRef.current = sources;
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      setAppActive(state === "active");
+    });
+    return () => subscription.remove();
+  }, []);
 
   const beginRequest = useCallback(() => {
     abortRef.current?.abort();
@@ -625,13 +652,22 @@ export function ExperimentalFeedView({
   }, []);
 
   const scheduleFeedbackSave = useCallback(() => {
+    feedbackDirtyRef.current = true;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    const generation = getFeedCacheGeneration();
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
-      void writeFeedFeedbackState({
-        seen: [...seenRef.current],
-        impressions: [...impressionsRef.current],
-      });
+      if (!feedbackDirtyRef.current) return;
+      if (getFeedCacheGeneration() !== generation) return;
+      feedbackDirtyRef.current = false;
+      void writeFeedFeedbackState(
+        {
+          seen: [...seenRef.current],
+          impressions: [...impressionsRef.current],
+        },
+        undefined,
+        { generation },
+      );
     }, 400);
   }, []);
 
@@ -640,22 +676,33 @@ export function ExperimentalFeedView({
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    void writeFeedFeedbackState({
-      seen: [...seenRef.current],
-      impressions: [...impressionsRef.current],
-    });
+    if (!feedbackDirtyRef.current) return;
+    const generation = getFeedCacheGeneration();
+    feedbackDirtyRef.current = false;
+    void writeFeedFeedbackState(
+      {
+        seen: [...seenRef.current],
+        impressions: [...impressionsRef.current],
+      },
+      undefined,
+      { generation },
+    );
   }, []);
 
   const loadFeedbackOnce = useCallback(async () => {
     if (feedbackLoadedRef.current) return;
+    const generation = getFeedCacheGeneration();
     try {
       const state = await readFeedFeedbackState();
+      if (getFeedCacheGeneration() !== generation) return;
       seenRef.current = new Set(state.seen);
       impressionsRef.current = new Set(state.impressions);
     } catch {
       // Missing/corrupt history just starts empty.
     }
-    feedbackLoadedRef.current = true;
+    if (getFeedCacheGeneration() === generation) {
+      feedbackLoadedRef.current = true;
+    }
   }, []);
 
   const allPoolPosts = useCallback((): FeedPost[] => {
@@ -709,6 +756,21 @@ export function ExperimentalFeedView({
     [hasAnyMore, mixNow],
   );
 
+  const publishRefreshed = useCallback(
+    (nextMode: FeedMode) => {
+      const mixed = mixNow(nextMode);
+      const next = mergeRefreshedMix(
+        displayRef.current,
+        mixed,
+        firstViewableKeyRef.current,
+      );
+      displayRef.current = next;
+      setItems(next);
+      setHasMore(hasAnyMore());
+    },
+    [hasAnyMore, mixNow],
+  );
+
   const loadFirst = useCallback(
     async (refresh: boolean) => {
       const request = requestRef.current + 1;
@@ -727,7 +789,12 @@ export function ExperimentalFeedView({
       const results = await Promise.all(
         activeSources.map(async (source) => {
           if (!source.available) {
-            return { source, unavailable: source.unavailableMessage ?? "" };
+            return {
+              source,
+              unavailable: source.unavailableMessageKey
+                ? translateCurrent(source.unavailableMessageKey)
+                : source.unavailableMessage ?? "",
+            };
           }
           try {
             const result = await loadFeedPageWithCache({
@@ -807,11 +874,11 @@ export function ExperimentalFeedView({
             stale.source.platform,
             fresh.nextCursor,
           );
-          if (requestRef.current === request) publish(modeRef.current, true);
+          if (requestRef.current === request) publishRefreshed(modeRef.current);
         });
       }
     },
-    [accountId, beginRequest, loadFeedbackOnce, publish],
+    [accountId, beginRequest, loadFeedbackOnce, publish, publishRefreshed],
   );
 
   const loadMore = useCallback(async () => {
@@ -874,6 +941,8 @@ export function ExperimentalFeedView({
     poolByPlatformRef.current = new Map();
     cursorsRef.current = new Map();
     displayRef.current = [];
+    firstViewableKeyRef.current = null;
+    viewableRef.current = new Set();
     setItems([]);
     setHasMore(false);
     setViewer(null);
@@ -883,10 +952,28 @@ export function ExperimentalFeedView({
       requestRef.current += 1;
       abortRef.current?.abort();
     };
-    // Load once per account/platform set; `loadFirst` changes with mode, so
-    // mode switches are handled separately below.
+    // Load once per account/platform/kind set; `loadFirst` changes with mode,
+    // so mode switches are handled separately below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, platformKey]);
+  }, [accountId, platformKey, instagramKind]);
+
+  useEffect(() => {
+    return subscribeFeedCacheCleared(() => {
+      seenRef.current = new Set();
+      impressionsRef.current = new Set();
+      feedbackDirtyRef.current = false;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      for (const timer of impressionTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      impressionTimersRef.current.clear();
+      viewableRef.current = new Set();
+      firstViewableKeyRef.current = null;
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -923,41 +1010,67 @@ export function ExperimentalFeedView({
     [publish],
   );
 
+  const clearImpressionTimers = useCallback(() => {
+    for (const timer of impressionTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    impressionTimersRef.current.clear();
+  }, []);
+
+  const scheduleImpressionTimers = useCallback(() => {
+    if (!trackingActiveRef.current) return;
+    for (const key of viewableRef.current) {
+      if (
+        impressionsRef.current.has(key) ||
+        impressionTimersRef.current.has(key)
+      ) {
+        continue;
+      }
+      const timer = setTimeout(() => {
+        impressionTimersRef.current.delete(key);
+        if (!trackingActiveRef.current) return;
+        if (!viewableRef.current.has(key)) return;
+        if (impressionsRef.current.has(key)) return;
+        impressionsRef.current.add(key);
+        if (!seenRef.current.has(key)) seenRef.current.add(key);
+        scheduleFeedbackSave();
+      }, IMPRESSION_VIEW_MS);
+      impressionTimersRef.current.set(key, timer);
+    }
+  }, [scheduleFeedbackSave]);
+
+  useEffect(() => {
+    if (!trackingActive) {
+      // Backgrounded or blurred: pause pending 2-second impressions without
+      // forgetting which cards were on screen. Focus resumes a full interval.
+      clearImpressionTimers();
+      return;
+    }
+    scheduleImpressionTimers();
+  }, [clearImpressionTimers, scheduleImpressionTimers, trackingActive]);
+
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: FeedViewToken[] }) => {
       const next = new Set<string>();
+      let first: string | null = null;
       for (const token of viewableItems) {
         if (!token.isViewable || !token.item) continue;
         const key = feedPostKey(token.item);
+        if (first === null) first = key;
         next.add(key);
-        if (!seenRef.current.has(key)) {
+        if (trackingActiveRef.current && !seenRef.current.has(key)) {
           seenRef.current.add(key);
           scheduleFeedbackSave();
         }
       }
+      firstViewableKeyRef.current = first;
       for (const [key, timer] of impressionTimersRef.current) {
         if (next.has(key)) continue;
         clearTimeout(timer);
         impressionTimersRef.current.delete(key);
       }
-      for (const key of next) {
-        if (
-          impressionsRef.current.has(key) ||
-          impressionTimersRef.current.has(key)
-        ) {
-          continue;
-        }
-        const timer = setTimeout(() => {
-          impressionTimersRef.current.delete(key);
-          if (!viewableRef.current.has(key)) return;
-          if (impressionsRef.current.has(key)) return;
-          impressionsRef.current.add(key);
-          if (!seenRef.current.has(key)) seenRef.current.add(key);
-          scheduleFeedbackSave();
-        }, IMPRESSION_VIEW_MS);
-        impressionTimersRef.current.set(key, timer);
-      }
       viewableRef.current = next;
+      scheduleImpressionTimers();
     },
   ).current;
 
@@ -993,6 +1106,24 @@ export function ExperimentalFeedView({
     { value: "forYou", label: t("experimental.mixed.modeForYou") },
     { value: "following", label: t("experimental.mixed.modeFollowing") },
   ];
+  const kindOptions: Array<{ value: InstagramFeedKind; label: string }> = [
+    { value: "feed", label: t("experimental.tabFeed") },
+    { value: "reels", label: t("experimental.tabReels") },
+  ];
+  const sessionExpired = error === INSTAGRAM_SESSION_EXPIRED;
+  const errorRetryAction = (
+    <TextButton onPress={retryInitial}>{t("experimental.retry")}</TextButton>
+  );
+  const errorRefreshAction = (
+    <TextButton onPress={handleRefresh} disabled={refreshing || loading}>
+      {t("experimental.retry")}
+    </TextButton>
+  );
+  const reconnectAction = (
+    <TextButton onPress={() => router.push("/(app)/accounts")}>
+      {t("settings.experimental.reconnect")}
+    </TextButton>
+  );
 
   if (loading && items.length === 0) {
     return (
@@ -1017,7 +1148,16 @@ export function ExperimentalFeedView({
       >
         <Notice
           tone="danger"
-          action={<TextButton onPress={retryInitial}>{t("experimental.retry")}</TextButton>}
+          action={
+            sessionExpired ? (
+              <View style={styles.noticeActions}>
+                {reconnectAction}
+                {errorRetryAction}
+              </View>
+            ) : (
+              errorRetryAction
+            )
+          }
         >
           {unavailableMessage ? `${unavailableMessage} ${error}` : error}
         </Notice>
@@ -1070,6 +1210,15 @@ export function ExperimentalFeedView({
           label={t("experimental.mixed.modeLabel")}
           variant="pill"
         />
+        {hasInstagramPlatform ? (
+          <Segmented
+            options={kindOptions}
+            value={instagramKind}
+            onChange={setInstagramKind}
+            label={t("experimental.tabsLabel")}
+            variant="pill"
+          />
+        ) : null}
       </View>
       <FlashList
         data={items}
@@ -1083,9 +1232,14 @@ export function ExperimentalFeedView({
                 tone={error ? "danger" : "offline"}
                 action={
                   error ? (
-                    <TextButton onPress={handleRefresh} disabled={refreshing || loading}>
-                      {t("experimental.retry")}
-                    </TextButton>
+                    sessionExpired ? (
+                      <View style={styles.noticeActions}>
+                        {reconnectAction}
+                        {errorRefreshAction}
+                      </View>
+                    ) : (
+                      errorRefreshAction
+                    )
                   ) : undefined
                 }
               >
@@ -1157,9 +1311,15 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   modeBar: {
+    gap: space.sm,
     paddingHorizontal: space.lg,
     paddingTop: space.sm,
     paddingBottom: space.sm,
+  },
+  noticeActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
   },
   listContent: { paddingBottom: space.xl },
   separator: { height: rules.line, backgroundColor: colors.rule },

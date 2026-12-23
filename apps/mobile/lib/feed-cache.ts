@@ -41,6 +41,40 @@ export interface FeedCacheStore {
   removeItem(key: string): Promise<void>;
 }
 
+/**
+ * Storage writes are read-modify-write on one JSON map, so every mutation is
+ * queued behind the previous one. A mount clearing the cache from Settings
+ * can therefore never be undone by an in-flight save from the feed screen.
+ */
+let feedCacheWriteQueue: Promise<void> = Promise.resolve();
+let feedCacheGeneration = 0;
+const feedCacheClearListeners = new Set<() => void>();
+
+function enqueueFeedCacheWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = feedCacheWriteQueue.then(task, task);
+  feedCacheWriteQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+/** Monotonic counter bumped whenever the cache/history is cleared. */
+export function getFeedCacheGeneration(): number {
+  return feedCacheGeneration;
+}
+
+export function isFeedCacheGenerationCurrent(generation: number): boolean {
+  return generation === feedCacheGeneration;
+}
+
+export function subscribeFeedCacheCleared(listener: () => void): () => void {
+  feedCacheClearListeners.add(listener);
+  return () => {
+    feedCacheClearListeners.delete(listener);
+  };
+}
+
 async function resolveStore(store?: FeedCacheStore): Promise<FeedCacheStore> {
   if (store) return store;
   const { kv } = await import("./kv");
@@ -195,15 +229,48 @@ export async function readFeedCacheEntry(
 
 export async function writeFeedCacheEntry(
   entry: FeedCacheEntry,
-  options: { store?: FeedCacheStore; maxEntries?: number } = {},
-): Promise<void> {
+  options: {
+    store?: FeedCacheStore;
+    maxEntries?: number;
+    /** Skip when the cache was cleared after this generation was captured. */
+    generation?: number;
+    /**
+     * Only write if the current entry still has this `fetchedAt` (or no entry
+     * when null). Stale revalidation uses it so a newer pull-to-refresh wins.
+     */
+    expectedFetchedAt?: number | null;
+  } = {},
+): Promise<boolean> {
+  if (
+    options.generation !== undefined &&
+    !isFeedCacheGenerationCurrent(options.generation)
+  ) {
+    return false;
+  }
   const store = await resolveStore(options.store);
-  const raw = await store.getItem(FEED_CACHE_STORAGE_KEY).catch(() => null);
-  const map = parseFeedCacheMap(raw);
-  const next = putFeedCacheEntry(map, entry, options.maxEntries);
-  await store
-    .setItem(FEED_CACHE_STORAGE_KEY, serializeFeedCacheMap(next))
-    .catch(() => {});
+  return enqueueFeedCacheWrite(async () => {
+    if (
+      options.generation !== undefined &&
+      !isFeedCacheGenerationCurrent(options.generation)
+    ) {
+      return false;
+    }
+    const raw = await store.getItem(FEED_CACHE_STORAGE_KEY).catch(() => null);
+    const map = parseFeedCacheMap(raw);
+    const existing = map[entry.key];
+    if (
+      options.expectedFetchedAt !== undefined &&
+      (existing ? existing.fetchedAt : null) !== options.expectedFetchedAt
+    ) {
+      return false;
+    }
+    if (existing && existing.fetchedAt > entry.fetchedAt) return false;
+    const next = putFeedCacheEntry(map, entry, options.maxEntries);
+    await store
+      .setItem(FEED_CACHE_STORAGE_KEY, serializeFeedCacheMap(next))
+      .catch(() => {});
+    return true;
+  });
 }
 
 export interface FeedFeedbackState {
@@ -263,38 +330,64 @@ export async function readFeedFeedbackState(
 export async function writeFeedFeedbackState(
   state: FeedFeedbackState,
   store?: FeedCacheStore,
-): Promise<void> {
+  options: { generation?: number } = {},
+): Promise<boolean> {
+  if (
+    options.generation !== undefined &&
+    !isFeedCacheGenerationCurrent(options.generation)
+  ) {
+    return false;
+  }
   const resolved = await resolveStore(store);
-  await resolved
-    .setItem(
-      FEED_SEEN_KEY,
-      JSON.stringify(mergeFeedKeys([], state.seen, FEED_SEEN_LIMIT)),
-    )
-    .catch(() => {});
-  await resolved
-    .setItem(
-      FEED_IMPRESSIONS_KEY,
-      JSON.stringify(
-        mergeFeedKeys([], state.impressions, FEED_IMPRESSIONS_LIMIT),
-      ),
-    )
-    .catch(() => {});
+  return enqueueFeedCacheWrite(async () => {
+    if (
+      options.generation !== undefined &&
+      !isFeedCacheGenerationCurrent(options.generation)
+    ) {
+      return false;
+    }
+    await resolved
+      .setItem(
+        FEED_SEEN_KEY,
+        JSON.stringify(mergeFeedKeys([], state.seen, FEED_SEEN_LIMIT)),
+      )
+      .catch(() => {});
+    await resolved
+      .setItem(
+        FEED_IMPRESSIONS_KEY,
+        JSON.stringify(
+          mergeFeedKeys([], state.impressions, FEED_IMPRESSIONS_LIMIT),
+        ),
+      )
+      .catch(() => {});
+    return true;
+  });
 }
 
 /** Clear cached posts plus seen and impression history from this device. */
 export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
-  const resolved = await resolveStore(store);
-  let ok = true;
-  for (const key of [
-    FEED_CACHE_STORAGE_KEY,
-    FEED_SEEN_KEY,
-    FEED_IMPRESSIONS_KEY,
-  ]) {
+  feedCacheGeneration += 1;
+  for (const listener of [...feedCacheClearListeners]) {
     try {
-      await resolved.removeItem(key);
+      listener();
     } catch {
-      ok = false;
+      // A broken listener must not stop the cache from being cleared.
     }
   }
-  return ok;
+  const resolved = await resolveStore(store);
+  return enqueueFeedCacheWrite(async () => {
+    let ok = true;
+    for (const key of [
+      FEED_CACHE_STORAGE_KEY,
+      FEED_SEEN_KEY,
+      FEED_IMPRESSIONS_KEY,
+    ]) {
+      try {
+        await resolved.removeItem(key);
+      } catch {
+        ok = false;
+      }
+    }
+    return ok;
+  });
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   TIKTOK_COMING_SOON,
+  TIKTOK_COMING_SOON_KEY,
   createInstagramFeedSource,
   createTikTokFeedSource,
   loadFeedPageWithCache,
@@ -104,10 +105,11 @@ describe("experimental feed source adapters", () => {
     expect(reelPage.items[0]?.viewCount).toBe(9);
   });
 
-  it("keeps TikTok as an honest empty stub", async () => {
+  it("keeps TikTok as an honest empty stub with a localized unavailable key", async () => {
     const source = createTikTokFeedSource();
     expect(source.platform).toBe("tiktok");
     expect(source.available).toBe(false);
+    expect(source.unavailableMessageKey).toBe(TIKTOK_COMING_SOON_KEY);
     expect(source.unavailableMessage).toBe(TIKTOK_COMING_SOON);
     expect(await source.fetchPage(null)).toEqual({
       items: [],
@@ -227,5 +229,85 @@ describe("experimental feed source adapters", () => {
     });
     expect(page.origin).toBe("network");
     expect(cursors).toEqual(["cursor-a"]);
+  });
+
+  it("stamps fetchedAt after the network fetch succeeds", async () => {
+    const store = memoryStore();
+    let now = 1_000;
+    const source = createInstagramFeedSource({
+      accountId: "acc-1",
+      fetchFeed: async () => {
+        now = 2_500;
+        return feedPage(["fresh"]);
+      },
+    });
+    const result = await loadFeedPageWithCache({
+      source,
+      accountId: "acc-1",
+      clock: () => now,
+      store,
+    });
+    expect(result.origin).toBe("network");
+    const hit = await readFeedCacheEntry(
+      feedCacheKey("instagram", "acc-1", "feed"),
+      { store, nowMs: now },
+    );
+    expect(hit.entry?.fetchedAt).toBe(2_500);
+  });
+
+  it("stale revalidation never overwrites a newer force refresh", async () => {
+    const store = memoryStore();
+    let now = 1_000_000;
+    let calls = 0;
+    const gate: { release?: () => void } = {};
+    const source = createInstagramFeedSource({
+      accountId: "acc-1",
+      fetchFeed: async () => {
+        calls += 1;
+        if (calls === 1) return feedPage(["initial"]);
+        if (calls === 2) {
+          await new Promise<void>((resolve) => {
+            gate.release = resolve;
+          });
+          return feedPage(["stale-refresh"]);
+        }
+        return feedPage(["force-refresh"]);
+      },
+    });
+    await loadFeedPageWithCache({
+      source,
+      accountId: "acc-1",
+      clock: () => now,
+      store,
+    });
+    now += FEED_CACHE_TTL_MS + 1;
+    const stale = await loadFeedPageWithCache({
+      source,
+      accountId: "acc-1",
+      clock: () => now,
+      store,
+    });
+    expect(stale.origin).toBe("cache-stale");
+    now += 100;
+    const forced = await loadFeedPageWithCache({
+      source,
+      accountId: "acc-1",
+      clock: () => now,
+      forceRefresh: true,
+      store,
+    });
+    expect(forced.page.items[0]?.id).toBe("force-refresh");
+    const forcedAt = now;
+    now += 100;
+    gate.release?.();
+    const refreshed = await stale.revalidate;
+    expect(refreshed).toBeNull();
+    const hit = await readFeedCacheEntry(
+      feedCacheKey("instagram", "acc-1", "feed"),
+      { store, nowMs: now },
+    );
+    expect(hit.entry?.items[0]?.id).toBe("force-refresh");
+    expect(hit.entry?.fetchedAt).toBe(forcedAt);
+    expect(calls).toBe(3);
   });
 });

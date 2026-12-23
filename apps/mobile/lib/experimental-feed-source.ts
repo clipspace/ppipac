@@ -9,6 +9,7 @@
 
 import {
   feedCacheKey,
+  getFeedCacheGeneration,
   readFeedCacheEntry,
   writeFeedCacheEntry,
   type FeedCacheStore,
@@ -19,17 +20,22 @@ import {
   type FeedPage,
   type FeedPlatform,
 } from "./experimental-feed";
+import type { TranslationKey } from "./i18n/locales";
 import type { InstagramFeedPage, InstagramReelsPage } from "./types";
 
 export type InstagramFeedKind = "feed" | "reels";
 
 export const TIKTOK_COMING_SOON =
   "TikTok feed is coming soon — Instagram works today.";
+export const TIKTOK_COMING_SOON_KEY =
+  "experimental.mixed.tiktokSoon" as const;
 
 export interface FeedSource {
   platform: FeedPlatform;
   /** False when this source is not implemented yet. */
   available: boolean;
+  /** Localized key for the unavailable state; preferred by the UI. */
+  unavailableMessageKey?: TranslationKey;
   /** Honest sentence for the unavailable state, when any. */
   unavailableMessage?: string;
   kind: InstagramFeedKind;
@@ -78,6 +84,9 @@ export function createInstagramFeedSource(options: {
   return {
     platform: "instagram",
     available: Boolean(options.accountId),
+    unavailableMessageKey: options.accountId
+      ? undefined
+      : "settings.experimental.feedNoAccountCopy",
     unavailableMessage: options.accountId
       ? undefined
       : "Instagram account is not linked.",
@@ -105,6 +114,7 @@ export function createTikTokFeedSource(): FeedSource {
   return {
     platform: "tiktok",
     available: false,
+    unavailableMessageKey: TIKTOK_COMING_SOON_KEY,
     unavailableMessage: TIKTOK_COMING_SOON,
     kind: "feed",
     async fetchPage() {
@@ -153,6 +163,8 @@ export async function loadFeedPageWithCache(options: {
   forceRefresh?: boolean;
   kind?: string;
   nowMs?: number;
+  /** Injectable clock; production resolves Date.now() after each network fetch. */
+  clock?: () => number;
   ttlMs?: number;
   store?: FeedCacheStore;
   signal?: AbortSignal;
@@ -169,9 +181,15 @@ export async function loadFeedPageWithCache(options: {
     return { page, origin: "network" };
   }
   const key = feedCacheKey(source.platform, accountId ?? "none", kind);
-  const nowMs = options.nowMs ?? Date.now();
+  const resolveNow = () =>
+    options.clock ? options.clock() : options.nowMs ?? Date.now();
+  const nowMs = options.nowMs ?? resolveNow();
+  const generation = getFeedCacheGeneration();
 
-  const write = (page: FeedPage, fetchedAt: number) =>
+  const write = (
+    page: FeedPage,
+    extra: { expectedFetchedAt?: number | null } = {},
+  ) =>
     writeFeedCacheEntry(
       {
         key,
@@ -180,9 +198,13 @@ export async function loadFeedPageWithCache(options: {
         kind,
         items: page.items,
         nextCursor: page.nextCursor,
-        fetchedAt,
+        fetchedAt: resolveNow(),
       },
-      { store: options.store },
+      {
+        store: options.store,
+        generation,
+        expectedFetchedAt: extra.expectedFetchedAt,
+      },
     );
 
   if (!options.forceRefresh) {
@@ -199,11 +221,16 @@ export async function loadFeedPageWithCache(options: {
       if (cached.status === "fresh") {
         return { page, origin: "cache-fresh" };
       }
+      const cachedFetchedAt = cached.entry.fetchedAt;
       const revalidate = (async (): Promise<FeedPage | null> => {
         try {
           const fresh = await source.fetchPage(null, signal);
-          await write(fresh, nowMs);
-          return fresh;
+          const wrote = await write(fresh, {
+            expectedFetchedAt: cachedFetchedAt,
+          });
+          // If a newer pull or clear won while we were fetching, do not hand
+          // stale data back to the UI either.
+          return wrote ? fresh : null;
         } catch {
           return null;
         }
@@ -213,6 +240,6 @@ export async function loadFeedPageWithCache(options: {
   }
 
   const page = await source.fetchPage(null, signal);
-  await write(page, nowMs);
+  await write(page);
   return { page, origin: "network" };
 }

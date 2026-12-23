@@ -8,6 +8,7 @@ import {
   FEED_CACHE_TTL_MS,
   clearFeedCache,
   feedCacheKey,
+  getFeedCacheGeneration,
   isFeedCacheFresh,
   mergeFeedKeys,
   parseFeedCacheMap,
@@ -15,6 +16,7 @@ import {
   readFeedCacheEntry,
   readFeedFeedbackState,
   selectFeedCacheEntry,
+  subscribeFeedCacheCleared,
   writeFeedCacheEntry,
   writeFeedFeedbackState,
   type FeedCacheEntry,
@@ -159,5 +161,112 @@ describe("feed cache TTL and pure helpers", () => {
       seen: [],
       impressions: [],
     });
+  });
+
+  it("serializes concurrent writes so neither platform/kind entry is lost", async () => {
+    const data = new Map<string, string>();
+    let active = 0;
+    let maxActive = 0;
+    const store: FeedCacheStore = {
+      async getItem(key) {
+        await Promise.resolve();
+        return data.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+        data.set(key, value);
+        active -= 1;
+      },
+      async removeItem(key) {
+        data.delete(key);
+      },
+    };
+    const feedEntry = entry({
+      items: [post("feed-a")],
+      fetchedAt: 100,
+    });
+    const reelsEntry = entry({
+      key: feedCacheKey("instagram", "acc-1", "reels"),
+      kind: "reels",
+      items: [post("reels-b")],
+      fetchedAt: 101,
+    });
+    const tiktokEntry = entry({
+      key: feedCacheKey("tiktok", "none", "feed"),
+      platform: "tiktok",
+      accountId: "none",
+      items: [post("tiktok-c")],
+      fetchedAt: 102,
+    });
+    await Promise.all([
+      writeFeedCacheEntry(feedEntry, { store }),
+      writeFeedCacheEntry(reelsEntry, { store }),
+      writeFeedCacheEntry(tiktokEntry, { store }),
+    ]);
+    expect(maxActive).toBe(1);
+    const map = parseFeedCacheMap(data.get(FEED_CACHE_STORAGE_KEY) ?? null);
+    expect(Object.keys(map).sort()).toEqual(
+      [feedEntry.key, reelsEntry.key, tiktokEntry.key].sort(),
+    );
+    expect(map[feedEntry.key]?.items[0]?.id).toBe("feed-a");
+    expect(map[reelsEntry.key]?.items[0]?.id).toBe("reels-b");
+    expect(map[tiktokEntry.key]?.items[0]?.id).toBe("tiktok-c");
+  });
+
+  it("does not let an older or stale-CAS write overwrite a newer entry", async () => {
+    const store = memoryStore();
+    const newer = entry({
+      fetchedAt: 2000,
+      items: [post("newer")],
+    });
+    expect(await writeFeedCacheEntry(newer, { store })).toBe(true);
+    const older = entry({ fetchedAt: 1000, items: [post("older")] });
+    expect(await writeFeedCacheEntry(older, { store })).toBe(false);
+    const stale = entry({
+      fetchedAt: 3000,
+      items: [post("stale-revalidation")],
+    });
+    expect(
+      await writeFeedCacheEntry(stale, {
+        store,
+        expectedFetchedAt: 1000,
+      }),
+    ).toBe(false);
+    const hit = await readFeedCacheEntry(newer.key, { store, nowMs: 2001 });
+    expect(hit.entry?.items[0]?.id).toBe("newer");
+    expect(hit.entry?.fetchedAt).toBe(2000);
+  });
+
+  it("bumps the clear generation, notifies listeners and rejects old writes", async () => {
+    const store = memoryStore();
+    await writeFeedCacheEntry(entry(), { store });
+    await writeFeedFeedbackState(
+      { seen: ["a"], impressions: ["a"] },
+      store,
+    );
+    const generation = getFeedCacheGeneration();
+    let notified = 0;
+    const unsubscribe = subscribeFeedCacheCleared(() => {
+      notified += 1;
+    });
+    await clearFeedCache(store);
+    unsubscribe();
+    expect(getFeedCacheGeneration()).toBe(generation + 1);
+    expect(notified).toBe(1);
+    expect(store.data.size).toBe(0);
+    expect(
+      await writeFeedCacheEntry(entry({ items: [post("stale")] }), {
+        store,
+        generation,
+      }),
+    ).toBe(false);
+    expect(
+      await writeFeedFeedbackState({ seen: ["old"], impressions: [] }, store, {
+        generation,
+      }),
+    ).toBe(false);
+    expect(store.data.size).toBe(0);
   });
 });

@@ -356,3 +356,32 @@ export function mixFeedPosts(
 
   return result;
 }
+
+/**
+ * Merge a background refresh's freshly mixed order into the displayed list.
+ *
+ * At the top (or with no viewable anchor) the fresh mix replaces the list so
+ * newly fetched posts land near the top. Once the person has scrolled, every
+ * post up to and including the viewable anchor keeps its index, so replacing
+ * the state never jumps the content under their thumb; the refreshed suffix
+ * still follows the new mix order with new posts right below the anchor.
+ */
+export function mergeRefreshedMix(
+  current: readonly FeedPost[],
+  mixed: readonly FeedPost[],
+  anchorKey?: string | null,
+): FeedPost[] {
+  if (!anchorKey) return [...mixed];
+  const freshByKey = new Map<string, FeedPost>();
+  for (const post of mixed) freshByKey.set(feedPostKey(post), post);
+  const anchorIndex = current.findIndex(
+    (post) => feedPostKey(post) === anchorKey,
+  );
+  if (anchorIndex <= 0 || !freshByKey.has(anchorKey)) return [...mixed];
+  const prefix = current
+    .slice(0, anchorIndex + 1)
+    .map((post) => freshByKey.get(feedPostKey(post)) ?? post);
+  const prefixKeys = new Set(prefix.map(feedPostKey));
+  const rest = mixed.filter((post) => !prefixKeys.has(feedPostKey(post)));
+  return [...prefix, ...rest];
+}
