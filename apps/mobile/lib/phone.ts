@@ -346,3 +346,18 @@ export function toInternationalDigits(
   }
   return code + digits;
 }
+
+/**
+ * E.164 from what the person typed plus the picked country. Returns null when
+ * the result is too short/long to be a real number, so a screen can say so
+ * before calling the server. Shared by SMS and the unified New chat screen;
+ * `sms.ts` re-exports it under its historical name.
+ */
+export function smsPhoneToE164(
+  raw: string,
+  region: string,
+): string | null {
+  const digits = toInternationalDigits(raw, region);
+  if (!/^[1-9]\d{6,14}$/.test(digits)) return null;
+  return `+${digits}`;
+}

@@ -494,6 +494,52 @@ export interface UploadAsset {
   file?: File;
 }
 
+/* ------------------------------------------------- unified directory / direct */
+
+export type DirectoryAction = "open" | "create" | "existing_only";
+
+/** One result from `GET /api/v1/directory/search` (contracts-aligned). */
+export interface DirectoryContact {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  thread_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  existing_chat?: boolean;
+  action?: DirectoryAction;
+  chat_id?: string;
+}
+
+/** Normalized response of `GET /api/v1/directory/search`. */
+export interface DirectorySearchResult {
+  query: string;
+  partial: boolean;
+  contacts: DirectoryContact[];
+}
+
+/** Body for `POST /api/v1/chats/direct/start` (contracts-aligned). */
+export interface DirectStartRequest {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+/** Normalized response of `POST /api/v1/chats/direct/start`. */
+export interface DirectStartResult {
+  chat: BetaChat;
+  chat_id: string;
+  created: boolean;
+  needs_send?: boolean;
+}
+
 /* ------------------------------------------------------- experimental feeds */
 
 export interface InstagramAuthor {

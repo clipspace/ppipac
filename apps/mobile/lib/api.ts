@@ -81,6 +81,10 @@ import {
   type GroupParticipantAction,
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
+import {
+  normalizeDirectorySearchResponse,
+  normalizeDirectStartResponse,
+} from "./directory-normalize";
 import { chatNotificationPatch } from "./notification-level";
 import {
   normalizeInstagramFeedPage,
@@ -106,6 +110,9 @@ import type {
   BetaMessagePage,
   BridgeAccount,
   ChatSource,
+  DirectorySearchResult,
+  DirectStartRequest,
+  DirectStartResult,
   InstagramFeedPage,
   InstagramReelsPage,
   MessageContext,
@@ -642,6 +649,59 @@ export const api = {
 
   openDirectChat: (username: string): Promise<Chat> =>
     guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
+
+  /**
+   * Unified "New chat" directory search across every connected source.
+   * An empty/omitted query asks the server for recent direct chats only and
+   * makes no bridge calls. `signal` cancels a stale debounced request.
+   */
+  directorySearch: async (
+    q: string,
+    options: { source?: Source; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<DirectorySearchResult> => {
+    const query: Record<string, string> = {};
+    const term = q.trim();
+    if (term) query.q = term;
+    if (options.source) query.source = options.source;
+    if (options.limit !== undefined) query.limit = String(options.limit);
+    const raw = await guarded(() =>
+      requireClient().get<unknown>(`${API}/directory/search`, {
+        ...(Object.keys(query).length > 0 ? { query } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      }),
+    );
+    const result = normalizeDirectorySearchResponse(raw);
+    if (!result) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        translateCurrent("err.requestFailed"),
+      );
+    }
+    return result;
+  },
+
+  /**
+   * Open or create a direct chat on one connected source. The server owns
+   * account precedence and identifier conflict rules; payload builders live
+   * in `lib/new-chat.ts`.
+   */
+  startDirectChat: async (
+    body: DirectStartRequest,
+  ): Promise<DirectStartResult> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(`${API}/chats/direct/start`, body),
+    );
+    const result = normalizeDirectStartResponse(raw);
+    if (!result) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        translateCurrent("err.requestFailed"),
+      );
+    }
+    return result;
+  },
 
   /**
    * Open or reuse the 1:1 direct chat with the sender of a group message.

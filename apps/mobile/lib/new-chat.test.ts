@@ -1,0 +1,404 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  DIRECTORY_DEBOUNCE_MS,
+  RequestSequence,
+  buildDirectStartPayload,
+  createDebouncer,
+  deviceContactMatchesQuery,
+  deviceContactToSmsContact,
+  directoryContactSubtitle,
+  groupDirectoryContacts,
+  isAbortedRequest,
+  localUsernameForQuery,
+  looksLikePhoneQuery,
+  mergeDirectoryContacts,
+  newChatErrorKey,
+  querySmsE164,
+  resolveContactAction,
+} from "./new-chat";
+import { smsPhoneToE164 } from "./phone";
+import {
+  normalizeDirectoryContact,
+  normalizeDirectorySearchResponse,
+  normalizeDirectStartResponse,
+} from "./directory-normalize";
+import type { DirectoryContact } from "./types";
+
+function contact(
+  overrides: Partial<DirectoryContact> = {},
+): DirectoryContact {
+  return {
+    source: "whatsapp",
+    title: "Alice",
+    remote_id: "420777123456@s.whatsapp.net",
+    ...overrides,
+  };
+}
+
+describe("request sequencing and debounce", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("accepts only the newest request token", () => {
+    const sequence = new RequestSequence();
+    const first = sequence.next();
+    const second = sequence.next();
+    expect(sequence.isCurrent(first)).toBe(false);
+    expect(sequence.isCurrent(second)).toBe(true);
+    sequence.invalidate();
+    expect(sequence.isCurrent(second)).toBe(false);
+  });
+
+  it("collapses rapid keystrokes into one trailing call and can cancel", () => {
+    vi.useFakeTimers();
+    const debouncer = createDebouncer(DIRECTORY_DEBOUNCE_MS);
+    const calls: string[] = [];
+    debouncer.schedule(() => calls.push("a"));
+    vi.advanceTimersByTime(100);
+    debouncer.schedule(() => calls.push("ab"));
+    vi.advanceTimersByTime(DIRECTORY_DEBOUNCE_MS - 1);
+    expect(calls).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["ab"]);
+
+    debouncer.schedule(() => calls.push("canceled"));
+    debouncer.cancel();
+    vi.advanceTimersByTime(DIRECTORY_DEBOUNCE_MS * 2);
+    expect(calls).toEqual(["ab"]);
+  });
+
+  it("recognizes aborted client requests", () => {
+    expect(isAbortedRequest({ status: 0, code: "aborted" })).toBe(true);
+    expect(isAbortedRequest({ name: "AbortError" })).toBe(true);
+    expect(isAbortedRequest({ status: 0, code: "timeout" })).toBe(false);
+    expect(isAbortedRequest(new Error("x"))).toBe(false);
+  });
+});
+
+describe("phone detection and local usernames", () => {
+  it("detects phone-shaped queries only", () => {
+    expect(looksLikePhoneQuery("+420 777 123 456")).toBe(true);
+    expect(looksLikePhoneQuery("(420) 777-123-456")).toBe(true);
+    expect(looksLikePhoneQuery("777123456")).toBe(true);
+    expect(looksLikePhoneQuery("777")).toBe(false);
+    expect(looksLikePhoneQuery("alice")).toBe(false);
+    expect(looksLikePhoneQuery("user1234")).toBe(false);
+    expect(looksLikePhoneQuery("  ")).toBe(false);
+  });
+
+  it("normalizes phone queries with the picked region", () => {
+    expect(querySmsE164("777 123 456", "CZ")).toBe("+420777123456");
+    expect(querySmsE164("+420777123456", "US")).toBe("+420777123456");
+    expect(querySmsE164("+420777", "CZ")).toBeNull();
+    expect(querySmsE164("alice", "CZ")).toBeNull();
+    // The shared helper re-exported through sms.ts keeps the same rule.
+    expect(smsPhoneToE164("792 311 999", "CZ")).toBe("+420792311999");
+  });
+
+  it("extracts a plain local username and strips a leading @", () => {
+    expect(localUsernameForQuery("alice")).toBe("alice");
+    expect(localUsernameForQuery("@alice")).toBe("alice");
+    expect(localUsernameForQuery("John Smith")).toBeNull();
+    expect(localUsernameForQuery("+420777123456")).toBeNull();
+    expect(localUsernameForQuery("")).toBeNull();
+  });
+});
+
+describe("device contacts and SMS merge", () => {
+  const contacts = [
+    { name: "Alice Nováková", phoneDigits: "420777123456" },
+    { name: "Bob", phoneDigits: "420608111222" },
+    { name: "Short", phoneDigits: "123" },
+  ];
+
+  it("converts a device contact to an SMS create row", () => {
+    expect(deviceContactToSmsContact(contacts[0]!, "CZ")).toEqual({
+      source: "sms",
+      remote_id: "+420777123456",
+      phone: "+420777123456",
+      title: "Alice Nováková",
+      existing_chat: false,
+      action: "create",
+    });
+    expect(deviceContactToSmsContact(contacts[2]!, "CZ")).toBeNull();
+  });
+
+  it("matches saved names and national/international phone forms", () => {
+    expect(deviceContactMatchesQuery(contacts[0]!, "alice", "CZ")).toBe(true);
+    expect(deviceContactMatchesQuery(contacts[0]!, "777123", "CZ")).toBe(true);
+    expect(deviceContactMatchesQuery(contacts[0]!, "+420 777 123", "CZ")).toBe(
+      true,
+    );
+    expect(deviceContactMatchesQuery(contacts[1]!, "alice", "CZ")).toBe(false);
+  });
+
+  it("merges local SMS rows and dedupes server SMS phones and the typed number", () => {
+    const server = [
+      contact({ source: "whatsapp", title: "Alice WA", phone: "+420777123456" }),
+      contact({ source: "sms", title: "Bob", phone: "+420608111222" }),
+    ];
+    const merged = mergeDirectoryContacts({
+      contacts: server,
+      deviceContacts: contacts,
+      query: "420",
+      region: "CZ",
+    });
+    // Alice's SMS row is added even though WhatsApp has the same phone; Bob's
+    // SMS row is dropped because the server already returned an SMS chat.
+    expect(merged.map((row) => `${row.source}:${row.title}`)).toEqual([
+      "whatsapp:Alice WA",
+      "sms:Bob",
+      "sms:Alice Nováková",
+    ]);
+
+    const withTyped = mergeDirectoryContacts({
+      contacts: [],
+      deviceContacts: contacts,
+      query: "777123456",
+      region: "CZ",
+      smsE164: "+420777123456",
+    });
+    expect(withTyped).toEqual([]);
+  });
+
+  it("returns no local rows for an empty query and caps additions", () => {
+    expect(
+      mergeDirectoryContacts({
+        contacts: [],
+        deviceContacts: contacts,
+        query: "",
+        region: "CZ",
+      }),
+    ).toEqual([]);
+    const many = Array.from({ length: 4 }, (_, index) => ({
+      name: `A${index}`,
+      phoneDigits: `42077712345${index}`,
+    }));
+    expect(
+      mergeDirectoryContacts({
+        contacts: [],
+        deviceContacts: many,
+        query: "420",
+        region: "CZ",
+        maxDeviceContacts: 2,
+      }),
+    ).toHaveLength(2);
+  });
+});
+
+describe("grouping and actions", () => {
+  it("groups by source preserving first source order and server rank within", () => {
+    const sections = groupDirectoryContacts([
+      contact({ source: "whatsapp", title: "Alice 1" }),
+      contact({ source: "telegram", title: "Alice 2" }),
+      contact({ source: "whatsapp", title: "Alice 3" }),
+      contact({ source: "discord", title: "Alice 4" }),
+    ]);
+    expect(sections.map((section) => section.source)).toEqual([
+      "whatsapp",
+      "telegram",
+      "discord",
+    ]);
+    expect(sections[0]?.contacts.map((row) => row.title)).toEqual([
+      "Alice 1",
+      "Alice 3",
+    ]);
+  });
+
+  it("resolves open/create/existing_only with safe fallbacks", () => {
+    expect(
+      resolveContactAction(contact({ action: "open", chat_id: "c1" })),
+    ).toBe("open");
+    expect(resolveContactAction(contact({ action: "open" }))).toBe(
+      "existing_only",
+    );
+    expect(
+      resolveContactAction(contact({ action: "existing_only", source: "facebook" })),
+    ).toBe("existing_only");
+    expect(
+      resolveContactAction(
+        contact({ source: "facebook", username: "alice.fb" }),
+      ),
+    ).toBe("existing_only");
+    expect(
+      resolveContactAction(contact({ source: "telegram", username: "alice" })),
+    ).toBe("create");
+    expect(resolveContactAction(contact({ remote_id: undefined, title: "x" }))).toBe(
+      "existing_only",
+    );
+  });
+
+  it("builds subtitles from username and phone", () => {
+    expect(
+      directoryContactSubtitle(
+        contact({ username: "alice", phone: "+420777123456" }),
+      ),
+    ).toBe("@alice · +420777123456");
+    expect(
+      directoryContactSubtitle(
+        contact({ source: "sms", phone: undefined, remote_id: "+420777123456", username: undefined }),
+      ),
+    ).toBe("+420777123456");
+    expect(
+      directoryContactSubtitle(contact({ username: undefined, phone: undefined })),
+    ).toBeNull();
+  });
+});
+
+describe("direct start payloads", () => {
+  it("never combines phone with remote_id/user_id/username", () => {
+    const payload = buildDirectStartPayload(
+      contact({
+        source: "whatsapp",
+        account_id: "acc-1",
+        title: "Alice",
+        phone: "+420777123456",
+        remote_id: "420777123456@s.whatsapp.net",
+        user_id: "u-1",
+        username: "alice",
+      }),
+    );
+    expect(payload).toEqual({
+      source: "whatsapp",
+      account_id: "acc-1",
+      title: "Alice",
+      phone: "+420777123456",
+    });
+  });
+
+  it("passes available identifiers for Meta and other bridges", () => {
+    expect(
+      buildDirectStartPayload(
+        contact({
+          source: "instagram",
+          account_id: "ig-1",
+          remote_id: "17841400001",
+          user_id: "17841400001",
+          username: "alice.ig",
+          phone: undefined,
+        }),
+      ),
+    ).toEqual({
+      source: "instagram",
+      account_id: "ig-1",
+      title: "Alice",
+      remote_id: "17841400001",
+      user_id: "17841400001",
+      username: "alice.ig",
+    });
+    expect(
+      buildDirectStartPayload(
+        contact({ source: "telegram", remote_id: undefined, username: "alice_tg" }),
+      ),
+    ).toEqual({ source: "telegram", title: "Alice", username: "alice_tg" });
+  });
+
+  it("requires a phone for SMS and at least one identifier otherwise", () => {
+    expect(
+      buildDirectStartPayload(
+        contact({ source: "sms", phone: "+420777123456", title: "Alice" }),
+      ),
+    ).toEqual({ source: "sms", title: "Alice", phone: "+420777123456" });
+    expect(
+      buildDirectStartPayload(contact({ source: "sms", phone: undefined })),
+    ).toBeNull();
+    expect(
+      buildDirectStartPayload(
+        contact({
+          remote_id: undefined,
+          user_id: undefined,
+          username: undefined,
+          phone: undefined,
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("error mapping", () => {
+  it("maps server codes and statuses to localized keys", () => {
+    const key = (status: number, code: string) =>
+      newChatErrorKey({ status, code });
+    expect(key(0, "network_error")).toBe("newChat.errOffline");
+    expect(key(0, "timeout")).toBe("newChat.errOffline");
+    expect(key(401, "unauthorized")).toBe("newChat.errUnauthorized");
+    expect(key(429, "rate_limited")).toBe("newChat.errRateLimited");
+    expect(key(400, "account_required")).toBe("newChat.errAccountRequired");
+    expect(key(404, "account_not_found")).toBe("newChat.errAccountNotFound");
+    expect(key(422, "unsupported_source")).toBe("newChat.errUnsupportedSource");
+    expect(key(502, "bridge_unavailable")).toBe("newChat.errBridgeUnavailable");
+    expect(key(503, "internal_error")).toBe("newChat.errBridgeUnavailable");
+    expect(key(400, "invalid_request")).toBe("newChat.errInvalid");
+    expect(key(400, "bad_request")).toBe("newChat.errInvalid");
+    expect(key(404, "not_found")).toBe("newChat.errNotFound");
+    expect(key(500, "internal_error")).toBe("newChat.errGeneric");
+    expect(newChatErrorKey(new Error("boom"))).toBe("newChat.errGeneric");
+  });
+});
+
+describe("directory response normalization", () => {
+  it("normalizes contacts, drops unknown sources and fills missing titles", () => {
+    expect(
+      normalizeDirectoryContact({
+        source: "telegram",
+        username: "alice_tg",
+        action: "create",
+      }),
+    ).toEqual({
+      source: "telegram",
+      title: "alice_tg",
+      username: "alice_tg",
+      action: "create",
+    });
+    expect(normalizeDirectoryContact({ source: "myspace", title: "x" })).toBeNull();
+    expect(normalizeDirectoryContact({ source: "whatsapp", title: "  " })).toBeNull();
+  });
+
+  it("normalizes search and start responses", () => {
+    const search = normalizeDirectorySearchResponse({
+      status: "ok",
+      query: " alice ",
+      partial: true,
+      contacts: [
+        { source: "whatsapp", title: "Alice", action: "open", chat_id: "c1" },
+        { source: "bad", title: "Nope" },
+      ],
+    });
+    expect(search).toEqual({
+      query: "alice",
+      partial: true,
+      contacts: [
+        {
+          source: "whatsapp",
+          title: "Alice",
+          action: "open",
+          chat_id: "c1",
+        },
+      ],
+    });
+    expect(normalizeDirectorySearchResponse({ status: "error" })).toBeNull();
+
+    const start = normalizeDirectStartResponse({
+      status: "ok",
+      chat: {
+        id: "chat-1",
+        title: "Alice",
+        source: "telegram",
+        kind: "direct",
+        unread_count: 0,
+        archived: false,
+        muted: false,
+      },
+      chat_id: "chat-1",
+      created: true,
+      needs_send: true,
+    });
+    expect(start?.chat_id).toBe("chat-1");
+    expect(start?.created).toBe(true);
+    expect(start?.needs_send).toBe(true);
+    expect(start?.chat.source).toBe("telegram");
+    expect(normalizeDirectStartResponse({ status: "ok" })).toBeNull();
+  });
+});

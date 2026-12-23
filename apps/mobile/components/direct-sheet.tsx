@@ -2,8 +2,8 @@
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 
-import { describeError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { newChatErrorKey } from "@/lib/new-chat";
 import { AppText } from "./ui/app-text";
 import { Button } from "./ui/button";
 import { Field } from "./ui/field";
@@ -13,16 +13,19 @@ import { Sheet } from "./ui/sheet";
  * Start (or reopen) a 1:1 ppipac room by username.
  *
  * Local rooms are text-only and never leave the instance, so the sheet says so
- * instead of offering attachments the server would reject.
+ * instead of offering attachments the server would reject. Reused as the
+ * "New ppipac chat" quick action inside the unified New chat screen.
  */
 export function DirectSheet({
   visible,
   onClose,
   onOpen,
+  title,
 }: {
   visible: boolean;
   onClose: () => void;
   onOpen: (username: string) => Promise<void>;
+  title?: string;
 }) {
   const { t } = useI18n();
   const [username, setUsername] = useState("");
@@ -39,7 +42,14 @@ export function DirectSheet({
       setUsername("");
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : describeError(cause));
+      const mapped = t(newChatErrorKey(cause));
+      setError(
+        mapped === t("newChat.errGeneric") &&
+          cause instanceof Error &&
+          cause.message
+          ? cause.message
+          : mapped,
+      );
     } finally {
       setBusy(false);
     }
@@ -48,7 +58,7 @@ export function DirectSheet({
   return (
     <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.6}>
       <View style={styles.body}>
-        <AppText variant="section">{t("chat.newDirect")}</AppText>
+        <AppText variant="section">{title ?? t("chat.newDirect")}</AppText>
         <Field
           label={t("chat.directPlaceholder")}
           hint={t("chat.directHint")}

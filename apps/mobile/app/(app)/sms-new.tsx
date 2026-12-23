@@ -11,7 +11,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton } from "@/components/ui/button";
@@ -46,10 +46,14 @@ import { useOffline } from "@/lib/use-offline";
 
 export default function NewSmsScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ phone?: string | string[] }>();
+  const initialPhone = Array.isArray(params.phone)
+    ? (params.phone[0] ?? "")
+    : (params.phone ?? "");
   const { t } = useI18n();
   const { offline } = useOffline();
   const keyboardInset = useKeyboardInset();
-  const [phone, setPhone] = useState("");
+  const [phone, setPhone] = useState(initialPhone);
   const [country, setCountry] = useState<Country>(() =>
     countryForRegion(preferredRegion()),
   );

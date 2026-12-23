@@ -14,7 +14,6 @@
 import { api, describeError, getApiBaseUrl } from "./api";
 import { createClientId } from "./message-cache";
 import { kv } from "./kv";
-import { toInternationalDigits } from "./phone";
 import {
   requestSmsPermissions,
   smsNative,
@@ -64,19 +63,7 @@ export function missingSmsPermissions(
   return SMS_PERMISSION_KEYS.filter((key) => !permissions[key]);
 }
 
-/**
- * E.164 from what the person typed plus the picked country. Returns null when
- * the result is too short/long to be a real number, so the screen can say so
- * before calling the server.
- */
-export function smsPhoneToE164(
-  raw: string,
-  region: string,
-): string | null {
-  const digits = toInternationalDigits(raw, region);
-  if (!/^[1-9]\d{6,14}$/.test(digits)) return null;
-  return `+${digits}`;
-}
+export { smsPhoneToE164 } from "./phone";
 
 /** Throttle shared by the WS `ready` hook and the foreground handler. */
 export function shouldSyncSms(

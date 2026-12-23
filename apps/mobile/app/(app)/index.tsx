@@ -20,7 +20,6 @@ import Animated, {
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddAppsLauncher } from "@/components/add-apps";
-import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
 import { GenZPrompt } from "@/components/gen-z-prompt";
 import { NotificationLevelSheet } from "@/components/notification-level-sheet";
@@ -171,7 +170,6 @@ export default function ChatListScreen() {
   const [leaveBusy, setLeaveBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
-  const [directOpen, setDirectOpen] = useState(false);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
   /** This phone is the SMS gateway; refreshed after returning from setup. */
@@ -410,19 +408,6 @@ export default function ChatListScreen() {
       );
     },
     [router],
-  );
-
-  const openDirect = useCallback(
-    async (username: string) => {
-      // Starting a conversation is a server write; the direct sheet shows the
-      // reason where the username was typed.
-      if (offline) throw new Error(offlineCopy("create-chat"));
-      const chat = normalizeChat(await api.openDirectChat(username));
-      if (!chat) throw new Error(t("chat.unreadableChat"));
-      await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-      openChatRoute(router, chat.id);
-    },
-    [offline, router, t],
   );
 
   /**
@@ -867,21 +852,12 @@ export default function ChatListScreen() {
       },
     },
     {
-      key: "direct",
-      label: t("chat.newDirect"),
+      key: "new-chat",
+      label: t("newChat.title"),
       icon: "chat" as const,
       onPress: () => {
         setFabOpen(false);
-        setDirectOpen(true);
-      },
-    },
-    {
-      key: "sms",
-      label: t("sms.newFromInbox"),
-      icon: "chat" as const,
-      onPress: () => {
-        setFabOpen(false);
-        router.push("/(app)/sms-new");
+        router.push("/(app)/new-chat");
       },
     },
     {
@@ -1181,11 +1157,6 @@ export default function ChatListScreen() {
           }}
         />
       </Sheet>
-      <DirectSheet
-        visible={directOpen}
-        onClose={() => setDirectOpen(false)}
-        onOpen={openDirect}
-      />
       <ScheduleSheet
         visible={Boolean(snoozeRow)}
         onClose={() => setSnoozeRow(null)}

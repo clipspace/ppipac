@@ -1,0 +1,360 @@
+/**
+ * Pure helpers behind the unified "New chat" screen: debounced search
+ * sequencing, phone/SMS merging, directory grouping and direct-start payloads.
+ *
+ * Deliberately free of React Native, api.ts and i18n runtime imports so the
+ * rules can be tested in node. The UI keeps only rendering and request
+ * orchestration; every precedence/conflict rule lives here.
+ */
+
+import { smsPhoneToE164 } from "./phone";
+import type { DeviceContact } from "./device-contacts";
+import type { TranslationKey } from "./i18n/locales/en";
+import type {
+  DirectoryAction,
+  DirectoryContact,
+  DirectStartRequest,
+  Source,
+} from "./types";
+
+/** Debounce before a non-empty directory query hits the server. */
+export const DIRECTORY_DEBOUNCE_MS = 280;
+/** Upper cap for address-book rows added to one search result list. */
+export const MAX_DEVICE_SMS_RESULTS = 10;
+
+/* ----------------------------------------------------------- async guards */
+
+/**
+ * Monotonic request id. A response is accepted only while its token is still
+ * current, so an older slow bridge query can never overwrite a newer one.
+ */
+export class RequestSequence {
+  private current = 0;
+
+  next(): number {
+    this.current += 1;
+    return this.current;
+  }
+
+  isCurrent(token: number): boolean {
+    return token === this.current;
+  }
+
+  /** Make every in-flight token stale (query changed or screen unmounted). */
+  invalidate(): void {
+    this.current += 1;
+  }
+}
+
+export interface Debouncer {
+  schedule(run: () => void): void;
+  cancel(): void;
+}
+
+export function createDebouncer(
+  delayMs: number = DIRECTORY_DEBOUNCE_MS,
+): Debouncer {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return {
+    schedule(run) {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        run();
+      }, delayMs);
+    },
+    cancel() {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
+export function isAbortedRequest(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === "AbortError" || code === "aborted" || code === "abort";
+}
+
+/* ------------------------------------------------------------- error copy */
+
+export type NewChatErrorKey = TranslationKey;
+
+/**
+ * Map a directory/start error to one localized sentence. Prefer the server's
+ * `code`, fall back to the HTTP status, and never leak a raw server message.
+ */
+export function newChatErrorKey(error: unknown): NewChatErrorKey {
+  if (!error || typeof error !== "object") return "newChat.errGeneric";
+  const record = error as { status?: unknown; code?: unknown };
+  const status = typeof record.status === "number" ? record.status : 0;
+  const code = typeof record.code === "string" ? record.code : "";
+
+  if (code === "aborted" || code === "abort") return "newChat.errGeneric";
+  if (code === "network_error" || code === "timeout") return "newChat.errOffline";
+  if (code === "unauthorized" || status === 401) return "newChat.errUnauthorized";
+  if (code === "rate_limited" || status === 429) return "newChat.errRateLimited";
+  if (code === "account_required") return "newChat.errAccountRequired";
+  if (code === "account_not_found") return "newChat.errAccountNotFound";
+  if (code === "unsupported_source" || status === 422) {
+    return "newChat.errUnsupportedSource";
+  }
+  if (
+    code === "bridge_unavailable" ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return "newChat.errBridgeUnavailable";
+  }
+  if (code === "invalid_request" || code === "bad_request" || status === 400) {
+    return "newChat.errInvalid";
+  }
+  if (code === "not_found" || status === 404) return "newChat.errNotFound";
+  return "newChat.errGeneric";
+}
+
+/* ------------------------------------------------------- phone / SMS rows */
+
+const PHONE_QUERY_CHARS = /^[\d+\-()./\s]+$/;
+
+/**
+ * Whether the query is shaped like a phone number (`+`, digits, spaces,
+ * dashes, parens, dots) and long enough to be more than a short username.
+ */
+export function looksLikePhoneQuery(query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed || !PHONE_QUERY_CHARS.test(trimmed)) return false;
+  return trimmed.replace(/\D/g, "").length >= 4;
+}
+
+/** E.164 for a phone-shaped query using the device/default country. */
+export function querySmsE164(query: string, region: string): string | null {
+  if (!looksLikePhoneQuery(query)) return null;
+  return smsPhoneToE164(query, region);
+}
+
+export function normalizePhoneKey(value: string | null | undefined): string {
+  return (value ?? "").replace(/\D/g, "");
+}
+
+/** Local usernames accepted by the legacy ppipac `POST /chats/direct` call. */
+export function localUsernameForQuery(query: string): string | null {
+  if (looksLikePhoneQuery(query)) return null;
+  const name = query.trim().replace(/^@+/, "");
+  if (!name || name.length > 64 || /\s/.test(name)) return null;
+  return name;
+}
+
+/** A local address-book contact as an SMS directory candidate. */
+export function deviceContactToSmsContact(
+  contact: DeviceContact,
+  region: string,
+): DirectoryContact | null {
+  const e164 = smsPhoneToE164(contact.phoneDigits, region);
+  if (!e164) return null;
+  const title = contact.name.trim() || e164;
+  return {
+    source: "sms",
+    remote_id: e164,
+    phone: e164,
+    title,
+    existing_chat: false,
+    action: "create",
+  };
+}
+
+/** Match a device address-book entry by saved name or phone digits. */
+export function deviceContactMatchesQuery(
+  contact: DeviceContact,
+  query: string,
+  region: string,
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return false;
+  if (contact.name.toLowerCase().includes(needle)) return true;
+  const rawDigits = normalizePhoneKey(needle);
+  if (rawDigits.length >= 3 && contact.phoneDigits.includes(rawDigits)) {
+    return true;
+  }
+  const queryE164 = smsPhoneToE164(query, region);
+  const contactE164 = smsPhoneToE164(contact.phoneDigits, region);
+  if (queryE164 && contactE164) {
+    const queryDigits = normalizePhoneKey(queryE164);
+    const contactDigits = normalizePhoneKey(contactE164);
+    return (
+      queryDigits.length >= 3 &&
+      (contactDigits.includes(queryDigits) || queryDigits.includes(contactDigits))
+    );
+  }
+  return false;
+}
+
+export interface MergeDirectoryOptions {
+  contacts: readonly DirectoryContact[];
+  deviceContacts: readonly DeviceContact[];
+  query: string;
+  region: string;
+  /** E.164 of the typed number; its exact device contact is redundant. */
+  smsE164?: string | null;
+  maxDeviceContacts?: number;
+}
+
+/**
+ * Append matching local address-book entries as SMS "create" rows. Empty
+ * queries stay recent-chats only; rows already returned by the server for the
+ * same SMS number (and the typed-number SMS row) are deduped.
+ */
+export function mergeDirectoryContacts(
+  options: MergeDirectoryOptions,
+): DirectoryContact[] {
+  const {
+    contacts,
+    deviceContacts,
+    query,
+    region,
+    smsE164,
+    maxDeviceContacts = MAX_DEVICE_SMS_RESULTS,
+  } = options;
+  const merged = [...contacts];
+  const needle = query.trim();
+  if (!needle) return merged;
+
+  const seen = new Set<string>();
+  for (const contact of contacts) {
+    if (contact.source !== "sms") continue;
+    const digits = normalizePhoneKey(contact.phone ?? contact.remote_id);
+    if (digits) seen.add(digits);
+  }
+  if (smsE164) {
+    const digits = normalizePhoneKey(smsE164);
+    if (digits) seen.add(digits);
+  }
+
+  let added = 0;
+  for (const device of deviceContacts) {
+    if (added >= maxDeviceContacts) break;
+    if (!deviceContactMatchesQuery(device, needle, region)) continue;
+    const candidate = deviceContactToSmsContact(device, region);
+    if (!candidate) continue;
+    const digits = normalizePhoneKey(candidate.phone);
+    if (!digits || seen.has(digits)) continue;
+    seen.add(digits);
+    merged.push(candidate);
+    added += 1;
+  }
+  return merged;
+}
+
+/* ---------------------------------------------------- grouping and actions */
+
+export interface DirectorySection {
+  source: Source;
+  contacts: DirectoryContact[];
+}
+
+/**
+ * Group rows by source for display. Source order follows the first server hit
+ * and each group keeps the server ranking order; absent sources are omitted.
+ */
+export function groupDirectoryContacts(
+  contacts: readonly DirectoryContact[],
+): DirectorySection[] {
+  const sections: DirectorySection[] = [];
+  const bySource = new Map<Source, DirectorySection>();
+  for (const contact of contacts) {
+    let section = bySource.get(contact.source);
+    if (!section) {
+      section = { source: contact.source, contacts: [] };
+      bySource.set(contact.source, section);
+      sections.push(section);
+    }
+    section.contacts.push(contact);
+  }
+  return sections;
+}
+
+export function canStartContact(contact: DirectoryContact): boolean {
+  if (contact.source === "sms") return Boolean(contact.phone?.trim());
+  return [contact.remote_id, contact.user_id, contact.username, contact.phone].some(
+    (value) => Boolean(value?.trim()),
+  );
+}
+
+/** Server `action`, with defensive fallbacks for older/incomplete payloads. */
+export function resolveContactAction(contact: DirectoryContact): DirectoryAction {
+  if (contact.action === "open") {
+    return contact.chat_id ? "open" : "existing_only";
+  }
+  if (contact.action === "existing_only") return "existing_only";
+  if (contact.action === "create") {
+    return canStartContact(contact) ? "create" : "existing_only";
+  }
+  if (contact.chat_id) return "open";
+  if (contact.source === "facebook") return "existing_only";
+  return canStartContact(contact) ? "create" : "existing_only";
+}
+
+/**
+ * Build `POST /chats/direct/start` for a directory result.
+ *
+ * The server rejects `phone` combined with `remote_id`/`user_id`/`username`,
+ * so when a phone is present (SMS always, and any contact whose best target is
+ * a number) the payload carries only `source`/`account_id`/`title`/`phone`.
+ * Otherwise every available identifier is passed (Meta needs its `user_id`
+ * pk alongside username/remote_id).
+ */
+export function buildDirectStartPayload(
+  contact: DirectoryContact,
+): DirectStartRequest | null {
+  if (contact.source === "sms" && !contact.phone?.trim()) return null;
+  const payload: DirectStartRequest = { source: contact.source };
+  const account_id = contact.account_id?.trim();
+  const title = contact.title?.trim();
+  if (account_id) payload.account_id = account_id;
+  if (title) payload.title = title;
+
+  const phone = contact.phone?.trim();
+  if (phone) {
+    payload.phone = phone;
+    return payload;
+  }
+  if (contact.source === "sms") return null;
+
+  const remote_id = contact.remote_id?.trim();
+  const user_id = contact.user_id?.trim();
+  const username = contact.username?.trim();
+  if (remote_id) payload.remote_id = remote_id;
+  if (user_id) payload.user_id = user_id;
+  if (username) payload.username = username;
+  if (!remote_id && !user_id && !username) return null;
+  return payload;
+}
+
+/** Subtitle line: @username and/or phone; null lets the UI show the source. */
+export function directoryContactSubtitle(
+  contact: DirectoryContact,
+  formatPhone: (phone: string) => string = (phone) => phone,
+): string | null {
+  const parts: string[] = [];
+  if (contact.username) {
+    const handle = contact.username.trim();
+    parts.push(handle.startsWith("@") ? handle : `@${handle}`);
+  }
+  const phone = contact.phone?.trim() ||
+    (contact.source === "sms" ? contact.remote_id?.trim() : undefined);
+  if (phone) parts.push(formatPhone(phone));
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** Stable React key for a directory row. */
+export function directoryContactKey(contact: DirectoryContact): string {
+  return [
+    contact.source,
+    contact.account_id ?? "",
+    contact.chat_id ?? contact.remote_id ?? contact.user_id ?? "",
+    contact.username ?? "",
+    contact.phone ?? "",
+    contact.title,
+  ].join("|");
+}

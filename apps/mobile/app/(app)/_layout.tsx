@@ -87,6 +87,7 @@ export default function WorkspaceLayout() {
           <Stack.Screen name="accounts" />
           <Stack.Screen name="sms-setup" />
           <Stack.Screen name="sms-new" />
+          <Stack.Screen name="new-chat" />
           <Stack.Screen name="saved" />
           <Stack.Screen name="rules" />
           <Stack.Screen name="search" />

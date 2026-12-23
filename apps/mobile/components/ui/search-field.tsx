@@ -18,6 +18,8 @@ interface SearchFieldProps {
   leadingPressHint?: string;
   /** Extra control on the right, after the clear button. */
   trailing?: ReactNode;
+  /** Focus the field when the screen opens (e.g. New chat). */
+  autoFocus?: boolean;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -35,6 +37,7 @@ export function SearchField({
   leadingPressLabel,
   leadingPressHint,
   trailing,
+  autoFocus = false,
   style,
 }: SearchFieldProps) {
   const glyph = <Icon name="search" size={18} color={colors.moss} />;
@@ -63,6 +66,7 @@ export function SearchField({
         accessibilityLabel={accessibilityLabel}
         autoCapitalize="none"
         autoCorrect={false}
+        autoFocus={autoFocus}
         returnKeyType="search"
         selectionColor={colors.signal}
         style={styles.input}
