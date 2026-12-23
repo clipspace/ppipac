@@ -18,6 +18,7 @@ export type SendErrorDetailKey =
   | "message.sendError.rateLimited"
   | "message.sendError.session"
   | "message.sendError.network"
+  | "message.sendError.unconfirmed"
   | "message.sendError.generic";
 
 export interface SendErrorInfo {
@@ -76,6 +77,7 @@ function classifySendError(
   rawMessage: string | null,
 ): SendErrorDetailKey {
   const message = rawMessage ?? "";
+  if (code === "unconfirmed") return "message.sendError.unconfirmed";
   if (code && RATE_LIMIT_CODES.has(code)) return "message.sendError.rateLimited";
   if (code && BRIDGE_DOWN_CODES.has(code)) return "message.sendError.bridgeDown";
   if (code && NETWORK_CODES.has(code)) return "message.sendError.network";

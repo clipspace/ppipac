@@ -108,15 +108,17 @@ import {
   isLinkedCaptionMessage,
   isReservedClientId,
 } from "@/lib/media-group";
-import { tapLight } from "@/lib/haptics";
+import { tapLight, tapMedium } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import {
   applyMessageToChats,
   canRetryMessage,
   createClientId,
+  dedupeMessages,
   insertMessage,
   isHeadStale,
   mergeMessages,
+  messageClientId,
   messageKey,
   patchMessage,
   preserveOptimisticOnPage,
@@ -127,6 +129,8 @@ import {
   tombstoneFailedMessage,
   type MessagePages,
 } from "@/lib/message-cache";
+import { RetryLatch, retryLatchKey, runLatchedRetry } from "@/lib/retry-latch";
+import { findDuplicateOutgoingSend } from "@/lib/send-dedupe";
 import {
   optimisticMessageKind,
   type OptimisticMediaHint,
@@ -382,6 +386,9 @@ export default function ConversationScreen() {
    * though the composer unlocks immediately for the next message.
    */
   const sendQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** Synchronous per-message retry latch (rapid double-taps start one send). */
+  const retryingRef = useRef<RetryLatch | null>(null);
+  if (!retryingRef.current) retryingRef.current = new RetryLatch();
   // `inverted` puts the newest message at offset 0, so a positive offset means
   // the reader is up the history and the "back to the newest" pill is useful.
   const [showJump, setShowJump] = useState(false);
@@ -511,6 +518,12 @@ export default function ConversationScreen() {
   const [error, setError] = useState<string | null>(null);
   const [jumpMessages, setJumpMessages] = useState<BetaMessage[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  /** Re-triggers the highlight scroll/timer when the same bubble is focused. */
+  const [highlightTick, setHighlightTick] = useState(0);
+  /** Retry keys whose request is currently in flight (UI disabled/Retrying…). */
+  const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const jumpAttempt = useRef<string | null>(null);
   /** Latest `message` param, so a late clear never wipes a newer request. */
   const jumpRequest = useRef<string | null>(jumpToMessageId);
@@ -743,13 +756,17 @@ export default function ConversationScreen() {
     queryKey: queryKeys.messages(chatId),
     queryFn: async ({ pageParam }) => {
       const page = await api.messages(chatId, { before: pageParam, limit: 50 });
-      if (pageParam !== null) return page;
+      const normalizedPage = {
+        ...page,
+        messages: dedupeMessages(page.messages),
+      };
+      if (pageParam !== null) return normalizedPage;
       // A send may have inserted an optimistic row, or reconciled it onto a
       // server id, while the first page was in flight; keep any unmatched
       // placeholder or recent/pending row in the returned page so the resolve
       // cannot wipe a bubble just before its saved row arrives.
       return preserveOptimisticOnPage(
-        page,
+        normalizedPage,
         readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId))),
       );
     },
@@ -833,7 +850,10 @@ export default function ConversationScreen() {
   }, [staleHeadKey, refreshNewestPage, messagesFetching]);
 
   const flatMessages = useMemo(
-    () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
+    () =>
+      dedupeMessages(
+        messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
+      ),
     [messagesQuery.data],
   );
 
@@ -841,11 +861,8 @@ export default function ConversationScreen() {
   // without disturbing the paging cache so older pages still load normally.
   const mergedMessages = useMemo(() => {
     if (jumpMessages.length === 0) return flatMessages;
-    const map = new Map<string, BetaMessage>();
-    for (const message of [...jumpMessages, ...flatMessages]) {
-      map.set(message.id, message);
-    }
-    return [...map.values()].sort((left, right) => {
+    const combined = dedupeMessages([...jumpMessages, ...flatMessages]);
+    return [...combined].sort((left, right) => {
       const leftTime = new Date(left.timestamp).getTime();
       const rightTime = new Date(right.timestamp).getTime();
       return rightTime - leftTime;
@@ -1044,6 +1061,8 @@ export default function ConversationScreen() {
     () => buildConversationItems(visibleMessages, authorKey),
     [authorKey, visibleMessages],
   );
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   /**
    * The full-screen viewer's swipe order: every viewable photo/clip from the
    * loaded history, oldest first, album items individually and unopened
@@ -1191,13 +1210,13 @@ export default function ConversationScreen() {
       listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
     }, 80);
     return () => clearTimeout(handle);
-  }, [highlightId, items]);
+  }, [highlightId, highlightTick, items]);
 
   useEffect(() => {
     if (!highlightId) return;
     const handle = setTimeout(() => setHighlightId(null), 3200);
     return () => clearTimeout(handle);
-  }, [highlightId]);
+  }, [highlightId, highlightTick]);
 
   /**
    * A quote jump owns the list until it lands: scroll the target row to the
@@ -1233,6 +1252,88 @@ export default function ConversationScreen() {
     if (quoteNoticeTimer.current) clearTimeout(quoteNoticeTimer.current);
     quoteNoticeTimer.current = setTimeout(() => setQuoteNotice(null), 3200);
   }, []);
+
+  /** Resolve the freshest cached copy of a message by id or client_id. */
+  const findLatestMessage = useCallback(
+    (message: BetaMessage): BetaMessage => {
+      const data = readMessagePages(
+        queryClient.getQueryData(queryKeys.messages(chatId)),
+      );
+      const clientId = messageClientId(message);
+      let byClient: BetaMessage | null = null;
+      if (data) {
+        for (const page of data.pages) {
+          for (const item of page.messages) {
+            if (item.id === message.id) return item;
+            if (
+              byClient === null &&
+              clientId !== null &&
+              messageClientId(item) === clientId
+            ) {
+              byClient = item;
+            }
+          }
+        }
+      }
+      if (byClient) return byClient;
+      const jumped = jumpMessagesRef.current.find(
+        (item) =>
+          item.id === message.id ||
+          (clientId !== null && messageClientId(item) === clientId),
+      );
+      return jumped ?? message;
+    },
+    [chatId],
+  );
+
+  const findRowIndex = useCallback((id: string): number => {
+    return itemsRef.current.findIndex((item) => {
+      if (item.kind === "message") return item.message.id === id;
+      if (item.kind === "album") {
+        return item.messages.some((message) => message.id === id);
+      }
+      if (item.kind === "mediaGroup") {
+        return item.media.id === id || item.caption.id === id;
+      }
+      return false;
+    });
+  }, []);
+
+  /**
+   * Scroll to an existing bubble and tint it briefly. Duplicate send/retry
+   * taps use this instead of creating another optimistic row or request.
+   */
+  const focusExistingMessage = useCallback(
+    (message: BetaMessage) => {
+      tapMedium();
+      const latest = findLatestMessage(message);
+      let targetId = latest.id;
+      let index = findRowIndex(targetId);
+      if (index < 0) {
+        const clientId = messageClientId(latest);
+        const listed = visibleMessagesRef.current.find(
+          (item) =>
+            item.id === targetId ||
+            (clientId !== null && messageClientId(item) === clientId),
+        );
+        if (listed) {
+          targetId = listed.id;
+          index = findRowIndex(targetId);
+        }
+      }
+      if (index >= 0) {
+        stopTailPin();
+        listRef.current?.scrollToIndex({
+          index,
+          animated: true,
+          viewPosition: 0.5,
+        });
+      }
+      setHighlightId(targetId);
+      setHighlightTick((tick) => tick + 1);
+    },
+    [findLatestMessage, findRowIndex, stopTailPin],
+  );
 
   useEffect(
     () => () => {
@@ -1536,6 +1637,22 @@ export default function ConversationScreen() {
       setScheduledFor(null);
       const clientId = body.client_id ?? createClientId();
       const outgoing: BetaMessageCreate = { ...body, client_id: clientId };
+      const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
+      const existingMessages = [
+        ...(cache
+          ? dedupeMessages(cache.pages.flatMap((page) => page.messages))
+          : []),
+        ...jumpMessagesRef.current,
+      ];
+      const duplicate = findDuplicateOutgoingSend(existingMessages, outgoing);
+      if (duplicate) {
+        // Same staged media/caption (or idempotency key) is already in the
+        // chat as a failed or in-flight outgoing row: focus the original
+        // bubble instead of inserting a second optimistic row.
+        focusExistingMessage(duplicate.message);
+        showQuoteNotice(t("message.sendAlreadyPending"));
+        return Promise.resolve(duplicate.message);
+      }
       const temp = optimisticMessage(
         chatId,
         outgoing,
@@ -1544,7 +1661,6 @@ export default function ConversationScreen() {
         clientId,
         mediaHint,
       );
-      const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (cache) {
         queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(cache, temp));
       } else {
@@ -1622,7 +1738,18 @@ export default function ConversationScreen() {
       sendQueueRef.current = request;
       return request;
     },
-    [auth.user?.id, chat, chatId, holdTailPin, offline, rememberChatMessage, stopTailPin],
+    [
+      auth.user?.id,
+      chat,
+      chatId,
+      focusExistingMessage,
+      holdTailPin,
+      offline,
+      rememberChatMessage,
+      showQuoteNotice,
+      stopTailPin,
+      t,
+    ],
   );
 
   const schedule = useCallback(
@@ -1682,25 +1809,35 @@ export default function ConversationScreen() {
 
   const retry = useCallback(
     (message: BetaMessage) => {
+      // Always read the freshest cached row: a stale button snapshot can be
+      // one render behind a reconciliation or an in-flight retry.
+      const latest = findLatestMessage(message);
       // A failed linked caption cannot be posted with its own reserved
       // `ppipac:caption:<uuid>` client id (the server rejects it). Retry the
       // linked media send instead: its original client id + media id + caption
       // text resumes the same pair and resends only the failed caption.
-      const data = readMessagePages(
-        queryClient.getQueryData(queryKeys.messages(chatId)),
-      );
       const captionTarget =
-        isLinkedCaptionMessage(message) || isReservedClientId(message.client_id)
+        isLinkedCaptionMessage(latest) || isReservedClientId(latest.client_id)
           ? captionRetryTarget(
-              message,
-              findMediaForCaption(message, visibleMessagesRef.current),
+              latest,
+              findMediaForCaption(latest, visibleMessagesRef.current),
             )
           : null;
       // Any saved failed outgoing row with its idempotency key can be retried,
       // regardless of source: the server claims the failed row by client_id
       // and resends the same body. An optimistic local row is retried by its
       // local id and gets a fresh key when it lacks one.
-      if (!canRetryMessage(message) && !captionTarget) return;
+      if (!canRetryMessage(latest) && !captionTarget) {
+        if (latest.status !== "failed") {
+          // The row already settled (for example an echo reconciled it while
+          // the stale failed button was tapped). Show it instead of resending.
+          focusExistingMessage(latest);
+          return;
+        }
+        focusExistingMessage(latest);
+        showQuoteNotice(t("message.retryUnavailable"));
+        return;
+      }
       if (offline) {
         // Keep the failed bubble as it is; the text is still there to retry
         // once the connection is back.
@@ -1708,177 +1845,239 @@ export default function ConversationScreen() {
         return;
       }
       setError(null);
-      // Retry carries the original idempotency key, so if the first attempt
-      // actually reached the server (HTTP response lost) the server returns
-      // that row instead of sending a duplicate.
-      const clientId = captionTarget
-        ? captionTarget.clientId
-        : (message.client_id ?? createClientId());
-      if (data) {
-        queryClient.setQueryData(
-          queryKeys.messages(chatId),
-          patchMessage(data, message.id, {
-            status: "pending",
-            ...(message.client_id ? {} : { client_id: clientId }),
-          }),
-        );
-      }
-      if (captionTarget) {
-        setJumpMessages((current) =>
-          current.some((entry) => entry.id === message.id)
-            ? current.map((entry) =>
-                entry.id === message.id
-                  ? { ...entry, status: "pending" }
-                  : entry,
-              )
-            : current,
-        );
-      }
-      // Mentions: an optimistic row still carries the original participant
-      // ids. A saved failed row from the server has only the localized `@Name`
-      // text (the server stores no mentions metadata on outgoing rows), so map
-      // the persisted mention tokens first and fall back to the names still in
-      // the text against the current chat participants.
-      const mappedMentions =
-        message.pending_mentions && message.pending_mentions.length > 0
-          ? message.pending_mentions
-          : (message.mentions ?? [])
-              .map(
-                (mention) =>
-                  participants.find(
-                    (participant) =>
-                      participant.id === mention.token ||
-                      participant.id.startsWith(`${mention.token}@`),
-                  )?.id ?? null,
-              )
-              .filter((id): id is string => id !== null);
-      const mentionIds =
-        mappedMentions.length > 0
-          ? mappedMentions
-          : participants
-              .filter((participant) => {
-                const name = participant.name?.trim();
-                return Boolean(name && message.text?.includes(`@${name}`));
-              })
-              .map((participant) => participant.id);
-      const body = captionTarget
-        ? ({
-            client_id: captionTarget.clientId,
-            ...(message.text ? { text: message.text } : {}),
-            media_ids: [captionTarget.mediaId],
-            ...(captionTarget.replyTo
-              ? { reply_to: captionTarget.replyTo }
-              : {}),
-            ...(captionTarget.threadId
-              ? { thread_id: captionTarget.threadId }
-              : {}),
-            ...(captionTarget.viewOnce ? { view_once: true } : {}),
-            ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
-            ...(message.pending_mention_all ? { mention_all: true } : {}),
-          } as BetaMessageCreate)
-        : ({
-            client_id: clientId,
-            ...(message.text ? { text: message.text } : {}),
-            ...(message.media
-              ? { media_ids: [message.media.id] }
-              : message.pending_media_id
-                ? { media_ids: [message.pending_media_id] }
-                : {}),
-            ...(message.reply_to ? { reply_to: message.reply_to } : {}),
-            ...(message.thread_id ? { thread_id: message.thread_id } : {}),
-            ...(message.view_once ? { view_once: true } : {}),
-            ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
-            ...(message.pending_mention_all ? { mention_all: true } : {}),
-          } as BetaMessageCreate);
+      const latch = retryingRef.current;
+      if (!latch) return;
+      const key = retryLatchKey(latest);
+      const markRetrying = (active: boolean) => {
+        setRetryingKeys((current) => {
+          const next = new Set(current);
+          if (active) {
+            next.add(key);
+            next.add(latest.id);
+          } else {
+            next.delete(key);
+            next.delete(latest.id);
+          }
+          return next;
+        });
+      };
 
-      void api
-        .sendMessage(chatId, body)
-        .then((saved) => {
-          invalidateChatMedia(chatId);
-          if (captionTarget) {
-            // The server answers with the refreshed media row, not the caption.
-            // Fetch the caption by id so a no-op resume (already sent) cannot
-            // leave it stuck on the optimistic pending state.
-            const captionId = message.id;
-            void api
-              .messageContext(captionId)
-              .then((context) => {
-                const current = readMessagePages(
-                  queryClient.getQueryData(queryKeys.messages(chatId)),
-                );
-                if (current) {
-                  queryClient.setQueryData(
-                    queryKeys.messages(chatId),
-                    replaceOptimistic(current, captionId, context.message),
-                  );
-                }
-                setJumpMessages((existing) =>
-                  existing.some((entry) => entry.id === captionId)
-                    ? existing.map((entry) =>
-                        entry.id === captionId ? context.message : entry,
-                      )
-                    : existing,
-                );
-              })
-              .catch(() => {
-                const current = readMessagePages(
-                  queryClient.getQueryData(queryKeys.messages(chatId)),
-                );
-                if (current) {
-                  queryClient.setQueryData(
-                    queryKeys.messages(chatId),
-                    patchMessage(current, captionId, { status: "sent" }),
-                  );
-                }
-                setJumpMessages((existing) =>
-                  existing.some((entry) => entry.id === captionId)
-                    ? existing.map((entry) =>
-                        entry.id === captionId
-                          ? { ...entry, status: "sent" }
-                          : entry,
-                      )
-                    : existing,
-                );
-                refreshNewestPage();
-              });
-            return;
-          }
-          const current = readMessagePages(
-            queryClient.getQueryData(queryKeys.messages(chatId)),
-          );
-          if (current) {
-            queryClient.setQueryData(
-              queryKeys.messages(chatId),
-              replaceOptimistic(current, message.id, saved),
+      void runLatchedRetry(
+        latch,
+        key,
+        async () => {
+          markRetrying(true);
+          try {
+            // Retry carries the original row id and idempotency key, so if
+            // the first attempt actually reached the server the reply
+            // reconciles that row instead of creating a duplicate.
+            const clientId = captionTarget
+              ? captionTarget.clientId
+              : (latest.client_id ?? createClientId());
+            const data = readMessagePages(
+              queryClient.getQueryData(queryKeys.messages(chatId)),
             );
-          }
-          rememberChatMessage(saved);
-        })
-        .catch((cause: unknown) => {
-          const current = readMessagePages(
-            queryClient.getQueryData(queryKeys.messages(chatId)),
-          );
-          if (current) {
-            queryClient.setQueryData(
-              queryKeys.messages(chatId),
-              patchMessage(current, message.id, { status: "failed" }),
-            );
-          }
-          if (captionTarget) {
-            setJumpMessages((existing) =>
-              existing.some((entry) => entry.id === message.id)
-                ? existing.map((entry) =>
-                    entry.id === message.id
-                      ? { ...entry, status: "failed" }
+            const pendingPatch = {
+              status: "pending" as const,
+              ...(latest.client_id ? {} : { client_id: clientId }),
+            };
+            if (data) {
+              queryClient.setQueryData(
+                queryKeys.messages(chatId),
+                patchMessage(data, latest.id, pendingPatch),
+              );
+            }
+            setJumpMessages((current) =>
+              current.some((entry) => entry.id === latest.id)
+                ? current.map((entry) =>
+                    entry.id === latest.id
+                      ? { ...entry, ...pendingPatch }
                       : entry,
                   )
-                : existing,
+                : current,
             );
+            // Mentions: an optimistic row still carries the original
+            // participant ids. A saved failed row from the server has only the
+            // localized `@Name` text (the server stores no mentions metadata
+            // on outgoing rows), so map the persisted mention tokens first and
+            // fall back to the names still in the text against the current
+            // chat participants.
+            const mappedMentions =
+              latest.pending_mentions && latest.pending_mentions.length > 0
+                ? latest.pending_mentions
+                : (latest.mentions ?? [])
+                    .map(
+                      (mention) =>
+                        participants.find(
+                          (participant) =>
+                            participant.id === mention.token ||
+                            participant.id.startsWith(`${mention.token}@`),
+                        )?.id ?? null,
+                    )
+                    .filter((id): id is string => id !== null);
+            const mentionIds =
+              mappedMentions.length > 0
+                ? mappedMentions
+                : participants
+                    .filter((participant) => {
+                      const name = participant.name?.trim();
+                      return Boolean(name && latest.text?.includes(`@${name}`));
+                    })
+                    .map((participant) => participant.id);
+            const body = captionTarget
+              ? ({
+                  client_id: captionTarget.clientId,
+                  ...(latest.text ? { text: latest.text } : {}),
+                  media_ids: [captionTarget.mediaId],
+                  ...(captionTarget.replyTo
+                    ? { reply_to: captionTarget.replyTo }
+                    : {}),
+                  ...(captionTarget.threadId
+                    ? { thread_id: captionTarget.threadId }
+                    : {}),
+                  ...(captionTarget.viewOnce ? { view_once: true } : {}),
+                  ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+                  ...(latest.pending_mention_all ? { mention_all: true } : {}),
+                } as BetaMessageCreate)
+              : ({
+                  client_id: clientId,
+                  ...(latest.text ? { text: latest.text } : {}),
+                  ...(latest.media
+                    ? { media_ids: [latest.media.id] }
+                    : latest.pending_media_id
+                      ? { media_ids: [latest.pending_media_id] }
+                      : {}),
+                  ...(latest.reply_to ? { reply_to: latest.reply_to } : {}),
+                  ...(latest.thread_id
+                    ? { thread_id: latest.thread_id }
+                    : {}),
+                  ...(latest.view_once ? { view_once: true } : {}),
+                  ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+                  ...(latest.pending_mention_all
+                    ? { mention_all: true }
+                    : {}),
+                } as BetaMessageCreate);
+
+            try {
+              const saved = await api.sendMessage(chatId, body);
+              invalidateChatMedia(chatId);
+              if (captionTarget) {
+                // The server answers with the refreshed media row, not the
+                // caption. Fetch the caption by id so a no-op resume (already
+                // sent) cannot leave it stuck on the optimistic pending state.
+                const captionId = latest.id;
+                try {
+                  const context = await api.messageContext(captionId);
+                  const current = readMessagePages(
+                    queryClient.getQueryData(queryKeys.messages(chatId)),
+                  );
+                  if (current) {
+                    queryClient.setQueryData(
+                      queryKeys.messages(chatId),
+                      replaceOptimistic(current, captionId, context.message),
+                    );
+                  }
+                  setJumpMessages((existing) =>
+                    existing.some((entry) => entry.id === captionId)
+                      ? existing.map((entry) =>
+                          entry.id === captionId ? context.message : entry,
+                        )
+                      : existing,
+                  );
+                  rememberChatMessage(context.message);
+                } catch {
+                  const current = readMessagePages(
+                    queryClient.getQueryData(queryKeys.messages(chatId)),
+                  );
+                  if (current) {
+                    queryClient.setQueryData(
+                      queryKeys.messages(chatId),
+                      patchMessage(current, captionId, { status: "sent" }),
+                    );
+                  }
+                  setJumpMessages((existing) =>
+                    existing.some((entry) => entry.id === captionId)
+                      ? existing.map((entry) =>
+                          entry.id === captionId
+                            ? { ...entry, status: "sent" }
+                            : entry,
+                        )
+                      : existing,
+                  );
+                  refreshNewestPage();
+                }
+                return;
+              }
+              const current = readMessagePages(
+                queryClient.getQueryData(queryKeys.messages(chatId)),
+              );
+              if (current) {
+                // Reconcile the original row in place and remove any duplicate
+                // rows sharing its client_id/remote_id via insertMessage.
+                queryClient.setQueryData(
+                  queryKeys.messages(chatId),
+                  replaceOptimistic(current, latest.id, saved),
+                );
+              }
+              setJumpMessages((existing) =>
+                existing.some(
+                  (entry) =>
+                    entry.id === latest.id ||
+                    messageClientId(entry) === clientId,
+                )
+                  ? existing.map((entry) =>
+                      entry.id === latest.id ||
+                      messageClientId(entry) === clientId
+                        ? saved
+                        : entry,
+                    )
+                  : existing,
+              );
+              rememberChatMessage(saved);
+            } catch (cause: unknown) {
+              const current = readMessagePages(
+                queryClient.getQueryData(queryKeys.messages(chatId)),
+              );
+              if (current) {
+                queryClient.setQueryData(
+                  queryKeys.messages(chatId),
+                  patchMessage(current, latest.id, { status: "failed" }),
+                );
+              }
+              setJumpMessages((existing) =>
+                existing.some((entry) => entry.id === latest.id)
+                  ? existing.map((entry) =>
+                      entry.id === latest.id
+                        ? { ...entry, status: "failed" }
+                        : entry,
+                    )
+                  : existing,
+              );
+              setError(describeError(cause));
+            }
+          } finally {
+            markRetrying(false);
           }
-          setError(describeError(cause));
-        });
+        },
+        () => {
+          // A second tap while the first retry is in flight focuses the
+          // existing bubble and never fires another request.
+          focusExistingMessage(latest);
+          showQuoteNotice(t("message.retrying"));
+        },
+      );
     },
-    [chatId, offline, participants, rememberChatMessage, refreshNewestPage],
+    [
+      chatId,
+      findLatestMessage,
+      focusExistingMessage,
+      offline,
+      participants,
+      rememberChatMessage,
+      refreshNewestPage,
+      showQuoteNotice,
+      t,
+    ],
   );
 
   const submitEdit = useCallback(
@@ -2482,6 +2681,16 @@ export default function ConversationScreen() {
           captionRetryable={
             item.kind === "message" && retryableCaptionIds.has(primary.id)
           }
+          retrying={
+            retryingKeys.has(retryLatchKey(primary)) ||
+            retryingKeys.has(primary.id)
+          }
+          captionRetrying={
+            captionMessage
+              ? retryingKeys.has(retryLatchKey(captionMessage)) ||
+                retryingKeys.has(captionMessage.id)
+              : false
+          }
           onQuotePress={onQuotePress}
           replyMessage={
             primary.reply_to ? (replies.get(primary.reply_to) ?? null) : null
@@ -2540,6 +2749,7 @@ export default function ConversationScreen() {
       replies,
       retry,
       retryableCaptionIds,
+      retryingKeys,
       revealForRow,
       threadCounts,
       toggleReactionFor,

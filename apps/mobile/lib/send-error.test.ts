@@ -61,6 +61,21 @@ describe("send error details", () => {
     );
   });
 
+  it("maps unconfirmed expiry to an honest check-before-resend copy", () => {
+    const raw = sendError(
+      "unconfirmed",
+      "no send response from the bridge",
+    );
+    expect(parseSendError(raw)?.detailKey).toBe(
+      "message.sendError.unconfirmed",
+    );
+    const text = sendErrorDetail(failed(raw));
+    expect(text).toBe(
+      "Unconfirmed — check if it was delivered before resending.",
+    );
+    expect(text).not.toContain("bridge");
+  });
+
   it("classifies media format rejections without quoting provider text", () => {
     const raw = "Instagram video upload requires an MP4 video (video/mp4)";
     const info = parseSendError(sendError("unsupported_capability", raw));

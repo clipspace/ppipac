@@ -252,6 +252,11 @@ export type BetaMessage = Omit<Message, "source"> & {
   pending_mentions?: string[];
   /** Local-only: mention-everyone flag of an optimistic send, kept for retry. */
   pending_mention_all?: boolean;
+  /**
+   * Optional network id when a server snapshot exposes it. Used to reconcile
+   * duplicate echoes; older servers omit it and the app never requires it.
+   */
+  remote_id?: string | null;
 };
 
 export type BetaMessageCreate = MessageCreate & {

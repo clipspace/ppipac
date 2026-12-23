@@ -8,6 +8,8 @@ import {
   applyReceiptToChats,
   canRetryMessage,
   clearFailedMessageTombstones,
+  dedupeMessagePages,
+  dedupeMessages,
   insertMessage,
   isHeadStale,
   isMessageTombstoned,
@@ -1036,5 +1038,247 @@ describe("preserveOptimisticOnPage", () => {
     expect(rows[0]!.status).toBe("failed");
     expect(rows[0]!.text).toBe("no caption row");
     expect(rows[0]!.raw_metadata?.send_error?.code).toBe("bridge_unavailable");
+  });
+});
+
+describe("duplicate reconciliation", () => {
+  it("merges rows sharing client_id and prefers the saved sent row with media", () => {
+    const local = outgoing("local:1:2", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "sunset caption",
+      media: null,
+      pending_media_id: "media-1",
+      reply_to: "reply-1",
+      pending_mentions: ["p1"],
+      pending_mention_all: true,
+      kind: "image",
+      raw_metadata: {
+        send_error: {
+          code: "unconfirmed",
+          message: "no send response from the bridge",
+          at: "2026-12-20T10:00:01.000Z",
+        },
+      },
+    });
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: null,
+      media: { id: "media-1", kind: "image" } as BetaMessage["media"],
+      remote_id: "wa-remote-1",
+      kind: "image",
+    });
+    const rows = dedupeMessages([local, saved]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: "server-1",
+      client_id: "cid-1",
+      status: "sent",
+      media: { id: "media-1" },
+      text: "sunset caption",
+      reply_to: "reply-1",
+      pending_mentions: ["p1"],
+      pending_mention_all: true,
+      remote_id: "wa-remote-1",
+    });
+    expect(rows[0]!.raw_metadata?.send_error).toBeUndefined();
+  });
+
+  it("merges duplicate rows sharing remote_id but keeps distinct server messages", () => {
+    const first = outgoing("server-1", {
+      client_id: null,
+      status: "sent",
+      remote_id: "wa-1",
+      text: "hello",
+    });
+    const duplicate = outgoing("server-2", {
+      client_id: null,
+      status: "delivered",
+      remote_id: "wa-1",
+      text: "hello",
+    });
+    const merged = dedupeMessages([first, duplicate]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.status).toBe("delivered");
+    expect(merged[0]!.remote_id).toBe("wa-1");
+
+    // Old duplicate sends that reached WhatsApp twice have different remote ids
+    // and no client_id: they are real server messages and must stay visible.
+    const twoDelivered = dedupeMessages([
+      first,
+      outgoing("server-3", {
+        client_id: null,
+        status: "sent",
+        remote_id: "wa-2",
+        text: "hello",
+      }),
+    ]);
+    expect(twoDelivered).toHaveLength(2);
+  });
+
+  it("normalizes duplicate historical rows across pages on load", () => {
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "hello",
+    });
+    const local = outgoing("local:1:2", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello",
+    });
+    const duplicateEcho = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello",
+    });
+    const data: MessagePages = {
+      pages: [
+        {
+          messages: [saved, duplicateEcho],
+          has_more: true,
+          next_cursor: "cursor-1",
+        },
+        {
+          messages: [local],
+          has_more: false,
+          next_cursor: null,
+        },
+      ],
+      pageParams: [null, "cursor-1"],
+    } as MessagePages;
+    const normalized = dedupeMessagePages(data);
+    const rows = normalized.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-1");
+    expect(rows[0]!.status).toBe("sent");
+  });
+
+  it("dedupes identical rows arriving in a fetched page", () => {
+    const first = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "hello",
+    });
+    const second = outgoing("server-2", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello",
+    });
+    const page = {
+      messages: [first, second],
+      has_more: false,
+      next_cursor: null,
+    };
+    const preserved = preserveOptimisticOnPage(page, undefined);
+    expect(preserved.messages).toHaveLength(1);
+    expect(preserved.messages[0]!.id).toBe("server-2");
+    expect(preserved.messages[0]!.status).toBe("sent");
+  });
+
+  it("removes duplicate rows sharing client_id when a retry succeeds in place", () => {
+    const failed = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "hello",
+    });
+    const duplicate = outgoing("server-dup", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "hello",
+    });
+    const saved = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello",
+      media: { id: "media-2", kind: "image" } as BetaMessage["media"],
+    });
+    const data = {
+      pages: [
+        {
+          messages: [failed, duplicate],
+          has_more: false,
+          next_cursor: null,
+        },
+      ],
+      pageParams: [null],
+    } as MessagePages;
+    const reconciled = replaceOptimistic(data, failed.id, saved);
+    const rows = reconciled.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: "server-1",
+      client_id: "cid-1",
+      status: "sent",
+      media: { id: "media-2" },
+    });
+  });
+
+  it("merges duplicate linked media rows by media group but keeps caption linked", () => {
+    const firstMedia = outgoing("server-m1", {
+      client_id: "cid-media",
+      kind: "image",
+      text: null,
+      media: { id: "media-1", kind: "image" } as BetaMessage["media"],
+      status: "failed",
+      raw_metadata: {
+        media_group_id: "group-1",
+        media_group_role: "media",
+      },
+    });
+    const duplicateMedia = outgoing("server-m2", {
+      client_id: "other-cid",
+      kind: "image",
+      text: null,
+      media: { id: "media-1", kind: "image" } as BetaMessage["media"],
+      status: "sent",
+      raw_metadata: {
+        media_group_id: "group-1",
+        media_group_role: "media",
+      },
+    });
+    const caption = outgoing("server-cap", {
+      client_id: "caption:abc",
+      kind: "text",
+      text: "caption",
+      media: null,
+      status: "sent",
+      raw_metadata: {
+        media_group_id: "group-1",
+        media_group_role: "caption",
+        caption_of: "server-m1",
+      },
+    });
+    const rows = dedupeMessages([firstMedia, duplicateMedia, caption]);
+    expect(rows.map((row) => row.id).sort()).toEqual([
+      "server-cap",
+      "server-m2",
+    ]);
+    expect(rows.find((row) => row.id === "server-m2")?.status).toBe("sent");
+  });
+
+  it("reconciles an echo with the same remote_id instead of appending", () => {
+    const data = insertMessage(
+      pages(null),
+      outgoing("server-1", {
+        client_id: null,
+        status: "pending",
+        remote_id: "wa-1",
+        text: "hello",
+      }),
+    );
+    const next = insertMessage(
+      data,
+      outgoing("server-2", {
+        client_id: null,
+        status: "sent",
+        remote_id: "wa-1",
+        text: "hello",
+      }),
+    );
+    const rows = next.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("sent");
   });
 });

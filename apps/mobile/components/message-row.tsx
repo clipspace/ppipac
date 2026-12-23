@@ -203,6 +203,10 @@ interface MessageRowProps {
   accountBacked?: boolean;
   /** A failed linked caption whose companion media can resume its retry. */
   captionRetryable?: boolean;
+  /** A retry request for this bubble is in flight; show pending and disable. */
+  retrying?: boolean;
+  /** A retry request for the linked caption is in flight. */
+  captionRetrying?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
@@ -892,6 +896,8 @@ export const MessageRow = memo(function MessageRow({
   showSeenBy = false,
   accountBacked = false,
   captionRetryable = false,
+  retrying = false,
+  captionRetrying = false,
   onReply,
   onQuotePress,
   onActions,
@@ -1244,7 +1250,9 @@ export const MessageRow = memo(function MessageRow({
     showTime ||
     variant["meta.everyBubble"] ||
     message.status === "failed" ||
-    captionFailed;
+    captionFailed ||
+    retrying ||
+    captionRetrying;
   const reserveChipBand =
     message.reactions.length > 0 && (!hasMedia || timeInside);
   /** The bubble's bottom padding before any reaction band is reserved. */
@@ -1732,7 +1740,14 @@ export const MessageRow = memo(function MessageRow({
           {t("message.archived")}
         </AppText>
       ) : null}
-      {message.status === "failed" ? (
+      {retrying ? (
+        <>
+          <Icon name="clock" size={11} color={metaInk} />
+          <TextButton disabled onPress={() => {}} color={metaInk}>
+            {t("message.retrying")}
+          </TextButton>
+        </>
+      ) : message.status === "failed" ? (
         <>
           <View style={styles.failedDot} />
           <AppText variant="micro" color={colors.danger}>
@@ -2044,7 +2059,14 @@ export const MessageRow = memo(function MessageRow({
                   )}
                 </AppText>
               </Pressable>
-              {captionPending ? (
+              {captionRetrying ? (
+                <View style={styles.captionState}>
+                  <Icon name="clock" size={11} color={metaInk} />
+                  <AppText variant="micro" color={metaInk}>
+                    {t("message.retrying")}
+                  </AppText>
+                </View>
+              ) : captionPending ? (
                 <View style={styles.captionState}>
                   <Icon name="clock" size={11} color={metaInk} />
                   <AppText variant="micro" color={metaInk}>
@@ -2052,7 +2074,7 @@ export const MessageRow = memo(function MessageRow({
                   </AppText>
                 </View>
               ) : null}
-              {captionFailed ? (
+              {captionFailed && !captionRetrying ? (
                 <View style={styles.captionFailedRow}>
                   <View style={styles.failedDot} />
                   <AppText variant="micro" color={colors.danger}>
@@ -2060,6 +2082,7 @@ export const MessageRow = memo(function MessageRow({
                   </AppText>
                   {captionRetryTarget(caption, message) ? (
                     <TextButton
+                      disabled={captionRetrying}
                       onPress={() => onRetry(caption)}
                       color={colors.danger}
                     >
@@ -2068,13 +2091,25 @@ export const MessageRow = memo(function MessageRow({
                   ) : null}
                 </View>
               ) : null}
-              {captionFailed && captionErrorDetail ? (
+              {captionFailed && !captionRetrying && captionErrorDetail ? (
                 <AppText
                   variant="micro"
                   color={colors.danger}
                   style={styles.failedDetail}
                 >
                   {captionErrorDetail}
+                </AppText>
+              ) : null}
+              {captionFailed &&
+              !captionRetrying &&
+              !captionRetryTarget(caption, message) &&
+              caption?.direction === "outgoing" ? (
+                <AppText
+                  variant="micro"
+                  color={metaInk}
+                  style={styles.failedDetail}
+                >
+                  {t("message.retryUnavailable")}
                 </AppText>
               ) : null}
             </View>
@@ -2260,6 +2295,18 @@ export const MessageRow = memo(function MessageRow({
               style={styles.failedDetail}
             >
               {failedDetail}
+            </AppText>
+          ) : null}
+          {message.status === "failed" &&
+          !canRetryMessage(message) &&
+          !captionRetryable &&
+          message.direction === "outgoing" ? (
+            <AppText
+              variant="micro"
+              color={metaInk}
+              style={styles.failedDetail}
+            >
+              {t("message.retryUnavailable")}
             </AppText>
           ) : null}
           <QuoteFlash active={quoteHighlighted} />
