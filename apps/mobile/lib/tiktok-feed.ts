@@ -34,6 +34,18 @@ function validSegment(segment: string, maxLen: number): boolean {
   );
 }
 
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code <= 0xffff) bytes += 3;
+    else bytes += 4;
+  }
+  return bytes;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -108,7 +120,7 @@ export function normalizeTikTokUrl(raw: unknown): string | null {
 
   if (TIKTOK_SHORT_HOSTS.has(host)) {
     const withoutSlash = stripped.slice(1);
-    if (!withoutSlash) return null;
+    if (!withoutSlash || utf8ByteLength(withoutSlash) > 256) return null;
     const segments = withoutSlash.split("/");
     if (segments.length > 3) return null;
     if (segments.some((segment) => !validSegment(segment, 128))) return null;
@@ -133,6 +145,68 @@ export function normalizeTikTokUrl(raw: unknown): string | null {
   parsed.hash = "";
   parsed.pathname = stripped;
   return parsed.toString();
+}
+
+/**
+ * A normalized full video URL (`/@user/video/<id>`), never a short link.
+ * Short hosts only carry an opaque code, not the numeric video identity.
+ */
+function tiktokFullVideoFromUrl(
+  raw: unknown,
+): { url: string; id: string } | null {
+  const normalized = normalizeTikTokUrl(raw);
+  if (!normalized) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+  if (TIKTOK_SHORT_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const id = tiktokVideoIdFromUrl(normalized);
+  return id ? { url: normalized, id } : null;
+}
+
+function decodeHtmlAttr(value: string): string {
+  return value
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .trim();
+}
+
+/** Extract the canonical video URL from a TikTok embed blockquote `cite`. */
+function canonicalUrlFromOEmbedHtml(html: unknown): string | null {
+  if (typeof html !== "string" || html === "") return null;
+  const match = /\bcite\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(html);
+  if (!match) return null;
+  const raw = decodeHtmlAttr(match[1] ?? match[2] ?? "");
+  return tiktokFullVideoFromUrl(raw)?.url ?? null;
+}
+
+/** Extract `data-video-id` from a TikTok embed blockquote. */
+function videoIdFromOEmbedHtml(html: unknown): string | null {
+  if (typeof html !== "string" || html === "") return null;
+  const match = /\bdata-video-id\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(html);
+  if (!match) return null;
+  const id = decodeHtmlAttr(match[1] ?? match[2] ?? "");
+  return validSegment(id, 64) ? id : null;
+}
+
+function fnv1a(input: string, seed: number): number {
+  let hash = seed;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/** Two independent 32-bit FNV-1a passes -> deterministic 16-hex id. */
+function metadataHash(input: string): string {
+  const first = fnv1a(input, 0x811c9dc5).toString(16).padStart(8, "0");
+  const second = fnv1a(input, 0x01000193).toString(16).padStart(8, "0");
+  return `${first}${second}`;
 }
 
 /** Stable video / short-link id extracted from a validated TikTok URL. */
@@ -301,6 +375,12 @@ export function normalizeTikTokOEmbedResponse(
  * oEmbed only supplies a poster thumbnail, so media has one image kind item
  * (or none when the thumbnail is missing/insecure). Returns null only when no
  * stable TikTok id can be derived at all.
+ *
+ * The proxy echoes the request URL, so a short link never carries the numeric
+ * video id by itself. Prefer the canonical video id from the embed HTML
+ * (`cite` / `data-video-id`) or a full response/request URL; when the id is
+ * still unknown, hash the canonical metadata so two URL forms of the same
+ * video collapse to one post.
  */
 export function feedPostFromTikTokOEmbed(
   value: TikTokOEmbedResponse | null | undefined,
@@ -309,18 +389,41 @@ export function feedPostFromTikTokOEmbed(
   if (!value) return null;
   const record = value as unknown as Record<string, unknown>;
   const normalizedRequest = normalizeTikTokUrl(requestUrl);
-  const responseUrl = normalizeTikTokUrl(record.url) ?? normalizedRequest;
-  const videoId =
-    tiktokVideoIdFromUrl(record.url) ?? tiktokVideoIdFromUrl(requestUrl);
-  if (!videoId) return null;
-  const permalink = normalizedRequest ?? responseUrl;
+  const responseUrl = normalizeTikTokUrl(record.url);
+  const htmlCanonicalUrl = canonicalUrlFromOEmbedHtml(record.html);
+  const htmlFull = tiktokFullVideoFromUrl(htmlCanonicalUrl);
+  const responseFull = tiktokFullVideoFromUrl(record.url);
+  const requestFull = tiktokFullVideoFromUrl(requestUrl);
+
+  const permalink =
+    htmlFull?.url ?? normalizedRequest ?? responseUrl;
   if (!permalink) return null;
 
-  const rawAuthorName = cleanString(record.author_name);
   const responseAuthorUrl = httpUrl(record.author_url);
+  const rawAuthorName = cleanString(record.author_name);
+  const videoIdentity =
+    htmlFull?.id ??
+    videoIdFromOEmbedHtml(record.html) ??
+    responseFull?.id ??
+    requestFull?.id ??
+    null;
+  const metadataParts = [
+    rawAuthorName,
+    cleanString(record.title),
+    cleanString(record.thumbnail_url),
+  ];
+  const videoId =
+    videoIdentity ??
+    (metadataParts.some((part) => part !== "")
+      ? `meta-${metadataHash(metadataParts.join("\n"))}`
+      : tiktokVideoIdFromUrl(permalink));
+  if (!videoId) return null;
+
   const username =
-    tiktokUsernameFromUrl(record.author_url) ??
+    tiktokUsernameFromUrl(responseAuthorUrl) ??
     tiktokUsernameFromUrl(permalink) ??
+    tiktokUsernameFromUrl(normalizedRequest) ??
+    tiktokUsernameFromUrl(responseUrl) ??
     rawAuthorName.replace(/^@+/, "").replace(/[^A-Za-z0-9._-]/g, ".") ??
     "tiktok";
   const resolvedUsername =

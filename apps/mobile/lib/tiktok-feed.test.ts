@@ -41,6 +41,12 @@ describe("TikTok URL validation and normalization", () => {
     expect(normalizeTikTokUrl("https://www.tiktok.com/@alice/video/42")).toBe(
       "https://www.tiktok.com/@alice/video/42",
     );
+    // 256-byte short path (two valid segments) is accepted, matching server.
+    expect(
+      normalizeTikTokUrl(
+        `https://vm.tiktok.com/${"a".repeat(128)}/${"b".repeat(127)}`,
+      ),
+    ).toBe(`https://vm.tiktok.com/${"a".repeat(128)}/${"b".repeat(127)}`);
   });
 
   it("rejects other schemes, hosts, credentials, ports and paths", () => {
@@ -67,6 +73,8 @@ describe("TikTok URL validation and normalization", () => {
       "https://vm.tiktok.com/a/b/c/d",
       `https://www.tiktok.com/@alice/video/${"1".repeat(65)}`,
       `https://vm.tiktok.com/${"a".repeat(129)}`,
+      // Short path total > 256 bytes even though each segment is <= 128.
+      `https://vm.tiktok.com/${"a".repeat(128)}/${"b".repeat(128)}/${"c"}`,
       `https://www.tiktok.com/@alice/video/42?x=${"a".repeat(500)}`,
     ]) {
       expect(normalizeTikTokUrl(bad), String(bad)).toBeNull();
@@ -213,24 +221,102 @@ describe("TikTok oEmbed response and FeedPost normalization", () => {
     }
   });
 
-  it("uses the author URL for short links and oEmbed URL for the stable id", () => {
+  it("resolves short links from the embed cite, not the echoed short URL", () => {
     const shortUrl = "https://vm.tiktok.com/ZM8abc123";
-    const resolved = "https://www.tiktok.com/@alice/video/987654321";
+    const canonical = "https://www.tiktok.com/@alice/video/987654321";
     const post = feedPostFromTikTokOEmbed(
       {
         status: "ok",
-        url: resolved,
+        // Server echoes the canonical request URL (the short link here).
+        url: shortUrl,
         title: "short",
         author_name: "Alice",
         author_url: "https://www.tiktok.com/@alice",
         thumbnail_url: "https://cdn.example/p.jpg",
+        html: `<blockquote class="tiktok-embed" cite="${canonical}" data-video-id="987654321"><section></section></blockquote>`,
       },
       shortUrl,
     );
     expect(post?.id).toBe("tiktok:987654321");
     expect(post?.sourceRef).toBe("987654321");
     expect(post?.author.username).toBe("alice");
-    expect(post?.permalink).toBe(shortUrl);
+    expect(post?.permalink).toBe(canonical);
+    expect(post?.media[0]?.id).toBe("987654321-poster");
+
+    const escaped = feedPostFromTikTokOEmbed(
+      {
+        status: "ok",
+        url: shortUrl,
+        title: "short",
+        author_name: "Alice",
+        author_url: "https://www.tiktok.com/@alice",
+        html: `<blockquote cite='https://www.tiktok.com/@alice/video/987654321?lang=en&amp;x=1'></blockquote>`,
+      },
+      shortUrl,
+    );
+    expect(escaped?.id).toBe("tiktok:987654321");
+    expect(escaped?.permalink).toBe(
+      "https://www.tiktok.com/@alice/video/987654321?lang=en&x=1",
+    );
+
+    const viaDataId = feedPostFromTikTokOEmbed(
+      {
+        status: "ok",
+        url: shortUrl,
+        title: "short",
+        author_name: "Alice",
+        author_url: "https://www.tiktok.com/@alice",
+        html: `<blockquote data-video-id="555444333"></blockquote>`,
+      },
+      shortUrl,
+    );
+    expect(viaDataId?.id).toBe("tiktok:555444333");
+    expect(viaDataId?.sourceRef).toBe("555444333");
+    expect(viaDataId?.permalink).toBe(shortUrl);
+
+    // A full request URL still beats html metadata and uses the numeric id.
+    const full = feedPostFromTikTokOEmbed(
+      {
+        status: "ok",
+        url: canonical,
+        title: "short",
+        author_name: "Alice",
+        author_url: "https://www.tiktok.com/@alice",
+      },
+      canonical,
+    );
+    expect(full?.id).toBe("tiktok:987654321");
+    expect(full?.permalink).toBe(canonical);
+  });
+
+  it("falls back to a metadata hash so two short links dedupe", () => {
+    const base = {
+      status: "ok" as const,
+      title: "same clip",
+      author_name: "Alice",
+      author_url: "https://www.tiktok.com/@alice",
+      thumbnail_url: "https://cdn.example/same.jpg",
+      html: "<blockquote/>",
+    };
+    const first = feedPostFromTikTokOEmbed(
+      { ...base, url: "https://vm.tiktok.com/AAA111" },
+      "https://vm.tiktok.com/AAA111",
+    );
+    const second = feedPostFromTikTokOEmbed(
+      { ...base, url: "https://vt.tiktok.com/BBB222" },
+      "https://vt.tiktok.com/BBB222",
+    );
+    const different = feedPostFromTikTokOEmbed(
+      { ...base, url: "https://vm.tiktok.com/CCC333", title: "other clip" },
+      "https://vm.tiktok.com/CCC333",
+    );
+    expect(first?.id).toMatch(/^tiktok:meta-[0-9a-f]{16}$/);
+    expect(second?.id).toBe(first?.id);
+    expect(second?.sourceRef).toBe(first?.sourceRef);
+    expect(second?.media[0]?.id).toBe(first?.media[0]?.id);
+    expect(different?.id).not.toBe(first?.id);
+    expect(first?.permalink).toBe("https://vm.tiktok.com/AAA111");
+    expect(second?.author.username).toBe("alice");
   });
 
   it("still produces a stable id from the request when fields are missing", () => {
