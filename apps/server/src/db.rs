@@ -970,6 +970,28 @@ impl Database {
         row.as_ref().map(bridge_account_from_row).transpose()
     }
 
+    /// Raw stored capability JSON for an account, before default fields are
+    /// filled. Startup reconciliation uses it to merge defaults into keys an
+    /// older row never had without overwriting explicit values.
+    pub async fn bridge_account_capabilities_raw(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT capabilities FROM bridge_accounts WHERE user_id = ? AND id = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        raw.map(|value| {
+            serde_json::from_str(&value)
+                .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))
+        })
+        .transpose()
+    }
+
     /// Look up an account and its owner for internal, account-scoped requests.
     pub async fn find_bridge_account(
         &self,

@@ -2428,26 +2428,24 @@ impl UserStorage {
             .transpose()
     }
 
-    /// Find the linked caption row for a split media message. Metadata is
-    /// encrypted for encrypted vaults, so the lookup scans a bounded window
-    /// around the media timestamp and decodes candidates.
+    /// Find the linked caption row for a split media message by scanning the
+    /// chat's outgoing text rows and matching `caption_of`/`media_group_id`
+    /// metadata. This is the encrypted-vault fallback used only when the
+    /// deterministic caption client id lookup misses; it intentionally has no
+    /// timestamp window or row limit so a late caption in a busy chat is still
+    /// found.
     pub async fn linked_caption_for(&self, media: &Message) -> Result<Option<Message>, AppError> {
         let group_id = media
             .raw_metadata
             .as_ref()
             .and_then(|metadata| metadata.get("media_group_id"))
             .and_then(Value::as_str);
-        let media_ts = media.timestamp.timestamp_millis();
-        let from = media_ts.saturating_sub(5_000);
-        let to = media_ts.saturating_add(60_000);
         let query = format!(
-            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.timestamp >= ? AND m.timestamp <= ? \
-             AND m.id <> ? ORDER BY m.timestamp ASC, m.id ASC LIMIT 64"
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.direction = 'outgoing' \
+             AND m.kind = 'text' AND m.id <> ? ORDER BY m.timestamp ASC, m.id ASC"
         );
         let rows = sqlx::query(&query)
             .bind(media.chat_id.to_string())
-            .bind(from)
-            .bind(to)
             .bind(media.id.to_string())
             .fetch_all(&self.pool)
             .await?;
@@ -11308,5 +11306,50 @@ mod tests {
                 .expect("lookup"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn linked_caption_for_finds_late_caption_without_time_window() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-late-link", "Late").await;
+        let base_ms = now_ms() - 20 * 60 * 1000;
+        let mut media = new_message(chat.id, "", base_ms);
+        media.kind = MessageKind::Image;
+        media.direction = Direction::Outgoing;
+        media.status = DeliveryStatus::Sent;
+        media.text = None;
+        media.remote_id = Some("late-media-row".to_owned());
+        media.raw_metadata = Some(serde_json::json!({
+            "media_group_id": "late-storage-group",
+            "media_group_role": "media",
+        }));
+        let media = storage.insert_message(media).await.expect("media");
+        for index in 0..70_i64 {
+            let mut filler = new_message(
+                chat.id,
+                &format!("filler {index}"),
+                base_ms + (index + 1) * 1000,
+            );
+            filler.direction = Direction::Outgoing;
+            filler.status = DeliveryStatus::Sent;
+            storage.insert_message(filler).await.expect("filler");
+        }
+        let mut caption = new_message(chat.id, "late stored caption", now_ms());
+        caption.direction = Direction::Outgoing;
+        caption.status = DeliveryStatus::Sent;
+        caption.remote_id = Some("late-caption-row".to_owned());
+        caption.client_id = None;
+        caption.raw_metadata = Some(serde_json::json!({
+            "media_group_id": "late-storage-group",
+            "media_group_role": "caption",
+            "caption_of": media.id.to_string(),
+        }));
+        let caption = storage.insert_message(caption).await.expect("caption");
+        let found = storage
+            .linked_caption_for(&media)
+            .await
+            .expect("lookup")
+            .expect("late caption found without timestamp window");
+        assert_eq!(found.id, caption.id);
     }
 }

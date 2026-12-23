@@ -400,9 +400,11 @@ export interface Capabilities {
    * Whether the remote network exposes polls that clients can display and
    * vote in (a native poll card). For Instagram user sessions this is true
    * even though `native_poll_create` is false: the account can read and vote
-   * in existing Instagram DM polls. Graph/Page accounts and WhatsApp paired
-   * devices have `native_polls: true` with `native_poll_create: true`, while
-   * sources without a poll API keep it false and use `local_polls`.
+   * in existing Instagram DM polls. Instagram/Facebook Graph/Page accounts
+   * report `native_polls: false` and `native_poll_create: false` (they create
+   * `local_polls` instead); WhatsApp paired devices have `native_polls: true`
+   * and `native_poll_create: true`, while sources without a poll API keep it
+   * false and use `local_polls`.
    */
   native_polls: boolean;
   /**

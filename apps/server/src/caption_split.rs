@@ -23,6 +23,11 @@ pub(crate) const META_GROUP_ROLE: &str = "media_group_role";
 pub(crate) const META_CAPTION_OF: &str = "caption_of";
 pub(crate) const ROLE_MEDIA: &str = "media";
 pub(crate) const ROLE_CAPTION: &str = "caption";
+/// Namespace reserved for server-derived message client ids. User-supplied
+/// client ids may not start with this prefix, so a crafted send can never
+/// collide with a linked caption row.
+pub(crate) const INTERNAL_CLIENT_ID_PREFIX: &str = "ppipac:";
+const LEGACY_CAPTION_CLIENT_ID_PREFIX: &str = "caption:";
 
 /// Whether a media+text send must be split into two linked rows. SMS and local
 /// rooms never use bridge media; a poll is never split.
@@ -39,20 +44,43 @@ pub(crate) fn should_split_caption(
         && !capabilities.media_captions
         && source != Source::Sms
         && !crate::local::is_local_chat(chat)
-        && text.is_some()
+        && text.is_some_and(|value| !value.trim().is_empty())
 }
 
-/// Deterministic client id for the linked caption row. Retrying either half
-/// with the media row's client id (or row id fallback) resumes the same pair.
-pub(crate) fn split_caption_client_id(client_id: &str) -> String {
+/// Whether a user-supplied client id tries to use a reserved server namespace.
+pub(crate) fn is_reserved_client_id(client_id: &str) -> bool {
+    let trimmed = client_id.trim();
+    trimmed.starts_with(INTERNAL_CLIENT_ID_PREFIX)
+        || trimmed.starts_with(LEGACY_CAPTION_CLIENT_ID_PREFIX)
+}
+
+/// Deterministic client id for the linked caption row, scoped by the media
+/// row id. Retrying either half finds/resumes the same pair without hashing a
+/// caller-controlled key into a shared namespace.
+pub(crate) fn split_caption_client_id(media_id: Uuid) -> String {
+    format!("{INTERNAL_CLIENT_ID_PREFIX}caption:{media_id}")
+}
+
+/// Pre-namespace caption key used by rows written by the original split
+/// implementation; still checked so in-flight retries cannot orphan them.
+fn legacy_caption_client_id_for_media(media: &Message) -> String {
     use sha2::Digest as _;
-    let digest = sha2::Sha256::digest(client_id.as_bytes());
+    let seed = match media
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(client_id) => client_id.to_owned(),
+        None => format!("media:{}", media.id),
+    };
+    let digest = sha2::Sha256::digest(seed.as_bytes());
     let mut hex = String::with_capacity(32);
     for byte in &digest[..16] {
         use std::fmt::Write as _;
         let _ = write!(hex, "{byte:02x}");
     }
-    format!("caption:{hex}")
+    format!("{LEGACY_CAPTION_CLIENT_ID_PREFIX}{hex}")
 }
 
 pub(crate) fn metadata_str<'a>(message: &'a Message, key: &str) -> Option<&'a str> {
@@ -71,15 +99,47 @@ pub(crate) fn is_linked_media(message: &Message) -> bool {
 /// Deterministic caption client id for any media row, even when the caller
 /// omitted its own idempotency key.
 pub(crate) fn caption_client_id_for_media(media: &Message) -> String {
-    match media
-        .client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(client_id) => split_caption_client_id(client_id),
-        None => split_caption_client_id(&format!("media:{}", media.id)),
+    split_caption_client_id(media.id)
+}
+
+fn caption_matches_media(media: &Message, candidate: &Message) -> bool {
+    if candidate.id == media.id || metadata_str(candidate, META_GROUP_ROLE) != Some(ROLE_CAPTION) {
+        return false;
     }
+    if metadata_str(candidate, META_CAPTION_OF) == Some(media.id.to_string().as_str()) {
+        return true;
+    }
+    match (
+        metadata_str(media, META_GROUP_ID),
+        metadata_str(candidate, META_GROUP_ID),
+    ) {
+        (Some(group), Some(candidate_group)) => group == candidate_group,
+        _ => false,
+    }
+}
+
+/// Deterministic linked-caption lookup: try the current and legacy
+/// deterministic client ids first, then fall back to a metadata scan. Never
+/// relies on a timestamp window, so a late retry or a busy chat still finds
+/// the caption.
+pub(crate) async fn find_linked_caption(
+    storage: &UserStorage,
+    media: &Message,
+) -> Result<Option<Message>, AppError> {
+    for key in [
+        caption_client_id_for_media(media),
+        legacy_caption_client_id_for_media(media),
+    ] {
+        if let Some(candidate) = storage
+            .find_message_by_client_id(media.chat_id, &key)
+            .await?
+        {
+            if caption_matches_media(media, &candidate) {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    storage.linked_caption_for(media).await
 }
 
 /// Metadata for the visual media half of a split pair.
@@ -234,9 +294,38 @@ pub(crate) async fn send_caption_message(
     }
 }
 
+/// Resume an already-stored caption row: a failed row is claimed atomically
+/// and resent; any other status (pending/in-flight or already sent) is
+/// returned untouched so only one caller ever talks to the bridge.
+async fn resume_existing_caption(
+    context: &CaptionContext<'_>,
+    existing: Message,
+) -> Result<(Message, bool), AppError> {
+    if existing.status == DeliveryStatus::Failed {
+        if context.storage.claim_failed_retry(existing.id).await? {
+            let claimed = context
+                .storage
+                .get_message(existing.id)
+                .await?
+                .ok_or_else(|| AppError::internal("caption message vanished"))?;
+            let sent = send_caption_message(context, claimed).await?;
+            return Ok((sent, false));
+        }
+        let current = context
+            .storage
+            .get_message(existing.id)
+            .await?
+            .unwrap_or(existing);
+        return Ok((current, false));
+    }
+    Ok((existing, false))
+}
+
 /// Find or create the linked caption row for a media row, then send it once.
 /// Returns `(caption_row, is_new_row)`. An existing non-failed caption is
-/// returned untouched; a failed caption is claimed and retried.
+/// returned untouched; a failed caption is claimed and retried. Concurrent
+/// callers race through `claim_message`'s atomic insert so only the winner
+/// sends to the bridge.
 pub(crate) async fn ensure_linked_caption(
     context: &CaptionContext<'_>,
     media: &Message,
@@ -258,28 +347,13 @@ pub(crate) async fn ensure_linked_caption(
             group
         }
     };
-    let caption_client_id = caption_client_id_for_media(media);
-    if let Some(existing) = context
-        .storage
-        .find_message_by_client_id(context.chat.id, &caption_client_id)
-        .await?
-    {
-        if existing.status == DeliveryStatus::Failed
-            && context.storage.claim_failed_retry(existing.id).await?
-        {
-            let claimed = context
-                .storage
-                .get_message(existing.id)
-                .await?
-                .ok_or_else(|| AppError::internal("caption message vanished"))?;
-            let sent = send_caption_message(context, claimed).await?;
-            return Ok((sent, false));
-        }
-        return Ok((existing, false));
+    if let Some(existing) = find_linked_caption(context.storage, media).await? {
+        return resume_existing_caption(context, existing).await;
     }
-    let inserted = context
+    let caption_client_id = caption_client_id_for_media(media);
+    let (caption, inserted) = context
         .storage
-        .insert_message(NewMessage {
+        .claim_message(NewMessage {
             client_id: Some(caption_client_id),
             id: None,
             chat_id: context.chat.id,
@@ -305,7 +379,12 @@ pub(crate) async fn ensure_linked_caption(
             account_id: context.chat.account_id,
         })
         .await?;
-    let sent = send_caption_message(context, inserted).await?;
+    if !inserted {
+        // Another caller won the insert race. Observe its row instead of
+        // sending the same caption a second time.
+        return resume_existing_caption(context, caption).await;
+    }
+    let sent = send_caption_message(context, caption).await?;
     Ok((sent, true))
 }
 
@@ -316,7 +395,7 @@ pub(crate) async fn linked_caption_text(
     storage: &UserStorage,
     media: &Message,
 ) -> Result<Option<String>, AppError> {
-    let Ok(Some(caption)) = storage.linked_caption_for(media).await else {
+    let Some(caption) = find_linked_caption(storage, media).await? else {
         return Ok(None);
     };
     if caption.deleted {
@@ -384,4 +463,108 @@ pub(crate) fn normalize_instagram_pk(value: &str) -> Option<String> {
         return None;
     }
     Some(head.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ChatKind;
+
+    fn test_chat() -> Chat {
+        Chat {
+            id: Uuid::new_v4(),
+            title: "Test".to_owned(),
+            kind: ChatKind::Direct,
+            avatar_url: None,
+            last_message_at: None,
+            unread_count: 0,
+            archived: false,
+            muted: false,
+            muted_until: None,
+            remote_id: Some("ig-chat".to_owned()),
+            source: Source::Instagram,
+            account_id: None,
+            pinned: false,
+            labels: Vec::new(),
+            draft: None,
+            snoozed_until: None,
+            left_at: None,
+            updated_at: now(),
+        }
+    }
+
+    #[test]
+    fn whitespace_caption_is_not_split() {
+        let chat = test_chat();
+        let caps = Capabilities::instagram_user();
+        assert!(!should_split_caption(
+            Source::Instagram,
+            caps,
+            &chat,
+            true,
+            false,
+            Some("   \n\t ")
+        ));
+        assert!(!should_split_caption(
+            Source::Instagram,
+            caps,
+            &chat,
+            true,
+            false,
+            Some("")
+        ));
+        assert!(should_split_caption(
+            Source::Instagram,
+            caps,
+            &chat,
+            true,
+            false,
+            Some(" caption ")
+        ));
+    }
+
+    #[test]
+    fn caption_client_id_is_scoped_by_media_id_and_reserved() {
+        let chat_id = Uuid::new_v4();
+        let make = |media_id: Uuid| Message {
+            id: media_id,
+            chat_id,
+            client_id: Some("same-user-key".to_owned()),
+            sender_id: "me".to_owned(),
+            sender_name: Some("Me".to_owned()),
+            sender_avatar: None,
+            direction: Direction::Outgoing,
+            kind: MessageKind::Image,
+            text: None,
+            mentions: Vec::new(),
+            media: None,
+            timestamp: now(),
+            updated_at: now(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            revealed_at: None,
+            starred: false,
+            view_once: false,
+            viewed_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            status: DeliveryStatus::Pending,
+            reads: Vec::new(),
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Instagram,
+            account_id: None,
+        };
+        let first = make(Uuid::new_v4());
+        let second = make(Uuid::new_v4());
+        let first_key = caption_client_id_for_media(&first);
+        let second_key = caption_client_id_for_media(&second);
+        assert!(first_key.starts_with(INTERNAL_CLIENT_ID_PREFIX));
+        assert_ne!(first_key, second_key);
+        assert!(is_reserved_client_id(&first_key));
+        assert!(is_reserved_client_id("caption:legacyhash"));
+    }
 }

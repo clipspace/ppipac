@@ -297,10 +297,13 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
 
     // The remote send already succeeded on an earlier attempt. Reusing the
     // remote id is the only safe retry; a split caption half may still be
-    // missing or failed and is resumed here.
-    if message.status == DeliveryStatus::Sent {
+    // missing or failed and is resumed here without resending the media.
+    let remote_id_known = storage.get_remote_id(message.id).await?.is_some();
+    if message.status == DeliveryStatus::Sent
+        || (message.status != DeliveryStatus::Failed && remote_id_known)
+    {
         if let Some(caption_text) = split_caption.clone() {
-            ensure_scheduled_caption(
+            if ensure_scheduled_caption(
                 state,
                 &user,
                 &storage,
@@ -310,7 +313,11 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 &message,
                 &caption_text,
             )
-            .await?;
+            .await?
+            {
+                mark_caption_failed(state, &user, &claim).await?;
+                return Ok(());
+            }
         }
         finish_success(state, &user, &claim, &storage, &message, &chat).await?;
         return Ok(());
@@ -407,7 +414,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 .await?
                 .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
             if let Some(caption_text) = split_caption.clone() {
-                ensure_scheduled_caption(
+                if ensure_scheduled_caption(
                     state,
                     &user,
                     &storage,
@@ -417,7 +424,11 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     &message,
                     &caption_text,
                 )
-                .await?;
+                .await?
+                {
+                    mark_caption_failed(state, &user, &claim).await?;
+                    return Ok(());
+                }
             }
             if let Err(error) =
                 crate::local::deliver_local_message(state, &user, &chat, &message).await
@@ -461,7 +472,7 @@ async fn ensure_scheduled_caption(
     account: Option<&crate::models::BridgeAccount>,
     media: &Message,
     caption_text: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let context = crate::caption_split::CaptionContext {
         bridge: state.bridge_for(source),
         storage,
@@ -472,6 +483,7 @@ async fn ensure_scheduled_caption(
     };
     let (caption, is_new) =
         crate::caption_split::ensure_linked_caption(&context, media, caption_text, None).await?;
+    let caption_failed = caption.status == DeliveryStatus::Failed;
     crate::api::index_message(state, user.id, storage, &caption).await;
     crate::api::broadcast_message_event(
         state,
@@ -482,6 +494,27 @@ async fn ensure_scheduled_caption(
             "message.updated"
         },
         &caption,
+    );
+    Ok(caption_failed)
+}
+
+/// Mark a scheduled row failed when the media half was delivered but the
+/// linked caption half failed. `retry_scheduled` accepts failed rows and a
+/// retry resumes only the caption half.
+async fn mark_caption_failed(
+    state: &AppState,
+    user: &User,
+    claim: &ScheduledClaim,
+) -> Result<(), AppError> {
+    let code = "bridge_unavailable";
+    state.db.mark_scheduled_failed(claim.id, code).await?;
+    broadcast_scheduled(
+        state,
+        user.id,
+        claim.id,
+        ScheduledStatus::Failed,
+        claim.send_at,
+        Some(code),
     );
     Ok(())
 }

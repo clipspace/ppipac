@@ -345,9 +345,11 @@ pub struct BridgeStatus {
     pub remote_account_id: Option<String>,
     #[serde(default)]
     pub display_name: Option<String>,
-    /// Real capability set reported by the bridge; static matrix when absent.
+    /// Real capability set reported by the bridge, kept as raw JSON so
+    /// missing keys can be merged over stored account capabilities instead of
+    /// serde-defaulting newly added fields (for example `media_captions`).
     #[serde(default)]
-    pub capabilities: Option<crate::models::Capabilities>,
+    pub capabilities: Option<Value>,
     #[serde(default)]
     pub last_error: Option<String>,
     /// Stable reason for `last_error` when the bridge names one.

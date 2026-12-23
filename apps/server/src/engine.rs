@@ -579,6 +579,7 @@ impl RuleEngine {
                 return Err("forward_failed");
             }
         };
+        let mut media_already_sent = false;
         if !inserted {
             // Idempotent retry of the same rule forward: drop the freshly copied
             // media and reuse the surviving row/media instead of duplicating.
@@ -586,9 +587,15 @@ impl RuleEngine {
                 let _ = storage.delete_unreferenced_media(media.id).await;
             }
             if copy.status == DeliveryStatus::Sent {
-                return Ok(HashSet::from([target.id]));
-            }
-            if copy.status == DeliveryStatus::Failed {
+                if split_caption.is_some() {
+                    // Media already went out; a previous attempt may have
+                    // failed before/while sending the linked caption, so
+                    // resume the caption without resending the visual row.
+                    media_already_sent = true;
+                } else {
+                    return Ok(HashSet::from([target.id]));
+                }
+            } else if copy.status == DeliveryStatus::Failed {
                 if !storage
                     .claim_failed_retry(copy.id)
                     .await
@@ -605,120 +612,134 @@ impl RuleEngine {
                 // Another worker owns the delivery right now.
                 return Ok(HashSet::from([target.id]));
             }
-            if let Some(media_id) = copy.media.as_ref().map(|media| media.id) {
-                forwarded_media = storage
-                    .get_media(media_id)
-                    .await
-                    .map_err(|_| "forward_failed")?;
-            }
-        }
-
-        // Rule forwards bypass the HTTP send handler; index the copy so it is
-        // searchable without waiting for a lock/unlock rebuild.
-        if let Some(document) = SearchDocument::from_message(&copy, &target.title, target.kind) {
-            services.search.upsert_message(user.id, document).await;
-        } else {
-            services.search.remove_message(user.id, copy.id).await;
-        }
-
-        let media_payload = forwarded_media.as_ref().map(|media| {
-            let voice_note = media.kind == crate::models::MediaKind::Audio
-                && (media.voice_note || message.kind == crate::models::MessageKind::Voice);
-            BridgeMedia {
-                id: media.id,
-                kind: if voice_note {
-                    "voice".to_owned()
-                } else {
-                    media.kind.as_str().to_owned()
-                },
-                mime_type: media.mime_type.clone(),
-                file_name: media.file_name.clone(),
-                view_once: copy.view_once,
-                voice_note,
-                duration_ms: media.duration_ms,
-            }
-        });
-        let delivery_text = if split_caption.is_some() {
-            None
-        } else {
-            forward_text.clone()
-        };
-        let delivery = if let (Some(account), Some(remote_id)) =
-            (account.as_ref(), target.remote_id.as_deref())
-        {
-            services
-                .bridge_for(source)
-                .send_account(
-                    account.id,
-                    &AccountSendRequest {
-                        remote_id: remote_id.to_owned(),
-                        kind: message.kind.as_str().to_owned(),
-                        text: delivery_text,
-                        media: media_payload,
-                        poll: None,
-                        view_once: copy.view_once,
-                        reply_to: None,
-                        thread_id: None,
-                        mentions: Vec::new(),
-                        mention_all: false,
-                    },
-                )
-                .await
-        } else if let Some(remote_id) = target.remote_id.as_deref() {
-            services
-                .bridge
-                .send_message(
-                    user.id,
-                    &SendMessageRequest {
-                        remote_id: remote_id.to_owned(),
-                        text: delivery_text,
-                        reply_to_remote_id: None,
-                        view_once: copy.view_once,
-                        media: media_payload,
-                        poll: None,
-                        mentions: Vec::new(),
-                        mention_all: false,
-                    },
-                )
-                .await
-        } else {
-            Ok(SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
-        };
-
-        let mut send_failed = false;
-        let mut surviving = copy.id;
-        match delivery {
-            Ok(result) => {
-                if !result.remote_message_id.is_empty() {
-                    // A send/echo race drops the pending copy and keeps the
-                    // echo row; every later write targets the surviving row.
-                    if let Ok(owner) = storage
-                        .set_remote_id(copy.id, &result.remote_message_id)
+            if !media_already_sent {
+                if let Some(media_id) = copy.media.as_ref().map(|media| media.id) {
+                    forwarded_media = storage
+                        .get_media(media_id)
                         .await
-                    {
-                        surviving = owner;
-                    }
+                        .map_err(|_| "forward_failed")?;
                 }
-                let _ = storage.set_status(surviving, DeliveryStatus::Sent).await;
-            }
-            Err(error) => {
-                let error: AppError = error.into();
-                tracing::debug!(code = error.code(), "rule forward delivery failed");
-                send_failed = true;
-                let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
             }
         }
-        let surviving_message = storage.get_message(surviving).await.ok().flatten();
-        if let Some(ref copy) = surviving_message {
-            services.ws.broadcast(
-                user.id,
-                json!({"type": "message.new", "data": {"message": copy}}),
-            );
+
+        let mut surviving = copy.id;
+        let mut surviving_message = Some(copy.clone());
+        if !media_already_sent {
+            // Rule forwards bypass the HTTP send handler; index the copy so it
+            // is searchable without waiting for a lock/unlock rebuild.
+            if let Some(document) = SearchDocument::from_message(&copy, &target.title, target.kind)
+            {
+                services.search.upsert_message(user.id, document).await;
+            } else {
+                services.search.remove_message(user.id, copy.id).await;
+            }
+
+            let media_payload = forwarded_media.as_ref().map(|media| {
+                let voice_note = media.kind == crate::models::MediaKind::Audio
+                    && (media.voice_note || message.kind == crate::models::MessageKind::Voice);
+                BridgeMedia {
+                    id: media.id,
+                    kind: if voice_note {
+                        "voice".to_owned()
+                    } else {
+                        media.kind.as_str().to_owned()
+                    },
+                    mime_type: media.mime_type.clone(),
+                    file_name: media.file_name.clone(),
+                    view_once: copy.view_once,
+                    voice_note,
+                    duration_ms: media.duration_ms,
+                }
+            });
+            let delivery_text = if split_caption.is_some() {
+                None
+            } else {
+                forward_text.clone()
+            };
+            let delivery = if let (Some(account), Some(remote_id)) =
+                (account.as_ref(), target.remote_id.as_deref())
+            {
+                services
+                    .bridge_for(source)
+                    .send_account(
+                        account.id,
+                        &AccountSendRequest {
+                            remote_id: remote_id.to_owned(),
+                            kind: message.kind.as_str().to_owned(),
+                            text: delivery_text,
+                            media: media_payload,
+                            poll: None,
+                            view_once: copy.view_once,
+                            reply_to: None,
+                            thread_id: None,
+                            mentions: Vec::new(),
+                            mention_all: false,
+                        },
+                    )
+                    .await
+            } else if let Some(remote_id) = target.remote_id.as_deref() {
+                services
+                    .bridge
+                    .send_message(
+                        user.id,
+                        &SendMessageRequest {
+                            remote_id: remote_id.to_owned(),
+                            text: delivery_text,
+                            reply_to_remote_id: None,
+                            view_once: copy.view_once,
+                            media: media_payload,
+                            poll: None,
+                            mentions: Vec::new(),
+                            mention_all: false,
+                        },
+                    )
+                    .await
+            } else {
+                Ok(SendResult {
+                    remote_message_id: String::new(),
+                    timestamp: now().to_rfc3339(),
+                })
+            };
+
+            let mut send_failed = false;
+            match delivery {
+                Ok(result) => {
+                    if !result.remote_message_id.is_empty() {
+                        // A send/echo race drops the pending copy and keeps the
+                        // echo row; every later write targets the surviving row.
+                        if let Ok(owner) = storage
+                            .set_remote_id(copy.id, &result.remote_message_id)
+                            .await
+                        {
+                            surviving = owner;
+                        }
+                    }
+                    let _ = storage.set_status(surviving, DeliveryStatus::Sent).await;
+                }
+                Err(error) => {
+                    let error: AppError = error.into();
+                    tracing::debug!(code = error.code(), "rule forward delivery failed");
+                    send_failed = true;
+                    let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
+                }
+            }
+            surviving_message = storage
+                .get_message(surviving)
+                .await
+                .ok()
+                .flatten()
+                .or_else(|| (surviving == copy.id).then(|| copy.clone()));
+            if let Some(ref copy) = surviving_message {
+                services.ws.broadcast(
+                    user.id,
+                    json!({"type": "message.new", "data": {"message": copy}}),
+                );
+            }
+            if send_failed {
+                return Err("forward_failed");
+            }
         }
-        if send_failed {
+        if split_caption.is_some() && surviving_message.is_none() {
             return Err("forward_failed");
         }
         if let (Some(caption_text), Some(owner_message)) =
@@ -741,6 +762,7 @@ impl RuleEngine {
             .await
             {
                 Ok((caption, is_new)) => {
+                    let caption_failed = caption.status == DeliveryStatus::Failed;
                     if let Some(document) =
                         SearchDocument::from_message(&caption, &target.title, target.kind)
                     {
@@ -755,6 +777,9 @@ impl RuleEngine {
                             "data": {"message": &caption},
                         }),
                     );
+                    if caption_failed {
+                        return Err("forward_failed");
+                    }
                 }
                 Err(error) => {
                     tracing::debug!(code = error.code(), "rule forward caption failed");

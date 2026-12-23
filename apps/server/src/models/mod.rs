@@ -953,6 +953,39 @@ impl Capabilities {
             ..Self::FULL
         }
     }
+
+    /// Overlay the boolean fields present in `reported` onto this capability
+    /// set. Missing keys keep the stored/base value instead of falling back to
+    /// the serde default, so an older bridge that does not know a new
+    /// capability cannot reset it (for example Instagram user sessions must
+    /// keep `media_captions: false` when an old status omits the field).
+    pub fn merge_reported(&self, reported: &Value) -> Result<Self, serde_json::Error> {
+        let mut merged = serde_json::to_value(self)?;
+        if let (Some(base), Some(patch)) = (merged.as_object_mut(), reported.as_object()) {
+            for (key, value) in patch {
+                if base.contains_key(key) && value.is_boolean() {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        serde_json::from_value(merged)
+    }
+
+    /// Fill capability keys missing from a stored JSON object with `defaults`,
+    /// leaving every explicitly stored key untouched.
+    pub fn from_stored_with_defaults(
+        mut raw: Value,
+        defaults: Self,
+    ) -> Result<Self, serde_json::Error> {
+        if let (Some(object), Ok(Value::Object(defaults))) =
+            (raw.as_object_mut(), serde_json::to_value(defaults))
+        {
+            for (key, value) in defaults {
+                object.entry(key).or_insert(value);
+            }
+        }
+        serde_json::from_value(raw)
+    }
 }
 
 impl Source {
@@ -1935,5 +1968,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn capability_reported_merge_preserves_missing_new_fields() {
+        let base = Capabilities::instagram_user();
+        let legacy = serde_json::json!({
+            "text": true,
+            "media": false,
+            "native_polls": true,
+            "local_polls": false,
+        });
+        let merged = base.merge_reported(&legacy).expect("merge");
+        assert!(!merged.media, "reported field overrides base");
+        assert!(merged.native_polls);
+        assert!(!merged.media_captions, "missing key keeps stored value");
+        assert!(!merged.native_poll_create);
+        assert!(!merged.local_polls);
+
+        let raw = serde_json::json!({
+            "text": true,
+            "media": false,
+            "native_polls": true,
+            "local_polls": false,
+        });
+        let filled = Capabilities::from_stored_with_defaults(raw, base).expect("defaults");
+        assert!(!filled.media, "explicit stored value is preserved");
+        assert!(filled.native_polls);
+        assert!(!filled.media_captions);
+        assert!(!filled.native_poll_create);
     }
 }
