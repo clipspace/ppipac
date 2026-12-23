@@ -6,21 +6,21 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
-### Late evening: send reliability, Stories proxy, Slack/Discord login, Reels scrubber/retry UX + 21:31 deploy (`4b34026..87521f7`, 2026-12-23)
+### Late evening: send reliability, Stories proxy, Slack/Discord login, Reels scrubber/retry UX + 21:31 deploy (`13a7d81..41b9131`, 2026-12-23)
 
-Branch `beta` at `87521f7` + docs; final OTA republished after `7e06388`
-(follow-up `87521f7` mobile retry guards; public manifest observed `89610273-d564-57cb-ad13-f0c5cffa0f91` from 17:48 at
+Branch `beta` at `41b9131` + docs; final OTA republished after `c277c9f`
+(follow-up `41b9131` mobile retry guards; public manifest observed `89610273-d564-57cb-ad13-f0c5cffa0f91` from 17:48 at
 doc time). New commits add tests (mobile + server/bridge); prior full matrix
 counts: mobile 2328, server 575 (1 ignored), bridge-meta 236, whatsapp-bridge
 276.
 
 - **Full-stack deploy 21:31 CET** (backup
   `/tmp/opencode/ppipac-deploy-20261223T213100Z/`): server + contracts + 3
-  bridges. Send duplicate/reliability fixes (`4b34026`, `8392c7a`: ACK 120 s,
+  bridges. Send duplicate/reliability fixes (`13a7d81`, `56b6d61`: ACK 120 s,
   no-remote-id expiry `unconfirmed`, retry refuses `remote_id`, media send
   timeout 60 s, `client_id` echo merge, WA bridge `client_id` dedupe + echo
-  tagging), Instagram Stories proxy (`790609d` + bridge-meta `78a4c0e`),
-  voice upload audio kind fix (`a62beca` + server alias `02335d9`), clip pal
+  tagging), Instagram Stories proxy (`a4f1e4d` + bridge-meta `33cceb9`),
+  voice upload audio kind fix (`a62beca` + server alias `e5d27b5`), clip pal
   avatar cache/versioned URLs (`8b30d7d`, already in 16:55 deploy),
   bridge-chat Discord 50035 diagnostics (`185395b`), WA HD dual-upload skip
   (`c2e4c9f`) + view-once quote stub fix (`e422a9b`; now clean stack). Health
@@ -28,10 +28,10 @@ counts: mobile 2328, server 575 (1 ignored), bridge-meta 236, whatsapp-bridge
 - **Mobile since last OTA (all in final OTA):**
   - Slack WebView browser login (`0190fec`, `08d4570`): workspace → web
     login, capture `xoxc` + `d` cookie, SSO hosts, manual fallback, 28 keys.
-  - Discord WebView login (`cc4863e`, `3c63c1f`): `discord.com/login`,
+  - Discord WebView login (`5edec2c`, `f6358d6`): `discord.com/login`,
     hCaptcha hosts, localStorage token capture, manual/captcha/bot fallback,
     23 keys.
-  - Instagram Stories tray + viewer (`ea586e1`, `4a584bf`): tray in Feed
+  - Instagram Stories tray + viewer (`4e164d5`, `38922e8`): tray in Feed
     header/Reels button, segmented viewer auto-advance/hold/tap/swipe, local
     seen, SWR cache, 16 keys.
   - IG-style Reels overlay redesign + big→small flying heart (`5e683a4`,
@@ -39,10 +39,10 @@ counts: mobile 2328, server 575 (1 ignored), bridge-meta 236, whatsapp-bridge
   - Video scrubber fix normal viewer + Reels (`491db20`, `bd0faa4`,
     `8e7562f`): RNGH event x, live seek, pause/resume, pending-seek guards.
   - Persist Reels/Following mode (`edd5d5b`).
-  - Retry/duplicate/unconfirmed UX (`1412923`, `7e06388`, `87521f7`): latch,
+  - Retry/duplicate/unconfirmed UX (`83726f4`, `c277c9f`, `41b9131`): latch,
     in-place retry, dedupe by `client_id`/`remote_id`/`media_group`, unconfirmed
     copy, focus original, retry patch/caption identity guards.
-  - 17-locale translations (`2623a16` + earlier `882a5bf` etc.).
+  - 17-locale translations (`5be7520` + earlier `882a5bf` etc.).
 - **Known limits / follow-ups:** saved failed rows without `client_id` are not
   retryable (needs server message-id retry/backfill or `remote_id`/
   `has_remote_id` exposure); old duplicate rows with different `remote_id`s
