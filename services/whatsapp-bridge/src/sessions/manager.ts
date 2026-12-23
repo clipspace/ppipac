@@ -18,6 +18,7 @@ import type {
   GroupSettingsRequest,
   GroupSubjectRequest,
   MuteRequest,
+  MuteResult,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -258,8 +259,19 @@ export class SessionManager {
     await this.requireActive(userId).session.typing(request);
   }
 
-  async mute(userId: string, request: MuteRequest): Promise<void> {
-    await this.requireActive(userId).session.mute(request);
+  async mute(userId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireActive(userId).session.mute(request);
+  }
+
+  /**
+   * Account-scoped alias for the shared `/accounts/:accountId/chats/mute`
+   * route. This bridge keys legacy sessions by user id, so an account-scoped
+   * session is addressed by its own key; unknown account ids fail closed
+   * rather than guessing another user's session.
+   */
+  async muteAccount(accountId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireActive(accountId, "WhatsApp account session is not active")
+      .session.mute(request);
   }
 
   async groupMetadata(
@@ -386,10 +398,13 @@ export class SessionManager {
     );
   }
 
-  private requireActive(userId: string): SessionEntry {
+  private requireActive(
+    userId: string,
+    message = "WhatsApp session is not active",
+  ): SessionEntry {
     const entry = this.sessions.get(userId);
     if (entry === undefined || !entry.running) {
-      throw new NotFoundError("WhatsApp session is not active");
+      throw new NotFoundError(message);
     }
     return entry;
   }

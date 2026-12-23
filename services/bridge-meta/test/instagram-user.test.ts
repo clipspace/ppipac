@@ -143,6 +143,8 @@ class FakeInstagram {
   readonly seen: string[] = [];
   readonly deleted: string[] = [];
   readonly leaves: string[] = [];
+  readonly muted: string[] = [];
+  readonly unmuted: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
   readonly cookies: string[] = [];
   readonly reactionRequests: Array<{
@@ -161,6 +163,7 @@ class FakeInstagram {
   inboxCalls = 0;
   pageCalls = 0;
   leaveError: Error | null = null;
+  muteError: Error | null = null;
   failReaction: Error | null = null;
   /** Returned once by the next broadcast instead of the default response. */
   nextBroadcastResult: unknown = null;
@@ -350,6 +353,16 @@ class FakeInstagram {
         async leave() {
           if (owner.leaveError !== null) throw owner.leaveError;
           owner.leaves.push(threadId);
+          return { status: "ok" };
+        },
+        async mute() {
+          if (owner.muteError !== null) throw owner.muteError;
+          owner.muted.push(threadId);
+          return { status: "ok" };
+        },
+        async unmute() {
+          if (owner.muteError !== null) throw owner.muteError;
+          owner.unmuted.push(threadId);
           return { status: "ok" };
         },
       };
@@ -1366,6 +1379,57 @@ describe("InstagramUserSession", () => {
     client.pages = [[group]];
     await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
     expect(events.filter((event) => event.type === "message")).toEqual([]);
+    await session.stop();
+  });
+
+  it("mutes and unmutes a thread, reporting unsupported modes honestly", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+
+    // Legacy muted: true maps to the mute endpoint.
+    expect(await session.mute({ chat_id: "t1", muted: true })).toEqual({
+      applied: true,
+      platform_mode: "none",
+    });
+    expect(client.muted).toEqual(["t1"]);
+
+    expect(
+      await session.mute({ chat_id: "t1", muted: false, mode: "all" }),
+    ).toEqual({ applied: true, platform_mode: "all" });
+    expect(client.unmuted).toEqual(["t1"]);
+
+    // Mentions-only and bounded mutes are not silently turned into a full
+    // indefinite mute.
+    expect(
+      await session.mute({ chat_id: "t1", muted: true, mode: "mentions" }),
+    ).toEqual({ applied: false, reason: "mentions_only_unsupported" });
+    expect(
+      await session.mute({
+        chat_id: "t1",
+        muted: true,
+        mode: "none",
+        seconds: 3_600,
+      }),
+    ).toEqual({ applied: false, reason: "duration_unsupported" });
+    expect(client.muted).toEqual(["t1"]);
+    expect(client.unmuted).toEqual(["t1"]);
+
+    client.muteError = new IgResponseError(
+      fakeResponse(
+        { message: "refused", status: "fail" },
+        { statusCode: 404, statusMessage: "Not Found" },
+      ),
+    );
+    await expect(
+      session.mute({ chat_id: "t1", muted: true, mode: "none" }),
+    ).rejects.toThrow("Instagram refused to change this chat's mute setting.");
+    client.muteError = null;
+
+    await session.mute({ chat_id: "t1", muted: true, mode: "none" });
+    expect(client.muted).toEqual(["t1", "t1"]);
     await session.stop();
   });
 

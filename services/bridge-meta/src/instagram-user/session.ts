@@ -23,6 +23,7 @@ import {
 } from "../errors.js";
 import { makeEventId, type LoggerLike } from "../events.js";
 import { INSTAGRAM_USER_CAPABILITIES } from "../meta/capabilities.js";
+import { planInstagramMute } from "../meta/mute.js";
 import { downloadIncomingAttachment } from "../meta/media.js";
 import type {
   AdapterSessionContext,
@@ -47,6 +48,8 @@ import type {
   MetaCredentials,
   MetaSource,
   MetaStatus,
+  MuteRequest,
+  MuteResult,
   PollActionResult,
   PollCloseRequest,
   PollState,
@@ -1069,6 +1072,49 @@ export class InstagramUserSession implements MetaSession {
     throw new UnsupportedCapabilityError(
       "Instagram user sessions have no typing indicator",
     );
+  }
+
+  /**
+   * Mute or unmute a thread through Instagram's private API. The endpoints
+   * (`POST /api/v1/direct_v2/threads/{id}/mute|unmute/`) accept no duration or
+   * mentions parameter, so those modes are reported as not applied instead of
+   * muting more than asked.
+   */
+  async mute(request: MuteRequest): Promise<MuteResult> {
+    const plan = planInstagramMute(request);
+    if (!plan.applied) {
+      return { applied: false, reason: plan.reason };
+    }
+    const ig = this.requireReady();
+    const thread = ig.entity.directThread(request.chat_id);
+    try {
+      if (plan.muted) {
+        await thread.mute();
+      } else {
+        await thread.unmute();
+      }
+    } catch (error) {
+      if (error instanceof IgResponseError) {
+        const status = error.response?.statusCode;
+        if (status === 401) {
+          throw new BadRequestError(
+            "Instagram signed this session out. Sign in again to reconnect.",
+          );
+        }
+        if (status === 429) {
+          throw new BadRequestError(
+            "Instagram is rate limiting requests; try again shortly.",
+          );
+        }
+        if (status === 400 || status === 403 || status === 404) {
+          throw new BadRequestError(
+            "Instagram refused to change this chat's mute setting.",
+          );
+        }
+      }
+      throw error;
+    }
+    return { applied: true, platform_mode: plan.platform_mode };
   }
 
   async react(request: ReactRequest): Promise<void> {

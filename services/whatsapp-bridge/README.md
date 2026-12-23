@@ -36,6 +36,8 @@ server over loopback HTTP and is never exposed to browsers.
 | POST | `/sessions/:userId/messages/poll/close` | Native poll close (always `409 unsupported_capability`) |
 | GET | `/sessions/:userId/profile-picture?remote_id=…` | Profile picture URL, or `null` |
 | POST | `/sessions/:userId/typing` | Send compose/paused presence |
+| POST | `/sessions/:userId/chats/mute` | Mute/unmute a chat (`mode: all\|mentions\|none`; mentions unsupported) |
+| POST | `/accounts/:accountId/chats/mute` | Account-scoped alias (keyed by session id until WhatsApp accounts have their own start route) |
 | POST | `/sessions/:userId/logout` | Unlink, delete server credentials |
 
 `POST /sessions/:userId/send` accepts the existing

@@ -6,6 +6,7 @@ import type { BridgeEventDataMap, EventEnvelope } from "../src/types.js";
 import {
   INDEFINITE_MUTE_SECONDS,
   muteEndTimestamp,
+  planMute,
 } from "../src/whatsapp/mute.js";
 import { startEventCollector, testConfig, waitFor } from "./helpers.js";
 
@@ -31,6 +32,21 @@ function isType<T extends keyof BridgeEventDataMap>(
   type: T,
 ): event is EventEnvelope<T> {
   return event.type === type;
+}
+
+async function startSession(userId: string): Promise<void> {
+  const start = await app.inject({
+    method: "POST",
+    url: `/sessions/${userId}/start`,
+    headers: { "x-bridge-token": TOKEN },
+    payload: { event_url: collector.url, internal_base_url: collector.url },
+  });
+  expect(start.statusCode).toBe(200);
+  await waitFor(() =>
+    collector.events.some(
+      (event) => isType(event, "connection") && event.data.state === "connected",
+    ),
+  );
 }
 
 describe("mute units", () => {
@@ -62,22 +78,38 @@ describe("mute units", () => {
       muteEndTimestamp(true, 1e300, Number.MAX_SAFE_INTEGER - 1),
     ).toThrow();
   });
+
+  it("maps modes and keeps legacy muted calls compatible", () => {
+    expect(planMute({ chat_id: "c", muted: true })).toEqual({
+      applied: true,
+      muted: true,
+      platform_mode: "none",
+    });
+    expect(planMute({ chat_id: "c", muted: false })).toEqual({
+      applied: true,
+      muted: false,
+      platform_mode: "all",
+    });
+    expect(planMute({ chat_id: "c", muted: false, mode: "all" })).toEqual({
+      applied: true,
+      muted: false,
+      platform_mode: "all",
+    });
+    expect(planMute({ chat_id: "c", muted: true, mode: "none" })).toEqual({
+      applied: true,
+      muted: true,
+      platform_mode: "none",
+    });
+    expect(planMute({ chat_id: "c", muted: true, mode: "mentions" })).toEqual({
+      applied: false,
+      reason: "mentions_only_unsupported",
+    });
+  });
 });
 
 describe("chat mute route", () => {
   it("mutes and unmutes an active session", async () => {
-    const start = await app.inject({
-      method: "POST",
-      url: `/sessions/${USER_ID}/start`,
-      headers: { "x-bridge-token": TOKEN },
-      payload: { event_url: collector.url, internal_base_url: collector.url },
-    });
-    expect(start.statusCode).toBe(200);
-    await waitFor(() =>
-      collector.events.some(
-        (event) => isType(event, "connection") && event.data.state === "connected",
-      ),
-    );
+    await startSession(USER_ID);
 
     const mute = await app.inject({
       method: "POST",
@@ -86,7 +118,11 @@ describe("chat mute route", () => {
       payload: { chat_id: "1203630@g.us", muted: true },
     });
     expect(mute.statusCode).toBe(200);
-    expect(mute.json()).toEqual({ status: "ok" });
+    expect(mute.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "none",
+    });
 
     const bounded = await app.inject({
       method: "POST",
@@ -95,6 +131,11 @@ describe("chat mute route", () => {
       payload: { chat_id: "1203630@g.us", muted: true, seconds: 3_600 },
     });
     expect(bounded.statusCode).toBe(200);
+    expect(bounded.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "none",
+    });
 
     const unmute = await app.inject({
       method: "POST",
@@ -103,20 +144,132 @@ describe("chat mute route", () => {
       payload: { chat_id: "1203630@g.us", muted: false },
     });
     expect(unmute.statusCode).toBe(200);
+    expect(unmute.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "all",
+    });
+  });
+
+  it("routes explicit all, none, and mentions modes", async () => {
+    await startSession(USER_ID);
+
+    const all = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", muted: false, mode: "all" },
+    });
+    expect(all.statusCode).toBe(200);
+    expect(all.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "all",
+    });
+
+    const none = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", muted: true, mode: "none" },
+    });
+    expect(none.statusCode).toBe(200);
+    expect(none.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "none",
+    });
+
+    // Mode alone is enough; muted is derived from it.
+    const noneOnly = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", mode: "none" },
+    });
+    expect(noneOnly.statusCode).toBe(200);
+    expect(noneOnly.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "none",
+    });
+
+    const mentions = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", muted: true, mode: "mentions" },
+    });
+    expect(mentions.statusCode).toBe(200);
+    expect(mentions.json()).toEqual({
+      status: "ok",
+      applied: false,
+      reason: "mentions_only_unsupported",
+    });
+  });
+
+  it("serves the account-scoped mute route with the same contract", async () => {
+    await startSession(USER_ID);
+
+    const accountMute = await app.inject({
+      method: "POST",
+      url: `/accounts/${USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", muted: true, mode: "none" },
+    });
+    expect(accountMute.statusCode).toBe(200);
+    expect(accountMute.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "none",
+    });
+
+    const accountMentions = await app.inject({
+      method: "POST",
+      url: `/accounts/${USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", mode: "mentions" },
+    });
+    expect(accountMentions.statusCode).toBe(200);
+    expect(accountMentions.json()).toEqual({
+      status: "ok",
+      applied: false,
+      reason: "mentions_only_unsupported",
+    });
+
+    const missing = await app.inject({
+      method: "POST",
+      url: `/accounts/${MISSING_USER_ID}/chats/mute`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { chat_id: "1203630@g.us", muted: true },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().error.code).toBe("not_found");
+
+    const unauthorized = await app.inject({
+      method: "POST",
+      url: `/accounts/${USER_ID}/chats/mute`,
+      payload: { chat_id: "1203630@g.us", muted: true },
+    });
+    expect(unauthorized.statusCode).toBe(401);
   });
 
   it("rejects a malformed mute body", async () => {
     const cases: unknown[] = [
-      // `muted` is required and must be a boolean.
+      // `muted` is required when `mode` is absent, and must be a boolean.
       { chat_id: "1203630@g.us" },
       { chat_id: "1203630@g.us", muted: "yes" },
       // `chat_id` is the remote JID and cannot be empty.
       { muted: true },
+      // `mode` must be a known product mode.
+      { chat_id: "1203630@g.us", muted: true, mode: "some" },
+      { chat_id: "1203630@g.us", muted: true, mode: 3 },
       // A duration must be a positive number...
       { chat_id: "1203630@g.us", muted: true, seconds: 0 },
       { chat_id: "1203630@g.us", muted: true, seconds: "3600" },
       // ... and is meaningless when unmuting.
       { chat_id: "1203630@g.us", muted: false, seconds: 3_600 },
+      { chat_id: "1203630@g.us", mode: "all", seconds: 3_600 },
     ];
     for (const payload of cases) {
       const response = await app.inject({

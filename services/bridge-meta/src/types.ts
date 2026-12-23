@@ -169,6 +169,35 @@ export interface TypingRequest {
   is_typing: boolean;
 }
 
+/** What a chat's mute should let through: everything, mentions only, or nothing. */
+export type MuteMode = "all" | "mentions" | "none";
+
+/** What the platform actually applied; `none` is muted, `all` is unmuted. */
+export type MutePlatformMode = "all" | "none";
+
+/**
+ * Per-chat mute from the shared bridge contract. `chat_id` names the network
+ * conversation; `mode` is optional for older callers and, when present,
+ * overrides the legacy `muted` boolean. `seconds` is a bounded mute duration.
+ */
+export interface MuteRequest {
+  chat_id: string;
+  muted?: boolean;
+  seconds?: number;
+  mode?: MuteMode;
+}
+
+/**
+ * Structured propagation result. Valid requests that a source cannot perform
+ * still answer 200 with `applied: false` and a stable reason, so the server
+ * can keep its local mute and surface the partial propagation honestly.
+ */
+export interface MuteResult {
+  applied: boolean;
+  platform_mode?: MutePlatformMode;
+  reason?: string;
+}
+
 export interface ReactRequest {
   remote_id: string;
   message_remote_id: string;

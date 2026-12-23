@@ -29,6 +29,7 @@ import type {
   MediaRef,
   MessageEventData,
   MuteRequest,
+  MuteResult,
   PollCloseRequest,
   QrEventData,
   ReactRequest,
@@ -46,6 +47,7 @@ import type {
   WhatsAppSession,
 } from "./adapter.js";
 import { chatKindFromJid, nowRfc3339 } from "./normalize.js";
+import { planMute } from "./mute.js";
 
 /** How long the fake adapter pretends to take to pair. */
 const CONNECT_DELAY_MS = 1_000;
@@ -310,8 +312,14 @@ class MockSession implements WhatsAppSession {
     // Presence is not simulated.
   }
 
-  async mute(_request: MuteRequest): Promise<void> {
-    // The fake adapter has no app-state store to write a mute into.
+  async mute(request: MuteRequest): Promise<MuteResult> {
+    // The fake adapter has no app-state store to write a mute into, but it
+    // reports the same propagation result as the real adapter.
+    const plan = planMute(request);
+    if (!plan.applied) {
+      return { applied: false, reason: plan.reason };
+    }
+    return { applied: true, platform_mode: plan.platform_mode };
   }
 
   /** In-memory group metadata so the admin routes are exercisable. */

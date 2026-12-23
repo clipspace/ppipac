@@ -27,6 +27,8 @@ import type {
   MetaCredentials,
   MetaSource,
   MetaStatus,
+  MuteRequest,
+  MuteResult,
   PollActionResult,
   PollCloseRequest,
   ReactRequest,
@@ -333,6 +335,10 @@ export class MetaSessionManager {
 
   async typing(accountId: string, request: TypingRequest): Promise<void> {
     await this.requireEntry(accountId).session.typing(request);
+  }
+
+  async mute(accountId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireEntry(accountId).session.mute(request);
   }
 
   async react(accountId: string, request: ReactRequest): Promise<void> {

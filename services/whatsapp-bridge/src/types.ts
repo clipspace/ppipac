@@ -164,16 +164,36 @@ export interface TypingRequest {
   is_typing: boolean;
 }
 
+/** What a chat's mute should let through: everything, mentions only, or nothing. */
+export type MuteMode = "all" | "mentions" | "none";
+
+/** What the platform actually applied; `none` is muted, `all` is unmuted. */
+export type MutePlatformMode = "all" | "none";
+
 /**
  * Mute or unmute a chat on the network.
  *
  * `chat_id` is the remote JID (the shared bridge contract names it that way).
  * `seconds` is the mute duration; omitting it means "until I say otherwise".
+ * `mode` is optional for older callers: when absent, `muted` maps to
+ * `none` (mute) or `all` (unmute). When present it is authoritative.
  */
 export interface MuteRequest {
   chat_id: string;
-  muted: boolean;
+  muted?: boolean;
   seconds?: number;
+  mode?: MuteMode;
+}
+
+/**
+ * Structured propagation result. A bridge answers 200 with `applied: false`
+ * when the request is valid but this source cannot perform it (for example
+ * mentions-only mutes), so the server can keep the local mute and say so.
+ */
+export interface MuteResult {
+  applied: boolean;
+  platform_mode?: MutePlatformMode;
+  reason?: string;
 }
 
 /* ------------------------------------------------------------------------- */

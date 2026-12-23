@@ -32,7 +32,8 @@ export const FACEBOOK_CAPABILITIES: Capabilities = {
  * Instagram DMs through the private mobile API (a user session, like Beeper).
  *
  * The private API exposes text, media, voice notes, reactions, quote replies,
- * deletes and read state, and can read/vote in Instagram DM polls. Creating a
+ * deletes, read state, and per-chat mute/unmute (no mentions-only mode or
+ * duration), and can read/vote in Instagram DM polls. Creating a
  * native poll is not supported yet; local polls are not sent either (they
  * would be a plain text card). Photos/videos cannot carry a caption in the
  * same API call, so the server splits a media+caption send into two linked

@@ -1,5 +1,6 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { BadRequestError } from "../errors.js";
+import type { MuteRequest } from "../types.js";
 
 /**
  * What a mute without an explicit duration means.
@@ -40,4 +41,26 @@ export function muteEndTimestamp(
     throw new BadRequestError("mute expiry is out of range");
   }
   return end;
+}
+
+export type MutePlan =
+  | { applied: true; muted: boolean; platform_mode: "all" | "none" }
+  | { applied: false; reason: string };
+
+/**
+ * Map the product mute mode onto WhatsApp's protocol. WhatsApp's mute action
+ * has only a boolean/timestamp, so it can mute everything or unmute, never
+ * "mentions only". Legacy callers without `mode` keep the `muted` mapping.
+ */
+export function planMute(request: MuteRequest): MutePlan {
+  const mode = request.mode ?? (request.muted ? "none" : "all");
+  if (mode === "mentions") {
+    return { applied: false, reason: "mentions_only_unsupported" };
+  }
+  const muted = mode === "none";
+  return {
+    applied: true,
+    muted,
+    platform_mode: muted ? "none" : "all",
+  };
 }

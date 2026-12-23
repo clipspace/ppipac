@@ -13,6 +13,7 @@ import type {
   GroupSettingsRequest,
   GroupSubjectRequest,
   MuteRequest,
+  MuteResult,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -66,8 +67,8 @@ export interface WhatsAppSession {
   delete(request: DeleteRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
-  /** Mute or unmute a chat on the network. */
-  mute(request: MuteRequest): Promise<void>;
+  /** Mute or unmute a chat on the network, or report why a mode is unsupported. */
+  mute(request: MuteRequest): Promise<MuteResult>;
   /** Current group metadata (subject, description, settings, members). */
   groupMetadata(groupId: string): Promise<GroupEventData>;
   /** Rename the group and return the metadata WhatsApp reported back. */

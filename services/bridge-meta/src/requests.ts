@@ -9,6 +9,8 @@ import type {
   EditRequest,
   LeaveRequest,
   MetaSource,
+  MuteMode,
+  MuteRequest,
   PollCloseRequest,
   PollInput,
   PollOptionInput,
@@ -318,6 +320,80 @@ export function parseTypingRequest(body: unknown): TypingRequest {
   return {
     remote_id: requireString(record, "remote_id", 256),
     is_typing: requireBoolean(record, "is_typing"),
+  };
+}
+
+const MUTE_MODES: readonly MuteMode[] = ["all", "mentions", "none"];
+
+function parseMuteMode(value: unknown): MuteMode | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !MUTE_MODES.includes(value as MuteMode)) {
+    throw new BadRequestError("mode must be all, mentions, or none");
+  }
+  return value as MuteMode;
+}
+
+/**
+ * Shared mute body: `chat_id` names the conversation (the server's bridge
+ * contract uses `chat_id` for mute even on Meta's otherwise `remote_id`
+ * routes). `mode` overrides `muted` when both are present; legacy callers
+ * that send only `muted` keep mute/unmute behaviour.
+ */
+export function parseMuteRequest(body: unknown): MuteRequest {
+  const record = requireRecord(body);
+  const mode = parseMuteMode(record["mode"]);
+  const rawMuted = record["muted"];
+  let muted: boolean;
+  if (mode === "all") {
+    if (
+      rawMuted !== undefined &&
+      rawMuted !== null &&
+      typeof rawMuted !== "boolean"
+    ) {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = false;
+  } else if (mode === "none") {
+    if (
+      rawMuted !== undefined &&
+      rawMuted !== null &&
+      typeof rawMuted !== "boolean"
+    ) {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = true;
+  } else if (mode === "mentions") {
+    if (
+      rawMuted !== undefined &&
+      rawMuted !== null &&
+      typeof rawMuted !== "boolean"
+    ) {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = typeof rawMuted === "boolean" ? rawMuted : true;
+  } else {
+    muted = requireBoolean(record, "muted");
+  }
+  const rawSeconds = record["seconds"];
+  let seconds: number | undefined;
+  if (rawSeconds !== undefined && rawSeconds !== null) {
+    if (
+      typeof rawSeconds !== "number" ||
+      !Number.isFinite(rawSeconds) ||
+      rawSeconds <= 0
+    ) {
+      throw new BadRequestError("seconds must be a positive number");
+    }
+    seconds = Math.round(rawSeconds);
+  }
+  if (!muted && seconds !== undefined) {
+    throw new BadRequestError("seconds is only valid when muting");
+  }
+  return {
+    chat_id: requireString(record, "chat_id", 256),
+    muted,
+    ...(seconds === undefined ? {} : { seconds }),
+    ...(mode === undefined ? {} : { mode }),
   };
 }
 

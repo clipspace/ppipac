@@ -23,6 +23,7 @@ import {
   type GroupSettingsRequest,
   type GroupSubjectRequest,
   type MediaKind,
+  type MuteMode,
   type MuteRequest,
   type PollCloseRequest,
   type PollInputOption,
@@ -53,6 +54,10 @@ export { SERVICE_NAME, SERVICE_VERSION };
 
 interface SessionParams {
   userId: string;
+}
+
+interface AccountParams {
+  accountId: string;
 }
 
 const MEDIA_KINDS: readonly string[] = [
@@ -142,7 +147,12 @@ export function buildServer(
   // the bridge allocate or parse a request body. Fail closed when the expected
   // token is empty.
   app.addHook("onRequest", async (request, reply) => {
-    if (!request.url.startsWith("/sessions/")) return;
+    if (
+      !request.url.startsWith("/sessions/") &&
+      !request.url.startsWith("/accounts/")
+    ) {
+      return;
+    }
     const token = headerValue(request.headers["x-bridge-token"]);
     if (!verifyBridgeToken(token, config.bridgeToken)) {
       return reply.code(401).send({
@@ -241,12 +251,40 @@ export function buildServer(
     async (request, reply) => {
       const userId = requireUuid(request.params.userId, "userId");
       const body = parseMuteRequest(request.body);
-      await manager.mute(userId, body);
+      const result = await manager.mute(userId, body);
       request.log.info(
-        { userId, muted: body.muted, seconds: body.seconds ?? null },
+        {
+          userId,
+          muted: body.muted,
+          mode: body.mode ?? null,
+          seconds: body.seconds ?? null,
+          applied: result.applied,
+          reason: result.reason ?? null,
+        },
         "chat mute",
       );
-      await reply.send({ status: "ok" });
+      await reply.send({ status: "ok", ...result });
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/chats/mute",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseMuteRequest(request.body);
+      const result = await manager.muteAccount(accountId, body);
+      request.log.info(
+        {
+          accountId,
+          muted: body.muted,
+          mode: body.mode ?? null,
+          seconds: body.seconds ?? null,
+          applied: result.applied,
+          reason: result.reason ?? null,
+        },
+        "chat mute",
+      );
+      await reply.send({ status: "ok", ...result });
     },
   );
 
@@ -655,14 +693,49 @@ function parseTypingRequest(body: unknown): TypingRequest {
   };
 }
 
+const MUTE_MODES: readonly MuteMode[] = ["all", "mentions", "none"];
+
+function parseMuteMode(value: unknown): MuteMode | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (
+    typeof value !== "string" ||
+    !MUTE_MODES.includes(value as MuteMode)
+  ) {
+    throw new BadRequestError("mode must be all, mentions, or none");
+  }
+  return value as MuteMode;
+}
+
 /**
- * `chat_id` is the remote JID. `seconds` is optional: with `muted: true` it
- * bounds the mute, without it the adapter picks the indefinite default; it is
- * meaningless (and rejected) when unmuting.
+ * `chat_id` is the remote JID. `mode` is optional: `all` unmutes, `none`
+ * mutes (optionally bounded by `seconds`), and `mentions` is accepted here but
+ * reported as unsupported by the adapter because WhatsApp has no such state.
+ * Older callers that send only `muted` keep the mute/unmute mapping. When
+ * both are present, `mode` wins.
  */
 function parseMuteRequest(body: unknown): MuteRequest {
   const record = requireRecord(body);
-  const muted = requireBoolean(record, "muted");
+  const mode = parseMuteMode(record["mode"]);
+  const rawMuted = record["muted"];
+  let muted: boolean;
+  if (mode === "all") {
+    if (rawMuted !== undefined && rawMuted !== null && typeof rawMuted !== "boolean") {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = false;
+  } else if (mode === "none") {
+    if (rawMuted !== undefined && rawMuted !== null && typeof rawMuted !== "boolean") {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = true;
+  } else if (mode === "mentions") {
+    if (rawMuted !== undefined && rawMuted !== null && typeof rawMuted !== "boolean") {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = typeof rawMuted === "boolean" ? rawMuted : true;
+  } else {
+    muted = requireBoolean(record, "muted");
+  }
   const rawSeconds = record["seconds"];
   let seconds: number | undefined;
   if (rawSeconds !== undefined && rawSeconds !== null) {
@@ -682,6 +755,7 @@ function parseMuteRequest(body: unknown): MuteRequest {
     chat_id: requireString(record, "chat_id", 256),
     muted,
     ...(seconds === undefined ? {} : { seconds }),
+    ...(mode === undefined ? {} : { mode }),
   };
 }
 

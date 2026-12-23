@@ -33,6 +33,8 @@ import type {
   MetaCredentials,
   MetaSource,
   MetaStatus,
+  MuteRequest,
+  MuteResult,
   PollActionResult,
   PollCloseRequest,
   PollEventData,
@@ -60,6 +62,7 @@ import {
   draftPollState,
   renderPollCard,
 } from "./polls.js";
+import { unsupportedSourceMute } from "./mute.js";
 
 export interface MetaSessionCallbacks {
   onEvent(event: BridgeEventPayload): void;
@@ -95,6 +98,8 @@ export interface MetaSession {
   leave(request: LeaveRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
+  /** Per-chat mute propagation; sources that cannot apply it answer applied:false. */
+  mute(request: MuteRequest): Promise<MuteResult>;
   react(request: ReactRequest): Promise<void>;
   vote(request: VoteRequest): Promise<PollActionResult>;
   closePoll(request: PollCloseRequest): Promise<PollActionResult>;
@@ -515,6 +520,12 @@ export class BaseMetaSession implements MetaSession {
       recipient: { id: request.remote_id },
       sender_action: request.is_typing ? "typing_on" : "typing_off",
     });
+  }
+
+  async mute(_request: MuteRequest): Promise<MuteResult> {
+    // The Graph API has no per-conversation mute setting; the server keeps
+    // the mute local and shows that the platform did not apply it.
+    return unsupportedSourceMute();
   }
 
   async react(request: ReactRequest): Promise<void> {

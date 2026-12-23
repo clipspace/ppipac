@@ -74,6 +74,7 @@ import type {
   MediaRef,
   MessageEventData,
   MuteRequest,
+  MuteResult,
   NewsletterEventData,
   PollCloseRequest,
   QrEventData,
@@ -110,7 +111,7 @@ import {
   mediaSource,
   type MediaFailure,
 } from "./media-failure.js";
-import { muteEndTimestamp } from "./mute.js";
+import { muteEndTimestamp, planMute } from "./mute.js";
 import {
   PAIRING_CODE_TTL_MS,
   pairingCloseOutcome,
@@ -976,12 +977,17 @@ class BaileysSession implements WhatsAppSession {
    * `muteEndTimestamp` in `./mute.js` for the units and the "indefinite"
    * caveat.
    */
-  async mute(request: MuteRequest): Promise<void> {
+  async mute(request: MuteRequest): Promise<MuteResult> {
+    const plan = planMute(request);
+    if (!plan.applied) {
+      return { applied: false, reason: plan.reason };
+    }
     const sock = this.requireSocket();
     await sock.chatModify(
-      { mute: muteEndTimestamp(request.muted, request.seconds, Date.now()) },
+      { mute: muteEndTimestamp(plan.muted, request.seconds, Date.now()) },
       request.chat_id,
     );
+    return { applied: true, platform_mode: plan.platform_mode };
   }
 
   /* ----------------------------------------------------------------------- */
