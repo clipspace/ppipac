@@ -396,19 +396,34 @@ export interface Capabilities {
   edits: boolean;
   /** Delete/revoke a message after it was delivered. */
   deletes: boolean;
-  /** Create a poll that the remote network owns. */
+  /**
+   * Whether the remote network exposes polls that clients can display and
+   * vote in (a native poll card). For Instagram user sessions this is true
+   * even though `native_poll_create` is false: the account can read and vote
+   * in existing Instagram DM polls. Graph/Page accounts and WhatsApp paired
+   * devices have `native_polls: true` with `native_poll_create: true`, while
+   * sources without a poll API keep it false and use `local_polls`.
+   */
   native_polls: boolean;
   /**
-   * Whether creating a native poll is supported. When absent, clients should
-   * fall back to `native_polls` (older servers). Instagram user sessions can
-   * read and vote in native polls but return `false` here.
+   * Whether the network accepts creating a native poll from this account.
+   * When absent, clients should fall back to `native_polls` (older servers).
+   * Instagram user sessions can read and vote in native polls but return
+   * `false` here; `POST /chats/:id/polls` rejects creation with
+   * `unsupported_capability` unless `local_polls` is also true.
    */
   native_poll_create?: boolean;
   /** Create a ppipac-owned poll card. */
   local_polls: boolean;
   /**
-   * Whether media and text travel in one network message. When false the
-   * server splits a media+caption send into two linked message rows.
+   * Whether media and text travel in one network message. When `false`
+   * (Instagram personal/user-session accounts, private mobile API), the
+   * server splits a media+caption send into two linked message rows: first the
+   * media row (`kind` image/video/voice, no text, `raw_metadata.media_group_role
+   * === "media"`), then a text row (`raw_metadata.media_group_role ===
+   * "caption"` and `caption_of` pointing at the media row id). Both share a
+   * `media_group_id`; the media row keeps reply/thread metadata and the caption
+   * row carries mentions. When absent from an older server, treat it as `true`.
    */
   media_captions?: boolean;
   /** Receive read receipts from other participants. */
@@ -955,6 +970,47 @@ export interface MentionRef {
   name: string;
 }
 
+/**
+ * Known keys stored in `Message.raw_metadata`. Unknown keys remain opaque and
+ * must be preserved by clients; all fields are optional.
+ */
+export interface MessageRawMetadata {
+  [key: string]: unknown;
+  /**
+   * Groups the two linked rows of a split media+caption send. Present on both
+   * the media row and its caption row (Instagram user sessions where
+   * `Capabilities.media_captions === false`).
+   */
+  media_group_id?: string;
+  /**
+   * `"media"` on the visual row of a split send (has `media`, no caption text);
+   * `"caption"` on the linked text row.
+   */
+  media_group_role?: "media" | "caption";
+  /** Local message id of the media row this caption row belongs to. */
+  caption_of?: string;
+  /**
+   * Structured bridge rejection for a failed send. `code` is the bridge error
+   * code (or `http_<status>`), `message` is a short human-readable detail and
+   * `at` is an RFC 3339 timestamp. Cleared when a retry succeeds.
+   */
+  send_error?: {
+    code: string;
+    message: string;
+    at: string;
+  };
+  /** Canonical Instagram post URL when the message is a shared post. */
+  instagram_post_url?: string;
+  /** Instagram post shortcode for the same post media. */
+  instagram_shortcode?: string;
+  /** Local id of the message this row was forwarded from. */
+  forwarded_from?: string;
+  /** Mention JIDs forwarded with a caption send, kept for caption retries. */
+  mention_jids?: string[];
+  /** Whether the caption send mentioned every group member. */
+  mention_all?: boolean;
+}
+
 export interface Message {
   id: string;
   chat_id: string;
@@ -991,8 +1047,12 @@ export interface Message {
   reply_to: string | null;
   reactions: Reaction[];
   status: DeliveryStatus;
-  /** Bridge-specific metadata. Opaque; do not rely on its shape. */
-  raw_metadata: Record<string, unknown> | null;
+  /**
+   * Bridge-specific metadata. Known keys (linked caption rows, send errors,
+   * Instagram post links, forwards) are typed on {@link MessageRawMetadata};
+   * unknown keys remain opaque.
+   */
+  raw_metadata: MessageRawMetadata | null;
   /** Set when the owner explicitly reveals deleted or view-once content. */
   revealed_at?: string | null;
   starred?: boolean;

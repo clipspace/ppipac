@@ -930,6 +930,29 @@ impl Capabilities {
     pub const fn supports_poll_creation(self) -> bool {
         (self.native_polls && self.native_poll_create) || self.local_polls
     }
+
+    /// Capability defaults for an Instagram account backed by a personal user
+    /// session (the private mobile API), as opposed to an official Graph
+    /// Instagram professional account. The private API cannot attach a caption
+    /// to a media send (`media_captions: false`), can read and vote in native
+    /// polls but cannot create one, and does not send local poll cards.
+    #[must_use]
+    pub fn instagram_user() -> Self {
+        Self {
+            threads: false,
+            edits: false,
+            native_polls: true,
+            native_poll_create: false,
+            local_polls: false,
+            media_captions: false,
+            presence: false,
+            stickers: false,
+            mentions: false,
+            typing: false,
+            private_reply: false,
+            ..Self::FULL
+        }
+    }
 }
 
 impl Source {
@@ -1660,6 +1683,28 @@ mod tests {
                 "{source:?} still advertises a mode field"
             );
         }
+    }
+
+    #[test]
+    fn instagram_user_capability_defaults_match_private_api() {
+        let caps = Capabilities::instagram_user();
+        assert!(caps.media);
+        assert!(caps.text);
+        assert!(
+            caps.native_polls,
+            "IG user sessions can vote in native polls"
+        );
+        assert!(!caps.native_poll_create, "but cannot create them");
+        assert!(!caps.local_polls);
+        assert!(
+            !caps.media_captions,
+            "media+caption splits into linked rows"
+        );
+        assert!(!caps.typing);
+        // The Graph matrix stays caption-capable and without native polls.
+        assert!(Source::Instagram.capabilities().media_captions);
+        assert!(!Source::Instagram.capabilities().native_polls);
+        assert!(Source::Facebook.capabilities().media_captions);
     }
 
     #[test]

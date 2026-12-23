@@ -2428,6 +2428,53 @@ impl UserStorage {
             .transpose()
     }
 
+    /// Find the linked caption row for a split media message. Metadata is
+    /// encrypted for encrypted vaults, so the lookup scans a bounded window
+    /// around the media timestamp and decodes candidates.
+    pub async fn linked_caption_for(&self, media: &Message) -> Result<Option<Message>, AppError> {
+        let group_id = media
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("media_group_id"))
+            .and_then(Value::as_str);
+        let media_ts = media.timestamp.timestamp_millis();
+        let from = media_ts.saturating_sub(5_000);
+        let to = media_ts.saturating_add(60_000);
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.timestamp >= ? AND m.timestamp <= ? \
+             AND m.id <> ? ORDER BY m.timestamp ASC, m.id ASC LIMIT 64"
+        );
+        let rows = sqlx::query(&query)
+            .bind(media.chat_id.to_string())
+            .bind(from)
+            .bind(to)
+            .bind(media.id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &rows {
+            let candidate = self.message_from_row(row)?;
+            let metadata = candidate.raw_metadata.as_ref();
+            let role = metadata
+                .and_then(|value| value.get("media_group_role"))
+                .and_then(Value::as_str);
+            if role != Some("caption") {
+                continue;
+            }
+            let caption_of = metadata
+                .and_then(|value| value.get("caption_of"))
+                .and_then(Value::as_str);
+            let candidate_group = metadata
+                .and_then(|value| value.get("media_group_id"))
+                .and_then(Value::as_str);
+            let linked_by_id = caption_of == Some(media.id.to_string().as_str());
+            let linked_by_group = group_id.is_some() && candidate_group == group_id;
+            if linked_by_id || linked_by_group {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
     /// Find a message by its network id without knowing which chat it landed in.
     ///
     /// A receipt, reaction or edit may name the same conversation with a

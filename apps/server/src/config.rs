@@ -60,6 +60,10 @@ pub struct Config {
     pub internal_max_upload_bytes: usize,
     /// Hard budget for inline rule evaluation, in milliseconds.
     pub rules_timeout_ms: u64,
+    /// Test-only escape hatch for the avatar proxy: tests bind mock CDNs on
+    /// loopback, while production requires TLS CDN allowlisted hosts with
+    /// public resolved addresses. Never loaded from the environment.
+    pub avatar_allow_private_network: bool,
     /// Upper bound on messages loaded into a user's in-memory search index.
     pub search_index_max_messages: usize,
     pub rust_log: String,
@@ -202,6 +206,7 @@ impl Config {
             max_upload_bytes,
             internal_max_upload_bytes,
             rules_timeout_ms,
+            avatar_allow_private_network: false,
             search_index_max_messages,
             rust_log,
             web_origins,
@@ -280,6 +285,7 @@ impl Config {
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             internal_max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rules_timeout_ms: 1_500,
+            avatar_allow_private_network: true,
             search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),
             web_origins: Vec::new(),
@@ -313,6 +319,10 @@ impl fmt::Debug for Config {
             .field("max_upload_bytes", &self.max_upload_bytes)
             .field("internal_max_upload_bytes", &self.internal_max_upload_bytes)
             .field("rules_timeout_ms", &self.rules_timeout_ms)
+            .field(
+                "avatar_allow_private_network",
+                &self.avatar_allow_private_network,
+            )
             .field("search_index_max_messages", &self.search_index_max_messages)
             .field("rust_log", &self.rust_log)
             .field("web_origins", &self.web_origins)

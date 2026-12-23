@@ -1961,11 +1961,39 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
     let mut raw_capabilities: serde_json::Value = serde_json::from_str(&capabilities)
         .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
     // Older rows predate newly added capability fields. Fill only the missing
-    // keys from the source matrix so an explicit `false` reported by a bridge
-    // is never overwritten, while old WhatsApp accounts gain `private_reply`.
+    // keys from the right default matrix so an explicit `false` reported by a
+    // bridge is never overwritten, while old WhatsApp accounts gain
+    // `private_reply`.
+    //
+    // Instagram has two very different account kinds: a personal user session
+    // (private API, no caption in one send, native polls read/vote) and an
+    // official Graph professional account (caption in one send, no native
+    // polls). A stored user-session row predating the new fields still carries
+    // its old user-session fingerprint (`local_polls:false`, `typing:false` or
+    // `native_polls:true`), so use the user-session defaults for it instead of
+    // the Graph source matrix. Facebook and every other source keep their
+    // source matrix unchanged.
+    let is_instagram_user = source == Source::Instagram
+        && (raw_capabilities
+            .get("local_polls")
+            .and_then(serde_json::Value::as_bool)
+            == Some(false)
+            || raw_capabilities
+                .get("typing")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+            || raw_capabilities
+                .get("native_polls")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true));
+    let default_capabilities = if is_instagram_user {
+        Capabilities::instagram_user()
+    } else {
+        source.capabilities()
+    };
     if let (Some(object), Ok(serde_json::Value::Object(defaults))) = (
         raw_capabilities.as_object_mut(),
-        serde_json::to_value(source.capabilities()),
+        serde_json::to_value(default_capabilities),
     ) {
         for (key, value) in defaults {
             object.entry(key).or_insert(value);
@@ -2288,6 +2316,102 @@ mod tests {
             .expect("telegram row");
         assert!(!loaded_telegram.capabilities.private_reply);
         assert!(!loaded_telegram.capabilities.read_receipts);
+    }
+
+    #[tokio::test]
+    async fn stored_instagram_user_accounts_get_user_session_defaults_not_graph_matrix() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user(
+                "ig-caps",
+                "phc-hash",
+                StorageMode::Plain,
+                UserRole::Owner,
+                1,
+            )
+            .await
+            .expect("user");
+        let make = |source: Source, display: &'static str| {
+            let db = &db;
+            let user_id = user.id;
+            async move {
+                db.create_bridge_account(
+                    user_id,
+                    source,
+                    display,
+                    None,
+                    AccountStatus::Connected,
+                    source.capabilities(),
+                    None,
+                )
+                .await
+                .expect("account")
+            }
+        };
+        let ig_user = make(Source::Instagram, "IG user").await;
+        let ig_graph = make(Source::Instagram, "IG graph").await;
+        let facebook = make(Source::Facebook, "FB").await;
+        // Pre-3698be0 rows: the old user-session fingerprint (`local_polls` and
+        // `typing` false, `native_polls` true) lacks the new capability keys.
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(
+                r#"{"text":true,"media":true,"attachments":true,"reactions":true,"replies":true,"threads":false,"edits":false,"deletes":true,"native_polls":true,"local_polls":false,"read_receipts":true,"typing":false,"presence":false,"voice":true,"stickers":false,"mentions":false,"private_reply":false}"#,
+            )
+            .bind(ig_user.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update ig user");
+        // Graph/Page Instagram row has its own fingerprint (local_polls true).
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(
+                r#"{"text":true,"media":true,"attachments":true,"reactions":true,"replies":true,"threads":false,"edits":false,"deletes":true,"native_polls":false,"local_polls":true,"read_receipts":true,"typing":true,"presence":false,"voice":true,"stickers":false,"mentions":false,"private_reply":false}"#,
+            )
+            .bind(ig_graph.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update ig graph");
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(r#"{"native_polls":false,"typing":true}"#)
+            .bind(facebook.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update fb");
+
+        let user_caps = db
+            .get_bridge_account(user.id, ig_user.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .capabilities;
+        assert!(
+            user_caps.native_polls,
+            "user session can vote in native polls"
+        );
+        assert!(!user_caps.native_poll_create);
+        assert!(
+            !user_caps.media_captions,
+            "user session cannot attach captions"
+        );
+        assert!(!user_caps.local_polls);
+        let graph_caps = db
+            .get_bridge_account(user.id, ig_graph.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .capabilities;
+        assert!(!graph_caps.native_polls);
+        assert!(!graph_caps.native_poll_create);
+        assert!(graph_caps.media_captions);
+        assert!(graph_caps.local_polls);
+        let fb_caps = db
+            .get_bridge_account(user.id, facebook.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .capabilities;
+        assert!(!fb_caps.native_polls);
+        assert!(fb_caps.media_captions);
+        assert!(fb_caps.local_polls);
     }
 
     #[tokio::test]

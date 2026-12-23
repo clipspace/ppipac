@@ -490,23 +490,61 @@ impl RuleEngine {
             // SMS phone number as if it were a WhatsApp remote id.
             return Err("unsupported");
         }
-        if message.text.is_some() && !capabilities.text {
+        // A split media row stores its text on a linked caption row; carry it
+        // into the forward. Caption rows themselves are plain text and are not
+        // re-split.
+        let forward_text = if message.media.is_some() {
+            match message.text.clone() {
+                Some(text) => Some(text),
+                None => crate::caption_split::linked_caption_text(storage, message)
+                    .await
+                    .map_err(|_| "forward_failed")?
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty()),
+            }
+        } else {
+            message.text.clone()
+        };
+        if forward_text.is_some() && !capabilities.text {
             return Err("unsupported");
         }
         if message.media.is_some() && !capabilities.media {
             return Err("unsupported");
         }
-
-        let forwarded_media = match message.media.as_ref() {
+        let split_caption = if crate::caption_split::should_split_caption(
+            source,
+            capabilities,
+            &target,
+            message.media.is_some(),
+            false,
+            forward_text.as_deref(),
+        ) {
+            forward_text.clone()
+        } else {
+            None
+        };
+        let media_group_id = split_caption.as_ref().map(|_| Uuid::new_v4().to_string());
+        let base_metadata = json!({
+            "forwarded_from": message.id,
+            "rule_origin": rule.id.to_string(),
+            "rule_message_id": message.id,
+        });
+        let media_metadata = match media_group_id.as_deref() {
+            Some(group) => crate::caption_split::media_split_metadata(group, Some(&base_metadata)),
+            None => base_metadata.clone(),
+        };
+        let deterministic_client_id =
+            format!("rule-forward:{}:{}:{}", rule.id, message.id, target.id);
+        let mut forwarded_media = match message.media.as_ref() {
             Some(media) => match storage.copy_media_reset_transient(media, false).await {
                 Ok(copied) => Some(copied),
                 Err(_) => return Err("forward_failed"),
             },
             None => None,
         };
-        let inserted = storage
-            .insert_message(NewMessage {
-                client_id: None,
+        let claimed = storage
+            .claim_message(NewMessage {
+                client_id: Some(deterministic_client_id),
                 id: None,
                 chat_id: target.id,
                 remote_id: None,
@@ -515,25 +553,25 @@ impl RuleEngine {
                 sender_avatar: None,
                 direction: Direction::Outgoing,
                 kind: message.kind,
-                text: message.text.clone(),
+                text: if split_caption.is_some() {
+                    None
+                } else {
+                    forward_text.clone()
+                },
                 media_id: forwarded_media.as_ref().map(|media| media.id),
                 timestamp: now(),
                 view_once: false,
                 reply_to: None,
                 status: DeliveryStatus::Pending,
-                raw_metadata: Some(json!({
-                    "forwarded_from": message.id,
-                    "rule_origin": rule.id.to_string(),
-                    "rule_message_id": message.id,
-                })),
+                raw_metadata: Some(media_metadata),
                 poll: None,
                 thread_id: None,
                 source,
                 account_id: target.account_id,
             })
             .await;
-        let copy = match inserted {
-            Ok(copy) => copy,
+        let (mut copy, inserted) = match claimed {
+            Ok(pair) => pair,
             Err(_) => {
                 if let Some(media) = forwarded_media.as_ref() {
                     let _ = storage.delete_unreferenced_media(media.id).await;
@@ -541,6 +579,39 @@ impl RuleEngine {
                 return Err("forward_failed");
             }
         };
+        if !inserted {
+            // Idempotent retry of the same rule forward: drop the freshly copied
+            // media and reuse the surviving row/media instead of duplicating.
+            if let Some(media) = forwarded_media.take() {
+                let _ = storage.delete_unreferenced_media(media.id).await;
+            }
+            if copy.status == DeliveryStatus::Sent {
+                return Ok(HashSet::from([target.id]));
+            }
+            if copy.status == DeliveryStatus::Failed {
+                if !storage
+                    .claim_failed_retry(copy.id)
+                    .await
+                    .map_err(|_| "forward_failed")?
+                {
+                    return Ok(HashSet::from([target.id]));
+                }
+                copy = storage
+                    .get_message(copy.id)
+                    .await
+                    .map_err(|_| "forward_failed")?
+                    .ok_or("forward_failed")?;
+            } else {
+                // Another worker owns the delivery right now.
+                return Ok(HashSet::from([target.id]));
+            }
+            if let Some(media_id) = copy.media.as_ref().map(|media| media.id) {
+                forwarded_media = storage
+                    .get_media(media_id)
+                    .await
+                    .map_err(|_| "forward_failed")?;
+            }
+        }
 
         // Rule forwards bypass the HTTP send handler; index the copy so it is
         // searchable without waiting for a lock/unlock rebuild.
@@ -567,6 +638,11 @@ impl RuleEngine {
                 duration_ms: media.duration_ms,
             }
         });
+        let delivery_text = if split_caption.is_some() {
+            None
+        } else {
+            forward_text.clone()
+        };
         let delivery = if let (Some(account), Some(remote_id)) =
             (account.as_ref(), target.remote_id.as_deref())
         {
@@ -577,7 +653,7 @@ impl RuleEngine {
                     &AccountSendRequest {
                         remote_id: remote_id.to_owned(),
                         kind: message.kind.as_str().to_owned(),
-                        text: message.text.clone(),
+                        text: delivery_text,
                         media: media_payload,
                         poll: None,
                         view_once: copy.view_once,
@@ -595,7 +671,7 @@ impl RuleEngine {
                     user.id,
                     &SendMessageRequest {
                         remote_id: remote_id.to_owned(),
-                        text: message.text.clone(),
+                        text: delivery_text,
                         reply_to_remote_id: None,
                         view_once: copy.view_once,
                         media: media_payload,
@@ -635,7 +711,8 @@ impl RuleEngine {
                 let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
             }
         }
-        if let Ok(Some(copy)) = storage.get_message(surviving).await {
+        let surviving_message = storage.get_message(surviving).await.ok().flatten();
+        if let Some(ref copy) = surviving_message {
             services.ws.broadcast(
                 user.id,
                 json!({"type": "message.new", "data": {"message": copy}}),
@@ -643,6 +720,47 @@ impl RuleEngine {
         }
         if send_failed {
             return Err("forward_failed");
+        }
+        if let (Some(caption_text), Some(owner_message)) =
+            (split_caption.clone(), surviving_message.as_ref())
+        {
+            let context = crate::caption_split::CaptionContext {
+                bridge: services.bridge_for(source),
+                storage,
+                user_id: user.id,
+                chat: &target,
+                source,
+                account: account.as_ref(),
+            };
+            match crate::caption_split::ensure_linked_caption(
+                &context,
+                owner_message,
+                &caption_text,
+                Some(&base_metadata),
+            )
+            .await
+            {
+                Ok((caption, is_new)) => {
+                    if let Some(document) =
+                        SearchDocument::from_message(&caption, &target.title, target.kind)
+                    {
+                        services.search.upsert_message(user.id, document).await;
+                    } else {
+                        services.search.remove_message(user.id, caption.id).await;
+                    }
+                    services.ws.broadcast(
+                        user.id,
+                        json!({
+                            "type": if is_new { "message.new" } else { "message.updated" },
+                            "data": {"message": &caption},
+                        }),
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(code = error.code(), "rule forward caption failed");
+                    return Err("forward_failed");
+                }
+            }
         }
         Ok(HashSet::from([target.id]))
     }

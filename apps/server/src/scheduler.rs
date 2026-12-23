@@ -232,6 +232,23 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             MediaKind::Sticker => MessageKind::Sticker,
         });
 
+    let split_caption = if crate::caption_split::should_split_caption(
+        source,
+        capabilities,
+        &chat,
+        media.is_some(),
+        false,
+        text.as_deref(),
+    ) {
+        text.clone()
+    } else {
+        None
+    };
+    let media_group_id = split_caption.as_ref().map(|_| Uuid::new_v4().to_string());
+    let raw_metadata = media_group_id
+        .as_deref()
+        .map(|group| crate::caption_split::media_split_metadata(group, None));
+
     // The local row uses the scheduled id. A duplicate-id conflict means a
     // previous attempt already inserted it, which is exactly the idempotency
     // we want.
@@ -246,13 +263,17 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             sender_avatar: None,
             direction: Direction::Outgoing,
             kind,
-            text: text.clone(),
+            text: if split_caption.is_some() {
+                None
+            } else {
+                text.clone()
+            },
             media_id: media.as_ref().map(|media| media.id),
             timestamp: now(),
             view_once: media.as_ref().is_some_and(|media| media.view_once),
             reply_to: claim.reply_to,
             status: DeliveryStatus::Pending,
-            raw_metadata: None,
+            raw_metadata,
             poll: None,
             thread_id: claim.thread_id.clone(),
             source,
@@ -275,8 +296,22 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     crate::api::index_message(state, user.id, &storage, &message).await;
 
     // The remote send already succeeded on an earlier attempt. Reusing the
-    // remote id is the only safe retry.
+    // remote id is the only safe retry; a split caption half may still be
+    // missing or failed and is resumed here.
     if message.status == DeliveryStatus::Sent {
+        if let Some(caption_text) = split_caption.clone() {
+            ensure_scheduled_caption(
+                state,
+                &user,
+                &storage,
+                &chat,
+                source,
+                account.as_ref(),
+                &message,
+                &caption_text,
+            )
+            .await?;
+        }
         finish_success(state, &user, &claim, &storage, &message, &chat).await?;
         return Ok(());
     }
@@ -302,6 +337,11 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         }
     });
 
+    let delivery_text = if split_caption.is_some() {
+        None
+    } else {
+        text.clone()
+    };
     let delivery = if crate::local::is_local_chat(&chat) {
         Ok(crate::bridge::SendResult {
             remote_message_id: String::new(),
@@ -315,7 +355,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 &AccountSendRequest {
                     remote_id: remote_id.to_owned(),
                     kind: kind.as_str().to_owned(),
-                    text: text.clone(),
+                    text: delivery_text.clone(),
                     media: media_payload,
                     poll: None,
                     view_once: message.view_once,
@@ -333,7 +373,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 user.id,
                 &SendMessageRequest {
                     remote_id: remote_id.to_owned(),
-                    text: text.clone(),
+                    text: delivery_text.clone(),
                     reply_to_remote_id,
                     view_once: message.view_once,
                     media: media_payload,
@@ -366,6 +406,19 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 .get_message(owner)
                 .await?
                 .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
+            if let Some(caption_text) = split_caption.clone() {
+                ensure_scheduled_caption(
+                    state,
+                    &user,
+                    &storage,
+                    &chat,
+                    source,
+                    account.as_ref(),
+                    &message,
+                    &caption_text,
+                )
+                .await?;
+            }
             if let Err(error) =
                 crate::local::deliver_local_message(state, &user, &chat, &message).await
             {
@@ -396,6 +449,40 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             tracing::debug!(code, "scheduled bridge send failed");
         }
     }
+    Ok(())
+}
+
+async fn ensure_scheduled_caption(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    source: Source,
+    account: Option<&crate::models::BridgeAccount>,
+    media: &Message,
+    caption_text: &str,
+) -> Result<(), AppError> {
+    let context = crate::caption_split::CaptionContext {
+        bridge: state.bridge_for(source),
+        storage,
+        user_id: user.id,
+        chat,
+        source,
+        account,
+    };
+    let (caption, is_new) =
+        crate::caption_split::ensure_linked_caption(&context, media, caption_text, None).await?;
+    crate::api::index_message(state, user.id, storage, &caption).await;
+    crate::api::broadcast_message_event(
+        state,
+        user.id,
+        if is_new {
+            "message.new"
+        } else {
+            "message.updated"
+        },
+        &caption,
+    );
     Ok(())
 }
 
