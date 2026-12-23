@@ -112,9 +112,11 @@ export function VideoScrubber({
   useEffect(() => {
     aliveRef.current = true;
     return () => {
+      const wasDragging = draggingRef.current;
       aliveRef.current = false;
       draggingRef.current = false;
       dragRef.current = null;
+      if (wasDragging) latest.current.onScrubChange?.(null);
     };
   }, []);
 

@@ -401,7 +401,21 @@ function FullscreenVideoBody({
   const shownTime = scrubSeconds ?? currentTime;
   // While the clip loads there is nothing to scrub or pause yet; keep the
   // controls out of the way so a swipe starting near the bottom still pages.
-  const controlsShown = !failed && !loading && (chromeVisible || !isPlaying);
+  // A scrub in progress keeps them mounted even if the player briefly reports
+  // loading, so the bar cannot vanish mid-drag and strand the scrub state.
+  const controlsShown =
+    !failed &&
+    (scrubSeconds !== null || (!loading && (chromeVisible || !isPlaying)));
+
+  // A playback failure mid-drag unmounts the controls; release the scrub so a
+  // later reopen/retry starts from a clean state.
+  useEffect(() => {
+    if (!failed || !scrubbingRef.current) return;
+    scrubbingRef.current = false;
+    scrubWasPlayingRef.current = false;
+    setScrubSeconds(null);
+    setScrubbingMode(player, false);
+  }, [failed, player]);
 
   return (
     <View style={styles.root}>

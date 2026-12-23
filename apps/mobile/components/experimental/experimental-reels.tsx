@@ -1046,6 +1046,10 @@ function ReelPage({
     }
   }, [nearActive]);
 
+  useEffect(() => {
+    if (videoError) setScrubbing(false);
+  }, [videoError]);
+
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1411,6 +1415,7 @@ function ReelPage({
               onPress={() => {
                 setVideoError(null);
                 setPaused(false);
+                setScrubbing(false);
                 setAttempt((value) => value + 1);
               }}
             >
