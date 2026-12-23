@@ -1964,6 +1964,7 @@ export const Composer = memo(function Composer({
       <MediaPicker
         visible={pickerOpen}
         limit={photoRoom}
+        convertImagesToJpeg={convertImagesToJpeg}
         onClose={() => setPickerOpen(false)}
         onAdd={attachExistingPhotos}
         onCamera={() => void attachCamera()}

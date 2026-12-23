@@ -178,6 +178,7 @@ export function MessageActionsSheet({
   onReply,
   onReplyPrivately,
   onRetry,
+  retryable = false,
   onEdit,
   onDelete,
   onReveal,
@@ -200,6 +201,8 @@ export function MessageActionsSheet({
   onReplyPrivately?: (message: BetaMessage) => void | Promise<void>;
   /** Resends a failed outgoing message with its original idempotency key. */
   onRetry?: (message: BetaMessage) => void | Promise<void>;
+  /** The parent can resume this failed row (for example a linked caption). */
+  retryable?: boolean;
   onEdit: (message: BetaMessage) => void;
   onDelete: (message: BetaMessage, forEveryone: boolean) => Promise<void>;
   onReveal: (message: BetaMessage) => Promise<void>;
@@ -267,7 +270,7 @@ export function MessageActionsSheet({
     !active.deleted &&
     active.direction === "outgoing" &&
     active.status === "failed" &&
-    canRetryMessage(active);
+    (canRetryMessage(active) || retryable);
   const canEdit =
     supports(capabilities, "edits") &&
     active.direction === "outgoing" &&

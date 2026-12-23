@@ -195,7 +195,7 @@ export function buildConversationItems(
       if (mediaIndex !== null) {
         const media = messagesNewestFirst[mediaIndex]!;
         consumed.add(mediaIndex);
-        const older = nextUnconsumed(mediaIndex + 1);
+        const older = nextUnconsumed(index + 1);
         const newer = previousUnconsumed(index - 1);
         items.push({
           kind: "mediaGroup",
@@ -204,7 +204,9 @@ export function buildConversationItems(
           key: media.client_id || media.id,
           media,
           caption: message,
-          showMeta: !(older && sameGroup(older, media, senderKey)),
+          // The group is rendered at the caption's slot; its visible neighbours
+          // are the rows adjacent to that slot, not the folded media's old slot.
+          showMeta: !(older && sameGroup(older, message, senderKey)),
           showTime: !(newer && sameGroup(message, newer, senderKey)),
         });
         continue;
@@ -215,16 +217,22 @@ export function buildConversationItems(
     // bubble. The album stays inside a day (sameAlbum checks it), so no day
     // separator can be skipped by consuming the run.
     if (albumEligible(message)) {
+      // Consumed rows are folded into an earlier media group and not rendered,
+      // so scan past them and compare each surviving candidate with the last
+      // photo already collected into this album.
+      const run: BetaMessage[] = [message];
       let end = index + 1;
-      while (
-        end < messagesNewestFirst.length &&
-        !consumed.has(end) &&
-        sameAlbum(messagesNewestFirst[end]!, messagesNewestFirst[end - 1]!, senderKey)
-      ) {
+      while (end < messagesNewestFirst.length) {
+        if (consumed.has(end)) {
+          end += 1;
+          continue;
+        }
+        const candidate = messagesNewestFirst[end]!;
+        if (!sameAlbum(candidate, run[run.length - 1]!, senderKey)) break;
+        run.push(candidate);
         end += 1;
       }
-      if (end - index > 1) {
-        const run = messagesNewestFirst.slice(index, end);
+      if (run.length > 1) {
         const newest = run[0]!;
         const oldest = run[run.length - 1]!;
         const older = nextUnconsumed(end);
@@ -233,7 +241,7 @@ export function buildConversationItems(
           kind: "album",
           // The oldest id is stable while newer photos join the same album.
           key: `album-${oldest.client_id || oldest.id}`,
-          messages: run.reverse(),
+          messages: [...run].reverse(),
           showMeta: !(older && sameGroup(older, oldest, senderKey)),
           showTime: !(newer && sameGroup(newest, newer, senderKey)),
         });

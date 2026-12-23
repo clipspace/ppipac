@@ -76,6 +76,7 @@ async function withPlayableUris(
 export function MediaPicker({
   visible,
   limit,
+  convertImagesToJpeg = false,
   onClose,
   onAdd,
   onCamera,
@@ -84,6 +85,8 @@ export function MediaPicker({
   visible: boolean;
   /** How many more photos the composer can take. */
   limit: number;
+  /** Convert non-JPEG phone photos for a JPEG-only target (Instagram private API). */
+  convertImagesToJpeg?: boolean;
   onClose: () => void;
   onAdd: (media: MediaRef[]) => void;
   onCamera: () => void;
@@ -254,7 +257,7 @@ export function MediaPicker({
     try {
       const uploaded: MediaRef[] = [];
       for (const asset of galleryItemsToUploadAssets(chosen)) {
-        uploaded.push(await uploadAsset(asset));
+        uploaded.push(await uploadAsset(asset, { convertImagesToJpeg }));
       }
       onAdd(uploaded);
       setPhoneSelection([]);

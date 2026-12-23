@@ -182,6 +182,7 @@ export function captionRetryTarget(
         | "raw_metadata"
         | "media"
         | "deleted"
+        | "status"
         | "reply_to"
         | "thread_id"
         | "view_once"
@@ -200,7 +201,9 @@ export function captionRetryTarget(
     return null;
   }
   if (!caption.text || caption.text.trim() === "") return null;
-  if (media.deleted || !media.media?.id) return null;
+  if (media.deleted || media.status === "failed" || !media.media?.id) {
+    return null;
+  }
   const mediaInfo = mediaGroupInfo(media);
   if (
     !mediaInfo ||

@@ -187,6 +187,8 @@ interface MessageRowProps {
   showSeenBy?: boolean;
   /** The chat has an account that can cast a native poll ballot. */
   accountBacked?: boolean;
+  /** A failed linked caption whose companion media can resume its retry. */
+  captionRetryable?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
@@ -707,6 +709,7 @@ export const MessageRow = memo(function MessageRow({
   animateEntrance = false,
   showSeenBy = false,
   accountBacked = false,
+  captionRetryable = false,
   onReply,
   onQuotePress,
   onActions,
@@ -1470,7 +1473,7 @@ export const MessageRow = memo(function MessageRow({
           <AppText variant="micro" color={colors.danger}>
             {t("message.notSent")}
           </AppText>
-          {canRetryMessage(message) ? (
+          {canRetryMessage(message) || captionRetryable ? (
             <TextButton onPress={() => onRetry(message)} color={colors.danger}>
               {t("common.tryAgain")}
             </TextButton>

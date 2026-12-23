@@ -288,6 +288,10 @@ describe("display helpers", () => {
     expect(
       captionRetryTarget(failedCaption, { ...media, client_id: "ppipac:caption:x" }),
     ).toBeNull();
+    // A failed media row must not be resent by a caption retry.
+    expect(
+      captionRetryTarget(failedCaption, { ...media, status: "failed" }),
+    ).toBeNull();
     expect(
       captionRetryTarget(
         failedCaption,

@@ -598,34 +598,41 @@ export default function ConversationScreen() {
   // Only the clip pal room is a primary destination: other chats must keep
   // their own reply-swipe gestures and never page between tabs.
   const clipPalRoom = isClipPalChat(chat);
+  // Mirror the server's single-connected-account adoption for legacy chats:
+  // one unambiguous connected account of the same source owns an account-less
+  // chat's capabilities (including Instagram user-session vote/JPEG gates).
+  const account = useMemo(() => {
+    const attached = accountForChat(chat, accounts);
+    if (attached) return attached;
+    if (
+      !chat ||
+      chat.account_id != null ||
+      chat.source === "local" ||
+      chat.source === "sms"
+    ) {
+      return null;
+    }
+    const candidates = accounts.filter(
+      (candidate) =>
+        candidate.source === chat.source && candidate.status === "connected",
+    );
+    return candidates.length === 1 ? candidates[0]! : null;
+  }, [chat?.source, chat?.account_id, accounts]);
   // `capabilitiesForChat` reads only the chat's source, kind and account — and
   // it builds a fresh object for a local 1:1 room. Keying the memo on those
-  // three instead of the chat object keeps the identity stable when a message
+  // fields instead of the chat object keeps the identity stable when a message
   // arrives, so `renderItem` (and therefore `MessageRow`'s `memo`) survives the
   // update and only the new bubble renders.
-  const chatShape = `${chat?.source ?? ""}|${chat?.kind ?? ""}|${chat?.account_id ?? ""}`;
+  const chatShape = `${chat?.source ?? ""}|${chat?.kind ?? ""}|${chat?.account_id ?? ""}|${account?.id ?? ""}`;
   const capabilities = useMemo(
-    () => capabilitiesForChat(chat, accounts, sources),
+    () =>
+      chat?.account_id == null && account
+        ? account.capabilities
+        : capabilitiesForChat(chat, accounts, sources),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chatShape, accounts, sources],
   );
-  const account = accountForChat(chat, accounts);
-  // Mirror the server's single-connected-account adoption for legacy chats:
-  // an account-backed chat (or one unambiguous connected account of the same
-  // source) is the only place Instagram can cast a native poll vote.
-  const pollVotingAccount =
-    Boolean(account) ||
-    Boolean(
-      chat &&
-        chat.account_id == null &&
-        chat.source !== "local" &&
-        chat.source !== "sms" &&
-        accounts.filter(
-          (candidate) =>
-            candidate.source === chat.source &&
-            candidate.status === "connected",
-        ).length === 1,
-    );
+  const pollVotingAccount = Boolean(account);
   // Members power the composer's `@` list, turn mention tokens into names, and
   // fill the sender profile sheet with the numbers the group has shared. The
   // sheet needs them even on a build without mentions, so the gate is the chat
@@ -914,6 +921,26 @@ export default function ConversationScreen() {
         : [];
     return mergeSearchMessages(local, remote);
   }, [mergedMessages, search, serverSearch]);
+  const visibleMessagesRef = useRef(visibleMessages);
+  visibleMessagesRef.current = visibleMessages;
+  /** Failed linked captions whose companion media is in the rendered list. */
+  const retryableCaptionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of visibleMessages) {
+      if (!isLinkedCaptionMessage(message) || message.status !== "failed") {
+        continue;
+      }
+      if (
+        captionRetryTarget(
+          message,
+          findMediaForCaption(message, visibleMessages),
+        )
+      ) {
+        ids.add(message.id);
+      }
+    }
+    return ids;
+  }, [visibleMessages]);
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
   /**
    * Which genuinely new message ids should play the bubble entrance. The plan
@@ -1656,12 +1683,7 @@ export default function ConversationScreen() {
         isLinkedCaptionMessage(message) || isReservedClientId(message.client_id)
           ? captionRetryTarget(
               message,
-              data
-                ? findMediaForCaption(
-                    message,
-                    data.pages.flatMap((page) => page.messages),
-                  )
-                : null,
+              findMediaForCaption(message, visibleMessagesRef.current),
             )
           : null;
       // Any saved failed outgoing row with its idempotency key can be retried,
@@ -1689,6 +1711,17 @@ export default function ConversationScreen() {
             status: "pending",
             ...(message.client_id ? {} : { client_id: clientId }),
           }),
+        );
+      }
+      if (captionTarget) {
+        setJumpMessages((current) =>
+          current.some((entry) => entry.id === message.id)
+            ? current.map((entry) =>
+                entry.id === message.id
+                  ? { ...entry, status: "pending" }
+                  : entry,
+              )
+            : current,
         );
       }
       // Mentions: an optimistic row still carries the original participant
@@ -1752,10 +1785,51 @@ export default function ConversationScreen() {
         .sendMessage(chatId, body)
         .then((saved) => {
           if (captionTarget) {
-            // The server answers with the refreshed media row; the caption
-            // status arrives through its broadcast and this head refresh. Never
-            // replace the caption row with the media row.
-            refreshNewestPage();
+            // The server answers with the refreshed media row, not the caption.
+            // Fetch the caption by id so a no-op resume (already sent) cannot
+            // leave it stuck on the optimistic pending state.
+            const captionId = message.id;
+            void api
+              .messageContext(captionId)
+              .then((context) => {
+                const current = readMessagePages(
+                  queryClient.getQueryData(queryKeys.messages(chatId)),
+                );
+                if (current) {
+                  queryClient.setQueryData(
+                    queryKeys.messages(chatId),
+                    replaceOptimistic(current, captionId, context.message),
+                  );
+                }
+                setJumpMessages((existing) =>
+                  existing.some((entry) => entry.id === captionId)
+                    ? existing.map((entry) =>
+                        entry.id === captionId ? context.message : entry,
+                      )
+                    : existing,
+                );
+              })
+              .catch(() => {
+                const current = readMessagePages(
+                  queryClient.getQueryData(queryKeys.messages(chatId)),
+                );
+                if (current) {
+                  queryClient.setQueryData(
+                    queryKeys.messages(chatId),
+                    patchMessage(current, captionId, { status: "sent" }),
+                  );
+                }
+                setJumpMessages((existing) =>
+                  existing.some((entry) => entry.id === captionId)
+                    ? existing.map((entry) =>
+                        entry.id === captionId
+                          ? { ...entry, status: "sent" }
+                          : entry,
+                      )
+                    : existing,
+                );
+                refreshNewestPage();
+              });
             return;
           }
           const current = readMessagePages(
@@ -1777,6 +1851,17 @@ export default function ConversationScreen() {
             queryClient.setQueryData(
               queryKeys.messages(chatId),
               patchMessage(current, message.id, { status: "failed" }),
+            );
+          }
+          if (captionTarget) {
+            setJumpMessages((existing) =>
+              existing.some((entry) => entry.id === message.id)
+                ? existing.map((entry) =>
+                    entry.id === message.id
+                      ? { ...entry, status: "failed" }
+                      : entry,
+                  )
+                : existing,
             );
           }
           setError(describeError(cause));
@@ -2381,6 +2466,9 @@ export default function ConversationScreen() {
           }
           showSeenBy={itemMessages.some((entry) => entry.id === latestSeenById)}
           accountBacked={pollVotingAccount}
+          captionRetryable={
+            item.kind === "message" && retryableCaptionIds.has(primary.id)
+          }
           onQuotePress={onQuotePress}
           replyMessage={
             primary.reply_to ? (replies.get(primary.reply_to) ?? null) : null
@@ -2434,9 +2522,11 @@ export default function ConversationScreen() {
       readerLookup.phones,
       selfIds,
       pollBusyId,
+      pollVotingAccount,
       quoteFlashId,
       replies,
       retry,
+      retryableCaptionIds,
       revealForRow,
       threadCounts,
       toggleReactionFor,
@@ -2951,6 +3041,9 @@ export default function ConversationScreen() {
         onReply={setReplyTo}
         onReplyPrivately={replyPrivately}
         onRetry={retry}
+        retryable={
+          actionMessage ? retryableCaptionIds.has(actionMessage.id) : false
+        }
         onEdit={setEditing}
         onDelete={deleteMessage}
         onReveal={revealMessage}

@@ -578,6 +578,14 @@ describe("conversation item key stability with client_id", () => {
     expect(
       items.filter((item) => item.kind === "message"),
     ).toHaveLength(1);
+    // The group's visible older neighbour is the intervening row; the shared
+    // sender keeps one run header between them instead of duplicating it.
+    expect(group.showMeta).toBe(false);
+    expect(group.showTime).toBe(true);
+    if (plain.kind === "message") {
+      expect(plain.showMeta).toBe(true);
+      expect(plain.showTime).toBe(false);
+    }
   });
 
   it("does not pair across an unbounded gap or reorder unrelated rows", () => {
@@ -610,6 +618,46 @@ describe("conversation item key stability with client_id", () => {
       .filter((item) => item.kind === "message")
       .map((item) => item.message.id);
     expect(ids).toEqual(["cap", ...fillers.map((entry) => entry.id), "m-old"]);
+  });
+
+  it("keeps grouping photos across a consumed linked media row", () => {
+    const photo = (id: string, timestamp: string) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        media: { id: `media-${id}` } as BetaMessage["media"],
+        timestamp,
+      });
+    const linkedMedia = message("m-linked", {
+      kind: "image",
+      text: null,
+      media: { id: "media-linked" } as BetaMessage["media"],
+      timestamp: "2026-12-09T10:00:02.000Z",
+      raw_metadata: { media_group_id: "g", media_group_role: "media" },
+    });
+    const caption = message("cap", {
+      text: "caption",
+      timestamp: "2026-12-09T10:00:02.001Z",
+      raw_metadata: {
+        media_group_id: "g",
+        media_group_role: "caption",
+        caption_of: "m-linked",
+      },
+    });
+    const items = buildConversationItems([
+      caption,
+      photo("photo-new", "2026-12-09T10:00:01.000Z"),
+      linkedMedia,
+      photo("photo-old", "2026-12-09T10:00:00.000Z"),
+    ]).filter((item) => item.kind !== "day");
+    expect(items.map((item) => item.kind)).toEqual(["mediaGroup", "album"]);
+    const album = items[1]!;
+    if (album.kind !== "album") throw new Error("expected album");
+    expect(album.messages.map((entry) => entry.id)).toEqual([
+      "photo-old",
+      "photo-new",
+    ]);
+    expect(album.key).toBe("album-photo-old");
   });
 
   it("does not merge a linked media half into an uncaptioned album", () => {
