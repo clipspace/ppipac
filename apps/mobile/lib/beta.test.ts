@@ -331,6 +331,24 @@ describe("source metadata and gating", () => {
         false,
       ),
     ).toBe(true);
+    // Legacy account-less WhatsApp: the server's chat.native_polls=true
+    // (connected session) or the older-server WhatsApp fallback allows it.
+    const whatsappNative = {
+      ...SOURCE_META.whatsapp.capabilities,
+      local_polls: false,
+    };
+    expect(canCreatePollInChat(whatsappNative, null, true)).toBe(true);
+    expect(
+      canCreatePollInChat(whatsappNative, null, undefined, "whatsapp"),
+    ).toBe(true);
+    // Non-WhatsApp legacy chats without an account never get native creation
+    // when chat.native_polls is absent/false.
+    expect(canCreatePollInChat(whatsappNative, null, undefined, "telegram")).toBe(
+      false,
+    );
+    expect(canCreatePollInChat(whatsappNative, null, false, "whatsapp")).toBe(
+      false,
+    );
   });
 });
 
@@ -690,15 +708,38 @@ describe("poll helpers", () => {
 
   it("keeps a native poll read-only where the capabilities cannot vote", () => {
     const p = poll({ native: true });
-    // Without capabilities the historical WhatsApp-only default stays; with
-    // account capabilities, any source advertising native_polls can vote
-    // (WhatsApp paired devices and Instagram user sessions).
+    // Mirrors the server's vote gate: WhatsApp (account or legacy session) and
+    // account-backed Instagram user sessions only. Telegram, Discord and Matrix
+    // advertise native_polls for display but have no vote transport (409).
+    expect(supportsNativePollVoting("whatsapp")).toBe(true);
+    expect(supportsNativePollVoting("whatsapp", undefined, false)).toBe(true);
+    expect(canVoteInPoll(p, SOURCE_META.whatsapp.capabilities, "whatsapp")).toBe(
+      true,
+    );
     expect(supportsNativePollVoting("telegram")).toBe(false);
-    expect(canVoteInPoll(p, CAPS, "telegram")).toBe(true);
+    for (const source of ["telegram", "discord", "matrix"] as const) {
+      const caps = SOURCE_META[source].capabilities;
+      expect(supportsNativePollVoting(source, caps), source).toBe(false);
+      expect(supportsNativePollVoting(source, caps, true), source).toBe(false);
+      expect(canVoteInPoll(p, caps, source), source).toBe(false);
+      expect(canVoteInPoll(p, caps, source, undefined, true), source).toBe(false);
+      expect(canCastPollVote(p, caps, "u1", source, undefined, true), source).toBe(
+        false,
+      );
+    }
     const instagram = SOURCE_META.instagram.capabilities;
-    expect(supportsNativePollVoting("instagram", instagram)).toBe(true);
-    expect(canVoteInPoll(p, instagram, "instagram")).toBe(true);
-    expect(canCastPollVote(p, instagram, "u1", "instagram")).toBe(true);
+    const igAccount = { id: "ig1" };
+    expect(supportsNativePollVoting("instagram", instagram)).toBe(false);
+    expect(supportsNativePollVoting("instagram", instagram, igAccount)).toBe(true);
+    expect(
+      canVoteInPoll(p, instagram, "instagram", undefined, igAccount),
+    ).toBe(true);
+    expect(
+      canCastPollVote(p, instagram, "u1", "instagram", undefined, igAccount),
+    ).toBe(true);
+    // Without an owning account the server refuses the Instagram vote.
+    expect(canVoteInPoll(p, instagram, "instagram")).toBe(false);
+    expect(canCastPollVote(p, instagram, "u1", "instagram")).toBe(false);
     // A native poll on a source without the capability is closed too.
     expect(
       canVoteInPoll(

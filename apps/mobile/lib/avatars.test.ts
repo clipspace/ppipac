@@ -4,6 +4,7 @@ import {
   AvatarFailureCache,
   avatarRetryUri,
   canFetchSenderAvatar,
+  chatAvatarCacheKey,
   chatAvatarVersion,
   sourceHasProfilePhotos,
 } from "./avatars";
@@ -103,6 +104,15 @@ describe("group avatar version", () => {
     expect(
       chatAvatarVersion({ ...group, avatar_url: "https://x/photo" }, members),
     ).not.toBe(first);
+  });
+
+  it("gives a versioned group avatar its own failure cache key", () => {
+    const first = chatAvatarCacheKey("chat-1", "version-a");
+    const second = chatAvatarCacheKey("chat-1", "version-b");
+    expect(first).toBe("chat:chat-1:version-a");
+    expect(second).not.toBe(first);
+    expect(chatAvatarCacheKey("chat-1", null)).toBe("chat:chat-1");
+    expect(chatAvatarCacheKey("chat-1", "")).toBe("chat:chat-1");
   });
 
   it("has no version for direct chats or before participants are known", () => {

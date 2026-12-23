@@ -11,6 +11,7 @@ import {
   avatarFailureRetryAfter,
   avatarRetryUri,
   canFetchSenderAvatar,
+  chatAvatarCacheKey,
   chatAvatarVersion,
   isAvatarMissing,
   markAvatarFailure,
@@ -60,11 +61,28 @@ function Avatar({
   failedRef.current = failed;
 
   // The header renders before the chat query resolves, so `enabled` can flip
-  // from false to true; a failed request for the old key must not stick.
+  // from false to true; a failed request for the old key must not stick. A
+  // versioned URI (group membership/name/photo changed) is also a new
+  // resource, so retry it immediately instead of inheriting the old failure.
+  const avatarIdentity = useRef({ cacheKey, uri });
   useEffect(() => {
+    const previous = avatarIdentity.current;
+    avatarIdentity.current = { cacheKey, uri };
     setAttempt(0);
-    setFailed(!enabled || isAvatarMissing(cacheKey));
-  }, [cacheKey, enabled]);
+    if (!enabled) {
+      setFailed(true);
+      return;
+    }
+    const keyChanged = previous.cacheKey !== cacheKey;
+    const uriChanged = previous.uri !== uri;
+    if (keyChanged || uriChanged) {
+      // Only a changed key without a changed URI consults that key's TTL; a
+      // new versioned URI always tries once right away.
+      setFailed(keyChanged && !uriChanged && isAvatarMissing(cacheKey));
+      return;
+    }
+    setFailed(isAvatarMissing(cacheKey));
+  }, [cacheKey, uri, enabled]);
 
   // Foreground / realtime ready / account updates forget stale failures; only
   // avatars that were actually showing initials retry then, so healthy photos
@@ -214,11 +232,12 @@ export const ChatAvatar = memo(function ChatAvatar({
     return <ClipPalAvatar size={size} />;
   }
 
+  const version = chatAvatarVersion(chat, participants);
   return (
     <Avatar
-      cacheKey={`chat:${chatId}`}
+      cacheKey={chatAvatarCacheKey(chatId, version)}
       colorKey={chatId}
-      uri={api.chatAvatarUri(chatId, chatAvatarVersion(chat, participants))}
+      uri={api.chatAvatarUri(chatId, version)}
       title={title}
       size={size}
       enabled={enabled}

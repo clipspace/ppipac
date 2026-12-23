@@ -101,7 +101,13 @@ import {
   planOlderPageLoad,
   type ConversationItem,
 } from "@/lib/conversation";
-import { groupedMediaForDisplay } from "@/lib/media-group";
+import {
+  captionRetryTarget,
+  findMediaForCaption,
+  groupedMediaForDisplay,
+  isLinkedCaptionMessage,
+  isReservedClientId,
+} from "@/lib/media-group";
 import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import {
@@ -604,6 +610,22 @@ export default function ConversationScreen() {
     [chatShape, accounts, sources],
   );
   const account = accountForChat(chat, accounts);
+  // Mirror the server's single-connected-account adoption for legacy chats:
+  // an account-backed chat (or one unambiguous connected account of the same
+  // source) is the only place Instagram can cast a native poll vote.
+  const pollVotingAccount =
+    Boolean(account) ||
+    Boolean(
+      chat &&
+        chat.account_id == null &&
+        chat.source !== "local" &&
+        chat.source !== "sms" &&
+        accounts.filter(
+          (candidate) =>
+            candidate.source === chat.source &&
+            candidate.status === "connected",
+        ).length === 1,
+    );
   // Members power the composer's `@` list, turn mention tokens into names, and
   // fill the sender profile sheet with the numbers the group has shared. The
   // sheet needs them even on a build without mentions, so the gate is the chat
@@ -623,6 +645,7 @@ export default function ConversationScreen() {
     capabilities,
     account,
     chat?.native_polls,
+    chat?.source,
   );
   const typing = useTyping(chatId);
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
@@ -1622,11 +1645,30 @@ export default function ConversationScreen() {
 
   const retry = useCallback(
     (message: BetaMessage) => {
+      // A failed linked caption cannot be posted with its own reserved
+      // `ppipac:caption:<uuid>` client id (the server rejects it). Retry the
+      // linked media send instead: its original client id + media id + caption
+      // text resumes the same pair and resends only the failed caption.
+      const data = readMessagePages(
+        queryClient.getQueryData(queryKeys.messages(chatId)),
+      );
+      const captionTarget =
+        isLinkedCaptionMessage(message) || isReservedClientId(message.client_id)
+          ? captionRetryTarget(
+              message,
+              data
+                ? findMediaForCaption(
+                    message,
+                    data.pages.flatMap((page) => page.messages),
+                  )
+                : null,
+            )
+          : null;
       // Any saved failed outgoing row with its idempotency key can be retried,
       // regardless of source: the server claims the failed row by client_id
       // and resends the same body. An optimistic local row is retried by its
       // local id and gets a fresh key when it lacks one.
-      if (!canRetryMessage(message)) return;
+      if (!canRetryMessage(message) && !captionTarget) return;
       if (offline) {
         // Keep the failed bubble as it is; the text is still there to retry
         // once the connection is back.
@@ -1637,8 +1679,9 @@ export default function ConversationScreen() {
       // Retry carries the original idempotency key, so if the first attempt
       // actually reached the server (HTTP response lost) the server returns
       // that row instead of sending a duplicate.
-      const clientId = message.client_id ?? createClientId();
-      const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
+      const clientId = captionTarget
+        ? captionTarget.clientId
+        : (message.client_id ?? createClientId());
       if (data) {
         queryClient.setQueryData(
           queryKeys.messages(chatId),
@@ -1675,24 +1718,46 @@ export default function ConversationScreen() {
                 return Boolean(name && message.text?.includes(`@${name}`));
               })
               .map((participant) => participant.id);
-      const body = {
-        client_id: clientId,
-        ...(message.text ? { text: message.text } : {}),
-        ...(message.media
-          ? { media_ids: [message.media.id] }
-          : message.pending_media_id
-            ? { media_ids: [message.pending_media_id] }
-            : {}),
-        ...(message.reply_to ? { reply_to: message.reply_to } : {}),
-        ...(message.thread_id ? { thread_id: message.thread_id } : {}),
-        ...(message.view_once ? { view_once: true } : {}),
-        ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
-        ...(message.pending_mention_all ? { mention_all: true } : {}),
-      } as BetaMessageCreate;
+      const body = captionTarget
+        ? ({
+            client_id: captionTarget.clientId,
+            ...(message.text ? { text: message.text } : {}),
+            media_ids: [captionTarget.mediaId],
+            ...(captionTarget.replyTo
+              ? { reply_to: captionTarget.replyTo }
+              : {}),
+            ...(captionTarget.threadId
+              ? { thread_id: captionTarget.threadId }
+              : {}),
+            ...(captionTarget.viewOnce ? { view_once: true } : {}),
+            ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+            ...(message.pending_mention_all ? { mention_all: true } : {}),
+          } as BetaMessageCreate)
+        : ({
+            client_id: clientId,
+            ...(message.text ? { text: message.text } : {}),
+            ...(message.media
+              ? { media_ids: [message.media.id] }
+              : message.pending_media_id
+                ? { media_ids: [message.pending_media_id] }
+                : {}),
+            ...(message.reply_to ? { reply_to: message.reply_to } : {}),
+            ...(message.thread_id ? { thread_id: message.thread_id } : {}),
+            ...(message.view_once ? { view_once: true } : {}),
+            ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+            ...(message.pending_mention_all ? { mention_all: true } : {}),
+          } as BetaMessageCreate);
 
       void api
         .sendMessage(chatId, body)
         .then((saved) => {
+          if (captionTarget) {
+            // The server answers with the refreshed media row; the caption
+            // status arrives through its broadcast and this head refresh. Never
+            // replace the caption row with the media row.
+            refreshNewestPage();
+            return;
+          }
           const current = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(chatId)),
           );
@@ -1717,7 +1782,7 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [chatId, offline, participants, rememberChatMessage],
+    [chatId, offline, participants, rememberChatMessage, refreshNewestPage],
   );
 
   const submitEdit = useCallback(
@@ -2309,8 +2374,13 @@ export default function ConversationScreen() {
           quoteHighlighted={itemMessages.some(
             (entry) => entry.id === quoteFlashId,
           )}
-          animateEntrance={entranceIds.has(messageKey(primary))}
+          animateEntrance={
+            entranceIds.has(messageKey(primary)) ||
+            (captionMessage !== null &&
+              entranceIds.has(messageKey(captionMessage)))
+          }
           showSeenBy={itemMessages.some((entry) => entry.id === latestSeenById)}
+          accountBacked={pollVotingAccount}
           onQuotePress={onQuotePress}
           replyMessage={
             primary.reply_to ? (replies.get(primary.reply_to) ?? null) : null
@@ -2833,6 +2903,7 @@ export default function ConversationScreen() {
               onTyping={onTyping}
               onCreatePoll={openPollComposer}
               pollCreationAllowed={canCreatePollNow}
+              chatSource={chat?.source ?? "local"}
               initialText={draft}
               draftKey={chatId}
               onTextChange={setDraft}

@@ -13,6 +13,9 @@
 
 import type { BetaMessage } from "./types";
 
+/** Server-reserved client-id namespaces that a user retry must never post. */
+const RESERVED_CLIENT_ID_PREFIXES = ["ppipac:", "caption:"] as const;
+
 export type MediaGroupRole = "media" | "caption";
 
 export interface MediaGroupInfo {
@@ -134,6 +137,89 @@ export function findMediaForCaption<T extends Pick<BetaMessage, "id" | "client_i
   return matching[0] ?? null;
 }
 
+/** Whether a client id uses a server-reserved namespace (for example a caption row). */
+export function isReservedClientId(
+  clientId: string | null | undefined,
+): boolean {
+  const trimmed = clientId?.trim() ?? "";
+  if (trimmed === "") return false;
+  return RESERVED_CLIENT_ID_PREFIXES.some((prefix) =>
+    trimmed.startsWith(prefix),
+  );
+}
+
+export interface CaptionRetryTarget {
+  /** The media row's user idempotency key the server resumes the pair by. */
+  clientId: string;
+  mediaId: string;
+  replyTo: string | null;
+  threadId: string | null;
+  viewOnce: boolean;
+}
+
+/**
+ * Build the retry target for a failed linked caption.
+ *
+ * The server reserves caption client ids (`ppipac:caption:<uuid>`), so posting
+ * the caption row directly is rejected with `invalid client_id`. Retrying the
+ * linked media send instead (its original client id + media id + caption text)
+ * makes the server find the same pair and resend only the failed caption.
+ * Returns null when the caption cannot be retried safely.
+ */
+export function captionRetryTarget(
+  caption:
+    | Pick<
+        BetaMessage,
+        "raw_metadata" | "direction" | "status" | "deleted" | "text"
+      >
+    | null
+    | undefined,
+  media:
+    | Pick<
+        BetaMessage,
+        | "id"
+        | "client_id"
+        | "raw_metadata"
+        | "media"
+        | "deleted"
+        | "reply_to"
+        | "thread_id"
+        | "view_once"
+      >
+    | null
+    | undefined,
+): CaptionRetryTarget | null {
+  if (!caption || !media) return null;
+  const captionInfo = mediaGroupInfo(caption);
+  if (!captionInfo || captionInfo.role !== "caption") return null;
+  if (
+    caption.direction !== "outgoing" ||
+    caption.status !== "failed" ||
+    caption.deleted
+  ) {
+    return null;
+  }
+  if (!caption.text || caption.text.trim() === "") return null;
+  if (media.deleted || !media.media?.id) return null;
+  const mediaInfo = mediaGroupInfo(media);
+  if (
+    !mediaInfo ||
+    mediaInfo.role !== "media" ||
+    mediaInfo.groupId !== captionInfo.groupId
+  ) {
+    return null;
+  }
+  const clientId = (media.client_id ?? "").trim();
+  if (!clientId || isReservedClientId(clientId)) return null;
+  return {
+    clientId,
+    mediaId: media.media.id,
+    replyTo: media.reply_to ?? null,
+    threadId: media.thread_id ?? null,
+    viewOnce: Boolean(media.view_once),
+  };
+}
+
 /**
  * Drop the local-only residual caption text from linked media rows once the
  * real caption row is in the same message list. Done on the copied list, never
@@ -176,10 +262,16 @@ export function groupedMediaForDisplay(
   caption: BetaMessage,
 ): BetaMessage {
   const captionReactions = caption.reactions ?? [];
-  if (!media.text && captionReactions.length === 0) return media;
+  const captionReads = caption.reads ?? [];
+  if (!media.text && captionReactions.length === 0 && captionReads.length === 0) {
+    return media;
+  }
   return {
     ...media,
     text: null,
     reactions: [...(media.reactions ?? []), ...captionReactions],
+    ...((media.reads?.length ?? 0) > 0 || captionReads.length > 0
+      ? { reads: [...(media.reads ?? []), ...captionReads] }
+      : {}),
   };
 }

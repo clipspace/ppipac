@@ -45,6 +45,13 @@ export type ConversationItem =
     };
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
+/**
+ * How many rows may sit between a linked caption and its media row. The
+ * server stamps the caption 1 ms after the media, but another device's message
+ * can land between their timestamps; a small bounded look-ahead keeps the pair
+ * together without scanning the whole history for an orphan caption.
+ */
+const MAX_MEDIA_GROUP_GAP = 8;
 
 function timeValue(message: BetaMessage): number {
   const value = new Date(message.timestamp).getTime();
@@ -127,8 +134,44 @@ export function buildConversationItems(
   const items: ConversationItem[] = [];
   let currentDay: string | null = null;
   let dayAnchor: string | null = null;
+  /** Media rows already folded into an earlier linked caption's bubble. */
+  const consumed = new Set<number>();
+
+  const nextUnconsumed = (from: number): BetaMessage | undefined => {
+    for (let index = from; index < messagesNewestFirst.length; index += 1) {
+      if (!consumed.has(index)) return messagesNewestFirst[index];
+    }
+    return undefined;
+  };
+  const previousUnconsumed = (from: number): BetaMessage | undefined => {
+    for (let index = from; index >= 0; index -= 1) {
+      if (!consumed.has(index)) return messagesNewestFirst[index];
+    }
+    return undefined;
+  };
+  /**
+   * Find this caption's linked media row a bounded number of rows older on
+   * the same day. Unrelated newer rows stay in their slots; the matching media
+   * row is marked consumed so it is not drawn twice.
+   */
+  const findLinkedMedia = (captionIndex: number, day: string): number | null => {
+    const caption = messagesNewestFirst[captionIndex]!;
+    const limit = Math.min(
+      messagesNewestFirst.length,
+      captionIndex + 1 + MAX_MEDIA_GROUP_GAP,
+    );
+    for (let index = captionIndex + 1; index < limit; index += 1) {
+      if (consumed.has(index)) continue;
+      const candidate = messagesNewestFirst[index]!;
+      // Rows are newest-first: crossing into a different day means no link.
+      if (dayKey(candidate.timestamp) !== day) break;
+      if (canPairMediaCaption(candidate, caption)) return index;
+    }
+    return null;
+  };
 
   for (let index = 0; index < messagesNewestFirst.length; index += 1) {
+    if (consumed.has(index)) continue;
     const message = messagesNewestFirst[index]!;
     const day = dayKey(message.timestamp);
     if (currentDay && day !== currentDay) {
@@ -144,18 +187,16 @@ export function buildConversationItems(
     }
 
     // The server stores a split media+caption send newest-first as
-    // [caption, media]: pair the linked caption row with the older media row
-    // into one visual bubble. Only neighbouring rows on the same day pair; an
+    // [caption, ...maybe an unrelated row..., media]. Pair the linked caption
+    // with its media within a small bounded window on the same day; an
     // unpaired row falls back to the ordinary message path below.
     if (isLinkedCaptionMessage(message)) {
-      const media = messagesNewestFirst[index + 1];
-      if (
-        media &&
-        canPairMediaCaption(media, message) &&
-        dayKey(media.timestamp) === day
-      ) {
-        const older = messagesNewestFirst[index + 2];
-        const newer = messagesNewestFirst[index - 1];
+      const mediaIndex = findLinkedMedia(index, day);
+      if (mediaIndex !== null) {
+        const media = messagesNewestFirst[mediaIndex]!;
+        consumed.add(mediaIndex);
+        const older = nextUnconsumed(mediaIndex + 1);
+        const newer = previousUnconsumed(index - 1);
         items.push({
           kind: "mediaGroup",
           // Same key as the media row's own message bubble, so the optimistic
@@ -166,7 +207,6 @@ export function buildConversationItems(
           showMeta: !(older && sameGroup(older, media, senderKey)),
           showTime: !(newer && sameGroup(message, newer, senderKey)),
         });
-        index += 1;
         continue;
       }
     }
@@ -178,6 +218,7 @@ export function buildConversationItems(
       let end = index + 1;
       while (
         end < messagesNewestFirst.length &&
+        !consumed.has(end) &&
         sameAlbum(messagesNewestFirst[end]!, messagesNewestFirst[end - 1]!, senderKey)
       ) {
         end += 1;
@@ -186,8 +227,8 @@ export function buildConversationItems(
         const run = messagesNewestFirst.slice(index, end);
         const newest = run[0]!;
         const oldest = run[run.length - 1]!;
-        const older = messagesNewestFirst[end];
-        const newer = messagesNewestFirst[index - 1];
+        const older = nextUnconsumed(end);
+        const newer = previousUnconsumed(index - 1);
         items.push({
           kind: "album",
           // The oldest id is stable while newer photos join the same album.
@@ -201,8 +242,8 @@ export function buildConversationItems(
       }
     }
 
-    const older = messagesNewestFirst[index + 1];
-    const newer = messagesNewestFirst[index - 1];
+    const older = nextUnconsumed(index + 1);
+    const newer = previousUnconsumed(index - 1);
     items.push({
       kind: "message",
       // The client id survives the optimistic `local:*` → saved id swap, so

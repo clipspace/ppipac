@@ -39,8 +39,11 @@ export function pollVoteAffordance(
   voterId: string,
   source: ChatSource | null | undefined,
   now = Date.now(),
+  accountBacked = false,
 ): PollVoteAffordance {
-  if (!canVoteInPoll(poll, capabilities, source, now)) return "read_only";
+  if (!canVoteInPoll(poll, capabilities, source, now, accountBacked)) {
+    return "read_only";
+  }
   return hasVotedInPoll(poll, voterId) ? "settled" : "vote";
 }
 

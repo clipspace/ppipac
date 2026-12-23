@@ -261,6 +261,11 @@ describe("retry eligibility", () => {
     expect(canRetryMessage({ ...base, id: "local:1:2", client_id: null })).toBe(
       true,
     );
+    // Server-reserved caption rows are retried through their linked media row.
+    expect(
+      canRetryMessage({ ...base, client_id: "ppipac:caption:abc" }),
+    ).toBe(false);
+    expect(canRetryMessage({ ...base, client_id: "caption:abc" })).toBe(false);
   });
 });
 

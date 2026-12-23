@@ -273,12 +273,36 @@ describe("poll copy", () => {
     expect(pollVoteAffordance(poll({ native: true }), WHATSAPP, "u1", "whatsapp")).toBe(
       "vote",
     );
-    // Instagram user sessions advertise native_polls and can vote, even
-    // though they cannot create polls.
+    // Instagram user sessions advertise native_polls and can vote with an
+    // owning account, even though they cannot create polls.
     const instagram = SOURCE_META.instagram.capabilities;
     expect(
-      pollVoteAffordance(poll({ native: true }), instagram, "u1", "instagram"),
+      pollVoteAffordance(
+        poll({ native: true }),
+        instagram,
+        "u1",
+        "instagram",
+        undefined,
+        true,
+      ),
     ).toBe("vote");
+    // Without an account the server refuses the native vote.
+    expect(
+      pollVoteAffordance(poll({ native: true }), instagram, "u1", "instagram"),
+    ).toBe("read_only");
+    // Bot sources advertising native_polls have no vote transport.
+    for (const source of ["telegram", "discord", "matrix"] as const) {
+      expect(
+        pollVoteAffordance(
+          poll({ native: true }),
+          SOURCE_META[source].capabilities,
+          "u1",
+          source,
+          undefined,
+          true,
+        ),
+      ).toBe("read_only");
+    }
   });
 
   it("keeps a settled ballot tappable, because a vote can move or be taken back", () => {

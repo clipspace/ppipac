@@ -1322,22 +1322,38 @@ export function pollKind(
 }
 
 /**
- * Whether the chat's composer may create a poll. Native creation needs the
- * account, the `native_polls` and `native_poll_create` capabilities, and the
- * server-resolved `chat.native_polls` must not say false; a local poll only
- * needs `local_polls`. Instagram user sessions advertise `native_polls: true`
- * with `native_poll_create: false` and `local_polls: false`, so they can vote
- * in existing polls but cannot create one.
+ * Whether the chat's composer may create a poll. A local poll only needs
+ * `local_polls`. Native creation needs `native_polls` + `native_poll_create`
+ * and the server-resolved `chat.native_polls` must not say false; when that
+ * flag is true the server has already verified an owning account or a
+ * connected legacy WhatsApp session, so an account-less legacy WhatsApp chat
+ * can still create one. `source` keeps the pre-flag WhatsApp fallback for
+ * older servers. Instagram user sessions advertise `native_polls: true` with
+ * `native_poll_create: false` and `local_polls: false`, so they can vote in
+ * existing polls but cannot create one.
  */
 export function canCreatePollInChat(
   capabilities: Capabilities | null | undefined,
   account: BridgeAccount | null | undefined,
   nativePolls: boolean | null | undefined,
+  source?: ChatSource | null,
 ): boolean {
   if (!capabilities) return false;
   if (capabilities.local_polls) return true;
+  if (
+    !supports(capabilities, "native_polls") ||
+    capabilities.native_poll_create === false
+  ) {
+    return false;
+  }
   if (nativePolls === false) return false;
-  return canCreateNativePoll(capabilities, account);
+  // The server's chat.native_polls=true covers a connected legacy WhatsApp
+  // session that has no account row on the client.
+  if (nativePolls === true) return true;
+  if (canCreateNativePoll(capabilities, account)) return true;
+  // Older servers omit chat.native_polls; legacy WhatsApp still sends through
+  // the user's paired bridge session, so keep the pre-flag behavior.
+  return source === "whatsapp";
 }
 
 /**
@@ -1610,38 +1626,45 @@ export function hasVotedInPoll(poll: Poll, voterId: string): boolean {
 }
 
 /**
- * Where the bridge may cast a ballot on a native poll. WhatsApp's linked
- * device always votes as the account; other sources opt in through their
- * capabilities (`native_polls`, e.g. an Instagram user session), which the
- * server's vote gate also requires. Callers with no capability set keep the
- * legacy WhatsApp-only answer.
+ * Where the bridge may cast a ballot on a native poll. Mirrors the server's
+ * vote gate: WhatsApp's linked device (account-backed or the legacy paired
+ * session), or an account-backed Instagram user session whose capabilities
+ * advertise `native_polls`. Telegram, Discord, Matrix and other bot sources
+ * advertise `native_polls` for display/history but have no vote transport, so
+ * offering a tap there would always end in a 409.
  */
 export function supportsNativePollVoting(
   source: ChatSource | null | undefined,
   capabilities?: Capabilities | null,
+  account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
   if (source === "whatsapp") return true;
-  return Boolean(capabilities?.native_polls);
+  return (
+    source === "instagram" &&
+    Boolean(capabilities?.native_polls) &&
+    Boolean(account)
+  );
 }
 
 /**
  * Local polls are voted in ppipac. A native poll is voted through the bridge
- * where the account's capabilities advertise `native_polls` (WhatsApp, and
- * Instagram user sessions); closed polls accept nothing, and a source without
- * the capability keeps the ballot read-only instead of sending an
- * impersonating request.
+ * only where the server can route the ballot as this deployment's own account:
+ * WhatsApp, or an account-backed Instagram user session. Closed polls accept
+ * nothing, and any other source keeps the ballot read-only instead of sending
+ * a request that 409s.
  */
 export function canVoteInPoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
   source: ChatSource | null | undefined,
   now = Date.now(),
+  account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
   if (!pollIsOpen(poll, now)) return false;
   if (poll.native) {
     return (
       supports(capabilities, "native_polls") &&
-      supportsNativePollVoting(source, capabilities)
+      supportsNativePollVoting(source, capabilities, account)
     );
   }
   return supports(capabilities, "local_polls");
@@ -1660,9 +1683,10 @@ export function canCastPollVote(
   voterId: string,
   source: ChatSource | null | undefined,
   now = Date.now(),
+  account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
   void voterId;
-  return canVoteInPoll(poll, capabilities, source, now);
+  return canVoteInPoll(poll, capabilities, source, now, account);
 }
 
 /** Native polls need a bridge account and network creation as well as the capability. */

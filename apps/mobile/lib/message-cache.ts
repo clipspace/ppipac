@@ -16,6 +16,7 @@ import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
 import {
   isLinkedMediaMessage,
+  isReservedClientId,
   stripResidualMediaCaptions,
 } from "./media-group";
 import { mergeReactionEcho } from "./reaction-feedback";
@@ -726,9 +727,12 @@ export function canRetryMessage(
   }
   // An optimistic row is local-only; retrying it allocates a fresh client id.
   // A saved failed row needs its original idempotency key so the server finds
-  // and claims the failed row instead of creating a second message.
+  // and claims the failed row instead of creating a second message. Server
+  // internal rows (linked captions) carry reserved client ids the send API
+  // refuses, so they are retried through their linked media row instead.
   if (isOptimisticId(message.id)) return true;
-  return messageClientId(message) !== null;
+  const clientId = messageClientId(message);
+  return clientId !== null && !isReservedClientId(clientId);
 }
 
 /**

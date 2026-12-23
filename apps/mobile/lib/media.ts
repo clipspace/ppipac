@@ -13,7 +13,7 @@ import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
-import type { UploadAsset } from "./types";
+import type { Capabilities, ChatSource, UploadAsset } from "./types";
 
 export function kindForMime(mime: string): MediaKind {
   const type = mime.toLowerCase();
@@ -153,10 +153,14 @@ export async function uploadAsset(
     viewOnce?: boolean;
     voiceNote?: boolean;
     kind?: MediaKind;
+    /** Convert non-JPEG images to JPEG for a source that requires JPEG bytes. */
+    convertImagesToJpeg?: boolean;
     onProgress?: (percent: number) => void;
   } = {},
 ): Promise<MediaRef> {
-  const prepared = await prepareUploadAsset(asset, options.kind);
+  const prepared = await prepareUploadAsset(asset, options.kind, {
+    convertImagesToJpeg: options.convertImagesToJpeg === true,
+  });
   return api.uploadMedia(prepared, {
     kind: options.kind ?? kindForMime(prepared.type),
     ...(options.viewOnce ? { viewOnce: true } : {}),
@@ -168,6 +172,22 @@ export async function uploadAsset(
       : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });
+}
+
+/**
+ * Whether this chat's upload target needs JPEG image bytes.
+ *
+ * Only Instagram's private user-session API rejects non-JPEG photos (it checks
+ * both MIME and JPEG magic bytes in the bridge). Graph Instagram, Facebook,
+ * WhatsApp and the other bridges accept PNG/GIF/WebP as-is; converting them
+ * would drop GIF animation and PNG alpha for no benefit. The user-session path
+ * is the one whose capabilities advertise `media_captions: false`.
+ */
+export function requiresJpegImageUpload(
+  source: ChatSource | null | undefined,
+  capabilities: Pick<Capabilities, "media_captions"> | null | undefined,
+): boolean {
+  return source === "instagram" && capabilities?.media_captions === false;
 }
 
 /** Largest edge kept when converting a photo for upload; preserves detail. */
@@ -233,15 +253,18 @@ function imageSize(uri: string): Promise<{ width: number; height: number } | nul
 
 /**
  * Instagram's private media API only accepts JPEG photos (with JPEG magic
- * bytes), and the server stores the MIME the client uploads. Convert every
- * non-JPEG image to JPEG at high quality before it leaves the phone and give
- * it a truthful `.jpg` name/MIME. Videos are not transcoded here (no
- * transcoder in the app); a non-MP4 clip reaches the bridge's honest
- * `send_error` instead.
+ * bytes), and the server stores the MIME the client uploads. Only callers
+ * whose target requires JPEG pass `convertImagesToJpeg` (see
+ * `requiresJpegImageUpload`); everything else keeps the original bytes so
+ * GIF animation and PNG alpha survive. Web never converts here because the
+ * browser upload path carries a `File` handle the native converter cannot
+ * rewrite. Videos are not transcoded here (no transcoder in the app); a
+ * non-MP4 clip reaches the bridge's honest `send_error` instead.
  */
 export async function prepareUploadAsset(
   asset: UploadAsset,
   kind?: MediaKind,
+  options: { convertImagesToJpeg?: boolean } = {},
 ): Promise<UploadAsset> {
   const type = (asset.type ?? "").trim().toLowerCase();
   const resolvedKind = kind ?? kindForMime(type);
@@ -254,6 +277,7 @@ export async function prepareUploadAsset(
     };
   }
   if (type === "image/jpeg") return asset;
+  if (!options.convertImagesToJpeg || Platform.OS === "web") return asset;
   let converted: { uri: string; width?: number; height?: number };
   try {
     // Loaded lazily: non-image uploads and tests that never convert a photo

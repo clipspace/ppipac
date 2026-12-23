@@ -132,6 +132,7 @@ import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
 import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
 import { sendErrorDetail } from "@/lib/send-error";
+import { captionRetryTarget } from "@/lib/media-group";
 
 interface MessageRowProps {
   message: BetaMessage;
@@ -184,6 +185,8 @@ interface MessageRowProps {
   onActions: (message: BetaMessage) => void;
   /** True only for the newest outgoing message with receipts in the thread. */
   showSeenBy?: boolean;
+  /** The chat has an account that can cast a native poll ballot. */
+  accountBacked?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
@@ -703,6 +706,7 @@ export const MessageRow = memo(function MessageRow({
   quoteHighlighted = false,
   animateEntrance = false,
   showSeenBy = false,
+  accountBacked = false,
   onReply,
   onQuotePress,
   onActions,
@@ -1786,7 +1790,7 @@ export const MessageRow = memo(function MessageRow({
                   <AppText variant="micro" color={colors.danger}>
                     {t("message.notSent")}
                   </AppText>
-                  {canRetryMessage(caption) ? (
+                  {captionRetryTarget(caption, message) ? (
                     <TextButton
                       onPress={() => onRetry(caption)}
                       color={colors.danger}
@@ -1944,6 +1948,7 @@ export const MessageRow = memo(function MessageRow({
               userId={userId}
               capabilities={capabilities}
               source={source}
+              accountBacked={accountBacked}
               isMine={outgoing}
               chatId={message.chat_id}
               busy={pollBusy}

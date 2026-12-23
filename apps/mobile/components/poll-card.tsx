@@ -42,6 +42,8 @@ interface PollCardProps {
   userId: string;
   capabilities: Capabilities;
   source: ChatSource;
+  /** The chat has an account that can cast a native poll ballot. */
+  accountBacked?: boolean;
   isMine: boolean;
   /** The chat the poll lives in, used for voter avatars in the votes sheet. */
   chatId?: string;
@@ -56,6 +58,7 @@ export function PollCard({
   userId,
   capabilities,
   source,
+  accountBacked = false,
   isMine,
   chatId,
   busy = false,
@@ -89,7 +92,14 @@ export function PollCard({
   const canViewVotes = knownVoters > 0;
   // One of three looks: an offer to vote, a settled ballot that can still be
   // changed or taken back, or results only.
-  const affordance = pollVoteAffordance(poll, capabilities, userId, source);
+  const affordance = pollVoteAffordance(
+    poll,
+    capabilities,
+    userId,
+    source,
+    undefined,
+    accountBacked,
+  );
   const acceptingVotes = affordance !== "read_only";
   const settled = affordance === "settled";
   const canClose = canClosePoll(poll, capabilities, isMine);

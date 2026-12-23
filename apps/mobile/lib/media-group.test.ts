@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   canPairMediaCaption,
   captionLinksToMedia,
+  captionRetryTarget,
   findMediaForCaption,
   groupedMediaForDisplay,
   isLinkedCaptionMessage,
   isLinkedMediaMessage,
+  isReservedClientId,
   mediaGroupInfo,
   stripResidualMediaCaptions,
 } from "./media-group";
@@ -220,6 +222,83 @@ describe("display helpers", () => {
     const deletedCaption = captionRow("cap", { deleted: true });
     const cleaned = stripResidualMediaCaptions([deletedCaption, media]);
     expect((cleaned[1] as BetaMessage).text).toBeNull();
+  });
+
+  it("merges caption reads into the grouped media row for Seen by", () => {
+    const media = mediaRow("m1", {
+      reads: [
+        {
+          remote_id: "u2",
+          name: "Ada",
+          read_at: "2026-12-09T10:01:00.000Z",
+        },
+      ],
+    });
+    const caption = captionRow("cap", {
+      reads: [
+        {
+          remote_id: "u3",
+          name: "Cy",
+          read_at: "2026-12-09T10:02:00.000Z",
+        },
+      ],
+    });
+    const display = groupedMediaForDisplay(media, caption);
+    expect(display.reads?.map((reader) => reader.remote_id)).toEqual(["u2", "u3"]);
+    expect(media.reads).toHaveLength(1);
+    expect(caption.reads).toHaveLength(1);
+    const plain = mediaRow("m3");
+    expect(groupedMediaForDisplay(plain, captionRow("cap3"))).toBe(plain);
+  });
+
+  it("builds a safe retry target for a failed caption through its media row", () => {
+    const media = mediaRow("m1", {
+      client_id: "send-client-1",
+      media: { id: "media-1" } as BetaMessage["media"],
+      reply_to: "reply-1",
+      thread_id: "thread-1",
+      view_once: true,
+    });
+    const failedCaption = captionRow("cap", {
+      client_id: "ppipac:caption:abcd",
+      status: "failed",
+      text: "sunset caption",
+    });
+    expect(captionRetryTarget(failedCaption, media)).toEqual({
+      clientId: "send-client-1",
+      mediaId: "media-1",
+      replyTo: "reply-1",
+      threadId: "thread-1",
+      viewOnce: true,
+    });
+    // Not failed / wrong role / missing media / reserved or empty client ids
+    // cannot be retried safely.
+    expect(
+      captionRetryTarget({ ...failedCaption, status: "sent" }, media),
+    ).toBeNull();
+    expect(
+      captionRetryTarget({ ...failedCaption, direction: "incoming" }, media),
+    ).toBeNull();
+    expect(
+      captionRetryTarget(failedCaption, { ...media, media: null }),
+    ).toBeNull();
+    expect(
+      captionRetryTarget(failedCaption, { ...media, client_id: "  " }),
+    ).toBeNull();
+    expect(
+      captionRetryTarget(failedCaption, { ...media, client_id: "ppipac:caption:x" }),
+    ).toBeNull();
+    expect(
+      captionRetryTarget(
+        failedCaption,
+        { ...media, raw_metadata: { media_group_id: "other", media_group_role: "media" } },
+      ),
+    ).toBeNull();
+    // Normal user client ids are retryable; reserved server namespaces are not.
+    expect(isReservedClientId("cid-1")).toBe(false);
+    expect(isReservedClientId("ppipac:caption:123")).toBe(true);
+    expect(isReservedClientId("caption:abcdef")).toBe(true);
+    expect(isReservedClientId(null)).toBe(false);
   });
 
   it("derives the grouped media row without mutating it", () => {

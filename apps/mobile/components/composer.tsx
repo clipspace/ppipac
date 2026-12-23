@@ -36,12 +36,13 @@ import {
   pollCreationReadOnly,
   supports,
 } from "@/lib/beta";
-import type { Capabilities, UploadAsset } from "@/lib/types";
+import type { Capabilities, ChatSource, UploadAsset } from "@/lib/types";
 import {
   imageSource,
   kindForMime,
   pickAudio,
   pickDocument,
+  requiresJpegImageUpload,
   uploadAsset,
 } from "@/lib/media";
 import { openCameraCapture } from "@/lib/camera-route";
@@ -136,6 +137,8 @@ interface ComposerProps {
   editing: BetaMessage | null;
   chatTitle: string;
   capabilities: Capabilities;
+  /** Chat source, used to scope image conversion to JPEG-requiring targets. */
+  chatSource?: ChatSource;
   /** Group members; empty for direct chats and sources without mentions. */
   participants?: ChatParticipant[];
   /** Offer the "tag everyone" row; only sources that expand `@all` (WhatsApp groups). */
@@ -304,6 +307,7 @@ export const Composer = memo(function Composer({
   editing,
   chatTitle,
   capabilities,
+  chatSource,
   participants = NO_PARTICIPANTS,
   mentionAllAllowed = false,
   viewOnceAllowed,
@@ -506,6 +510,7 @@ export const Composer = memo(function Composer({
     (text.trim().length > 0 || stagedReady.length > 0) &&
     !editing?.deleted;
   const sendDisabled = !canSend || sending;
+  const convertImagesToJpeg = requiresJpegImageUpload(chatSource, capabilities);
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
@@ -891,6 +896,7 @@ export const Composer = memo(function Composer({
           setProgress(0);
           try {
             const media = await uploadAsset(asset, {
+              convertImagesToJpeg,
               onProgress: (percent) => {
                 setProgress(percent);
                 applyUpload(key, { type: "progress", percent });
@@ -936,6 +942,7 @@ export const Composer = memo(function Composer({
       const uploadKey = stageUpload(asset, kind);
       key = uploadKey;
       const media = await uploadAsset(asset, {
+        convertImagesToJpeg,
         ...(source === "voice" ? { kind: "audio" as const } : {}),
         onProgress: (percent) => {
           setProgress(percent);
@@ -1182,6 +1189,7 @@ export const Composer = memo(function Composer({
       const uploadKey = stageUpload(asset, "audio", { voiceNote: true });
       try {
         const media = await uploadAsset(asset, {
+          convertImagesToJpeg,
           kind: "audio",
           voiceNote: true,
           onProgress: (percent) => {

@@ -176,6 +176,19 @@ export function chatAvatarVersion(
 }
 
 /**
+ * Failure-cache key for a chat avatar. A versioned group avatar is a new URL
+ * resource (membership/name/photo changed), so it gets its own failure key:
+ * a failure on the old composite must not keep the new photo on initials.
+ */
+export function chatAvatarCacheKey(
+  chatId: string,
+  version?: string | null,
+): string {
+  const base = `chat:${chatId}`;
+  return version ? `${base}:${version}` : base;
+}
+
+/**
  * Only a retried avatar gets a cache-busting query parameter: the first
  * request keeps the plain URL, while a retry after a failed image adds `v=N`
  * so a native image cache holding the old failure does not answer instead.

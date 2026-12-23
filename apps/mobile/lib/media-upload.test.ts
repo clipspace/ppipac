@@ -43,10 +43,13 @@ vi.mock("./api", () => ({
   api: { uploadMedia: apiMocks.uploadMedia },
 }));
 
+import { Platform } from "react-native";
+
 import {
   jpegFileName,
   MAX_UPLOAD_IMAGE_DIMENSION,
   prepareUploadAsset,
+  requiresJpegImageUpload,
   uploadAsset,
 } from "./media";
 
@@ -151,14 +154,14 @@ describe("photo conversion for Instagram JPEG uploads", () => {
     });
   });
 
-  it("converts a PNG photo to JPEG with a truthful name and MIME", async () => {
+  it("converts a PNG photo to JPEG for a JPEG-only target", async () => {
     const png = {
       uri: "file:///cache/shot.png",
       name: "shot.png",
       type: "image/png",
       size: 99,
     };
-    await uploadAsset(png);
+    await uploadAsset(png, { convertImagesToJpeg: true });
     expect(manipulatorMocks.manipulateAsync).toHaveBeenCalledWith(
       "file:///cache/shot.png",
       [],
@@ -184,11 +187,15 @@ describe("photo conversion for Instagram JPEG uploads", () => {
       (_uri: string, success: (width: number, height: number) => void) =>
         success(6000, 4000),
     );
-    await prepareUploadAsset({
-      uri: "file:///cache/wide.png",
-      name: "wide.png",
-      type: "image/png",
-    });
+    await prepareUploadAsset(
+      {
+        uri: "file:///cache/wide.png",
+        name: "wide.png",
+        type: "image/png",
+      },
+      undefined,
+      { convertImagesToJpeg: true },
+    );
     expect(manipulatorMocks.manipulateAsync.mock.calls[0]?.[1]).toEqual([
       { resize: { width: MAX_UPLOAD_IMAGE_DIMENSION } },
     ]);
@@ -197,19 +204,27 @@ describe("photo conversion for Instagram JPEG uploads", () => {
       (_uri: string, success: (width: number, height: number) => void) =>
         success(3000, 6000),
     );
-    await prepareUploadAsset({
-      uri: "file:///cache/tall.heic",
-      name: "IMG_9.HEIC",
-      type: "image/heic",
-    });
+    await prepareUploadAsset(
+      {
+        uri: "file:///cache/tall.heic",
+        name: "IMG_9.HEIC",
+        type: "image/heic",
+      },
+      undefined,
+      { convertImagesToJpeg: true },
+    );
     expect(manipulatorMocks.manipulateAsync.mock.calls[1]?.[1]).toEqual([
       { resize: { height: MAX_UPLOAD_IMAGE_DIMENSION } },
     ]);
-    const converted = await prepareUploadAsset({
-      uri: "file:///cache/tall.heic",
-      name: "IMG_9.HEIC",
-      type: "image/heic",
-    });
+    const converted = await prepareUploadAsset(
+      {
+        uri: "file:///cache/tall.heic",
+        name: "IMG_9.HEIC",
+        type: "image/heic",
+      },
+      undefined,
+      { convertImagesToJpeg: true },
+    );
     expect(converted.name).toBe("IMG_9.jpg");
     expect(converted.type).toBe("image/jpeg");
   });
@@ -232,26 +247,90 @@ describe("photo conversion for Instagram JPEG uploads", () => {
     expect(manipulatorMocks.manipulateAsync).not.toHaveBeenCalled();
   });
 
-  it("drops a Web File handle when the converted URI holds the JPEG bytes", async () => {
+  it("keeps original bytes for sources that accept PNG, GIF and WebP", async () => {
+    for (const type of ["image/png", "image/gif", "image/webp"]) {
+      const asset = {
+        uri: `file:///cache/photo.${type.split("/")[1]}`,
+        name: `photo.${type.split("/")[1]}`,
+        type,
+        size: 42,
+      };
+      expect(await prepareUploadAsset(asset)).toBe(asset);
+      await uploadAsset(asset);
+      const sent = apiMocks.uploadMedia.mock.calls.at(-1)?.[0];
+      expect(sent).toBe(asset);
+    }
+    expect(manipulatorMocks.manipulateAsync).not.toHaveBeenCalled();
+  });
+
+  it("converts only for Instagram private user sessions, never web", async () => {
+    expect(
+      requiresJpegImageUpload("instagram", { media_captions: false }),
+    ).toBe(true);
+    expect(
+      requiresJpegImageUpload("instagram", { media_captions: true }),
+    ).toBe(false);
+    expect(
+      requiresJpegImageUpload("whatsapp", { media_captions: false }),
+    ).toBe(false);
+    expect(
+      requiresJpegImageUpload("facebook", { media_captions: true }),
+    ).toBe(false);
+    expect(requiresJpegImageUpload(null, { media_captions: false })).toBe(false);
+  });
+
+  it("drops a native Web File handle only after the JPEG bytes replace it", async () => {
     const file = { name: "original.png" } as File;
-    const prepared = await prepareUploadAsset({
-      uri: "blob:original",
-      name: "original.png",
-      type: "image/png",
-      file,
-    });
+    const prepared = await prepareUploadAsset(
+      {
+        uri: "blob:original",
+        name: "original.png",
+        type: "image/png",
+        file,
+      },
+      undefined,
+      { convertImagesToJpeg: true },
+    );
     expect(prepared.uri).toBe("file:///cache/converted.jpg");
     expect("file" in prepared).toBe(false);
+  });
+
+  it("leaves the browser File upload path untouched even when conversion is requested", async () => {
+    const original = Platform.OS;
+    (Platform as { OS: string }).OS = "web";
+    try {
+      const file = { name: "original.png" } as File;
+      const asset = {
+        uri: "blob:original",
+        name: "original.png",
+        type: "image/png",
+        file,
+      };
+      expect(
+        await prepareUploadAsset(asset, undefined, { convertImagesToJpeg: true }),
+      ).toBe(asset);
+      await uploadAsset(asset, { convertImagesToJpeg: true });
+      expect(apiMocks.uploadMedia).toHaveBeenCalledWith(
+        asset,
+        expect.objectContaining({ kind: "image" }),
+      );
+      expect(manipulatorMocks.manipulateAsync).not.toHaveBeenCalled();
+    } finally {
+      (Platform as { OS: string }).OS = original;
+    }
   });
 
   it("reports a conversion failure instead of uploading non-JPEG bytes", async () => {
     manipulatorMocks.manipulateAsync.mockRejectedValue(new Error("native boom"));
     await expect(
-      uploadAsset({
-        uri: "file:///cache/broken.png",
-        name: "broken.png",
-        type: "image/png",
-      }),
+      uploadAsset(
+        {
+          uri: "file:///cache/broken.png",
+          name: "broken.png",
+          type: "image/png",
+        },
+        { convertImagesToJpeg: true },
+      ),
     ).rejects.toThrow("The image could not be converted to JPEG.");
     expect(apiMocks.uploadMedia).not.toHaveBeenCalled();
   });
