@@ -16,6 +16,7 @@ import {
   preferenceControl,
   preferenceDisabledByIncognito,
   preferencePatch,
+  preferencePending,
 } from "./preferences";
 
 describe("mergePreferences", () => {
@@ -225,5 +226,14 @@ describe("auto-lock clamping", () => {
     expect(clampAutoLockMinutes(Number.NaN)).toBe(
       PREFERENCE_DEFAULTS["system.auto_lock_minutes"],
     );
+  });
+});
+
+describe("media data-saver preference controls", () => {
+  it("enables the media keys this client enforces instead of greying them out", () => {
+    expect(preferencePending("media.auto_download")).toBe(false);
+    expect(preferencePending("media.save_to_device")).toBe(false);
+    // Keys still owned by other clients stay marked pending.
+    expect(preferencePending("archive.keep_deleted")).toBe(true);
   });
 });

@@ -1497,6 +1497,8 @@ export const Composer = memo(function Composer({
                   source={visual}
                   style={styles.stagedImage}
                   contentFit="cover"
+                  cachePolicy="memory-disk"
+                  recyclingKey={item.media ? `${item.media.id}:thumb` : item.key}
                   accessibilityIgnoresInvertColors
                 />
                 {/* pointerEvents none: remove stays tappable under the ring. */}

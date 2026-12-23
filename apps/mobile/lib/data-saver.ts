@@ -1,0 +1,80 @@
+/**
+ * Pure media data-saver decisions.
+ *
+ * `media.auto_download` is stored per account by the server, but the network
+ * type lives only on this device. Keeping the policy + network combination
+ * pure makes every gate (message thumbnails, media tab, avatars, link preview
+ * images) use the same rule and lets tests pin it without React Native.
+ */
+
+import type { UpdateNetwork } from "./update-network";
+
+export type AutoDownloadPolicy = "never" | "wifi" | "always";
+
+export const AUTO_DOWNLOAD_POLICIES: readonly AutoDownloadPolicy[] = [
+  "never",
+  "wifi",
+  "always",
+];
+
+export function normalizeAutoDownload(value: unknown): AutoDownloadPolicy {
+  return AUTO_DOWNLOAD_POLICIES.includes(value as AutoDownloadPolicy)
+    ? (value as AutoDownloadPolicy)
+    : "wifi";
+}
+
+/**
+ * Whether an automatic media request (thumbnail, avatar, preview image) may
+ * run on this connection. `never` never spends data; `wifi` only spends
+ * unmetered Wi-Fi/ethernet; `always` also spends mobile data except offline.
+ * Unknown connection types count as not-Wi-Fi so a missing native module fails
+ * safe instead of silently using cellular.
+ */
+export function autoDownloadAllowed(
+  policy: AutoDownloadPolicy,
+  network: UpdateNetwork,
+): boolean {
+  if (policy === "never") return false;
+  if (network === "offline") return false;
+  if (policy === "always") return true;
+  return network === "wifi" || network === "ethernet";
+}
+
+/** Inline media waits until its row is on screen unless the policy blocks it. */
+export function shouldAutoLoadMedia(
+  policy: AutoDownloadPolicy,
+  network: UpdateNetwork,
+  options: { visible?: boolean; manual?: boolean } = {},
+): boolean {
+  if (options.manual === true) return true;
+  if (options.visible === false) return false;
+  return autoDownloadAllowed(policy, network);
+}
+
+export interface SaveToDeviceMessageLike {
+  direction?: string | null;
+  kind?: string | null;
+  deleted?: boolean | null;
+  view_once?: boolean | null;
+  media?: { kind?: string | null; view_once?: boolean | null } | null;
+}
+
+/**
+ * `media.save_to_device` saves received photos and videos to the phone when
+ * their bytes are downloaded for the user. Outgoing media, view-once items and
+ * deleted tombstones are never copied automatically, and non-gallery kinds
+ * (documents/audio) stay behind their explicit share sheet.
+ */
+export function shouldSaveIncomingToDevice(
+  enabled: boolean,
+  message: SaveToDeviceMessageLike | null | undefined,
+): boolean {
+  if (!enabled || !message) return false;
+  if (message.direction !== "incoming") return false;
+  if (message.deleted === true) return false;
+  if (message.view_once === true || message.media?.view_once === true) {
+    return false;
+  }
+  const kind = message.media?.kind ?? message.kind ?? null;
+  return kind === "image" || kind === "video";
+}

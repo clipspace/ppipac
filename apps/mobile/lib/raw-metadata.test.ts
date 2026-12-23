@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+
+import { RAW_METADATA_KEYS, trimRawMetadata } from "./raw-metadata";
+
+describe("trimRawMetadata", () => {
+  it("keeps every listed key and drops nothing it carries", () => {
+    const raw = {
+      transcript: "hello",
+      ephemeral: true,
+      expires_at: "2026-12-20T10:00:00.000Z",
+      disappearing: false,
+      media_group_id: "g1",
+      media_group_role: "caption",
+      caption_of: "m1",
+      send_error: { code: "bridge_unavailable" },
+      media_unavailable_reason: "history_skipped",
+      media_unavailable_size: 1024,
+      mention_all: true,
+      call_id: "CALL-1",
+      status: "missed",
+      is_video: true,
+      is_group: false,
+      caller_phone_number: "+15550001111",
+      instagram_post_url: "https://www.instagram.com/p/AbCdEf/",
+      instagram_shortcode: "AbCdEf",
+    };
+    expect(trimRawMetadata(raw)).toEqual(raw);
+    expect(Object.keys(trimRawMetadata(raw) ?? {}).sort()).toEqual(
+      [...RAW_METADATA_KEYS].sort(),
+    );
+  });
+
+  it("drops provider payload fields the app never reads", () => {
+    const trimmed = trimRawMetadata({
+      source: "mock",
+      guild_id: "123",
+      team: "T01",
+      encrypted: false,
+      update_kind: "telegram",
+      huge_blob: "x".repeat(10_000),
+      transcript: "kept",
+    });
+    expect(trimmed).toEqual({ transcript: "kept" });
+  });
+
+  it("returns null for missing, empty or non-object metadata", () => {
+    expect(trimRawMetadata(null)).toBeNull();
+    expect(trimRawMetadata(undefined)).toBeNull();
+    expect(trimRawMetadata("text")).toBeNull();
+    expect(trimRawMetadata([1, 2])).toBeNull();
+    expect(trimRawMetadata({ only_unused: true })).toBeNull();
+    expect(trimRawMetadata({})).toBeNull();
+  });
+
+  it("does not mutate the input object", () => {
+    const raw = { transcript: "a", extra: "b" };
+    const copy = { ...raw };
+    trimRawMetadata(raw);
+    expect(raw).toEqual(copy);
+  });
+});

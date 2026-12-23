@@ -16,6 +16,7 @@ import {
 } from "@tanstack/react-query";
 import { isApiError } from "@ppipac/client-core";
 
+import { trimPersistedRawMetadata } from "./cache-sanitize";
 import { CachePersistScheduler } from "./cache-persist";
 import { kvStore } from "./settings";
 
@@ -28,10 +29,10 @@ const PERSISTED_KEYS = new Set([
   "chats",
   "chat",
   "messages",
-  "bootstrap",
   "whatsapp",
   "accounts",
   "sources",
+  "preferences",
 ]);
 
 export const queryKeys = {
@@ -95,7 +96,19 @@ export async function hydrateQueryCache(): Promise<void> {
       await kvStore.removeItem(CACHE_KEY);
       return;
     }
-    hydrate(queryClient, parsed.state);
+    const state: DehydratedState = {
+      ...parsed.state,
+      queries: (parsed.state.queries ?? [])
+        .filter((query) => shouldKeepQuery(query.queryKey))
+        .map((query) => ({
+          ...query,
+          state: {
+            ...query.state,
+            data: trimPersistedRawMetadata(query.state.data),
+          },
+        })),
+    };
+    hydrate(queryClient, state);
   } catch {
     // A corrupt cache is disposable; the network is the source of truth.
     try {

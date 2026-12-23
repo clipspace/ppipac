@@ -59,6 +59,7 @@ import type {
 } from "@ppipac/contracts";
 
 import { translateCurrent } from "./i18n/locales";
+import { bootstrapQuery, syncQuery } from "./sync-params";
 import { uploadFormFields } from "./upload-fields";
 import { getCachedServerUrl } from "./settings";
 import {
@@ -787,6 +788,7 @@ export const api = {
   ): Promise<BetaMessagePage> => {
     const query: Record<string, string | number> = {
       limit: options.limit ?? 50,
+      compact: 1,
     };
     if (options.before) query.before = options.before;
     if (options.thread_id) query.thread_id = options.thread_id;
@@ -1685,12 +1687,16 @@ export const api = {
   /* ----------------------------------------------------------- bootstrap/sync */
 
   bootstrap: (): Promise<BootstrapPayload> =>
-    guarded(() => requireClient().get<BootstrapPayload>(`${API}/bootstrap`)),
+    guarded(() =>
+      requireClient().get<BootstrapPayload>(`${API}/bootstrap`, {
+        query: bootstrapQuery(),
+      }),
+    ),
 
   sync: (since: string): Promise<SyncPayload> =>
     guarded(() =>
       requireClient().get<SyncPayload>(`${API}/sync`, {
-        query: { since },
+        query: syncQuery(since),
       }),
     ),
 };

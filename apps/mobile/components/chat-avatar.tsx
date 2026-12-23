@@ -20,6 +20,7 @@ import {
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { colorForKey, initials } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
+import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 import { colors, fonts } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
 import { AppText } from "./ui/app-text";
@@ -49,13 +50,15 @@ function Avatar({
   enlarge?: boolean;
 }) {
   const { t } = useI18n();
+  const autoDownload = useAutoDownloadAllowed();
+  const allowed = enabled && autoDownload;
   const viewer = useAvatarViewer();
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(
-    () => !enabled || isAvatarMissing(cacheKey),
+    () => !allowed || isAvatarMissing(cacheKey),
   );
   const failedRef = useRef(failed);
   failedRef.current = failed;
@@ -64,12 +67,14 @@ function Avatar({
   // from false to true; a failed request for the old key must not stick. A
   // versioned URI (group membership/name/photo changed) is also a new
   // resource, so retry it immediately instead of inheriting the old failure.
+  // `allowed` also drops to false when the data-saver policy blocks automatic
+  // downloads on the current network, so no avatar request is made then.
   const avatarIdentity = useRef({ cacheKey, uri });
   useEffect(() => {
     const previous = avatarIdentity.current;
     avatarIdentity.current = { cacheKey, uri };
     setAttempt(0);
-    if (!enabled) {
+    if (!allowed) {
       setFailed(true);
       return;
     }
@@ -82,7 +87,7 @@ function Avatar({
       return;
     }
     setFailed(isAvatarMissing(cacheKey));
-  }, [cacheKey, uri, enabled]);
+  }, [allowed, cacheKey, uri]);
 
   // Foreground / realtime ready / account updates forget stale failures; only
   // avatars that were actually showing initials retry then, so healthy photos
@@ -92,15 +97,15 @@ function Avatar({
       subscribeAvatarFailures(() => {
         if (!failedRef.current) return;
         setAttempt((value) => value + 1);
-        setFailed(!enabled || isAvatarMissing(cacheKey));
+        setFailed(!allowed || isAvatarMissing(cacheKey));
       }),
-    [cacheKey, enabled],
+    [allowed, cacheKey],
   );
 
   // Retry once the bounded failure TTL expires. The avatar stays on initials
   // meanwhile, so a missing photo never loops on `onError`.
   useEffect(() => {
-    if (!failed || !enabled) return;
+    if (!failed || !allowed) return;
     const remaining = avatarFailureRetryAfter(cacheKey);
     if (remaining <= 0) {
       setAttempt((value) => value + 1);
@@ -112,7 +117,7 @@ function Avatar({
       setFailed(false);
     }, remaining);
     return () => clearTimeout(timer);
-  }, [cacheKey, enabled, failed]);
+  }, [allowed, cacheKey, failed]);
 
   const sourceUri = avatarRetryUri(uri, attempt);
   const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
@@ -175,6 +180,8 @@ function Avatar({
           style={{ width: size, height: size }}
           contentFit="cover"
           transition={120}
+          cachePolicy="memory-disk"
+          recyclingKey={sourceUri}
           onError={() => {
             markAvatarFailure(cacheKey);
             failedRef.current = true;

@@ -29,6 +29,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
 import { afterGesture, closeAction, closeDecision } from "@/lib/close-guard";
+import { shouldSaveIncomingToDevice } from "@/lib/data-saver";
+import {
+  useAutoDownloadAllowed,
+  useSaveToDeviceEnabled,
+} from "@/lib/use-auto-download";
+import { useVideoInViewport } from "@/components/video-visibility";
 import {
   discardMediaDownload,
   downloadMedia,
@@ -639,6 +645,14 @@ function MediaViewBody({
 }: MediaViewProps) {
   const { t } = useI18n();
   const media = message.media;
+  const visible = useVideoInViewport(message.id);
+  const autoDownloadAllowed = useAutoDownloadAllowed();
+  const saveToDevice = useSaveToDeviceEnabled();
+  const autoSaveToDevice = shouldSaveIncomingToDevice(saveToDevice, message);
+  const [manualLoad, setManualLoad] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const autoSavedRef = useRef(false);
+  const inlineAllowed = manualLoad || (autoDownloadAllowed && visible);
   const posterIsVideo = media?.kind === "video";
   const { width: screenWidth } = useWindowDimensions();
   const dialog = useDialog();
@@ -1094,8 +1108,15 @@ function MediaViewBody({
     (useThumb || (isSticker && previewState === "normal"));
 
   useEffect(() => {
-    if (Platform.OS !== "web" || !media || !thumbSource) return;
-    if (previewState !== "normal") return;
+    if (
+      Platform.OS !== "web" ||
+      !media ||
+      !thumbSource ||
+      !inlineAllowed ||
+      previewState !== "normal"
+    ) {
+      return;
+    }
     let active = true;
     let objectUrl: string | null = null;
     void fetchMediaObjectUrl(media.id, {
@@ -1112,9 +1133,10 @@ function MediaViewBody({
       .catch(() => {
         if (!active) return;
         if (thumbMode && mayFallBackToFull) {
-          // The poster is missing or corrupt; the full photo usually is not.
-          setImageState("loading-full");
-          setPreferFull(true);
+          // Do not silently fetch the full original for a list preview; the
+          // retry card lets the person choose to escalate.
+          setThumbFailed(true);
+          setImageState("error");
         } else {
           setImageState("error");
         }
@@ -1125,6 +1147,7 @@ function MediaViewBody({
     };
   }, [
     imageRetry,
+    inlineAllowed,
     media,
     message.deleted,
     mayFallBackToFull,
@@ -1255,6 +1278,24 @@ function MediaViewBody({
           if (request.open) void discardMediaDownload(uri);
           return;
         }
+        if (
+          autoSaveToDevice &&
+          Platform.OS !== "web" &&
+          !autoSavedRef.current &&
+          (media!.kind === "image" || media!.kind === "video")
+        ) {
+          autoSavedRef.current = true;
+          try {
+            await savePhotoFile(uri, {
+              dialogTitle: t("media.saveKind", {
+                kind: t(mediaKindKey(media!.kind)).toLowerCase(),
+              }),
+              mimeType: media!.mime_type,
+            });
+          } catch {
+            // An opt-in background copy must not block opening the media.
+          }
+        }
         if (request.open) {
           oneShotUris.current.add(uri);
           oneShotUri = uri;
@@ -1363,7 +1404,10 @@ function MediaViewBody({
 
   function retryImage() {
     setError(null);
-    setImageState(preferFull ? "loading-full" : "loading");
+    setManualLoad(true);
+    const escalate = thumbFailed && mayFallBackToFull;
+    if (escalate) setPreferFull(true);
+    setImageState(escalate || preferFull ? "loading-full" : "loading");
     setImageRetry((count) => count + 1);
   }
 
@@ -1487,7 +1531,39 @@ function MediaViewBody({
           </AppText>
         </Pressable>
       ) : thumbSource && canPreview ? (
-        imageState === "error" ? (
+        !inlineAllowed ? (
+          <Pressable
+            onPress={openPoster}
+            onLongPress={onLongPress}
+            delayLongPress={350}
+            accessibilityRole="button"
+            accessibilityLabel={`${t("media.posterLabel", {
+              label,
+              sender: senderLabel,
+              size: formatBytes(media.size_bytes),
+            })}`}
+            accessibilityHint={
+              posterIsVideo
+                ? inlineVideoAvailable
+                  ? t("media.hint.downloadOpenFullscreenVideo")
+                  : Platform.OS === "android"
+                    ? t("media.hint.downloadPlayVideo")
+                    : t("media.hint.downloadOpenVideo")
+                : t("media.hint.openPhoto")
+            }
+            style={({ pressed }) => [
+              styles.image,
+              styles.mediaDeferred,
+              { width: boxWidth, height: boxHeight, backgroundColor: bubbleFill },
+              pressed ? { opacity: 0.85 } : null,
+            ]}
+          >
+            <Icon name={kindIcon(media.kind)} size={26} color={colors.muted} />
+            <AppText variant="micro" color={colors.muted}>
+              {t("media.open")}
+            </AppText>
+          </Pressable>
+        ) : imageState === "error" ? (
           isSticker ? (
             // A sticker that cannot load is not worth a photo-sized frame: it
             // gets the same compact retry card as any other unreadable file.
@@ -1576,6 +1652,7 @@ function MediaViewBody({
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
+              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}`}
               cachePolicy={viewOnce || imageRetry > 0 ? "memory" : "memory-disk"}
               onLoadStart={() =>
                 setImageState(thumbMode ? "loading" : "loading-full")
@@ -1583,10 +1660,10 @@ function MediaViewBody({
               onLoad={() => setImageState("loaded")}
               onError={() => {
                 if (thumbMode && mayFallBackToFull) {
-                  // Thumbnails are derived files; if one is missing, the full
-                  // upload is often still readable.
-                  setImageState("loading-full");
-                  setPreferFull(true);
+                  // Do not silently fetch the full original in the list; the
+                  // retry card lets a tap escalate instead.
+                  setThumbFailed(true);
+                  setImageState("error");
                   return;
                 }
                 setImageState("error");
@@ -1952,6 +2029,11 @@ const styles = StyleSheet.create({
   onceTitle: { fontFamily: fonts.uiMedium },
   image: {
     borderRadius: 14,
+  },
+  mediaDeferred: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
   },
   // A sticker keeps its own transparency and corners, like WhatsApp.
   stickerImage: { borderRadius: 0, backgroundColor: "transparent" },

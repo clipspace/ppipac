@@ -7,6 +7,7 @@ import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
 
 import { api, isNotFound } from "./api";
 import { normalizeAccounts, normalizeChat, normalizeMessage } from "./beta";
+import { pruneMediaCacheOnce } from "./media-cache-gc";
 import {
   mergeMessages,
   normalizeChatRows,
@@ -16,6 +17,7 @@ import {
 } from "./message-cache";
 import { queryClient, queryKeys } from "./query";
 import { readSyncCursor, writeSyncCursor } from "./settings";
+import { SYNC_MAX_PAGES, SYNC_MESSAGE_BUDGET } from "./sync-params";
 import type { BetaChat, BetaMessage, BootstrapPayload, ChatRow, SyncPayload } from "./types";
 import { setAccountsCache } from "./use-beta";
 
@@ -75,14 +77,24 @@ function mergeDeltaMessages(payload: SyncPayload): void {
   }
 }
 
-export async function bootstrapAll(): Promise<BootstrapPayload | null> {
+let bootstrapInFlight: Promise<BootstrapPayload | null> | null = null;
+
+export function bootstrapAll(): Promise<BootstrapPayload | null> {
+  if (bootstrapInFlight) return bootstrapInFlight;
+  const task = runBootstrap().finally(() => {
+    if (bootstrapInFlight === task) bootstrapInFlight = null;
+  });
+  bootstrapInFlight = task;
+  return task;
+}
+
+async function runBootstrap(): Promise<BootstrapPayload | null> {
+  void pruneMediaCacheOnce().catch(() => undefined);
   try {
     const payload = await api.bootstrap();
     const chats = normalizeChatRows(payload.chats);
-    queryClient.setQueryData<BootstrapPayload>(queryKeys.bootstrap, {
-      ...payload,
-      chats,
-    });
+    // Only the derived chat rows are stored; the envelope used to be cached
+    // under `bootstrap` as well, duplicating the whole inbox on disk.
     queryClient.setQueryData(queryKeys.chats, chats);
     setContacts(payload.contacts);
     setWhatsapp(payload.whatsapp);
@@ -105,7 +117,18 @@ export async function bootstrapAll(): Promise<BootstrapPayload | null> {
   return null;
 }
 
-export async function syncDelta(): Promise<boolean> {
+let syncInFlight: Promise<boolean> | null = null;
+
+export function syncDelta(): Promise<boolean> {
+  if (syncInFlight) return syncInFlight;
+  const task = runSyncDelta().finally(() => {
+    if (syncInFlight === task) syncInFlight = null;
+  });
+  syncInFlight = task;
+  return task;
+}
+
+async function runSyncDelta(): Promise<boolean> {
   const since = await readSyncCursor();
   if (!since) {
     await bootstrapAll();
@@ -114,7 +137,8 @@ export async function syncDelta(): Promise<boolean> {
 
   let cursor = since;
   let applied = false;
-  for (let page = 0; page < 5; page += 1) {
+  let received = 0;
+  for (let page = 0; page < SYNC_MAX_PAGES; page += 1) {
     let payload: SyncPayload;
     try {
       payload = await api.sync(cursor);
@@ -141,12 +165,13 @@ export async function syncDelta(): Promise<boolean> {
     setWhatsapp(payload.whatsapp);
     setAccounts(payload.accounts);
     applied = true;
+    received += payload.messages?.length ?? 0;
 
     if (payload.cursor) {
       cursor = payload.cursor;
       void writeSyncCursor(payload.cursor);
     }
-    if (!payload.has_more) break;
+    if (!payload.has_more || received >= SYNC_MESSAGE_BUDGET) break;
   }
   return applied;
 }

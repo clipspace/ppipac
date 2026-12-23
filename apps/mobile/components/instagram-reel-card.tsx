@@ -47,6 +47,7 @@ import {
   linkPreviewImageSource,
 } from "@/lib/link-preview-client";
 import { colors, fonts, radius, rules, space } from "@/lib/theme";
+import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 import { useAccounts } from "@/lib/use-beta";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
 
@@ -284,6 +285,7 @@ export function InstagramReelCard({
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
+  const autoDownload = useAutoDownloadAllowed();
   const screenFocused = useIsFocused();
   const { accounts } = useAccounts();
   const account = useMemo(() => pickInstagramAccount(accounts), [accounts]);
@@ -370,12 +372,13 @@ export function InstagramReelCard({
   }, []);
 
   const posterSource: PosterSource = useMemo(() => {
+    if (!autoDownload) return null;
     if (media?.thumbnailUrl) return { uri: media.thumbnailUrl };
     if (!imageFailed && preview?.image_url) {
       return linkPreviewImageSource(preview.image_url);
     }
     return null;
-  }, [imageFailed, media, preview]);
+  }, [autoDownload, imageFailed, media, preview]);
 
   const faviconSource = useMemo(
     () =>

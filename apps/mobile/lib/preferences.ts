@@ -10,6 +10,7 @@
  */
 
 import {
+  isPreferencePending,
   PREFERENCE_DEFAULTS,
   PREFERENCE_KEYS,
   type PreferenceKey,
@@ -136,6 +137,23 @@ export function preferenceControl(key: PreferenceKey): PreferenceControl {
   if (typeof fallback === "boolean") return "switch";
   if (typeof fallback === "number") return "number";
   return "choice";
+}
+
+/**
+ * The media data-saver preferences are stored and validated by the server and
+ * enforced by this client (auto-download gates and save-to-device), so they
+ * must not render as disabled "future release" controls even though the
+ * shared contract still lists them as pending for other clients.
+ */
+const MOBILE_ENFORCED_PREFS: readonly PreferenceKey[] = [
+  "media.auto_download",
+  "media.save_to_device",
+];
+
+/** Whether the settings screen should render this key as pending/locked. */
+export function preferencePending(key: PreferenceKey): boolean {
+  if (MOBILE_ENFORCED_PREFS.includes(key)) return false;
+  return isPreferencePending(key);
 }
 
 /** The one-key patch a settings control sends; the server merges it flat. */

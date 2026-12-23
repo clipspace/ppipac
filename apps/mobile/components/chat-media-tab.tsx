@@ -46,6 +46,7 @@ import {
   formatFullTimestamp,
 } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -155,8 +156,10 @@ function MediaThumb({
   reduced: boolean;
 }) {
   const [failed, setFailed] = useState(false);
+  const autoDownload = useAutoDownloadAllowed();
   const canShowImage =
     !failed &&
+    autoDownload &&
     Platform.OS !== "web" &&
     Boolean(item.media_id) &&
     item.thumbnail_available &&
@@ -176,6 +179,8 @@ function MediaThumb({
           style={styles.thumbImage}
           contentFit={item.kind === "sticker" ? "contain" : "cover"}
           transition={reduced ? 0 : 120}
+          cachePolicy="memory-disk"
+          recyclingKey={`${item.media_id}:thumb`}
           onError={() => setFailed(true)}
           accessibilityIgnoresInvertColors
         />
@@ -216,7 +221,7 @@ export function ChatMediaTab({
     getNextPageParam: (lastPage) =>
       lastPage.has_more && lastPage.next_cursor ? lastPage.next_cursor : undefined,
     enabled: Boolean(chatId),
-    staleTime: 0,
+    staleTime: 60_000,
   });
 
   const lastCounts = useRef(EMPTY_CHAT_MEDIA_COUNTS);

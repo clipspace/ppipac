@@ -362,6 +362,7 @@ export default function ConversationScreen() {
   }>();
   const auth = useAuth();
   const realtime = useRealtime();
+  const setRealtimeActiveChat = realtime.setActiveChat;
   const { offline } = useOffline();
   const { accounts } = useAccounts();
   const { sources } = useSources();
@@ -775,13 +776,36 @@ export default function ConversationScreen() {
    * newer message than the cache (a cold start, or a bridge that was offline),
    * pull just the newest page and merge it in, so the thread catches up without
    * losing the older pages the user can still scroll back to.
+   *
+   * Checks the cache/row at call time so focus, foreground and the stale-head
+   * effect share one de-duplicated request instead of each fetching the same
+   * newest page. The initial load is handled by the paged query above.
    */
   const headFetchRef = useRef<string | null>(null);
   const staleHead = isHeadStale(messagesQuery.data, row);
-  useEffect(() => {
-    if (!chatId || auth.status !== "unlocked" || !staleHead) return;
-    const key = `${chatId}:${row?.last_message?.timestamp ?? ""}:${
-      row?.chat.last_message_at ?? ""
+  const staleHeadKey = staleHead
+    ? `${chatId}:${row?.last_message?.timestamp ?? ""}:${
+        row?.chat.last_message_at ?? ""
+      }`
+    : null;
+  const refreshNewestPage = useCallback(() => {
+    if (!chatId || auth.status !== "unlocked") return;
+    const data = queryClient.getQueryData<MessagePages>(
+      queryKeys.messages(chatId),
+    );
+    if (!data) return;
+    const currentRow = queryClient
+      .getQueryData<ChatRow[]>(queryKeys.chats)
+      ?.find((item) => item.chat.id === chatId);
+    if (!isHeadStale(data, currentRow)) return;
+    if (
+      queryClient.getQueryState(queryKeys.messages(chatId))?.fetchStatus ===
+      "fetching"
+    ) {
+      return;
+    }
+    const key = `${chatId}:${currentRow?.last_message?.timestamp ?? ""}:${
+      currentRow?.chat.last_message_at ?? ""
     }`;
     if (headFetchRef.current === key) return;
     headFetchRef.current = key;
@@ -795,39 +819,22 @@ export default function ConversationScreen() {
         );
       })
       .catch(() => {
-        // Try again the next time the row moves; no error banner for a head
+        // Try again on the next focus/row move; no error banner for a head
         // refresh that the websocket will usually cover anyway.
-        headFetchRef.current = null;
+        if (headFetchRef.current === key) headFetchRef.current = null;
       });
-  }, [auth.status, chatId, row, staleHead]);
+  }, [auth.status, chatId]);
+
+  useEffect(() => {
+    if (!staleHeadKey) return;
+    refreshNewestPage();
+  }, [staleHeadKey, refreshNewestPage]);
 
   const flatMessages = useMemo(
     () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
     [messagesQuery.data],
   );
 
-  /**
-   * Fetch just the newest page and merge it into the cached log. The paged
-   * query itself stays `staleTime: Infinity` so scrolling back is cheap, but
-   * opening/focusing a chat always catches up on anything a missed WebSocket
-   * event or an old persisted cache left behind.
-   */
-  const refreshNewestPage = useCallback(() => {
-    if (!chatId || auth.status !== "unlocked") return;
-    void api
-      .messages(chatId, { limit: 50 })
-      .then((page) => {
-        queryClient.setQueryData<MessagePages>(
-          queryKeys.messages(chatId),
-          (current) =>
-            current ? mergeMessages(current, page.messages) : current,
-        );
-      })
-      .catch(() => {
-        // A catch-up read is best-effort; the socket and delta sync remain
-        // the live path and the next focus retries.
-      });
-  }, [auth.status, chatId]);
   // A search jump can land outside the newest page. Merge the context window
   // without disturbing the paging cache so older pages still load normally.
   const mergedMessages = useMemo(() => {
@@ -1426,7 +1433,7 @@ export default function ConversationScreen() {
   useFocusEffect(
     useCallback(() => {
       focusedRef.current = true;
-      realtime.setActiveChat(chatId);
+      setRealtimeActiveChat(chatId);
       setActiveChatForNotifications(chatId);
       refreshNewestPage();
       // Once per focus, not once per mount: a notification tap or a promote
@@ -1437,10 +1444,10 @@ export default function ConversationScreen() {
       }
       return () => {
         focusedRef.current = false;
-        realtime.setActiveChat(null);
+        setRealtimeActiveChat(null);
         setActiveChatForNotifications(null);
       };
-    }, [chatId, realtime, refreshNewestPage, sendRead]),
+    }, [chatId, refreshNewestPage, sendRead, setRealtimeActiveChat]),
   );
 
   useEffect(() => {

@@ -16,6 +16,7 @@ import {
 } from "@/lib/link-preview-client";
 import { colors, fonts, radius, rules } from "@/lib/theme";
 import { useI18n } from "@/lib/i18n";
+import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 
 const CARD_WIDTH = 236;
 const IMAGE_ASPECT_RATIO = 16 / 9;
@@ -67,6 +68,7 @@ function LinkPreviewCardInner({
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
+  const autoDownload = useAutoDownloadAllowed();
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
     getCachedLinkPreview(url),
   );
@@ -109,10 +111,10 @@ function LinkPreviewCardInner({
 
   const imageSource = useMemo(
     () =>
-      imageFailed || !preview?.image_url
+      imageFailed || !autoDownload || !preview?.image_url
         ? null
         : linkPreviewImageSource(preview.image_url),
-    [imageFailed, preview],
+    [autoDownload, imageFailed, preview],
   );
   const faviconSource = useMemo(
     () =>

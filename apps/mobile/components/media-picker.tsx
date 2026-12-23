@@ -105,6 +105,8 @@ export function MediaPicker({
   const [uploading, setUploading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const fetchToken = useRef(0);
+  /** Already uploaded assets survive a retry of the same picker session. */
+  const uploadedRef = useRef(new Map<string, MediaRef>());
 
   const gallery = useQuery({
     queryKey: ["media-gallery"],
@@ -147,6 +149,7 @@ export function MediaPicker({
 
   useEffect(() => {
     if (!visible) return;
+    uploadedRef.current.clear();
     setSelected([]);
     setPhoneSelection([]);
     setPhoneItems([]);
@@ -257,9 +260,17 @@ export function MediaPicker({
     try {
       const uploaded: MediaRef[] = [];
       for (const asset of galleryItemsToUploadAssets(chosen)) {
-        uploaded.push(await uploadAsset(asset, { convertImagesToJpeg }));
+        const prior = uploadedRef.current.get(asset.uri);
+        if (prior) {
+          uploaded.push(prior);
+          continue;
+        }
+        const result = await uploadAsset(asset, { convertImagesToJpeg });
+        uploadedRef.current.set(asset.uri, result);
+        uploaded.push(result);
       }
       onAdd(uploaded);
+      uploadedRef.current.clear();
       setPhoneSelection([]);
       onClose();
     } catch (cause) {
@@ -609,6 +620,8 @@ export function MediaPicker({
                   style={StyleSheet.absoluteFill}
                   contentFit="cover"
                   transition={100}
+                  cachePolicy="memory-disk"
+                  recyclingKey={`${item.id}:thumb`}
                   accessibilityIgnoresInvertColors
                 />
                 {chosen ? (

@@ -11,6 +11,7 @@ import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts
 
 import { normalizeCaptchaChallenge } from "./captcha";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
+import { trimRawMetadata } from "./raw-metadata";
 import { isNotificationLevel } from "./notification-level";
 import {
   ownReactionEmoji,
@@ -1206,12 +1207,11 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
   const record = input as Record<string, unknown>;
   if (typeof record.id !== "string" || typeof record.chat_id !== "string") return null;
   const message = record as unknown as BetaMessage;
-  const raw =
-    record.raw_metadata && typeof record.raw_metadata === "object"
-      ? (record.raw_metadata as Record<string, unknown>)
-      : {};
+  const raw_metadata = trimRawMetadata(record.raw_metadata);
+  const raw = raw_metadata ?? {};
   return {
     ...message,
+    raw_metadata,
     poll: record.poll ? normalizePoll(record.poll) : null,
     thread_id: stringOrNull(record.thread_id),
     source: record.source ? normalizeSource(record.source) : undefined,

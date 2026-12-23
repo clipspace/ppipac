@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Switch, TextInput, View } from "react-native";
-import {
-  isPreferencePending,
-  type PreferenceKey,
-  type PreferenceValue,
-  type UserPreferences,
+import type {
+  PreferenceKey,
+  PreferenceValue,
+  UserPreferences,
 } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
@@ -16,6 +15,7 @@ import {
   PREFERENCE_OPTIONS,
   preferenceControl,
   preferenceDisabledByIncognito,
+  preferencePending,
   type PreferenceGroupId,
   type PreferenceOptionValue,
 } from "@/lib/preferences";
@@ -129,7 +129,7 @@ export function PreferenceRow({
   const label = t(`prefs.${prefKey}`);
   const hint = hasPreferenceHint(prefKey) ? t(`prefs.${prefKey}.hint`) : null;
   const gated = preferenceDisabledByIncognito(preferences, prefKey);
-  const pending = isPreferencePending(prefKey);
+  const pending = preferencePending(prefKey);
   const disabled = gated || pending || savingKeys.includes(prefKey);
   const control = preferenceControl(prefKey);
   // Custom-rendered preferences (the emoji palette editor in Appearance) do

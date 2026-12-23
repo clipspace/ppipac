@@ -72,8 +72,9 @@ export function useSettingsPreferences(): SettingsPreferences {
       setFailed(false);
       try {
         const next = await api.updatePreferences(patch);
+        // PATCH answers with the full merged map; seeding it is authoritative
+        // and saves the follow-up GET that an invalidation would issue.
         queryClient.setQueryData<UserPreferences>(queryKeys.preferences, next);
-        await queryClient.invalidateQueries({ queryKey: queryKeys.preferences });
       } catch {
         queryClient.setQueryData<UserPreferences>(
           queryKeys.preferences,
