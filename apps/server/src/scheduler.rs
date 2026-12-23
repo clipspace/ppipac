@@ -166,6 +166,19 @@ async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
         {
             tracing::debug!(code = error.code(), "could not expire stale SMS commands");
         }
+        // Platform mute deadlines lapse without a bridge event; normalize them
+        // and tell open clients immediately. A locked encrypted vault is
+        // skipped here and catches up through bootstrap/sync after unlock.
+        for chat in storage.expire_platform_mutes(now).await? {
+            if let Err(error) =
+                crate::api::broadcast_chat_update(state, &storage, user.id, chat).await
+            {
+                tracing::debug!(
+                    code = error.code(),
+                    "could not broadcast an expired platform mute"
+                );
+            }
+        }
     }
     Ok(())
 }

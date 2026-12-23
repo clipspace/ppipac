@@ -1300,8 +1300,9 @@ impl BridgeClient {
     }
 
     /// POST a mute request and parse its `{status, applied, platform_mode?,
-    /// reason?}` body. Old bridges that answer an empty (or status-only)
-    /// 200 are treated as applied for all/none and unsupported for mentions.
+    /// reason?}` body. Old bridges that answer an empty or status-only 200 are
+    /// treated as applied for all/none and unsupported for mentions; malformed
+    /// or unknown bodies are reported as `bridge_bad_response`, never trusted.
     async fn post_mute<B>(
         &self,
         url: &str,
@@ -1316,32 +1317,7 @@ impl BridgeClient {
             return Err(response_error(response).await);
         }
         let text = response.text().await.map_err(BridgeError::Transport)?;
-        let legacy = || {
-            if mode == NotificationLevel::Mentions {
-                MuteResult::local("mentions_only_unsupported")
-            } else {
-                MuteResult {
-                    applied: true,
-                    platform_mode: Some(mode),
-                    reason: None,
-                }
-            }
-        };
-        if text.trim().is_empty() {
-            return Ok(legacy());
-        }
-        let value: Value =
-            serde_json::from_str(&text).map_err(|_| BridgeError::Status { status: 502 })?;
-        if value.get("applied").is_none() {
-            return Ok(legacy());
-        }
-        let parsed: MuteResponse =
-            serde_json::from_value(value).map_err(|_| BridgeError::Status { status: 502 })?;
-        Ok(MuteResult {
-            applied: parsed.applied,
-            platform_mode: parsed.platform_mode,
-            reason: parsed.reason,
-        })
+        Ok(parse_mute_response(&text, mode))
     }
 
     async fn post_empty<B>(&self, url: &str, body: &B) -> Result<(), BridgeError>
@@ -1353,6 +1329,63 @@ impl BridgeClient {
             return Err(response_error(response).await);
         }
         Ok(())
+    }
+}
+
+/// Parse the body of a bridge mute response. Only an explicit `{applied: ...}`
+/// envelope or the known legacy shapes (empty body, `{status:"ok"}`, `{ok:true}`)
+/// are trusted; null, strings, arrays, invalid JSON and unexpected objects are
+/// `applied: false, reason: "bridge_bad_response"`.
+fn parse_mute_response(text: &str, mode: NotificationLevel) -> MuteResult {
+    let legacy = || {
+        if mode == NotificationLevel::Mentions {
+            MuteResult::local("mentions_only_unsupported")
+        } else {
+            MuteResult {
+                applied: true,
+                platform_mode: Some(mode),
+                reason: None,
+            }
+        }
+    };
+    let bad = || MuteResult {
+        applied: false,
+        platform_mode: None,
+        reason: Some("bridge_bad_response".to_owned()),
+    };
+    if text.trim().is_empty() {
+        return legacy();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return bad();
+    };
+    let Some(object) = value.as_object() else {
+        return bad();
+    };
+    if object.contains_key("applied") {
+        return match serde_json::from_value::<MuteResponse>(value) {
+            Ok(parsed) => MuteResult {
+                applied: parsed.applied,
+                platform_mode: parsed.platform_mode,
+                reason: parsed.reason,
+            },
+            Err(_) => bad(),
+        };
+    }
+    let expected_legacy = !object.is_empty()
+        && object
+            .keys()
+            .all(|key| matches!(key.as_str(), "ok" | "status"))
+        && object
+            .get("ok")
+            .is_none_or(|value| value.as_bool() == Some(true))
+        && object
+            .get("status")
+            .is_none_or(|value| value.as_str() == Some("ok"));
+    if expected_legacy {
+        legacy()
+    } else {
+        bad()
     }
 }
 
@@ -1584,6 +1617,77 @@ mod tests {
     fn bare_status_keeps_gone() {
         let error: AppError = BridgeError::Status { status: 410 }.into();
         assert_eq!(error.status(), StatusCode::GONE);
+    }
+
+    #[test]
+    fn mute_response_parsing_trusts_only_known_shapes() {
+        let none = NotificationLevel::None;
+        let mentions = NotificationLevel::Mentions;
+        // Empty body and known legacy acknowledgements are accepted.
+        assert_eq!(
+            parse_mute_response("", none),
+            MuteResult {
+                applied: true,
+                platform_mode: Some(none),
+                reason: None
+            }
+        );
+        assert_eq!(
+            parse_mute_response("{\"ok\":true}", none),
+            MuteResult {
+                applied: true,
+                platform_mode: Some(none),
+                reason: None
+            }
+        );
+        assert_eq!(
+            parse_mute_response("{\"status\":\"ok\"}", none),
+            MuteResult {
+                applied: true,
+                platform_mode: Some(none),
+                reason: None
+            }
+        );
+        assert_eq!(
+            parse_mute_response("{\"ok\":true}", mentions),
+            MuteResult {
+                applied: false,
+                platform_mode: None,
+                reason: Some("mentions_only_unsupported".to_owned())
+            }
+        );
+        // Structured envelopes keep their reported result.
+        assert_eq!(
+            parse_mute_response(
+                "{\"status\":\"ok\",\"applied\":false,\"reason\":\"mentions_only_unsupported\"}",
+                mentions
+            ),
+            MuteResult {
+                applied: false,
+                platform_mode: None,
+                reason: Some("mentions_only_unsupported".to_owned())
+            }
+        );
+        // Malformed, null, string, array and unknown JSON are never applied.
+        for body in [
+            "null",
+            "\"ok\"",
+            "[]",
+            "not json",
+            "{}",
+            "{\"ok\":false}",
+            "{\"status\":\"error\"}",
+            "{\"unexpected\":true}",
+            "{\"applied\":\"yes\"}",
+        ] {
+            let parsed = parse_mute_response(body, none);
+            assert!(!parsed.applied, "body {body:?} must not apply");
+            assert_eq!(
+                parsed.reason.as_deref(),
+                Some("bridge_bad_response"),
+                "body {body:?}"
+            );
+        }
     }
 
     #[test]

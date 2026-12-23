@@ -1937,6 +1937,58 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("chat disappeared after mute update"))
     }
 
+    /// Persist and return chats whose platform mute expired without a new
+    /// bridge event. A network mute is mirrored into `notification_level='none'`
+    /// with `muted=0`; once `muted_until` passes, its effective level returns to
+    /// `all` (see `effective_notification_level_at`). Bumping `updated_at` to
+    /// now lets `/sync` include the change and lets the scheduler broadcast a
+    /// `chat.updated` event so open WebSocket clients learn about the expiry.
+    /// Rows already touched after their deadline are skipped so this runs at
+    /// most once per mute.
+    pub async fn expire_platform_mutes(&self, now_ms: i64) -> Result<Vec<Chat>, AppError> {
+        let query = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats \
+             WHERE muted = 0 AND muted_until IS NOT NULL AND muted_until <= ? \
+               AND updated_at < muted_until AND notification_level IN ('none', 'all')"
+        );
+        let rows = sqlx::query(&query)
+            .bind(now_ms)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut expired = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let chat = chat_from_row(row)?;
+            let previous_updated_at: i64 = row.try_get("updated_at")?;
+            let deadline: i64 = row.try_get("muted_until")?;
+            let level = if chat.notification_level == NotificationLevel::None {
+                NotificationLevel::All
+            } else {
+                chat.notification_level
+            };
+            let result = sqlx::query(
+                "UPDATE chats SET notification_level = ?, updated_at = ? \
+                 WHERE id = ? AND muted = 0 AND muted_until = ? AND updated_at = ? \
+                   AND updated_at < muted_until",
+            )
+            .bind(level.as_str())
+            .bind(now_ms)
+            .bind(chat.id.to_string())
+            .bind(deadline)
+            .bind(previous_updated_at)
+            .execute(&self.pool)
+            .await?;
+            if result.rows_affected() == 0 {
+                // A concurrent write touched this chat; the next pass (or that
+                // write's own broadcast) will cover the newer state.
+                continue;
+            }
+            if let Some(updated) = self.get_chat(chat.id).await? {
+                expired.push(updated);
+            }
+        }
+        Ok(expired)
+    }
+
     /* --------------------------------------------------------------------- */
     /* Messages                                                              */
     /* --------------------------------------------------------------------- */
@@ -7444,10 +7496,10 @@ impl MergeChat {
             unread_count: row.try_get("unread_count")?,
             archived: row.try_get("archived")?,
             muted: row.try_get("muted")?,
-            notification_level: row
-                .try_get::<Option<String>, _>("notification_level")?
-                .and_then(|value| NotificationLevel::parse(&value))
-                .unwrap_or_default(),
+            notification_level: stored_notification_level(
+                row.try_get::<Option<String>, _>("notification_level")?,
+                row.try_get::<i64, _>("muted")? != 0,
+            ),
             muted_until: row.try_get("muted_until")?,
             pinned: row.try_get("pinned")?,
             labels: row.try_get("labels")?,
@@ -7738,6 +7790,25 @@ fn sms_command_from_row(
     })
 }
 
+/// Parse a stored notification level. A corrupted value must not fail open to
+/// `all` and silently unmute a chat the user muted; fall back to the legacy
+/// `muted` flag (`muted ? none : all`) instead.
+fn stored_notification_level(raw: Option<String>, muted: bool) -> NotificationLevel {
+    match raw.as_deref().and_then(NotificationLevel::parse) {
+        Some(level) => level,
+        None => {
+            tracing::warn!(
+                "stored chat notification_level is invalid; falling back to the mute flag"
+            );
+            if muted {
+                NotificationLevel::None
+            } else {
+                NotificationLevel::All
+            }
+        }
+    }
+}
+
 fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let id: String = row.try_get("id")?;
     let id = Uuid::parse_str(&id)
@@ -7748,10 +7819,10 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let unread_count: i64 = row.try_get("unread_count")?;
     let archived: i64 = row.try_get("archived")?;
     let muted: i64 = row.try_get("muted")?;
-    let notification_level = row
-        .try_get::<Option<String>, _>("notification_level")?
-        .and_then(|value| NotificationLevel::parse(&value))
-        .unwrap_or_default();
+    let notification_level = stored_notification_level(
+        row.try_get::<Option<String>, _>("notification_level")?,
+        muted != 0,
+    );
     let muted_until: Option<i64> = row.try_get("muted_until")?;
     let pinned: i64 = row.try_get("pinned")?;
     let source: String = row.try_get("source")?;
@@ -10124,6 +10195,96 @@ mod tests {
             .await
             .expect("platform unmute");
         assert_eq!(updated.notification_level, NotificationLevel::All);
+    }
+
+    #[tokio::test]
+    async fn expired_platform_mutes_normalize_and_corrupt_levels_fall_back() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "expiry@example", "Expiry").await;
+        let updated = storage
+            .set_chat_muted_until(chat.id, Some(now() + chrono::Duration::hours(1)))
+            .await
+            .expect("platform mute");
+        assert_eq!(updated.notification_level, NotificationLevel::None);
+        assert!(!updated.muted);
+        // Simulate time passing without a bridge event: the deadline is in the
+        // past while updated_at still predates it.
+        let now_ms = crate::models::now_ms();
+        sqlx::query("UPDATE chats SET muted_until = ?, updated_at = ? WHERE id = ?")
+            .bind(now_ms - 1_000)
+            .bind(now_ms - 2_000)
+            .bind(chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("age chat row");
+
+        let expired = storage
+            .expire_platform_mutes(now_ms)
+            .await
+            .expect("expire platform mutes");
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].id, chat.id);
+        assert_eq!(expired[0].notification_level, NotificationLevel::All);
+        assert!(!expired[0].muted);
+        let stored = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(stored.notification_level, NotificationLevel::All);
+        // Second pass is a no-op: updated_at is now past the mute deadline.
+        assert!(storage
+            .expire_platform_mutes(now_ms)
+            .await
+            .expect("second expiry pass")
+            .is_empty());
+
+        // A local mute (muted=1) is indefinite and is never expired.
+        let local = make_chat(&storage, "local-expiry@example", "Local").await;
+        storage
+            .set_chat_notification_level(local.id, NotificationLevel::None, Some(true))
+            .await
+            .expect("local mute");
+        sqlx::query("UPDATE chats SET muted_until = ?, updated_at = ? WHERE id = ?")
+            .bind(now_ms - 1_000)
+            .bind(now_ms - 2_000)
+            .bind(local.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("age local chat");
+        assert!(storage
+            .expire_platform_mutes(now_ms)
+            .await
+            .expect("expire local mutes")
+            .is_empty());
+        let stored_local = storage
+            .get_chat(local.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(stored_local.notification_level, NotificationLevel::None);
+        assert!(stored_local.is_muted());
+
+        // Corrupted stored levels fall back to the legacy mute flag instead of
+        // failing open to `all`.
+        sqlx::query("UPDATE chats SET notification_level = 'bogus', muted = 1 WHERE id = ?")
+            .bind(local.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("corrupt muted row");
+        let corrupt_muted = storage
+            .get_chat(local.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(corrupt_muted.notification_level, NotificationLevel::None);
+        sqlx::query("UPDATE chats SET notification_level = 'bogus', muted = 0 WHERE id = ?")
+            .bind(local.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("corrupt unmuted row");
+        let corrupt_unmuted = storage
+            .get_chat(local.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(corrupt_unmuted.notification_level, NotificationLevel::All);
     }
 
     /* ------------------------------------------------------------------ */

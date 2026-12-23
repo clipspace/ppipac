@@ -58,6 +58,9 @@ pub struct ActionServices<'a> {
     pub bridge: &'a BridgeClient,
     pub bridge_chat: &'a BridgeClient,
     pub bridge_meta: &'a BridgeClient,
+    /// Historical imports/backfills still run local rule actions (labels,
+    /// archives, local mute) but must not mutate the live network account.
+    pub allow_network_mute: bool,
 }
 
 impl<'a> ActionServices<'a> {
@@ -70,7 +73,17 @@ impl<'a> ActionServices<'a> {
             bridge: &state.bridge,
             bridge_chat: &state.bridge_chat,
             bridge_meta: &state.bridge_meta,
+            allow_network_mute: true,
         }
+    }
+
+    /// Historical/backfill evaluation context: keep local rule effects but
+    /// skip bridge network propagation (a stale import must not mute the real
+    /// account on the phone).
+    #[must_use]
+    pub const fn without_network_mute(mut self) -> Self {
+        self.allow_network_mute = false;
+        self
     }
 
     const fn bridge_for(&self, source: Source) -> &BridgeClient {
@@ -407,24 +420,49 @@ impl RuleEngine {
                     )
                     .await
                     .map_err(|_| "chat_update_failed")?;
-                // Best effort: the local level is already stored, and a bridge
-                // that cannot apply it keeps the rule action successful.
-                let result = crate::bridge::propagate_chat_mute(
-                    services.bridge,
-                    services.bridge_chat,
-                    services.bridge_meta,
-                    user.id,
-                    &updated,
-                    NotificationLevel::None,
-                )
-                .await;
-                if !result.applied {
+                if services.allow_network_mute {
+                    // Propagate in the background: a slow or unreachable bridge
+                    // must never consume the rule ingest budget, cancel the
+                    // evaluation before `finish_rule_run`/`broadcast_changed`,
+                    // or turn a locally applied mute into a retried failed
+                    // action. Failure is logged best-effort.
+                    let bridge = BridgeClient::clone(services.bridge);
+                    let bridge_chat = BridgeClient::clone(services.bridge_chat);
+                    let bridge_meta = BridgeClient::clone(services.bridge_meta);
+                    let user_id = user.id;
+                    let rule_id = rule.id;
+                    let message_id = message.id;
+                    let propagated_chat = updated.clone();
+                    tokio::spawn(async move {
+                        let result = crate::bridge::propagate_chat_mute(
+                            &bridge,
+                            &bridge_chat,
+                            &bridge_meta,
+                            user_id,
+                            &propagated_chat,
+                            NotificationLevel::None,
+                        )
+                        .await;
+                        if !result.applied {
+                            tracing::debug!(
+                                %user_id,
+                                %rule_id,
+                                %message_id,
+                                chat_id = %propagated_chat.id,
+                                reason = result.reason.as_deref().unwrap_or("unknown"),
+                                "rule mute was kept locally only"
+                            );
+                        }
+                    });
+                } else {
                     tracing::debug!(
-                        reason = result.reason.as_deref().unwrap_or("unknown"),
-                        "rule mute was kept locally only"
+                        rule_id = %rule.id,
+                        message_id = %message.id,
+                        chat_id = %updated.id,
+                        "rule mute kept local for a historical/backfilled message"
                     );
                 }
-                Ok(HashSet::from([chat.id]))
+                Ok(HashSet::from([updated.id]))
             }
             Action::Pin => {
                 storage
@@ -1055,6 +1093,7 @@ impl OwnedServices {
             bridge: &self.bridge,
             bridge_chat: &self.bridge_chat,
             bridge_meta: &self.bridge_meta,
+            allow_network_mute: true,
         }
     }
 }

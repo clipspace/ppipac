@@ -89,6 +89,36 @@ pub fn is_mentionable_jid(id: &str) -> bool {
     valid_user && valid_server
 }
 
+/// True when `text` contains `@token` as a standalone, boundary-delimited
+/// mention. `token` must already be lowercased and `text_lower` lowercased by
+/// the caller. A trailing `-` or `_` continues the token (`@anna-b` must not
+/// match `anna`); a dot only ends the token when it is sentence punctuation,
+/// not the start of a longer domain-like handle (`@anna.com`).
+#[must_use]
+pub fn contains_at_token(text_lower: &str, token_lower: &str) -> bool {
+    if token_lower.is_empty() {
+        return false;
+    }
+    let needle = format!("@{token_lower}");
+    text_lower.match_indices(&needle).any(|(at, _)| {
+        let before = text_lower[..at].chars().next_back();
+        let before_ok = before.is_none_or(|ch| {
+            !(ch.is_alphanumeric() || matches!(ch, '@' | '.' | '_' | '+' | '-' | '/' | '\\'))
+        });
+        let rest = &text_lower[at + needle.len()..];
+        let mut after_chars = rest.chars();
+        let after_ok = match after_chars.next() {
+            None => true,
+            Some(ch) if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '+') => false,
+            Some('.') => !after_chars
+                .next()
+                .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '-')),
+            Some(_) => true,
+        };
+        before_ok && after_ok
+    })
+}
+
 /// True when `text` contains a standalone `@all` token, not the tail of an
 /// email (`foo@all`) or the prefix of a longer word (`@allx`). Matching is
 /// case-sensitive by design: only lowercase `@all` expands, `@ALL` stays

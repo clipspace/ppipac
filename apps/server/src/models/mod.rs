@@ -393,22 +393,16 @@ pub struct Chat {
 
 impl Chat {
     /// The notification level the user actually experiences. `mentions` and
-    /// `none` are authoritative local choices; `all` is narrowed to `none`
-    /// while a network mute (`muted_until`) or the legacy mute flag is in
-    /// force. A network mute never overrides an explicit local `mentions`.
+    /// an explicit local `none` are authoritative local choices; `all` is
+    /// narrowed to `none` while a network mute (`muted_until`) or the legacy
+    /// mute flag is in force. A network mute never overrides an explicit local
+    /// `mentions`. A platform-derived `none` (stored with `muted=false`, a
+    /// legacy representation of an active network mute) expires with
+    /// `muted_until` and resolves back to `all` without waiting for a new
+    /// bridge event; a local `none` (`muted=true`) never expires.
     #[must_use]
     pub fn effective_notification_level_at(&self, now: DateTime<Utc>) -> NotificationLevel {
-        match self.notification_level {
-            NotificationLevel::None => NotificationLevel::None,
-            NotificationLevel::Mentions => NotificationLevel::Mentions,
-            NotificationLevel::All => {
-                if muted_at(self.muted, self.muted_until, now) {
-                    NotificationLevel::None
-                } else {
-                    NotificationLevel::All
-                }
-            }
-        }
+        effective_notification_level_at(self.notification_level, self.muted, self.muted_until, now)
     }
 
     /// [`Self::effective_notification_level_at`] against the wall clock.
@@ -449,8 +443,20 @@ pub fn effective_notification_level_at(
     now: DateTime<Utc>,
 ) -> NotificationLevel {
     match level {
-        NotificationLevel::None => NotificationLevel::None,
         NotificationLevel::Mentions => NotificationLevel::Mentions,
+        NotificationLevel::None => {
+            // A local `none` (`muted=true`) is indefinite. A stored
+            // platform-derived `none` (`muted=false` with `muted_until`) was
+            // only a mirror of the network mute; once the deadline passes it
+            // must resolve to `all` even if no bridge event arrives to rewrite
+            // the row. A stored `none` without a deadline remains an explicit
+            // local choice for backwards compatibility.
+            if !muted && muted_until.is_some_and(|until| until <= now) {
+                NotificationLevel::All
+            } else {
+                NotificationLevel::None
+            }
+        }
         NotificationLevel::All => {
             if muted_at(muted, muted_until, now) {
                 NotificationLevel::None
@@ -1760,6 +1766,27 @@ mod tests {
         assert_eq!(
             effective_notification_level_at(NotificationLevel::None, false, None, now),
             NotificationLevel::None
+        );
+        // A stored platform-derived `none` (muted=false) expires with its
+        // deadline and resolves to `all` without a bridge event.
+        let past = now - chrono::Duration::hours(1);
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, false, Some(future), now),
+            NotificationLevel::None
+        );
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, false, Some(past), now),
+            NotificationLevel::All
+        );
+        // A local `none` (`muted=true`) never expires.
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, true, Some(past), now),
+            NotificationLevel::None
+        );
+        // Explicit local mentions survives an expired platform deadline too.
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::Mentions, false, Some(past), now),
+            NotificationLevel::Mentions
         );
     }
 
