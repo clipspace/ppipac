@@ -17,7 +17,7 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
-import { canRetryMessage } from "@/lib/message-cache";
+import { canRetryMessage, messageKey } from "@/lib/message-cache";
 import { useGenZMode } from "@/lib/gen-z";
 import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
@@ -27,16 +27,23 @@ import {
   ownReactionEmoji,
   quickReactionsFor,
   reactionChoice,
+  reactionEmojiKey,
   sameReactionEmoji,
 } from "@/lib/reaction-emoji";
 import { shouldDropPendingBurst } from "@/lib/reaction-feedback";
 import {
-  fireReactionBurstFromRect,
+  anchorFromRect,
   isBurstRectVisible,
   reactionBubbleRect,
   type BurstRect,
   type ReactionSide,
 } from "@/lib/reaction-burst";
+import {
+  centerOfFlyingLikeRect,
+  fireFlyingLike,
+  pulseReactionChip,
+  reactionChipRect,
+} from "@/lib/flying-like";
 
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
@@ -229,8 +236,9 @@ export function MessageActionsSheet({
   const genZ = useGenZMode();
   const customPalette = useCustomEmojiPalette();
   const { t } = useI18n();
-  /** Burst scheduled when the reaction was accepted; fires after Sheet.onClosed. */
+  /** Flight scheduled when the reaction was accepted; fires after Sheet.onClosed. */
   const pendingBurst = useRef<{
+    messageId: string;
     anchor: BurstRect;
     emoji: string;
     side: ReactionSide;
@@ -413,6 +421,7 @@ export function MessageActionsSheet({
     const bounds = { width: window.width, height: window.height };
     if (!isBurstRectVisible(anchor, bounds)) return;
     pendingBurst.current = {
+      messageId: messageKey(target),
       anchor,
       emoji,
       side,
@@ -429,7 +438,21 @@ export function MessageActionsSheet({
         if (!pending || reduced) return;
         const bounds = { width: window.width, height: window.height };
         if (!isBurstRectVisible(pending.anchor, bounds)) return;
-        fireReactionBurstFromRect(pending.anchor, pending.emoji, pending.side);
+        // Fly from the bubble's remembered corner to the freshly added chip;
+        // if the chip has not reported a rect (row off-screen), fall back to
+        // landing on the remembered bubble corner itself.
+        const emojiKey = reactionEmojiKey(pending.emoji);
+        const chip = reactionChipRect(pending.messageId, emojiKey);
+        const corner = anchorFromRect(pending.anchor, pending.side);
+        const to = chip ? centerOfFlyingLikeRect(chip) : corner;
+        const origin = chip ? corner : centerOfFlyingLikeRect(pending.anchor);
+        const reached = fireFlyingLike({
+          from: origin,
+          to,
+          emoji: pending.emoji,
+          onArrive: () => pulseReactionChip(pending.messageId, emojiKey),
+        });
+        if (!reached) pulseReactionChip(pending.messageId, emojiKey);
       }}
       dragFromHandleOnly={galleryOpen}
       header={

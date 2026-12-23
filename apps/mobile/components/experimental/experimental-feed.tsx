@@ -10,7 +10,7 @@
  * long-press opens the post action sheet.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -22,6 +22,7 @@ import {
   StyleSheet,
   View,
   useWindowDimensions,
+  type GestureResponderEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
@@ -38,6 +39,7 @@ import {
   GestureHandlerRootView,
 } from "react-native-gesture-handler";
 import Animated, {
+  cancelAnimation,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
@@ -143,6 +145,15 @@ import {
   type FeedMode,
 } from "@/lib/feed-mix";
 import { createDoubleTapDetector } from "@/lib/double-tap";
+import {
+  centerOfFlyingLikeRect,
+  fireFlyingLike,
+  flyingLikeDistance,
+  FLYING_LIKE_MIN_DISTANCE,
+  isValidFlyingLikePoint,
+  type FlyingLikePoint,
+} from "@/lib/flying-like";
+import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { formatDuration, initials } from "@/lib/format";
 import { tapLight, tapMedium, success, warn } from "@/lib/haptics";
 import { useDevicePrefs } from "@/lib/local-prefs";
@@ -182,16 +193,25 @@ interface FeedToast {
   onAction?: () => void;
 }
 
+function pointFromFeedEvent(
+  event?: GestureResponderEvent,
+): FlyingLikePoint | null {
+  const native = event?.nativeEvent;
+  if (!native) return null;
+  const point = { x: native.pageX, y: native.pageY };
+  return isValidFlyingLikePoint(point) ? point : null;
+}
+
 function useFeedMediaPress({
   onOpen,
   onLike,
   onLongPress,
 }: {
   onOpen: () => void;
-  onLike?: () => void;
+  onLike?: (point: FlyingLikePoint | null) => void;
   onLongPress: () => void;
 }): {
-  onPress: () => void;
+  onPress: (event?: GestureResponderEvent) => void;
   onPressIn: () => void;
   onLongPress: () => void;
 } {
@@ -214,29 +234,32 @@ function useFeedMediaPress({
     consumedRef.current = false;
   }, []);
 
-  const onPress = useCallback(() => {
-    if (consumedRef.current) {
-      consumedRef.current = false;
-      detectorRef.current.reset();
-      return;
-    }
-    const onLike = callbacksRef.current.onLike;
-    if (onLike && detectorRef.current.register(Date.now())) {
+  const onPress = useCallback(
+    (event?: GestureResponderEvent) => {
+      if (consumedRef.current) {
+        consumedRef.current = false;
+        detectorRef.current.reset();
+        return;
+      }
+      const onLike = callbacksRef.current.onLike;
+      if (onLike && detectorRef.current.register(Date.now())) {
+        cancelPending();
+        onLike(pointFromFeedEvent(event));
+        return;
+      }
       cancelPending();
-      onLike();
-      return;
-    }
-    cancelPending();
-    if (!onLike) {
-      // Double-tap likes are not available (TikTok): open immediately.
-      callbacksRef.current.onOpen();
-      return;
-    }
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      callbacksRef.current.onOpen();
-    }, FEED_TAP_OPEN_DELAY_MS);
-  }, [cancelPending]);
+      if (!onLike) {
+        // Double-tap likes are not available (TikTok): open immediately.
+        callbacksRef.current.onOpen();
+        return;
+      }
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        callbacksRef.current.onOpen();
+      }, FEED_TAP_OPEN_DELAY_MS);
+    },
+    [cancelPending],
+  );
 
   const handleLongPress = useCallback(() => {
     consumedRef.current = true;
@@ -385,14 +408,18 @@ function SingleMedia({
   likeEnabled: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onOpenActions: (post: FeedPost) => void;
-  onLike: (post: FeedPost, desired: boolean) => boolean;
+  onLike: (
+    post: FeedPost,
+    desired: boolean,
+    from?: FlyingLikePoint | null,
+  ) => boolean;
 }) {
   const aspect = feedMediaAspect(media);
   const press = useFeedMediaPress({
     onOpen: () => onOpenMedia(post, media),
     onLike: likeEnabled
-      ? () => {
-          if (onLike(post, true)) tapMedium();
+      ? (point) => {
+          if (onLike(post, true, point)) tapMedium();
         }
       : undefined,
     onLongPress: () => {
@@ -446,7 +473,11 @@ function MediaCarousel({
   likeEnabled: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onOpenActions: (post: FeedPost) => void;
-  onLike: (post: FeedPost, desired: boolean) => boolean;
+  onLike: (
+    post: FeedPost,
+    desired: boolean,
+    from?: FlyingLikePoint | null,
+  ) => boolean;
 }) {
   const key = feedPostKey(post);
   const [page, setPage] = useRecyclingState(0, [key]);
@@ -459,8 +490,8 @@ function MediaCarousel({
       if (current) onOpenMedia(post, current);
     },
     onLike: likeEnabled
-      ? () => {
-          if (onLike(post, true)) tapMedium();
+      ? (point) => {
+          if (onLike(post, true, point)) tapMedium();
         }
       : undefined,
     onLongPress: () => {
@@ -571,6 +602,12 @@ function MediaCarousel({
   );
 }
 
+interface FeedCardTargets {
+  likeButton: Measurable;
+  media: Measurable;
+  pulse: () => void;
+}
+
 function FeedPostCard({
   post,
   cardWidth,
@@ -586,6 +623,7 @@ function FeedPostCard({
   onSend,
   onSave,
   onSkip,
+  registerTargets,
 }: {
   post: FeedPost;
   cardWidth: number;
@@ -601,6 +639,10 @@ function FeedPostCard({
   onSend: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
   onSkip: (post: FeedPost) => void;
+  registerTargets?: (
+    key: string,
+    targets: FeedCardTargets | null,
+  ) => void;
 }) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
@@ -616,6 +658,7 @@ function FeedPostCard({
   const authorName = post.author.displayName || post.author.username;
   const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = post.media[0];
+  const hasMedia = Boolean(firstMedia);
   const capabilities = feedPlatformActionCapabilities(post.platform);
   const canLike = likeSupported && capabilities.like;
   const canSave = capabilities.save;
@@ -646,34 +689,115 @@ function FeedPostCard({
   }, [downloadPolicy, network, post, visible]);
 
   const heartScale = useSharedValue(1);
-  const likePulseRef = useRef(false);
-  const previousLikedRef = useRef(liked);
+  const cardKey = feedPostKey(post);
+  const activeKeyRef = useRef(cardKey);
+  activeKeyRef.current = cardKey;
+  const mountedRef = useRef(true);
   useEffect(() => {
-    const wasLiked = previousLikedRef.current;
-    previousLikedRef.current = liked;
-    const pulse = likePulseRef.current;
-    likePulseRef.current = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const likeButtonRef = useRef<ComponentRef<typeof View>>(null);
+  const mediaRef = useRef<ComponentRef<typeof View>>(null);
+  const pulseHeartNow = useCallback(() => {
     if (reducedMotion) {
+      cancelAnimation(heartScale);
       heartScale.value = 1;
       return;
     }
-    if (!pulse || !liked || wasLiked) return;
+    cancelAnimation(heartScale);
     heartScale.value = withSequence(
       withTiming(1.26, { duration: motion.duration.press }),
       withSpring(1, motion.spring.press),
     );
-  }, [heartScale, liked, reducedMotion]);
+  }, [heartScale, reducedMotion]);
+  const pulseForPost = useCallback(
+    (targetKey: string) => {
+      if (!mountedRef.current || activeKeyRef.current !== targetKey) return;
+      pulseHeartNow();
+    },
+    [pulseHeartNow],
+  );
+  useEffect(() => {
+    cancelAnimation(heartScale);
+    heartScale.value = 1;
+  }, [cardKey, heartScale]);
+  useEffect(
+    () => () => {
+      cancelAnimation(heartScale);
+    },
+    [heartScale],
+  );
   const heartStyle = useAnimatedStyle(() => ({
     transform: [{ scale: heartScale.value }],
   }));
+  useEffect(() => {
+    if (!registerTargets) return;
+    registerTargets(cardKey, {
+      likeButton: likeButtonRef.current,
+      media: mediaRef.current,
+      pulse: () => pulseForPost(cardKey),
+    });
+    return () => registerTargets(cardKey, null);
+  }, [canLike, cardKey, hasMedia, pulseForPost, registerTargets]);
 
   const triggerLike = useCallback(
-    (targetPost: FeedPost, desired: boolean): boolean => {
+    (
+      targetPost: FeedPost,
+      desired: boolean,
+      from?: FlyingLikePoint | null,
+      fallback: "media" | "button" = "media",
+    ): boolean => {
       const applied = onLike(targetPost, desired);
-      if (applied && desired) likePulseRef.current = true;
+      if (!applied || !desired) return applied;
+      const targetKey = feedPostKey(targetPost);
+      if (reducedMotion) {
+        pulseForPost(targetKey);
+        return applied;
+      }
+      measureViewInWindow(likeButtonRef.current, (buttonRect) => {
+        if (!mountedRef.current || activeKeyRef.current !== targetKey) return;
+        if (!buttonRect) {
+          pulseForPost(targetKey);
+          return;
+        }
+        const to = centerOfFlyingLikeRect(buttonRect);
+        const launch = (origin: FlyingLikePoint | null) => {
+          if (!mountedRef.current || activeKeyRef.current !== targetKey) return;
+          if (
+            !origin ||
+            flyingLikeDistance(origin, to) < FLYING_LIKE_MIN_DISTANCE
+          ) {
+            pulseForPost(targetKey);
+            return;
+          }
+          const reached = fireFlyingLike({
+            from: origin,
+            to,
+            emoji: "❤️",
+            onArrive: () => pulseForPost(targetKey),
+          });
+          if (!reached) pulseForPost(targetKey);
+        };
+        if (from) {
+          launch(from);
+          return;
+        }
+        if (fallback === "button") {
+          // A button tap without coordinates starts and ends on the button:
+          // a pulse, not a contrived zero-length flight.
+          launch(to);
+          return;
+        }
+        measureViewInWindow(mediaRef.current, (mediaRect) => {
+          launch(mediaRect ? centerOfFlyingLikeRect(mediaRect) : null);
+        });
+      });
       return applied;
     },
-    [onLike],
+    [onLike, pulseForPost, reducedMotion],
   );
   const swipedAtRef = useRef(0);
   const callbacksRef = useRef({ post, onLike: triggerLike, onSkip, canLike });
@@ -682,12 +806,19 @@ function FeedPostCard({
   const likeIndicator = useSharedValue(0);
   const skipIndicator = useSharedValue(0);
   const swipeEnabled = post.media.length <= 1;
-  const handleSwipeLike = useCallback(() => {
-    swipedAtRef.current = Date.now();
-    const current = callbacksRef.current;
-    if (!current.canLike) return;
-    if (current.onLike(current.post, true)) tapMedium();
-  }, []);
+  const handleSwipeLike = useCallback(
+    (absoluteX?: number, absoluteY?: number) => {
+      swipedAtRef.current = Date.now();
+      const current = callbacksRef.current;
+      if (!current.canLike) return;
+      const from =
+        Number.isFinite(absoluteX) && Number.isFinite(absoluteY)
+          ? { x: absoluteX as number, y: absoluteY as number }
+          : undefined;
+      if (current.onLike(current.post, true, from)) tapMedium();
+    },
+    [],
+  );
   const handleSwipeSkip = useCallback(() => {
     swipedAtRef.current = Date.now();
     tapLight();
@@ -738,7 +869,9 @@ function FeedPostCard({
             });
           }
           if (intent === "like") {
-            if (canLike) runOnJS(handleSwipeLike)();
+            if (canLike) {
+              runOnJS(handleSwipeLike)(event.absoluteX, event.absoluteY);
+            }
           } else if (intent === "skip") {
             runOnJS(handleSwipeSkip)();
           }
@@ -795,10 +928,22 @@ function FeedPostCard({
     tapMedium();
     onOpenActions(post);
   }, [onOpenActions, post]);
-  const handleLikePress = useCallback(() => {
-    if (!likeSupported) return;
-    if (triggerLike(post, !liked)) tapLight();
-  }, [likeSupported, liked, post, triggerLike]);
+  const handleLikePress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (!likeSupported) return;
+      if (
+        triggerLike(
+          post,
+          !liked,
+          pointFromFeedEvent(event),
+          "button",
+        )
+      ) {
+        tapLight();
+      }
+    },
+    [likeSupported, liked, post, triggerLike],
+  );
   const handleSendPress = useCallback(() => {
     tapLight();
     onSend(post);
@@ -890,33 +1035,35 @@ function FeedPostCard({
         </Pressable>
 
         {firstMedia ? (
-          post.media.length > 1 ? (
-            <MediaCarousel
-              post={post}
-              media={post.media}
-              cardWidth={cardWidth}
-              visible={visible}
-              downloadPolicy={downloadPolicy}
-              network={network}
-              likeEnabled={canLike}
-              onOpenMedia={safeOpenMedia}
-              onOpenActions={onOpenActions}
-              onLike={triggerLike}
-            />
-          ) : (
-            <SingleMedia
-              post={post}
-              media={firstMedia}
-              cardWidth={cardWidth}
-              visible={visible}
-              downloadPolicy={downloadPolicy}
-              network={network}
-              likeEnabled={canLike}
-              onOpenMedia={safeOpenMedia}
-              onOpenActions={onOpenActions}
-              onLike={triggerLike}
-            />
-          )
+          <View ref={mediaRef} collapsable={false}>
+            {post.media.length > 1 ? (
+              <MediaCarousel
+                post={post}
+                media={post.media}
+                cardWidth={cardWidth}
+                visible={visible}
+                downloadPolicy={downloadPolicy}
+                network={network}
+                likeEnabled={canLike}
+                onOpenMedia={safeOpenMedia}
+                onOpenActions={onOpenActions}
+                onLike={triggerLike}
+              />
+            ) : (
+              <SingleMedia
+                post={post}
+                media={firstMedia}
+                cardWidth={cardWidth}
+                visible={visible}
+                downloadPolicy={downloadPolicy}
+                network={network}
+                likeEnabled={canLike}
+                onOpenMedia={safeOpenMedia}
+                onOpenActions={onOpenActions}
+                onLike={triggerLike}
+              />
+            )}
+          </View>
         ) : null}
 
         <View style={styles.cardBody}>
@@ -946,6 +1093,8 @@ function FeedPostCard({
           <View style={styles.actionsRow}>
             {canLike ? (
               <Pressable
+                ref={likeButtonRef}
+                collapsable={false}
                 accessibilityRole="button"
                 accessibilityLabel={t(
                   liked
@@ -1324,6 +1473,15 @@ export function ExperimentalFeedView({
   const savingRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSendRef = useRef<FeedPost | null>(null);
+  const pendingLikeRef = useRef<FeedPost | null>(null);
+  const cardTargetsRef = useRef(new Map<string, FeedCardTargets>());
+  const registerCardTargets = useCallback(
+    (key: string, targets: FeedCardTargets | null) => {
+      if (targets) cardTargetsRef.current.set(key, targets);
+      else cardTargetsRef.current.delete(key);
+    },
+    [],
+  );
   const applyLikeRef = useRef<(post: FeedPost, desired: boolean) => boolean>(
     () => false,
   );
@@ -1963,6 +2121,7 @@ export function ExperimentalFeedView({
     setActionsPost(null);
     setSendTarget(null);
     pendingSendRef.current = null;
+    pendingLikeRef.current = null;
     likeGenerationRef.current += 1;
     likeRequestsRef.current.clear();
     likeUnsupportedRef.current = false;
@@ -2010,6 +2169,7 @@ export function ExperimentalFeedView({
       setActionsPost(null);
       setSendTarget(null);
       pendingSendRef.current = null;
+      pendingLikeRef.current = null;
       savingRef.current.clear();
       setSavingKeys(new Set());
     });
@@ -2128,6 +2288,7 @@ export function ExperimentalFeedView({
   ).current;
 
   const openActions = useCallback((post: FeedPost) => {
+    pendingLikeRef.current = null;
     setActionsPost(post);
   }, []);
   const closeActions = useCallback(() => setActionsPost(null), []);
@@ -2156,11 +2317,47 @@ export function ExperimentalFeedView({
     [actionsPost, showToast, t],
   );
 
+  const firePendingFeedLike = useCallback((post: FeedPost) => {
+    const key = feedPostKey(post);
+    const targets = cardTargetsRef.current.get(key);
+    if (!targets || !targets.likeButton) return;
+    measureViewInWindow(targets.likeButton, (buttonRect) => {
+      if (!buttonRect) return;
+      const to = centerOfFlyingLikeRect(buttonRect);
+      const launch = (origin: FlyingLikePoint | null) => {
+        if (
+          !origin ||
+          flyingLikeDistance(origin, to) < FLYING_LIKE_MIN_DISTANCE
+        ) {
+          targets.pulse();
+          return;
+        }
+        const reached = fireFlyingLike({
+          from: origin,
+          to,
+          emoji: "❤️",
+          onArrive: () => targets.pulse(),
+        });
+        if (!reached) targets.pulse();
+      };
+      measureViewInWindow(targets.media, (mediaRect) => {
+        launch(
+          mediaRect
+            ? centerOfFlyingLikeRect(mediaRect)
+            : { x: to.x, y: Math.max(0, to.y - 160) },
+        );
+      });
+    });
+  }, []);
+
   const handleActionsClosed = useCallback(() => {
+    const pendingLike = pendingLikeRef.current;
+    pendingLikeRef.current = null;
+    if (pendingLike && !reducedMotion) firePendingFeedLike(pendingLike);
     const pending = pendingSendRef.current;
     pendingSendRef.current = null;
     if (pending) setSendTarget(pending);
-  }, []);
+  }, [firePendingFeedLike, reducedMotion]);
 
   const handleSent = useCallback(
     (title: string | null) => {
@@ -2389,6 +2586,7 @@ export function ExperimentalFeedView({
           onSend={handleSendPost}
           onSave={handleSavePost}
           onSkip={skipPost}
+          registerTargets={registerCardTargets}
         />
       );
     },
@@ -2406,6 +2604,7 @@ export function ExperimentalFeedView({
       network,
       openActions,
       openMedia,
+      registerCardTargets,
       savingKeys,
       skipPost,
       visibleKeys,
@@ -2649,8 +2848,18 @@ export function ExperimentalFeedView({
           ? t("experimental.actions.unlike")
           : t("experimental.actions.like"),
         onPress: () => {
+          const target = actionPost;
           setActionsPost(null);
-          applyLike(actionPost, !actionLiked);
+          const accepted = applyLike(target, !actionLiked);
+          if (accepted && !actionLiked) {
+            if (reducedMotion) {
+              cardTargetsRef.current.get(feedPostKey(target))?.pulse();
+            } else {
+              pendingLikeRef.current = target;
+            }
+          } else {
+            pendingLikeRef.current = null;
+          }
         },
       });
     }

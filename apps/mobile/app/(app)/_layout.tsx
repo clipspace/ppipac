@@ -6,6 +6,7 @@ import { AvatarViewerProvider } from "@/components/avatar-viewer";
 import { BootScreen } from "@/components/boot-screen";
 import { AuthRedirect } from "@/components/error-boundary";
 import { InAppNotice } from "@/components/in-app-notice";
+import { FlyingLikeOverlay } from "@/components/flying-like-overlay";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute, isSharePathname } from "@/lib/auth-route";
@@ -123,6 +124,7 @@ export default function WorkspaceLayout() {
         <AppDock />
         <InAppNotice />
         <ReactionBurst />
+        <FlyingLikeOverlay />
       </View>
     </AvatarViewerProvider>
   );

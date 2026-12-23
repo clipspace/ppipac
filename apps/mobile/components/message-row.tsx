@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentRef,
 } from "react";
 import {
   I18nManager,
@@ -63,11 +64,25 @@ import {
   shouldPulseOwnHeart,
 } from "@/lib/reaction-feedback";
 import {
-  fireReactionBurst,
+  anchorFromRect,
   forgetReactionBubbleRect,
   rememberReactionBubbleRect,
   type ReactionSide,
 } from "@/lib/reaction-burst";
+import {
+  centerOfFlyingLikeRect,
+  fireFlyingLike,
+  flyingLikeDistance,
+  FLYING_LIKE_MIN_DISTANCE,
+  forgetReactionChipRect,
+  isValidFlyingLikePoint,
+  pulseReactionChip,
+  rememberReactionChipRect,
+  subscribeReactionChipPulse,
+  subscribeReactionChipRects,
+  type FlyingLikePoint,
+} from "@/lib/flying-like";
+import { measureViewInWindow } from "@/lib/measure-view";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   createMeasureCache,
@@ -124,10 +139,7 @@ import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
 import { MediaView } from "./media-view";
-import {
-  fireReactionBurstFromView,
-  type ReactionBurstViewHandle,
-} from "@/components/reaction-burst";
+import { type ReactionBurstViewHandle } from "@/components/reaction-burst";
 import { PollCard } from "./poll-card";
 import { LinkPreviewCard } from "./link-preview-card";
 import { InstagramPostViewer } from "./instagram-post-viewer";
@@ -227,6 +239,25 @@ const REACTION_EXIT = ZoomOut.duration(motion.duration.press);
 const NO_NEW_REACTION_KEYS: ReadonlySet<string> = new Set();
 /** Extra bottom padding a text bubble reserves for the overlapping chip band. */
 const REACTION_BUBBLE_PADDING = 16;
+/** How long a pending flight waits for its chip to report a rect. */
+const CHIP_FLIGHT_FALLBACK_MS = 100;
+
+interface PendingLikeFlight {
+  messageId: string;
+  emojiKey: string;
+  emoji: string;
+  from: FlyingLikePoint | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function pointFromPressEvent(
+  event?: GestureResponderEvent,
+): FlyingLikePoint | null {
+  const native = event?.nativeEvent;
+  if (!native) return null;
+  const point = { x: native.pageX, y: native.pageY };
+  return isValidFlyingLikePoint(point) ? point : null;
+}
 
 /** Where the time/tick row sits relative to the text. */
 type TimePlacement = BubbleTimePlacement;
@@ -704,6 +735,8 @@ function ReactionChip({
   hint,
   pop,
   reduced,
+  messageId,
+  emojiKey,
   onPress,
 }: {
   glyph: string;
@@ -714,9 +747,30 @@ function ReactionChip({
   hint?: string;
   pop: boolean;
   reduced: boolean;
+  messageId: string;
+  emojiKey: string;
   onPress: (event: GestureResponderEvent) => void;
 }) {
   const scale = useSharedValue(pop ? CHIP_POP_SCALE : 1);
+  const chipRef = useRef<ComponentRef<typeof View>>(null);
+  const ownerRef = useRef({ messageId, emojiKey });
+  ownerRef.current = { messageId, emojiKey };
+  const measureChip = useCallback(() => {
+    if (!messageId || !emojiKey) return;
+    const ownerId = messageId;
+    const ownerKey = emojiKey;
+    measureViewInWindow(chipRef.current, (rect) => {
+      if (!rect) return;
+      // Ignore a late measure from a recycled row's previous message.
+      if (
+        ownerRef.current.messageId !== ownerId ||
+        ownerRef.current.emojiKey !== ownerKey
+      ) {
+        return;
+      }
+      rememberReactionChipRect(ownerId, ownerKey, rect);
+    });
+  }, [emojiKey, messageId]);
   useEffect(() => {
     if (!pop || reduced) {
       scale.value = 1;
@@ -737,11 +791,44 @@ function ReactionChip({
     cancelAnimation(scale);
     scale.value = 1;
   }, [reduced, scale]);
+  // Report the chip's window rect whenever it mounts or its contents change
+  // (count/mine), so a flying heart aimed at this chip can land on it.
+  useEffect(() => {
+    measureChip();
+  }, [count, glyph, measureChip, mine]);
+  useEffect(() => {
+    if (!messageId || !emojiKey) return;
+    return () => {
+      forgetReactionChipRect(messageId, emojiKey);
+    };
+  }, [emojiKey, messageId]);
+  // The overlay calls this when a flying heart reaches the chip.
+  useEffect(() => {
+    if (!messageId || !emojiKey) return;
+    return subscribeReactionChipPulse(messageId, emojiKey, () => {
+      if (reduced) {
+        cancelAnimation(scale);
+        scale.value = 1;
+        return;
+      }
+      cancelAnimation(scale);
+      scale.value = withSequence(
+        withTiming(CHIP_POP_PEAK, {
+          duration: CHIP_POP_OUT_MS,
+          easing: Easing.out(Easing.cubic),
+        }),
+        withSpring(1, CHIP_POP_SPRING),
+      );
+    });
+  }, [emojiKey, messageId, reduced, scale]);
   const popStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
   return (
     <Animated.View
+      ref={chipRef}
+      collapsable={false}
+      onLayout={measureChip}
       exiting={reduced ? undefined : REACTION_EXIT}
       style={popStyle}
     >
@@ -835,6 +922,12 @@ export const MessageRow = memo(function MessageRow({
   );
   const doubleTapRef = useRef(createDoubleTapDetector());
   const bubbleRef = useRef<ReactionBurstViewHandle>(null);
+  const pendingLikeRef = useRef<PendingLikeFlight | null>(null);
+  const cancelPendingLikeFlight = useCallback(() => {
+    const pending = pendingLikeRef.current;
+    if (pending?.timer) clearTimeout(pending.timer);
+    pendingLikeRef.current = null;
+  }, []);
   /** The reply side mirrors with the layout; nothing below hard-codes "right". */
   const direction: TextDirection = I18nManager.isRTL ? "rtl" : "ltr";
   const side = replySide(direction);
@@ -845,7 +938,9 @@ export const MessageRow = memo(function MessageRow({
   useLayoutEffect(() => {
     // A recycled cell must not inherit an armed first tap from its old message.
     doubleTapRef.current.reset();
-  }, [measureKey]);
+    cancelPendingLikeFlight();
+  }, [cancelPendingLikeFlight, measureKey]);
+  useEffect(() => cancelPendingLikeFlight, [cancelPendingLikeFlight]);
   /** Physical px the row is drawn to the side of rest; always 0 off the reply side. */
   const replyOffset = useSharedValue(0);
   /** One buzz per gesture: crossing the threshold back and forth must not hum twice. */
@@ -1219,6 +1314,92 @@ export const MessageRow = memo(function MessageRow({
 
   const messageIdRef = useRef(message.id);
   messageIdRef.current = message.id;
+  /** Stable across the optimistic local:* → saved UUID reconcile. */
+  const flightKeyRef = useRef(measureKey);
+  flightKeyRef.current = measureKey;
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
+
+  /** Fly from `from` (or the bubble centre) to `to`, pulsing the chip on arrival. */
+  const firePendingLike = useCallback((pending: PendingLikeFlight, to: FlyingLikePoint) => {
+    if (reducedRef.current) return;
+    if (flightKeyRef.current !== pending.messageId) return;
+    if (!isValidFlyingLikePoint(to)) return;
+    const launch = (from: FlyingLikePoint | null) => {
+      if (reducedRef.current) return;
+      if (flightKeyRef.current !== pending.messageId) return;
+      if (!from || flyingLikeDistance(from, to) < FLYING_LIKE_MIN_DISTANCE) {
+        pulseReactionChip(pending.messageId, pending.emojiKey);
+        return;
+      }
+      const reached = fireFlyingLike({
+        from,
+        to,
+        emoji: pending.emoji,
+        onArrive: () => pulseReactionChip(pending.messageId, pending.emojiKey),
+      });
+      if (!reached) pulseReactionChip(pending.messageId, pending.emojiKey);
+    };
+    if (pending.from) {
+      launch(pending.from);
+      return;
+    }
+    measureViewInWindow(bubbleRef.current, (rect) => {
+      launch(rect ? centerOfFlyingLikeRect(rect) : null);
+    });
+  }, []);
+
+  /** Arm a chip-targeted flight on an accepted own-reaction add. */
+  const scheduleLikeFlight = useCallback(
+    (emoji: string, from: FlyingLikePoint | null) => {
+      if (reducedRef.current) return;
+      const messageId = flightKeyRef.current;
+      if (!messageId) return;
+      cancelPendingLikeFlight();
+      const pending: PendingLikeFlight = {
+        messageId,
+        emojiKey: reactionEmojiKey(emoji),
+        emoji,
+        from: from && isValidFlyingLikePoint(from) ? from : null,
+        timer: null,
+      };
+      pending.timer = setTimeout(() => {
+        if (pendingLikeRef.current !== pending) return;
+        pendingLikeRef.current = null;
+        // The chip never reported a rect: land on the bubble's bottom corner.
+        measureViewInWindow(bubbleRef.current, (rect) => {
+          if (flightKeyRef.current !== pending.messageId) return;
+          if (!rect) {
+            pulseReactionChip(pending.messageId, pending.emojiKey);
+            return;
+          }
+          firePendingLike(pending, anchorFromRect(rect, burstSide));
+        });
+      }, CHIP_FLIGHT_FALLBACK_MS);
+      pendingLikeRef.current = pending;
+    },
+    [burstSide, cancelPendingLikeFlight, firePendingLike],
+  );
+
+  useEffect(
+    () =>
+      subscribeReactionChipRects((messageId, emojiKey, rect) => {
+        const pending = pendingLikeRef.current;
+        if (!pending) return;
+        if (
+          pending.messageId !== messageId ||
+          pending.emojiKey !== emojiKey ||
+          flightKeyRef.current !== messageId
+        ) {
+          return;
+        }
+        if (pending.timer) clearTimeout(pending.timer);
+        pendingLikeRef.current = null;
+        firePendingLike(pending, centerOfFlyingLikeRect(rect));
+      }),
+    [firePendingLike],
+  );
+
   const rememberBubbleRect = useCallback(() => {
     const view = bubbleRef.current;
     const id = message.id;
@@ -1260,13 +1441,13 @@ export const MessageRow = memo(function MessageRow({
   }, [caption, onActions]);
 
   /**
-   * Run the toggle once and fire haptic/burst only when it was accepted. A
+   * Run the toggle once and fire haptic/flight only when it was accepted. A
    * synchronous `false` (offline, unsupported, signed out) means the parent
    * never applied the optimistic reaction, so nothing celebrates. A Promise is
    * the accepted optimistic path; a later network rollback restores the chip.
    */
   const applyReaction = useCallback(
-    (emoji: string, celebrate: boolean, burst: () => void): boolean => {
+    (emoji: string, celebrate: boolean, from?: FlyingLikePoint | null): boolean => {
       if (!onToggleReaction) return false;
       let outcome: boolean | Promise<boolean> | void;
       try {
@@ -1283,10 +1464,14 @@ export const MessageRow = memo(function MessageRow({
         void (outcome as Promise<boolean>).catch(() => {});
       }
       tapLight();
-      if (celebrate) burst();
+      if (celebrate) {
+        scheduleLikeFlight(emoji, from ?? null);
+      } else {
+        cancelPendingLikeFlight();
+      }
       return true;
     },
-    [message, onToggleReaction],
+    [cancelPendingLikeFlight, message, onToggleReaction, scheduleLikeFlight],
   );
 
   // Must run unconditionally: a system/placeholder row below returns early, and
@@ -1605,13 +1790,7 @@ export const MessageRow = memo(function MessageRow({
         if (event.nativeEvent.actionName === "activate" && canReply) onReply(message);
         if (event.nativeEvent.actionName === "react" && canQuickReact) {
           const adding = !hearted;
-          applyReaction(QUICK_REACTION_EMOJI, adding, () => {
-            fireReactionBurstFromView(
-              bubbleRef.current,
-              QUICK_REACTION_EMOJI,
-              burstSide,
-            );
-          });
+          applyReaction(QUICK_REACTION_EMOJI, adding, null);
         }
         if (event.nativeEvent.actionName === "actions") openActions();
       }}
@@ -1665,15 +1844,13 @@ export const MessageRow = memo(function MessageRow({
           // starts on the bubble cancels the press and never arms the heart.
           onPress={
             canQuickReact && !hearted
-              ? () => {
+              ? (event) => {
                   if (!doubleTapRef.current.register(Date.now())) return;
-                  applyReaction(QUICK_REACTION_EMOJI, true, () => {
-                    fireReactionBurstFromView(
-                      bubbleRef.current,
-                      QUICK_REACTION_EMOJI,
-                      burstSide,
-                    );
-                  });
+                  applyReaction(
+                    QUICK_REACTION_EMOJI,
+                    true,
+                    pointFromPressEvent(event),
+                  );
                 }
               : undefined
           }
@@ -2118,23 +2295,11 @@ export const MessageRow = memo(function MessageRow({
                     }
                     pop={!reduced && addedReactionKeys.has(chipKey)}
                     reduced={reduced}
+                    messageId={measureKey}
+                    emojiKey={chipKey}
                     onPress={(event) => {
-                      const { pageX, pageY } = event.nativeEvent;
-                      const anchor =
-                        Number.isFinite(pageX) && Number.isFinite(pageY)
-                          ? { x: pageX, y: pageY }
-                          : null;
-                      applyReaction(group.emoji, !group.mine, () => {
-                        if (anchor) {
-                          fireReactionBurst(anchor, group.emoji);
-                        } else {
-                          fireReactionBurstFromView(
-                            bubbleRef.current,
-                            group.emoji,
-                            burstSide,
-                          );
-                        }
-                      });
+                      const anchor = pointFromPressEvent(event);
+                      applyReaction(group.emoji, !group.mine, anchor);
                     }}
                   />
                 );
