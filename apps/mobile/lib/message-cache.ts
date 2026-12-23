@@ -965,12 +965,14 @@ export function patchMessageInPlace(
   data: MessagePages,
   target: Pick<BetaMessage, "id" | "client_id">,
   patch: Partial<BetaMessage>,
+  onlyStatuses?: readonly DeliveryStatus[],
 ): MessagePages {
   const clientId = messageClientId(target);
   let changed = false;
   const pages = data.pages.map((page) => {
     let pageChanged = false;
     const messages = page.messages.map((message) => {
+      if (onlyStatuses && !onlyStatuses.includes(message.status)) return message;
       const matches =
         message.id === target.id ||
         (clientId !== null && messageClientId(message) === clientId);

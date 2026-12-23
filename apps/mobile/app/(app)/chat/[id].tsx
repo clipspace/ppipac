@@ -1880,6 +1880,15 @@ export default function ConversationScreen() {
             const clientId = captionTarget
               ? captionTarget.clientId
               : (latest.client_id ?? createClientId());
+            // For caption retries the posted client_id belongs to the media
+            // row; the caption row is identified by its own id/client_id.
+            const retryIdentityClientId = captionTarget
+              ? latest.client_id
+              : (latest.client_id ?? clientId);
+            const retryIdentity = {
+              id: latest.id,
+              client_id: retryIdentityClientId,
+            };
             const data = readMessagePages(
               queryClient.getQueryData(queryKeys.messages(chatId)),
             );
@@ -1890,13 +1899,21 @@ export default function ConversationScreen() {
             if (data) {
               queryClient.setQueryData(
                 queryKeys.messages(chatId),
-                patchMessageInPlace(data, latest, pendingPatch),
+                patchMessageInPlace(data, retryIdentity, pendingPatch, [
+                  "failed",
+                  "pending",
+                ]),
               );
             }
             setJumpMessages((current) =>
-              current.some((entry) => entry.id === latest.id)
+              current.some(
+                (entry) =>
+                  entry.id === latest.id &&
+                  (entry.status === "failed" || entry.status === "pending"),
+              )
                 ? current.map((entry) =>
-                    entry.id === latest.id
+                    entry.id === latest.id &&
+                    (entry.status === "failed" || entry.status === "pending")
                       ? { ...entry, ...pendingPatch }
                       : entry,
                   )
@@ -2048,18 +2065,22 @@ export default function ConversationScreen() {
               const current = readMessagePages(
                 queryClient.getQueryData(queryKeys.messages(chatId)),
               );
+              let reconciled = false;
               if (current) {
                 // An echo may have swapped the row onto a new server id while
                 // the request was failing. Only mark a still-pending row
                 // failed; never downgrade an already sent/delivered row.
-                const pendingRow = current.pages
+                const matching = current.pages
                   .flatMap((page) => page.messages)
-                  .find(
+                  .filter(
                     (item) =>
-                      (item.id === latest.id ||
-                        messageClientId(item) === clientId) &&
-                      item.status === "pending",
+                      item.id === latest.id ||
+                      (retryIdentityClientId !== null &&
+                        messageClientId(item) === retryIdentityClientId),
                   );
+                const pendingRow = matching.find(
+                  (item) => item.status === "pending",
+                );
                 if (pendingRow) {
                   queryClient.setQueryData(
                     queryKeys.messages(chatId),
@@ -2067,18 +2088,34 @@ export default function ConversationScreen() {
                       status: "failed",
                     }),
                   );
+                } else if (
+                  matching.some(
+                    (item) =>
+                      item.status === "sent" ||
+                      item.status === "delivered" ||
+                      item.status === "read",
+                  )
+                ) {
+                  reconciled = true;
                 }
               }
               setJumpMessages((existing) =>
-                existing.some((entry) => entry.id === latest.id)
+                existing.some(
+                  (entry) =>
+                    entry.id === latest.id &&
+                    (entry.status === "pending" ||
+                      entry.status === "failed"),
+                )
                   ? existing.map((entry) =>
-                      entry.id === latest.id
+                      entry.id === latest.id &&
+                      (entry.status === "pending" ||
+                        entry.status === "failed")
                         ? { ...entry, status: "failed" }
                         : entry,
                     )
                   : existing,
               );
-              setError(describeError(cause));
+              if (!reconciled) setError(describeError(cause));
             }
           } finally {
             markRetrying(false);
@@ -2705,7 +2742,9 @@ export default function ConversationScreen() {
           showSeenBy={itemMessages.some((entry) => entry.id === latestSeenById)}
           accountBacked={pollVotingAccount}
           captionRetryable={
-            item.kind === "message" && retryableCaptionIds.has(primary.id)
+            captionMessage
+              ? retryableCaptionIds.has(captionMessage.id)
+              : item.kind === "message" && retryableCaptionIds.has(primary.id)
           }
           retrying={
             retryingKeys.has(retryLatchKey(primary)) ||

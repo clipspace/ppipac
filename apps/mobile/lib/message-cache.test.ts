@@ -1297,6 +1297,40 @@ describe("duplicate reconciliation", () => {
     expect(patched.pages[0]!.messages[0]!.status).toBe("failed");
   });
 
+  it("restricts retry status patches so a sent duplicate is not downgraded", () => {
+    const sent = outgoing("server-sent", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello",
+    });
+    const failed = outgoing("server-failed", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "hello",
+    });
+    const data = {
+      pages: [
+        {
+          messages: [sent, failed],
+          has_more: false,
+          next_cursor: null,
+        },
+      ],
+      pageParams: [null],
+    } as MessagePages;
+    const patched = patchMessageInPlace(
+      data,
+      { id: failed.id, client_id: "cid-1" },
+      { status: "pending" },
+      ["failed", "pending"],
+    );
+    const rows = patched.pages[0]!.messages;
+    expect(rows.find((row) => row.id === "server-sent")?.status).toBe("sent");
+    expect(rows.find((row) => row.id === "server-failed")?.status).toBe(
+      "pending",
+    );
+  });
+
   it("merges duplicate linked media rows by media group but keeps caption linked", () => {
     const firstMedia = outgoing("server-m1", {
       client_id: "cid-media",
