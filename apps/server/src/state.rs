@@ -41,6 +41,8 @@ pub struct AppState {
     pub fcm: Option<Arc<crate::push::Fcm>>,
     /// Coalesced push delivery (ntfy + FCM) with per-chat rate limiting.
     pub push: crate::push::PushDispatcher,
+    /// Short-lived per-bridge directory-search results for "New chat".
+    pub directory_cache: Arc<std::sync::Mutex<crate::directory::DirectoryCache>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -132,6 +134,9 @@ impl AppState {
             local: Arc::new(crate::local::LocalQueue::default()),
             fcm,
             push,
+            directory_cache: Arc::new(std::sync::Mutex::new(
+                crate::directory::DirectoryCache::new(),
+            )),
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -162,6 +167,7 @@ impl AppState {
             local: Arc::clone(&self.local),
             fcm: self.fcm.clone(),
             push: self.push.clone(),
+            directory_cache: Arc::clone(&self.directory_cache),
         }
     }
 

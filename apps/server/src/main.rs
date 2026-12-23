@@ -11,6 +11,7 @@ mod caption_split;
 mod config;
 mod crypto;
 mod db;
+mod directory;
 mod downloads;
 mod engine;
 mod error;

@@ -120,6 +120,25 @@ impl AppError {
         Self::new(StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
     }
 
+    /// The upstream bridge/source is rate limiting requests. Uses the stable
+    /// name shared with the bridge error envelopes (`rate_limited`).
+    #[must_use]
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
+    }
+
+    /// The source cannot start a direct chat (for example Facebook Graph or a
+    /// Telegram bot for an unknown chat). 422 keeps the envelope distinct from
+    /// malformed input (400) and a server fault (500).
+    #[must_use]
+    pub fn unsupported_source(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_source",
+            message,
+        )
+    }
+
     #[must_use]
     pub fn not_implemented(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", message)

@@ -36,11 +36,13 @@ use uuid::Uuid;
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
     propagate_chat_mute, AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
-    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeGroupMetadata,
-    BridgeMedia, BridgeStatus, MuteResult, SendMessageRequest,
+    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeDirectChatRequest,
+    BridgeDirectoryContact, BridgeGroupMetadata, BridgeMedia, BridgeStatus, MuteResult,
+    SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
+use crate::directory::{query_rank, DirectoryCacheKey};
 use crate::engine::ActionServices;
 use crate::error::AppError;
 use crate::mentions::{
@@ -146,6 +148,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/instagram/media", get(instagram_media))
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
+        .route("/chats/direct/start", post(start_direct_chat))
         .route(
             "/chats/direct/from-message",
             post(open_direct_chat_from_message),
@@ -186,6 +189,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/chats/{id}/snooze",
             post(snooze_chat).delete(unsnooze_chat),
         )
+        .route("/directory/search", get(search_directory))
         .route("/search", get(search_messages))
         .route(
             "/push/tokens",
@@ -1695,55 +1699,59 @@ struct SmsChatInput {
     phone: String,
 }
 
+async fn find_or_create_sms_chat(
+    storage: &UserStorage,
+    raw_phone: &str,
+) -> Result<(Chat, bool), AppError> {
+    let phone = crate::sms::validate_sms_e164(raw_phone)?;
+    let contact_name = storage.sms_contact_name(&phone).await?;
+    if let Some(chat) = storage
+        .find_direct_chat_by_remote_id_scoped(&phone, Source::Sms, None)
+        .await?
+    {
+        if let Some(name) = contact_name
+            .as_deref()
+            .filter(|name| chat.title.trim() == phone && name.trim() != phone)
+        {
+            let updated = storage
+                .update_chat_meta(
+                    chat.id,
+                    Some(name),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+            return Ok((updated, false));
+        }
+        return Ok((chat, false));
+    }
+    let title = contact_name.unwrap_or_else(|| phone.clone());
+    let (chat, created) = storage
+        .upsert_chat_created(NewChat {
+            id: None,
+            remote_id: Some(phone),
+            title,
+            kind: ChatKind::Direct,
+            avatar_url: None,
+            source: Source::Sms,
+            account_id: None,
+        })
+        .await?;
+    Ok((chat, created))
+}
+
 async fn create_sms_chat(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
     Json(input): Json<SmsChatInput>,
 ) -> Result<Json<Value>, AppError> {
-    let phone = crate::sms::validate_sms_e164(&input.phone)?;
     let storage = state.storage_for(&session.user).await?;
-    let contact_name = storage.sms_contact_name(&phone).await?;
-    let chat = match storage
-        .find_direct_chat_by_remote_id_scoped(&phone, Source::Sms, None)
-        .await?
-    {
-        Some(chat) => {
-            if let Some(name) = contact_name
-                .as_deref()
-                .filter(|name| chat.title.trim() == phone && name.trim() != phone)
-            {
-                storage
-                    .update_chat_meta(
-                        chat.id,
-                        Some(name),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await?
-            } else {
-                chat
-            }
-        }
-        None => {
-            let title = contact_name.unwrap_or_else(|| phone.clone());
-            storage
-                .upsert_chat(NewChat {
-                    id: None,
-                    remote_id: Some(phone),
-                    title,
-                    kind: ChatKind::Direct,
-                    avatar_url: None,
-                    source: Source::Sms,
-                    account_id: None,
-                })
-                .await?
-        }
-    };
+    let (chat, _created) = find_or_create_sms_chat(&storage, &input.phone).await?;
     let dto = broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok(Json(json!({"chat": dto})))
 }
@@ -3626,6 +3634,1069 @@ async fn open_direct_chat_from_message(
     Ok(Json(
         chat_dto(&state, session.user.id, &storage, direct_chat).await?,
     ))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Unified directory search and direct chat start                            */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Serialize)]
+struct DirectoryContactDto {
+    source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar_url: Option<String>,
+    existing_chat: bool,
+    action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DirectorySearchResponse {
+    status: &'static str,
+    query: String,
+    partial: bool,
+    contacts: Vec<DirectoryContactDto>,
+}
+
+#[derive(Debug, Clone)]
+struct DirectoryEntry {
+    source: Source,
+    account_id: Option<Uuid>,
+    remote_id: Option<String>,
+    user_id: Option<String>,
+    thread_id: Option<String>,
+    title: String,
+    username: Option<String>,
+    phone: Option<String>,
+    avatar_url: Option<String>,
+    existing_chat: bool,
+    action: &'static str,
+    chat_id: Option<Uuid>,
+    rank: u8,
+    recency: i64,
+    is_chat: bool,
+    /// Extra identifiers (WhatsApp LID aliases, thread ids) used only for
+    /// dedupe; never serialized.
+    match_ids: Vec<String>,
+}
+
+impl DirectoryEntry {
+    fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        let mut push = |value: Option<String>| {
+            if let Some(value) = value {
+                let value = value.trim().to_owned();
+                if !value.is_empty() && !ids.contains(&value) {
+                    ids.push(value);
+                }
+            }
+        };
+        push(self.remote_id.clone());
+        push(self.user_id.clone());
+        push(self.thread_id.clone());
+        push(self.chat_id.map(|id| id.to_string()));
+        for alias in &self.match_ids {
+            push(Some(alias.clone()));
+        }
+        ids
+    }
+
+    fn into_dto(self) -> DirectoryContactDto {
+        DirectoryContactDto {
+            source: self.source.as_str(),
+            account_id: self.account_id.map(|id| id.to_string()),
+            remote_id: self.remote_id,
+            user_id: self.user_id,
+            thread_id: self.thread_id,
+            title: self.title,
+            username: self.username,
+            phone: self.phone,
+            avatar_url: self.avatar_url,
+            existing_chat: self.existing_chat,
+            action: self.action,
+            chat_id: self.chat_id.map(|id| id.to_string()),
+        }
+    }
+}
+
+fn dir_account_key(account_id: Option<Uuid>) -> String {
+    account_id.map(|id| id.to_string()).unwrap_or_default()
+}
+
+#[derive(Default)]
+struct DirectoryAggregator {
+    entries: Vec<DirectoryEntry>,
+    exact: HashMap<(String, String, String), usize>,
+    by_source_id: HashMap<(String, String), Vec<usize>>,
+}
+
+impl DirectoryAggregator {
+    fn find_existing(&self, incoming: &DirectoryEntry) -> Option<usize> {
+        let source = incoming.source.as_str().to_owned();
+        let account = dir_account_key(incoming.account_id);
+        let ids = incoming.ids();
+        for id in &ids {
+            if let Some(&index) = self
+                .exact
+                .get(&(source.clone(), account.clone(), id.clone()))
+            {
+                return Some(index);
+            }
+        }
+        // A legacy (NULL-account) chat/contact is the same person when an
+        // account-scoped result carries the same id; merge instead of duping.
+        if incoming.account_id.is_some() {
+            for id in &ids {
+                if let Some(&index) = self.exact.get(&(source.clone(), String::new(), id.clone())) {
+                    return Some(index);
+                }
+            }
+        } else {
+            for id in &ids {
+                if let Some(indices) = self.by_source_id.get(&(source.clone(), id.clone())) {
+                    if let Some(&index) = indices
+                        .iter()
+                        .find(|&&index| self.entries[index].account_id.is_none())
+                    {
+                        return Some(index);
+                    }
+                    if let Some(&index) = indices.first() {
+                        return Some(index);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn register_keys(&mut self, index: usize) {
+        let source = self.entries[index].source.as_str().to_owned();
+        let account = dir_account_key(self.entries[index].account_id);
+        for id in self.entries[index].ids() {
+            self.exact
+                .entry((source.clone(), account.clone(), id.clone()))
+                .or_insert(index);
+            let indices = self.by_source_id.entry((source.clone(), id)).or_default();
+            if !indices.contains(&index) {
+                indices.push(index);
+            }
+        }
+    }
+
+    fn merge_into(&mut self, index: usize, incoming: DirectoryEntry) {
+        let existing = &mut self.entries[index];
+        for alias in incoming.match_ids {
+            if !alias.trim().is_empty() && !existing.match_ids.contains(&alias) {
+                existing.match_ids.push(alias);
+            }
+        }
+        if incoming.chat_id.is_some() && existing.chat_id.is_none() {
+            // A real local chat always wins over a directory-only result.
+            existing.chat_id = incoming.chat_id;
+            existing.existing_chat = true;
+            existing.action = "open";
+            existing.is_chat = true;
+            if incoming.remote_id.is_some() {
+                existing.remote_id = incoming.remote_id.clone();
+            }
+        } else if existing.chat_id.is_none() {
+            if existing.remote_id.is_none() {
+                existing.remote_id = incoming.remote_id.clone();
+            }
+            if existing.action != "open" && incoming.action == "open" {
+                existing.action = "open";
+            } else if existing.action == "create" && incoming.action == "existing_only" {
+                existing.action = "existing_only";
+            }
+        }
+        if !existing.is_chat && existing.account_id.is_none() && incoming.account_id.is_some() {
+            existing.account_id = incoming.account_id;
+        }
+        if existing.user_id.is_none() {
+            existing.user_id = incoming.user_id;
+        }
+        if existing.thread_id.is_none() {
+            existing.thread_id = incoming.thread_id;
+        }
+        if existing.username.is_none() {
+            existing.username = incoming.username;
+        }
+        if existing.phone.is_none() {
+            existing.phone = incoming.phone;
+        }
+        if existing.avatar_url.is_none() {
+            existing.avatar_url = incoming.avatar_url;
+        }
+        if existing.title.trim().is_empty()
+            || existing.title == "Unknown contact"
+            || existing.title == existing.remote_id.as_deref().unwrap_or("")
+        {
+            if !incoming.title.trim().is_empty() {
+                existing.title = incoming.title;
+            }
+        }
+        existing.existing_chat |= incoming.existing_chat;
+        if existing.chat_id.is_some() {
+            existing.action = "open";
+        }
+        existing.rank = existing.rank.min(incoming.rank);
+        existing.recency = existing.recency.max(incoming.recency);
+    }
+
+    fn add_or_merge(&mut self, entry: DirectoryEntry) -> usize {
+        if let Some(index) = self.find_existing(&entry) {
+            self.merge_into(index, entry);
+            self.register_keys(index);
+            index
+        } else {
+            let index = self.entries.len();
+            self.entries.push(entry);
+            self.register_keys(index);
+            index
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum DirectoryBridgeTarget {
+    Account { source: Source, account_id: Uuid },
+    LegacyWhatsapp { user_id: Uuid },
+}
+
+impl DirectoryBridgeTarget {
+    fn cache_key(&self) -> String {
+        match self {
+            Self::Account { source, account_id } => format!("{}:{account_id}", source.as_str()),
+            Self::LegacyWhatsapp { user_id } => format!("whatsapp:legacy:{user_id}"),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DirectorySearchQuery {
+    q: Option<String>,
+    source: Option<String>,
+    limit: Option<String>,
+}
+
+fn directory_trimmed(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn cleaned_identifier(
+    value: Option<String>,
+    max_chars: usize,
+    label: &str,
+) -> Result<Option<String>, AppError> {
+    let Some(value) = directory_trimmed(value) else {
+        return Ok(None);
+    };
+    if value.chars().count() > max_chars {
+        return Err(AppError::bad_request(format!(
+            "{label} must be at most {max_chars} characters"
+        )));
+    }
+    Ok(Some(value))
+}
+
+fn first_nonempty(values: &[&str]) -> String {
+    values
+        .iter()
+        .map(|value| value.trim())
+        .find(|value| !value.is_empty())
+        .unwrap_or("Unknown contact")
+        .to_owned()
+}
+
+#[allow(clippy::too_many_lines)]
+async fn search_directory(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<DirectorySearchQuery>,
+) -> Result<Json<DirectorySearchResponse>, AppError> {
+    let q = query.q.unwrap_or_default().trim().to_owned();
+    if q.chars().count() > 256 {
+        return Err(AppError::bad_request(
+            "search query must be at most 256 characters",
+        ));
+    }
+    let source = query
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            Source::parse(value).ok_or_else(|| AppError::bad_request("unknown source filter"))
+        })
+        .transpose()?;
+    let limit = match query
+        .limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None => 20_u32,
+        Some(raw) => raw
+            .parse::<u32>()
+            .map(|value| value.clamp(1, 50))
+            .map_err(|_| AppError::bad_request("limit must be an integer between 1 and 50"))?,
+    };
+
+    let user_id = session.user.id;
+    let storage = state.storage_for(&session.user).await?;
+    let accounts = state.db.list_bridge_accounts(user_id).await?;
+    let query_empty = q.is_empty();
+
+    // Connected WhatsApp accounts are only used to tag the global contact
+    // book when there is a single unambiguous owner.
+    let whatsapp_contact_account = {
+        let mut connected = accounts.iter().filter(|account| {
+            account.source == Source::Whatsapp && account.status == AccountStatus::Connected
+        });
+        match (connected.next(), connected.next()) {
+            (Some(account), None) => Some(account.id),
+            _ => None,
+        }
+    };
+
+    let mut aggregator = DirectoryAggregator::default();
+    let mut partial = false;
+
+    // 1. Existing local direct chats across every source.
+    let summaries = storage
+        .list_chats_with_last_message_filtered(source, None, true)
+        .await?;
+    for summary in summaries {
+        let chat = summary.chat;
+        if chat.kind != ChatKind::Direct
+            || chat.source == Source::Local
+            || crate::local::is_local_chat(&chat)
+        {
+            continue;
+        }
+        let remote_id = directory_trimmed(chat.remote_id.clone());
+        let (contact_name, contact_phone) = if let Some(remote) = remote_id.as_deref() {
+            storage
+                .direct_participant_identity(chat.id, remote, chat.account_id)
+                .await?
+        } else {
+            (None, None)
+        };
+        let mut alias_ids = Vec::new();
+        if chat.source == Source::Whatsapp {
+            if let Some(remote) = remote_id.as_deref() {
+                let (_, ids) = whatsapp_identity_group(&storage, remote, chat.account_id).await?;
+                for id in ids {
+                    if Some(id.as_str()) != remote_id.as_deref() && !alias_ids.contains(&id) {
+                        alias_ids.push(id);
+                    }
+                }
+            }
+        }
+        let phone = directory_trimmed(contact_phone).or_else(|| {
+            if chat.source == Source::Sms {
+                remote_id.clone()
+            } else {
+                remote_id.as_deref().and_then(whatsapp_person_phone)
+            }
+        });
+        let rank = if query_empty {
+            0
+        } else {
+            let mut rank = query_rank(
+                &q,
+                &[
+                    Some(chat.title.as_str()),
+                    contact_name.as_deref(),
+                    phone.as_deref(),
+                    remote_id.as_deref(),
+                ],
+            );
+            for alias in &alias_ids {
+                let alias_rank = query_rank(&q, &[Some(alias.as_str())]);
+                if let Some(alias_rank) = alias_rank {
+                    rank = Some(rank.map_or(alias_rank, |current| current.min(alias_rank)));
+                }
+            }
+            let Some(rank) = rank else {
+                continue;
+            };
+            rank
+        };
+        let title = if chat.title.trim().is_empty() {
+            first_nonempty(&[
+                phone.as_deref().unwrap_or(""),
+                remote_id.as_deref().unwrap_or(""),
+            ])
+        } else {
+            chat.title.trim().to_owned()
+        };
+        let recency = chat
+            .last_message_at
+            .map(|at| at.timestamp_millis())
+            .unwrap_or_else(|| chat.updated_at.timestamp_millis());
+        aggregator.add_or_merge(DirectoryEntry {
+            source: chat.source,
+            account_id: chat.account_id,
+            remote_id: remote_id.clone(),
+            user_id: None,
+            thread_id: None,
+            title,
+            username: None,
+            phone,
+            avatar_url: directory_trimmed(chat.avatar_url.clone()),
+            existing_chat: true,
+            action: "open",
+            chat_id: Some(chat.id),
+            rank,
+            recency,
+            is_chat: true,
+            match_ids: alias_ids,
+        });
+    }
+
+    // Empty query: recent direct chats only, no contact dump and no bridge I/O.
+    if query_empty {
+        aggregator.entries.sort_by(|left, right| {
+            right
+                .recency
+                .cmp(&left.recency)
+                .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
+                .then_with(|| left.source.as_str().cmp(right.source.as_str()))
+                .then_with(|| left.remote_id.cmp(&right.remote_id))
+        });
+        aggregator
+            .entries
+            .truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        return Ok(Json(DirectorySearchResponse {
+            status: "ok",
+            query: q,
+            partial: false,
+            contacts: aggregator
+                .entries
+                .into_iter()
+                .map(DirectoryEntry::into_dto)
+                .collect(),
+        }));
+    }
+
+    // 2. On-demand bridge directory search for connected accounts + legacy
+    //    WhatsApp session (bounded concurrency, cached briefly, errors partial).
+    let mut targets = Vec::new();
+    let source_allows = |candidate: Source| source.is_none_or(|filter| filter == candidate);
+    if source != Some(Source::Sms) && source != Some(Source::Local) {
+        for account in &accounts {
+            if account.status == AccountStatus::Connected
+                && source_allows(account.source)
+                && !matches!(account.source, Source::Sms | Source::Local)
+            {
+                targets.push(DirectoryBridgeTarget::Account {
+                    source: account.source,
+                    account_id: account.id,
+                });
+            }
+        }
+        if source_allows(Source::Whatsapp)
+            && state
+                .db
+                .get_whatsapp_status(user_id)
+                .await?
+                .is_some_and(|status| status.state == WhatsAppConnectionState::Connected)
+        {
+            targets.push(DirectoryBridgeTarget::LegacyWhatsapp { user_id });
+        }
+    }
+
+    let mut resolved: Vec<Option<Result<Vec<BridgeDirectoryContact>, crate::bridge::BridgeError>>> =
+        Vec::with_capacity(targets.len());
+    let mut pending = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        let key = DirectoryCacheKey::new(target.cache_key(), &q, limit);
+        let cached = state
+            .directory_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.get(&key));
+        if let Some(contacts) = cached {
+            resolved.push(Some(Ok(contacts)));
+        } else {
+            resolved.push(None);
+            pending.push((index, target.clone(), key));
+        }
+    }
+    if !pending.is_empty() {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+        let futures = pending.into_iter().map(|(index, target, key)| {
+            let state = Arc::clone(&state);
+            let semaphore = Arc::clone(&semaphore);
+            let query_text = q.clone();
+            async move {
+                let _permit = semaphore.acquire_owned().await.ok();
+                let call_target = target.clone();
+                let result = match call_target {
+                    DirectoryBridgeTarget::Account { source, account_id } => {
+                        state
+                            .bridge_for(source)
+                            .directory_search_account(account_id, &query_text, limit)
+                            .await
+                    }
+                    DirectoryBridgeTarget::LegacyWhatsapp { user_id } => {
+                        state
+                            .bridge
+                            .directory_search_session(user_id, &query_text, limit)
+                            .await
+                    }
+                };
+                (index, target, key, result)
+            }
+        });
+        for (index, _target, key, result) in futures_util::future::join_all(futures).await {
+            if let Ok(contacts) = &result {
+                if let Ok(mut cache) = state.directory_cache.lock() {
+                    cache.put(key, contacts.clone());
+                }
+            }
+            resolved[index] = Some(result);
+        }
+    }
+
+    for (target, slot) in targets.into_iter().zip(resolved) {
+        let Some(result) = slot else {
+            continue;
+        };
+        let contacts = match result {
+            Ok(contacts) => contacts,
+            Err(error) => {
+                partial = true;
+                let mapped: AppError = error.into();
+                tracing::debug!(code = mapped.code(), "directory bridge search failed");
+                continue;
+            }
+        };
+        let (source, account_id) = match target {
+            DirectoryBridgeTarget::Account { source, account_id } => (source, Some(account_id)),
+            DirectoryBridgeTarget::LegacyWhatsapp { .. } => (Source::Whatsapp, None),
+        };
+        for contact in contacts {
+            let remote_id = directory_trimmed(contact.remote_id);
+            let user_id_value = directory_trimmed(contact.user_id);
+            let thread_id = directory_trimmed(contact.thread_id);
+            let username = directory_trimmed(contact.username);
+            let phone = directory_trimmed(contact.phone);
+            let avatar_url = directory_trimmed(contact.avatar_url);
+            if remote_id.is_none()
+                && user_id_value.is_none()
+                && thread_id.is_none()
+                && username.is_none()
+                && phone.is_none()
+            {
+                continue;
+            }
+            let title = {
+                let raw_title = contact.title.trim();
+                if raw_title.is_empty() {
+                    first_nonempty(&[
+                        username.as_deref().unwrap_or(""),
+                        phone.as_deref().unwrap_or(""),
+                        remote_id.as_deref().unwrap_or(""),
+                        user_id_value.as_deref().unwrap_or(""),
+                    ])
+                } else {
+                    raw_title.to_owned()
+                }
+            };
+            let rank = query_rank(
+                &q,
+                &[
+                    Some(title.as_str()),
+                    username.as_deref(),
+                    phone.as_deref(),
+                    remote_id.as_deref(),
+                    user_id_value.as_deref(),
+                    thread_id.as_deref(),
+                ],
+            )
+            .unwrap_or(2);
+            let existing_network_chat = contact.existing_chat.unwrap_or(false);
+            let action = if source == Source::Facebook {
+                "existing_only"
+            } else {
+                "create"
+            };
+            aggregator.add_or_merge(DirectoryEntry {
+                source,
+                account_id,
+                remote_id,
+                user_id: user_id_value,
+                thread_id,
+                title,
+                username,
+                phone,
+                avatar_url,
+                existing_chat: existing_network_chat,
+                action,
+                chat_id: None,
+                rank,
+                recency: 0,
+                is_chat: false,
+                match_ids: Vec::new(),
+            });
+        }
+    }
+
+    // 3. Stored WhatsApp contacts (the table is WhatsApp-only and has no
+    //    account column), labelled whatsapp and merged into bridge/chat hits.
+    if source_allows(Source::Whatsapp) {
+        let contacts = storage.list_contacts().await?;
+        for contact in contacts {
+            let Some(remote_id) = directory_trimmed(Some(contact.id.clone())) else {
+                continue;
+            };
+            // `Contact.id` falls back to the local row id when the sync had no
+            // remote id; such a row cannot start or dedupe a WhatsApp chat.
+            if Uuid::parse_str(&remote_id).is_ok() {
+                continue;
+            }
+            let name = directory_trimmed(contact.name);
+            let nickname = directory_trimmed(contact.nickname);
+            let phone = directory_trimmed(contact.phone_number);
+            let avatar_url = directory_trimmed(contact.avatar_url);
+            let title = first_nonempty(&[
+                name.as_deref().unwrap_or(""),
+                nickname.as_deref().unwrap_or(""),
+                phone.as_deref().unwrap_or(""),
+                remote_id.as_str(),
+            ]);
+            let Some(rank) = query_rank(
+                &q,
+                &[
+                    Some(title.as_str()),
+                    name.as_deref(),
+                    nickname.as_deref(),
+                    phone.as_deref(),
+                    Some(remote_id.as_str()),
+                ],
+            ) else {
+                continue;
+            };
+            let mut match_ids = Vec::new();
+            let (_, aliases) =
+                whatsapp_identity_group(&storage, &remote_id, whatsapp_contact_account).await?;
+            for alias in aliases {
+                if alias != remote_id && !match_ids.contains(&alias) {
+                    match_ids.push(alias);
+                }
+            }
+            aggregator.add_or_merge(DirectoryEntry {
+                source: Source::Whatsapp,
+                account_id: whatsapp_contact_account,
+                remote_id: Some(remote_id.clone()),
+                user_id: Some(remote_id),
+                thread_id: None,
+                title,
+                username: None,
+                phone,
+                avatar_url,
+                existing_chat: false,
+                action: "create",
+                chat_id: None,
+                rank,
+                recency: 0,
+                is_chat: false,
+                match_ids,
+            });
+        }
+    }
+
+    aggregator.entries.sort_by(|left, right| {
+        left.rank
+            .cmp(&right.rank)
+            .then_with(|| right.is_chat.cmp(&left.is_chat))
+            .then_with(|| right.recency.cmp(&left.recency))
+            .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
+            .then_with(|| left.source.as_str().cmp(right.source.as_str()))
+            .then_with(|| left.account_id.cmp(&right.account_id))
+            .then_with(|| left.remote_id.cmp(&right.remote_id))
+    });
+    aggregator
+        .entries
+        .truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+
+    Ok(Json(DirectorySearchResponse {
+        status: "ok",
+        query: q,
+        partial,
+        contacts: aggregator
+            .entries
+            .into_iter()
+            .map(DirectoryEntry::into_dto)
+            .collect(),
+    }))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DirectBridgeRoute {
+    Account(Uuid),
+    LegacyWhatsapp,
+}
+
+#[derive(Debug, Deserialize)]
+struct DirectStartInput {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    remote_id: Option<String>,
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DirectStartResponse {
+    status: &'static str,
+    chat: ChatDto,
+    chat_id: String,
+    created: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs_send: Option<bool>,
+}
+
+fn direct_bridge_error(error: crate::bridge::BridgeError) -> AppError {
+    use crate::bridge::BridgeError;
+    let message_or = |message: Option<String>, fallback: &str| {
+        message
+            .map(|message| message.trim().to_owned())
+            .filter(|message| !message.is_empty())
+            .unwrap_or_else(|| fallback.to_owned())
+    };
+    match error {
+        BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => match code.as_deref() {
+            Some("invalid_request" | "bad_request") => AppError::bad_request_code(
+                "invalid_request",
+                message_or(message, "the bridge rejected the request"),
+            ),
+            Some("not_found") => {
+                AppError::not_found(message_or(message, "the contact was not found"))
+            }
+            Some("unsupported_source" | "unsupported" | "unsupported_capability") => {
+                AppError::unsupported_source(message_or(
+                    message,
+                    "this source cannot start a direct chat",
+                ))
+            }
+            Some("rate_limited") => {
+                AppError::rate_limited(message_or(message, "the source is rate limiting requests"))
+            }
+            Some("unauthorized") => {
+                AppError::unauthorized(message_or(message, "the source rejected the credentials"))
+            }
+            Some("bridge_unavailable") => AppError::bridge_unavailable(message_or(
+                message,
+                "the source bridge is unavailable",
+            )),
+            Some("locked") => AppError::locked(message_or(message, "the bridge session is locked")),
+            _ => match status {
+                400 => AppError::bad_request_code(
+                    "invalid_request",
+                    message_or(message, "the bridge rejected the request"),
+                ),
+                401 => AppError::unauthorized(message_or(
+                    message,
+                    "the source rejected the credentials",
+                )),
+                404 => AppError::not_found(message_or(message, "the contact was not found")),
+                409 | 423 => {
+                    AppError::conflict(message_or(message, "the bridge rejected the request"))
+                }
+                422 | 501 => AppError::unsupported_source(message_or(
+                    message,
+                    "this source cannot start a direct chat",
+                )),
+                429 => AppError::rate_limited(message_or(
+                    message,
+                    "the source is rate limiting requests",
+                )),
+                _ => AppError::bridge_unavailable(message_or(
+                    message,
+                    "the source bridge is unavailable",
+                )),
+            },
+        },
+        BridgeError::Status { status } => match status {
+            400 => AppError::bad_request_code("invalid_request", "the bridge rejected the request"),
+            401 => AppError::unauthorized("the source rejected the credentials"),
+            404 => AppError::not_found("the contact was not found"),
+            409 | 423 => AppError::conflict("the bridge session rejected the request"),
+            422 | 501 => AppError::unsupported_source("this source cannot start a direct chat"),
+            429 => AppError::rate_limited("the source is rate limiting requests"),
+            _ => AppError::bridge_unavailable("the source bridge is unavailable"),
+        },
+        BridgeError::Config(_) | BridgeError::Transport(_) => {
+            AppError::bridge_unavailable("the source bridge is unavailable")
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn start_direct_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<DirectStartInput>,
+) -> Result<Json<DirectStartResponse>, AppError> {
+    let source = Source::parse(input.source.as_deref().map(str::trim).unwrap_or_default())
+        .ok_or_else(|| AppError::bad_request("unknown source"))?;
+    if source == Source::Local {
+        return Err(AppError::unsupported_source(
+            "ppipac rooms use POST /chats/direct",
+        ));
+    }
+    let account_id = input
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            Uuid::parse_str(value).map_err(|_| AppError::bad_request("invalid account_id"))
+        })
+        .transpose()?;
+    let remote_id = cleaned_identifier(input.remote_id, 512, "remote_id")?;
+    let user_id_value = cleaned_identifier(input.user_id, 512, "user_id")?;
+    let username = cleaned_identifier(input.username, 256, "username")?;
+    let phone = cleaned_identifier(input.phone, 64, "phone")?;
+    let title = cleaned_identifier(input.title, 512, "title")?;
+
+    if remote_id.is_none() && user_id_value.is_none() && username.is_none() && phone.is_none() {
+        return Err(AppError::bad_request_code(
+            "invalid_request",
+            "one of remote_id, user_id, username, or phone is required",
+        ));
+    }
+    if phone.is_some() && (remote_id.is_some() || user_id_value.is_some() || username.is_some()) {
+        return Err(AppError::bad_request_code(
+            "invalid_request",
+            "phone cannot be combined with remote_id, user_id, or username",
+        ));
+    }
+
+    let user_id = session.user.id;
+    let storage = state.storage_for(&session.user).await?;
+
+    if source == Source::Sms {
+        let phone = phone.ok_or_else(|| {
+            AppError::bad_request_code("invalid_request", "phone is required for SMS")
+        })?;
+        let (chat, created) = find_or_create_sms_chat(&storage, &phone).await?;
+        let dto = broadcast_chat(&state, &storage, user_id, chat.clone()).await?;
+        return Ok(Json(DirectStartResponse {
+            status: "ok",
+            chat: dto,
+            chat_id: chat.id.to_string(),
+            created,
+            needs_send: None,
+        }));
+    }
+
+    let accounts = state.db.list_bridge_accounts(user_id).await?;
+    let route = if let Some(account_id) = account_id {
+        let account = accounts
+            .iter()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| AppError::account_not_found("account not found"))?;
+        if account.source != source {
+            return Err(AppError::bad_request(
+                "account does not belong to that source",
+            ));
+        }
+        DirectBridgeRoute::Account(account.id)
+    } else {
+        let matching: Vec<&BridgeAccount> = accounts
+            .iter()
+            .filter(|account| account.source == source)
+            .collect();
+        match matching.as_slice() {
+            [account] => DirectBridgeRoute::Account(account.id),
+            [] if source == Source::Whatsapp => DirectBridgeRoute::LegacyWhatsapp,
+            [] => {
+                return Err(AppError::account_not_found(
+                    "no account connected for this source",
+                ))
+            }
+            _ => {
+                return Err(AppError::bad_request_code(
+                    "account_required",
+                    "account_id is required when multiple accounts exist for this source",
+                ));
+            }
+        }
+    };
+    let route_account_id = match route {
+        DirectBridgeRoute::Account(account_id) => Some(account_id),
+        DirectBridgeRoute::LegacyWhatsapp => None,
+    };
+
+    // Existing local direct chat: reuse it without a bridge round-trip.
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_candidate = |value: &str| {
+        let value = value.trim();
+        if !value.is_empty() && !candidates.iter().any(|existing| existing == value) {
+            candidates.push(value.to_owned());
+        }
+    };
+    if source == Source::Whatsapp {
+        if let Some(value) = phone.as_deref() {
+            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+            if (7..=15).contains(&digits.len()) {
+                let jid = format!("{digits}@s.whatsapp.net");
+                push_candidate(&jid);
+                let (_, ids) = whatsapp_identity_group(&storage, &jid, route_account_id).await?;
+                for id in ids {
+                    push_candidate(&id);
+                }
+            }
+        }
+        let mut inputs = Vec::new();
+        if let Some(value) = remote_id.as_deref() {
+            inputs.push(value.to_owned());
+        }
+        if let Some(value) = user_id_value.as_deref() {
+            inputs.push(value.to_owned());
+        }
+        if let Some(value) = phone.as_deref() {
+            inputs.push(value.to_owned());
+        }
+        for raw in inputs {
+            let normalized = normalize_whatsapp_person_jid(&raw)
+                .or_else(|| normalize_whatsapp_account_jid(&raw));
+            let mut bases = vec![raw.clone()];
+            if let Some(normalized) = normalized {
+                if normalized != raw {
+                    bases.push(normalized);
+                }
+            }
+            for base in bases {
+                push_candidate(&base);
+                let (_, ids) = whatsapp_identity_group(&storage, &base, route_account_id).await?;
+                for id in ids {
+                    push_candidate(&id);
+                }
+            }
+        }
+    } else {
+        if let Some(value) = remote_id.as_deref() {
+            push_candidate(value);
+        }
+        if let Some(value) = user_id_value.as_deref() {
+            push_candidate(value);
+        }
+    }
+    if let Some(existing) =
+        find_existing_direct_chat(&storage, &candidates, source, route_account_id, true).await?
+    {
+        let dto = broadcast_chat(&state, &storage, user_id, existing.clone()).await?;
+        return Ok(Json(DirectStartResponse {
+            status: "ok",
+            chat: dto,
+            chat_id: existing.id.to_string(),
+            created: false,
+            needs_send: None,
+        }));
+    }
+
+    let title_hint = title.clone();
+    let request = BridgeDirectChatRequest {
+        remote_id,
+        user_id: user_id_value,
+        username,
+        phone,
+        title,
+    };
+    let bridge_result = match route {
+        DirectBridgeRoute::Account(account_id) => match source {
+            Source::Whatsapp => state.bridge.direct_chat_account(account_id, &request).await,
+            Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => {
+                state
+                    .bridge_chat
+                    .direct_chat_account(account_id, &request)
+                    .await
+            }
+            Source::Instagram | Source::Facebook => {
+                state
+                    .bridge_meta
+                    .direct_chat_account(account_id, &request)
+                    .await
+            }
+            Source::Sms | Source::Local => {
+                return Err(AppError::unsupported_source(
+                    "this source cannot start a bridge direct chat",
+                ));
+            }
+        },
+        DirectBridgeRoute::LegacyWhatsapp => {
+            state.bridge.direct_chat_session(user_id, &request).await
+        }
+    };
+    let response = bridge_result.map_err(direct_bridge_error)?;
+    let canonical = response.chat.remote_id.trim().to_owned();
+    if canonical.is_empty() {
+        return Err(AppError::bridge_unavailable(
+            "the bridge returned an empty chat id",
+        ));
+    }
+    let title = first_nonempty(&[
+        response.chat.title.as_str(),
+        title_hint.as_deref().unwrap_or(""),
+        response.chat.username.as_deref().unwrap_or(""),
+        response.chat.phone.as_deref().unwrap_or(""),
+        canonical.as_str(),
+    ]);
+    let avatar_url = directory_trimmed(response.chat.avatar_url);
+    let needs_send = response.needs_send.unwrap_or(false);
+    let (chat, created) = storage
+        .upsert_chat_created(NewChat {
+            id: None,
+            remote_id: Some(canonical),
+            title,
+            kind: ChatKind::Direct,
+            avatar_url,
+            source,
+            account_id: route_account_id,
+        })
+        .await?;
+    let dto = broadcast_chat(&state, &storage, user_id, chat.clone()).await?;
+    Ok(Json(DirectStartResponse {
+        status: "ok",
+        chat: dto,
+        chat_id: chat.id.to_string(),
+        created,
+        needs_send: needs_send.then_some(true),
+    }))
 }
 
 /// Open the caller's conversation with clip pal.
@@ -41762,5 +42833,1177 @@ mod tests {
         assert_eq!(started["capabilities"]["native_polls"], true, "{started}");
         assert_eq!(started["capabilities"]["local_polls"], false, "{started}");
         let _ = user;
+    }
+
+    #[derive(Clone)]
+    struct MockBridgeReply {
+        status: StatusCode,
+        body: Value,
+    }
+
+    impl MockBridgeReply {
+        fn ok(body: Value) -> Self {
+            Self {
+                status: StatusCode::OK,
+                body,
+            }
+        }
+
+        fn error(status: u16, code: &str, message: &str) -> Self {
+            Self {
+                status: StatusCode::from_u16(status).expect("status"),
+                body: json!({"error": {"code": code, "message": message}}),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct MockBridgeCalls {
+        directory: Vec<(String, std::collections::HashMap<String, String>)>,
+        direct: Vec<(String, Value)>,
+        send: Vec<(String, Value)>,
+    }
+
+    async fn spawn_mock_bridge(
+        directory: MockBridgeReply,
+        direct: MockBridgeReply,
+    ) -> (String, Arc<std::sync::Mutex<MockBridgeCalls>>) {
+        let calls = Arc::new(std::sync::Mutex::new(MockBridgeCalls::default()));
+        let mut app = Router::new();
+        for (label, path) in [
+            ("account", "/accounts/{id}/directory/search"),
+            ("session", "/sessions/{id}/directory/search"),
+        ] {
+            let calls = Arc::clone(&calls);
+            let reply = directory.clone();
+            app = app.route(
+                path,
+                get(
+                    move |Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| {
+                        let calls = Arc::clone(&calls);
+                        let reply = reply.clone();
+                        async move {
+                            calls
+                                .lock()
+                                .expect("calls")
+                                .directory
+                                .push((format!("{label}:{id}"), query));
+                            (reply.status, Json(reply.body))
+                        }
+                    },
+                ),
+            );
+        }
+        for (label, path) in [
+            ("account", "/accounts/{id}/chats/direct"),
+            ("session", "/sessions/{id}/chats/direct"),
+        ] {
+            let calls = Arc::clone(&calls);
+            let reply = direct.clone();
+            app = app.route(
+                path,
+                post(move |Path(id): Path<String>, Json(body): Json<Value>| {
+                    let calls = Arc::clone(&calls);
+                    let reply = reply.clone();
+                    async move {
+                        calls
+                            .lock()
+                            .expect("calls")
+                            .direct
+                            .push((format!("{label}:{id}"), body));
+                        (reply.status, Json(reply.body))
+                    }
+                }),
+            );
+        }
+        let send_calls = Arc::clone(&calls);
+        app = app.route(
+            "/accounts/{id}/send",
+            post(move |Path(id): Path<String>, Json(body): Json<Value>| {
+                let calls = Arc::clone(&send_calls);
+                async move {
+                    calls
+                        .lock()
+                        .expect("calls")
+                        .send
+                        .push((format!("account:{id}"), body));
+                    Json(json!({
+                        "remote_message_id": "remote-1",
+                        "timestamp": "2026-12-02T18:00:00Z",
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), calls)
+    }
+
+    #[tokio::test]
+    async fn directory_search_aggregates_dedupes_ranks_caches_and_scopes() {
+        let (wa_url, wa_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "contacts": [
+                    {
+                        "remote_id": "420777111222@s.whatsapp.net",
+                        "user_id": "420777111222@s.whatsapp.net",
+                        "title": "Alice",
+                        "phone": "+420777111222",
+                        "existing_chat": false
+                    },
+                    {
+                        "remote_id": "420777111333@s.whatsapp.net",
+                        "user_id": "420777111333@s.whatsapp.net",
+                        "title": "Alice Cooper",
+                        "phone": "+420777111333"
+                    },
+                    {
+                        "remote_id": "420777111444@s.whatsapp.net",
+                        "user_id": "420777111444@s.whatsapp.net",
+                        "title": "Malice",
+                        "phone": "+420777111444"
+                    }
+                ]
+            })),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {"remote_id": "x@s.whatsapp.net", "title": "X"},
+                "created": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = wa_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "dir-agg").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let wa = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let alice_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420777111222@s.whatsapp.net".to_owned()),
+                title: "Alice Chat".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(wa.id),
+            })
+            .await
+            .expect("alice chat");
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("420777111222@s.whatsapp.net".to_owned()),
+                name: Some("Alice Saved".to_owned()),
+                phone_number: Some("+420777111222".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contacts");
+        let (status, sms) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/sms/chats",
+                &json!({"phone": "+15551230000"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{sms}");
+        let sms_chat_id = sms["chat"]["id"].as_str().expect("sms id").to_owned();
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice&limit=20",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["partial"], false, "{body}");
+        let contacts = body["contacts"].as_array().expect("contacts");
+        assert_eq!(contacts.len(), 3, "{body}");
+        // Dedupe: existing chat + stored contact + bridge hit collapse to one.
+        assert_eq!(
+            contacts
+                .iter()
+                .filter(|contact| contact["remote_id"] == "420777111222@s.whatsapp.net")
+                .count(),
+            1,
+            "{body}"
+        );
+        assert_eq!(contacts[0]["title"], "Alice Chat");
+        assert_eq!(contacts[0]["action"], "open");
+        assert_eq!(contacts[0]["existing_chat"], true);
+        assert_eq!(contacts[0]["chat_id"], alice_chat.id.to_string());
+        assert_eq!(contacts[0]["source"], "whatsapp");
+        assert_eq!(contacts[0]["account_id"], wa.id.to_string());
+        assert_eq!(contacts[0]["phone"], "+420777111222");
+        // Ranking: exact Alice > prefix Alice Cooper > substring Malice.
+        assert_eq!(contacts[1]["title"], "Alice Cooper");
+        assert_eq!(contacts[1]["action"], "create");
+        assert_eq!(contacts[1]["account_id"], wa.id.to_string());
+        assert_eq!(contacts[2]["title"], "Malice");
+        assert_eq!(contacts[2]["action"], "create");
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 1);
+        assert_eq!(
+            wa_calls.lock().expect("calls").directory[0].0,
+            format!("account:{}", wa.id)
+        );
+
+        // Limit clamps to 1..50.
+        let (status, limited) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice&limit=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{limited}");
+        assert_eq!(limited["contacts"].as_array().expect("contacts").len(), 1);
+        // A different per-bridge limit uses its own cache slot.
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 2);
+
+        // Cached within the TTL, also across query case/whitespace.
+        let (status, cached) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=%20ALICE%20",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{cached}");
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 2);
+
+        // Source filter excludes other sources and skips unrelated bridges.
+        let (status, filtered) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice&source=telegram",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{filtered}");
+        assert!(filtered["contacts"]
+            .as_array()
+            .expect("contacts")
+            .is_empty());
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 2);
+
+        // Empty q returns recent local direct chats only, no bridge calls.
+        let (status, recent) = server
+            .json(get_request("/api/v1/directory/search", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{recent}");
+        assert_eq!(recent["query"], "");
+        let recent_contacts = recent["contacts"].as_array().expect("contacts");
+        assert!(recent_contacts
+            .iter()
+            .any(|contact| contact["chat_id"] == alice_chat.id.to_string()
+                && contact["action"] == "open"));
+        assert!(recent_contacts
+            .iter()
+            .any(|contact| contact["chat_id"] == sms_chat_id
+                && contact["source"] == "sms"
+                && contact["phone"] == "+15551230000"));
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 2);
+
+        // Phone query finds the existing SMS chat.
+        let (status, sms_hits) = server
+            .json(get_request("/api/v1/directory/search?q=1555123", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{sms_hits}");
+        assert!(sms_hits["contacts"]
+            .as_array()
+            .expect("contacts")
+            .iter()
+            .any(|contact| contact["chat_id"] == sms_chat_id
+                && contact["source"] == "sms"
+                && contact["action"] == "open"));
+
+        // Another user sees none of this user's chats, contacts or accounts.
+        let (other_token, _other) = register_plain(&server, "dir-other").await;
+        let (status, other) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice",
+                &other_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{other}");
+        assert!(other["contacts"].as_array().expect("contacts").is_empty());
+    }
+
+    #[tokio::test]
+    async fn directory_search_handles_partial_failures_and_validation() {
+        let (wa_url, wa_calls) = spawn_mock_bridge(
+            MockBridgeReply::error(502, "bridge_unavailable", "down"),
+            MockBridgeReply::error(502, "bridge_unavailable", "down"),
+        )
+        .await;
+        let (chat_url, chat_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "contacts": [{
+                    "remote_id": "discord-dm-1",
+                    "user_id": "discord-u1",
+                    "title": "Alice Discord",
+                    "username": "alice_d"
+                }]
+            })),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {"remote_id": "discord-dm-1", "title": "Alice Discord"},
+                "created": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = wa_url;
+            config.bridge_chat_url = chat_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "dir-partial").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let wa = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let discord = make_account(
+            &server,
+            user.id,
+            Source::Discord,
+            Source::Discord.capabilities(),
+        )
+        .await;
+        let local_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420999@s.whatsapp.net".to_owned()),
+                title: "Alice Local".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(wa.id),
+            })
+            .await
+            .expect("local chat");
+
+        let (status, body) = server
+            .json(get_request("/api/v1/directory/search?q=alice", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["partial"], true, "{body}");
+        let contacts = body["contacts"].as_array().expect("contacts");
+        assert!(contacts.iter().any(|contact| {
+            contact["chat_id"] == local_chat.id.to_string() && contact["action"] == "open"
+        }));
+        assert!(contacts.iter().any(|contact| {
+            contact["source"] == "discord"
+                && contact["action"] == "create"
+                && contact["remote_id"] == "discord-dm-1"
+                && contact["account_id"] == discord.id.to_string()
+        }));
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 1);
+        assert_eq!(chat_calls.lock().expect("calls").directory.len(), 1);
+
+        // Filtering to the healthy source is not partial and makes no WhatsApp call.
+        let (status, filtered) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice&source=discord",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{filtered}");
+        assert_eq!(filtered["partial"], false, "{filtered}");
+        let filtered_contacts = filtered["contacts"].as_array().expect("contacts");
+        assert_eq!(filtered_contacts.len(), 1, "{filtered}");
+        assert_eq!(filtered_contacts[0]["source"], "discord");
+        assert_eq!(wa_calls.lock().expect("calls").directory.len(), 1);
+        // The successful Discord result for the same normalized query/limit
+        // is served from the short-lived cache.
+        assert_eq!(chat_calls.lock().expect("calls").directory.len(), 1);
+
+        let (status, _) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice&source=myspace",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=alice&limit=nope",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let long_query = format!("/api/v1/directory/search?q={}", "a".repeat(257));
+        let (status, _) = server.json(get_request(&long_query, &token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn direct_start_sms_creates_reuses_validates_and_broadcasts() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "direct-sms").await;
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "sms", "phone": "+420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["status"], "ok");
+        assert_eq!(first["created"], true);
+        assert!(first.get("needs_send").is_none());
+        let chat_id = first["chat_id"].as_str().expect("chat id").to_owned();
+        assert_eq!(first["chat"]["id"], chat_id);
+        assert_eq!(first["chat"]["source"], "sms");
+        assert_eq!(first["chat"]["remote_id"], "+420777123456");
+        let events = drain_ws_events(&mut rx);
+        assert!(events.iter().any(|(user_id, event)| {
+            *user_id == _user.id
+                && event["type"] == "chat.updated"
+                && event["data"]["chat"]["id"] == chat_id
+        }));
+
+        let (status, second) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "sms", "phone": "+420 777 123 456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["created"], false);
+        assert_eq!(second["chat_id"], chat_id);
+
+        // Invalid requests never touch a bridge.
+        for (body, expected_status) in [
+            (json!({"source": "sms"}), StatusCode::BAD_REQUEST),
+            (
+                json!({"source": "sms", "phone": "123"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (json!({}), StatusCode::BAD_REQUEST),
+            (
+                json!({"source": "sms", "phone": "+420777123456", "username": "x"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json!({"source": "local", "username": "alice"}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                json!({"source": "myspace", "phone": "+420777123456"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json!({"source": "sms", "phone": "+420777123456", "remote_id": "x"}),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let (status, response) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/chats/direct/start",
+                    &body,
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, expected_status, "{body} -> {response}");
+        }
+        let (status, response) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "sms", "phone": "+420777123456", "remote_id": "x"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response["error"]["code"], "invalid_request");
+    }
+
+    #[tokio::test]
+    async fn direct_start_whatsapp_uses_account_route_reuses_and_broadcasts() {
+        let (wa_url, wa_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "420777111222@s.whatsapp.net",
+                    "title": "Alice",
+                    "username": "alice",
+                    "phone": "+420777111222"
+                },
+                "created": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = wa_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-wa").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let wa = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let existing = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420777555666@s.whatsapp.net".to_owned()),
+                title: "Existing WA".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(wa.id),
+            })
+            .await
+            .expect("existing");
+
+        // Existing chat is reused via phone/JID normalization, no bridge call.
+        let (status, reused) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "whatsapp", "phone": "+420 777 555 666"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reused}");
+        assert_eq!(reused["created"], false);
+        assert_eq!(reused["chat_id"], existing.id.to_string());
+        assert_eq!(wa_calls.lock().expect("calls").direct.len(), 0);
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "whatsapp",
+                    "phone": "+420 777 111 222",
+                    "title": "Hint"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["created"], true);
+        assert!(created.get("needs_send").is_none());
+        assert_eq!(created["chat"]["title"], "Alice");
+        assert_eq!(created["chat"]["source"], "whatsapp");
+        assert_eq!(created["chat"]["account_id"], wa.id.to_string());
+        let created_id = created["chat_id"].as_str().expect("id").to_owned();
+        let stored = storage
+            .get_chat(Uuid::parse_str(&created_id).expect("uuid"))
+            .await
+            .expect("chat")
+            .expect("chat row");
+        assert_eq!(
+            stored.remote_id.as_deref(),
+            Some("420777111222@s.whatsapp.net")
+        );
+        assert_eq!(stored.account_id, Some(wa.id));
+        assert_eq!(wa_calls.lock().expect("calls").direct.len(), 1);
+        {
+            let calls = wa_calls.lock().expect("calls");
+            assert_eq!(calls.direct[0].0, format!("account:{}", wa.id));
+            assert_eq!(calls.direct[0].1["phone"], "+420 777 111 222");
+            assert_eq!(calls.direct[0].1["title"], "Hint");
+        }
+        let events = drain_ws_events(&mut rx);
+        assert!(events.iter().any(|(user_id, event)| {
+            *user_id == user.id
+                && event["type"] == "chat.updated"
+                && event["data"]["chat"]["id"] == created_id
+        }));
+
+        // Second start finds the new row and does not call the bridge again.
+        let (status, again) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "whatsapp", "phone": "+420777111222"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["created"], false);
+        assert_eq!(again["chat_id"], created_id);
+        assert_eq!(wa_calls.lock().expect("calls").direct.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn direct_start_whatsapp_legacy_session_routes_to_session_path() {
+        let (wa_url, wa_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "contacts": [{
+                    "remote_id": "420777111222@s.whatsapp.net",
+                    "user_id": "420777111222@s.whatsapp.net",
+                    "title": "Alice Legacy",
+                    "phone": "+420777111222"
+                }]
+            })),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "420777111222@s.whatsapp.net",
+                    "title": "Alice Legacy"
+                },
+                "created": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = wa_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-legacy").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15550001111"),
+                None,
+                crate::models::now_ms(),
+            )
+            .await
+            .expect("status");
+
+        let (status, directory) = server
+            .json(get_request("/api/v1/directory/search?q=alice", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{directory}");
+        let contacts = directory["contacts"].as_array().expect("contacts");
+        assert_eq!(contacts.len(), 1, "{directory}");
+        assert_eq!(contacts[0]["source"], "whatsapp");
+        assert!(contacts[0].get("account_id").is_none());
+        assert_eq!(contacts[0]["action"], "create");
+        assert_eq!(contacts[0]["remote_id"], "420777111222@s.whatsapp.net");
+        {
+            let calls = wa_calls.lock().expect("calls");
+            assert_eq!(calls.directory.len(), 1);
+            assert_eq!(calls.directory[0].0, format!("session:{}", user.id));
+        }
+
+        let (status, started) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "whatsapp",
+                    "remote_id": "420777111222@s.whatsapp.net",
+                    "title": "Alice Legacy"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        assert_eq!(started["created"], true);
+        assert_eq!(started["chat"]["account_id"], Value::Null);
+        {
+            let calls = wa_calls.lock().expect("calls");
+            assert_eq!(calls.direct.len(), 1);
+            assert_eq!(calls.direct[0].0, format!("session:{}", user.id));
+            assert_eq!(
+                calls.direct[0].1["remote_id"],
+                "420777111222@s.whatsapp.net"
+            );
+        }
+        let (status, second) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "whatsapp", "remote_id": "420777111222@s.whatsapp.net"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["created"], false);
+        assert_eq!(second["chat_id"], started["chat_id"]);
+        assert_eq!(wa_calls.lock().expect("calls").direct.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn direct_start_bridge_chat_and_concurrent_dedupe() {
+        let (chat_url, chat_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "dm-channel-9",
+                    "title": "Alice Discord",
+                    "username": "alice_d"
+                },
+                "created": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = chat_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-discord").await;
+        let discord = make_account(
+            &server,
+            user.id,
+            Source::Discord,
+            Source::Discord.capabilities(),
+        )
+        .await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "discord", "user_id": "discord-u9"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["created"], true);
+        assert_eq!(created["chat"]["source"], "discord");
+        assert_eq!(created["chat"]["account_id"], discord.id.to_string());
+        assert_eq!(created["chat"]["title"], "Alice Discord");
+        let created_id = created["chat_id"].as_str().expect("id").to_owned();
+        {
+            let calls = chat_calls.lock().expect("calls");
+            assert_eq!(calls.direct.len(), 1);
+            assert_eq!(calls.direct[0].0, format!("account:{}", discord.id));
+            assert_eq!(calls.direct[0].1["user_id"], "discord-u9");
+        }
+        let (status, reused) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "discord", "remote_id": "dm-channel-9"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reused}");
+        assert_eq!(reused["created"], false);
+        assert_eq!(reused["chat_id"], created_id);
+        assert_eq!(chat_calls.lock().expect("calls").direct.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn direct_start_concurrent_requests_do_not_duplicate_chat_rows() {
+        let (chat_url, chat_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {"remote_id": "dm-dup-1", "title": "Dup Discord"},
+                "created": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = chat_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-race").await;
+        let discord = make_account(
+            &server,
+            user.id,
+            Source::Discord,
+            Source::Discord.capabilities(),
+        )
+        .await;
+        let body = json!({
+            "source": "discord",
+            "account_id": discord.id.to_string(),
+            "user_id": "discord-race-u"
+        });
+        let (first, second) = tokio::join!(
+            server.json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &body,
+                Some(&token)
+            )),
+            server.json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &body,
+                Some(&token)
+            ))
+        );
+        assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+        assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+        assert_eq!(first.1["chat_id"], second.1["chat_id"]);
+        let created_flags =
+            usize::from(first.1["created"] == true) + usize::from(second.1["created"] == true);
+        assert_eq!(created_flags, 1, "exactly one call creates the row");
+        assert_eq!(chat_calls.lock().expect("calls").direct.len(), 2);
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chats = storage
+            .list_chats_with_last_message_filtered(Some(Source::Discord), None, true)
+            .await
+            .expect("chats");
+        assert_eq!(
+            chats
+                .iter()
+                .filter(|entry| entry.chat.remote_id.as_deref() == Some("dm-dup-1"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_start_meta_needs_send_existing_thread_and_pk_send() {
+        let (meta_url, meta_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "contacts": [
+                    {
+                        "remote_id": "5550001",
+                        "user_id": "5550001",
+                        "thread_id": "thread-existing-7",
+                        "title": "IG Alice",
+                        "username": "alice_ig",
+                        "existing_chat": true
+                    },
+                    {
+                        "remote_id": "5550002",
+                        "user_id": "5550002",
+                        "title": "IG Bob",
+                        "username": "bob_ig",
+                        "existing_chat": false
+                    }
+                ]
+            })),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "5550002",
+                    "title": "IG Bob",
+                    "username": "bob_ig"
+                },
+                "created": true,
+                "needs_send": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = meta_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-meta").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let instagram = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let existing = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("thread-existing-7".to_owned()),
+                title: "IG Alice Chat".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(instagram.id),
+            })
+            .await
+            .expect("existing ig chat");
+
+        let (status, directory) = server
+            .json(get_request("/api/v1/directory/search?q=ig", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{directory}");
+        let contacts = directory["contacts"].as_array().expect("contacts");
+        let alice = contacts
+            .iter()
+            .find(|contact| contact["title"] == "IG Alice Chat")
+            .unwrap_or_else(|| panic!("alice contact missing: {directory}"));
+        assert_eq!(alice["action"], "open");
+        assert_eq!(alice["chat_id"], existing.id.to_string());
+        assert_eq!(alice["thread_id"], "thread-existing-7");
+        assert_eq!(alice["source"], "instagram");
+        let bob = contacts
+            .iter()
+            .find(|contact| contact["remote_id"] == "5550002")
+            .unwrap_or_else(|| panic!("bob contact missing: {directory}"));
+        assert_eq!(bob["action"], "create");
+        assert_eq!(bob["account_id"], instagram.id.to_string());
+
+        let (status, started) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "remote_id": "5550002",
+                    "title": "Bob"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        assert_eq!(started["created"], true);
+        assert_eq!(started["needs_send"], true);
+        assert_eq!(started["chat"]["source"], "instagram");
+        assert_eq!(started["chat"]["title"], "IG Bob");
+        let chat_id = started["chat_id"].as_str().expect("id").to_owned();
+        let stored = storage
+            .get_chat(Uuid::parse_str(&chat_id).expect("uuid"))
+            .await
+            .expect("chat")
+            .expect("chat row");
+        assert_eq!(stored.remote_id.as_deref(), Some("5550002"));
+
+        // Normal send route passes the stored pk straight to bridge-meta.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        {
+            let calls = meta_calls.lock().expect("calls");
+            assert_eq!(calls.direct.len(), 1);
+            assert_eq!(calls.direct[0].0, format!("account:{}", instagram.id));
+            assert_eq!(calls.direct[0].1["remote_id"], "5550002");
+            assert_eq!(calls.send.len(), 1);
+            assert_eq!(calls.send[0].0, format!("account:{}", instagram.id));
+            assert_eq!(calls.send[0].1["remote_id"], "5550002");
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_start_meta_existing_network_thread_stores_canonical_thread_id() {
+        let (meta_url, meta_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "thread-net-9",
+                    "title": "IG Existing"
+                },
+                "created": false
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = meta_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-meta-thread").await;
+        let instagram = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let (status, started) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "remote_id": "5550009"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        assert_eq!(started["created"], true);
+        assert!(started.get("needs_send").is_none());
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .get_chat(Uuid::parse_str(started["chat_id"].as_str().expect("id")).expect("uuid"))
+            .await
+            .expect("chat")
+            .expect("chat row");
+        assert_eq!(stored.remote_id.as_deref(), Some("thread-net-9"));
+        let calls = meta_calls.lock().expect("calls");
+        assert_eq!(calls.direct.len(), 1);
+        assert_eq!(calls.direct[0].1["remote_id"], "5550009");
+    }
+
+    #[tokio::test]
+    async fn direct_start_validates_accounts_and_maps_bridge_errors() {
+        let (chat_url, _chat_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::error(429, "rate_limited", "slow down"),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = chat_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-errors").await;
+        let telegram = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+
+        // Account must belong to the caller and the source.
+        let unknown = Uuid::new_v4();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "telegram",
+                    "account_id": unknown.to_string(),
+                    "username": "alice"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "discord",
+                    "account_id": telegram.id.to_string(),
+                    "username": "alice"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "discord", "username": "alice"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+
+        // Multiple accounts of one source require an explicit account_id.
+        let _second = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({"source": "telegram", "username": "alice"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "account_required");
+
+        // Bridge 429 maps to the stable API error.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "telegram",
+                    "account_id": telegram.id.to_string(),
+                    "username": "alice"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(body["error"]["code"], "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn direct_start_bridge_errors_map_to_stable_api_errors() {
+        use crate::bridge::BridgeError;
+        let rejected = |status: u16, code: &str| {
+            direct_bridge_error(BridgeError::Rejected {
+                status,
+                code: Some(code.to_owned()),
+                message: None,
+            })
+        };
+        assert_eq!(
+            rejected(400, "invalid_request").status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(rejected(400, "invalid_request").code(), "invalid_request");
+        assert_eq!(rejected(404, "not_found").status(), StatusCode::NOT_FOUND);
+        assert_eq!(rejected(404, "not_found").code(), "not_found");
+        assert_eq!(
+            rejected(429, "rate_limited").status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(rejected(429, "rate_limited").code(), "rate_limited");
+        let unsupported = rejected(501, "unsupported_source");
+        assert_eq!(unsupported.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(unsupported.code(), "unsupported_source");
+        assert_eq!(
+            direct_bridge_error(BridgeError::Status { status: 404 }).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            direct_bridge_error(BridgeError::Status { status: 501 }).code(),
+            "unsupported_source"
+        );
+        assert_eq!(
+            direct_bridge_error(BridgeError::Status { status: 401 }).status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let status_unavailable = direct_bridge_error(BridgeError::Status { status: 503 });
+        assert_eq!(status_unavailable.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(status_unavailable.code(), "bridge_unavailable");
+        let config_error = direct_bridge_error(BridgeError::Config("bad".to_owned()));
+        assert_eq!(config_error.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(config_error.code(), "bridge_unavailable");
+        let transport = reqwest::Client::new()
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await
+            .expect_err("connection refused");
+        let transport_error = direct_bridge_error(BridgeError::Transport(transport));
+        assert_eq!(transport_error.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(transport_error.code(), "bridge_unavailable");
     }
 }

@@ -837,6 +837,91 @@ export interface OpenDirectChatFromMessageRequest {
 }
 
 /**
+ * One result from `GET /api/v1/directory/search` ("New chat").
+ *
+ * `action` tells the client what a tap does:
+ * - `open`: a local direct chat already exists; open `chat_id` directly.
+ * - `create`: call `POST /api/v1/chats/direct/start` with `source`,
+ *   `account_id` (when present) and the contact's identifier.
+ * - `existing_only`: the source can open an existing chat but cannot create a
+ *   new one (for example Facebook Graph).
+ *
+ * `remote_id` is a send-ready chat target when the source knows one (WhatsApp
+ * JID, Discord/Slack DM channel id, Matrix room id, Telegram user id, Meta
+ * peer pk with `thread_id` when known, or the SMS E.164 number). `user_id`,
+ * `username`, and `phone` are alternative identifiers accepted by direct start.
+ */
+export interface DirectoryContact {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  thread_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  existing_chat?: boolean;
+  action?: "open" | "create" | "existing_only";
+  chat_id?: string;
+}
+
+/** Response of `GET /api/v1/directory/search`. */
+export interface DirectorySearchResponse {
+  status: "ok";
+  /** Echo of the trimmed query (`""` for the recent-chats view). */
+  query: string;
+  /**
+   * True when at least one bridge directory call failed or timed out and the
+   * response is a partial local/other-bridge result.
+   */
+  partial: boolean;
+  contacts: DirectoryContact[];
+}
+
+/** Query parameters for `GET /api/v1/directory/search`. */
+export interface DirectorySearchQuery {
+  /** Empty/omitted returns recent direct chats only and makes no bridge calls. */
+  q?: string;
+  source?: Source;
+  /** Default 20, clamped to 1..50. */
+  limit?: number;
+}
+
+/**
+ * Body for `POST /api/v1/chats/direct/start`.
+ *
+ * `source` is required. At least one of `remote_id`, `user_id`, `username`, or
+ * `phone` is required, except for `sms` which requires `phone` only. `phone`
+ * cannot be combined with the other identifiers. For non-SMS sources
+ * `account_id` may be omitted only when exactly one account exists for the
+ * source; otherwise it must identify one of the caller's accounts.
+ */
+export interface DirectStartRequest {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+/** Response of `POST /api/v1/chats/direct/start`. */
+export interface DirectStartResponse {
+  status: "ok";
+  chat: Chat;
+  chat_id: string;
+  /** True when this call created the local chat row. */
+  created: boolean;
+  /**
+   * Meta Instagram only: the network thread does not exist yet and the first
+   * message send will create it. The chat's `remote_id` is the peer pk.
+   */
+  needs_send?: boolean;
+}
+
+/**
  * Body for `POST /chats/read` ("Mark all as read").
  *
  * Omit `source` (or send `{}`) to clear every chat. Unknown sources are

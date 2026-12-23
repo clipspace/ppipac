@@ -27,6 +27,12 @@ pub const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// It must stay above the bridge's 15 s provider request timeout so the bridge
 /// can answer with its structured result instead of the server giving up first.
 pub const BRIDGE_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// On-demand directory search fans out per connected account and must stay
+/// snappy enough for the "New chat" search-as-you-type sheet.
+pub const BRIDGE_DIRECTORY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Resolving/creating a direct chat can take a provider round-trip or a guild
+/// member search; bounded separately from the ordinary request timeout.
+pub const BRIDGE_DIRECT_CHAT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
@@ -502,6 +508,82 @@ struct GroupSettingsRequest<'a> {
 #[derive(Debug, Serialize)]
 struct GroupLeaveRequest<'a> {
     group_id: &'a str,
+}
+
+/* ------------------------------------------------------------------------- */
+/* Unified directory search and direct chat start                            */
+/* ------------------------------------------------------------------------- */
+
+/// One contact returned by a bridge's `/directory/search`. Every identifier is
+/// optional because sources differ: `remote_id` is a send-ready chat target
+/// when known, `user_id` is the provider user id, `thread_id` is Meta's real
+/// thread id, and `existing_chat` reports whether the network already has a DM.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BridgeDirectoryContact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_chat: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BridgeDirectoryResponse {
+    #[serde(default)]
+    contacts: Vec<BridgeDirectoryContact>,
+}
+
+/// Body for `POST .../chats/direct`. Only provided identifiers are sent; the
+/// bridge validates the identifier combination (for example phone conflicts).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BridgeDirectChatRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Canonical direct chat returned by a bridge. For Meta existing threads
+/// `remote_id` is the real thread id; for a new Instagram peer it is the pk
+/// with `needs_send: true` (the first send creates the thread).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BridgeDirectChat {
+    #[serde(default)]
+    pub remote_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BridgeDirectChatResponse {
+    pub chat: BridgeDirectChat,
+    #[serde(default)]
+    pub created: bool,
+    #[serde(default)]
+    pub needs_send: Option<bool>,
 }
 
 /// Shared-secret HTTP client. The bridge binds loopback only and expects
@@ -1189,6 +1271,72 @@ impl BridgeClient {
         self.get(&self.account_path(account_id, "login/qr")).await
     }
 
+    /// Account-scoped directory search shared by WhatsApp, bridge-chat and Meta.
+    pub async fn directory_search_account(
+        &self,
+        account_id: Uuid,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<BridgeDirectoryContact>, BridgeError> {
+        let limit_text = limit.to_string();
+        let response: BridgeDirectoryResponse = self
+            .get_with_query_timeout(
+                &self.account_path(account_id, "directory/search"),
+                Some(vec![("q", query), ("limit", limit_text.as_str())]),
+                BRIDGE_DIRECTORY_TIMEOUT,
+            )
+            .await?;
+        Ok(response.contacts)
+    }
+
+    /// Legacy WhatsApp session directory search (keyed by server user id).
+    pub async fn directory_search_session(
+        &self,
+        user_id: Uuid,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<BridgeDirectoryContact>, BridgeError> {
+        let limit_text = limit.to_string();
+        let response: BridgeDirectoryResponse = self
+            .get_with_query_timeout(
+                &self.session_path(user_id, "directory/search"),
+                Some(vec![("q", query), ("limit", limit_text.as_str())]),
+                BRIDGE_DIRECTORY_TIMEOUT,
+            )
+            .await?;
+        Ok(response.contacts)
+    }
+
+    /// Resolve or create a direct chat on an account-backed bridge. Never sends
+    /// a message; `needs_send` (Meta) tells the caller the first send creates
+    /// the network thread.
+    pub async fn direct_chat_account(
+        &self,
+        account_id: Uuid,
+        request: &BridgeDirectChatRequest,
+    ) -> Result<BridgeDirectChatResponse, BridgeError> {
+        self.post_structured_with_timeout(
+            &self.account_path(account_id, "chats/direct"),
+            request,
+            BRIDGE_DIRECT_CHAT_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Legacy WhatsApp session direct-chat resolve/create.
+    pub async fn direct_chat_session(
+        &self,
+        user_id: Uuid,
+        request: &BridgeDirectChatRequest,
+    ) -> Result<BridgeDirectChatResponse, BridgeError> {
+        self.post_structured_with_timeout(
+            &self.session_path(user_id, "chats/direct"),
+            request,
+            BRIDGE_DIRECT_CHAT_TIMEOUT,
+        )
+        .await
+    }
+
     fn session_path(&self, user_id: Uuid, action: &str) -> String {
         format!("{}/sessions/{user_id}/{action}", self.base_url)
     }
@@ -1213,6 +1361,28 @@ impl BridgeClient {
         R: DeserializeOwned,
     {
         let mut request = self.http.get(url);
+        if let Some(query) = query {
+            request = request.query(&query);
+        }
+        let response = request.send().await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
+    /// Like `get_with_query`, with an explicit per-request timeout. Error
+    /// envelopes are still parsed so callers see the bridge's stable code.
+    async fn get_with_query_timeout<R>(
+        &self,
+        url: &str,
+        query: Option<Vec<(&str, &str)>>,
+        timeout: Duration,
+    ) -> Result<R, BridgeError>
+    where
+        R: DeserializeOwned,
+    {
+        let mut request = self.http.get(url).timeout(timeout);
         if let Some(query) = query {
             request = request.query(&query);
         }
@@ -1555,7 +1725,12 @@ const fn bridge_error_kind(error: &BridgeError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::{Path, Query};
     use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
     fn rejected(status: u16, code: &str, message: &str) -> AppError {
         BridgeError::Rejected {
@@ -1695,5 +1870,255 @@ mod tests {
         let error = rejected(409, "login_not_supported", "x");
         assert_eq!(error.status(), StatusCode::CONFLICT);
         assert_eq!(error.code(), "login_not_supported");
+    }
+
+    #[derive(Debug, Default)]
+    struct DirectoryCapture {
+        queries: Vec<(String, HashMap<String, String>)>,
+        directs: Vec<(String, serde_json::Value)>,
+    }
+
+    async fn mock_directory_bridge() -> (String, Arc<Mutex<DirectoryCapture>>) {
+        let capture = Arc::new(Mutex::new(DirectoryCapture::default()));
+        let query_sink_account = Arc::clone(&capture);
+        let query_sink_session = Arc::clone(&capture);
+        let direct_sink_account = Arc::clone(&capture);
+        let direct_sink_session = Arc::clone(&capture);
+        let app = Router::new()
+            .route(
+                "/accounts/{account}/directory/search",
+                get(
+                    move |Path(account): Path<String>,
+                          Query(query): Query<HashMap<String, String>>| {
+                        let sink = Arc::clone(&query_sink_account);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .queries
+                                .push((format!("account:{account}"), query));
+                            Json(serde_json::json!({
+                                "status": "ok",
+                                "contacts": [{
+                                    "remote_id": "alice@s.whatsapp.net",
+                                    "user_id": "alice@s.whatsapp.net",
+                                    "title": "Alice",
+                                    "username": "alice",
+                                    "phone": "+420777111222",
+                                    "avatar_url": "https://cdn.example/a.jpg",
+                                    "existing_chat": true
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/sessions/{user}/directory/search",
+                get(
+                    move |Path(user): Path<String>,
+                          Query(query): Query<HashMap<String, String>>| {
+                        let sink = Arc::clone(&query_sink_session);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .queries
+                                .push((format!("session:{user}"), query));
+                            Json(serde_json::json!({"status": "ok", "contacts": []}))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/accounts/{account}/chats/direct",
+                post(
+                    move |Path(account): Path<String>, Json(body): Json<serde_json::Value>| {
+                        let sink = Arc::clone(&direct_sink_account);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .directs
+                                .push((format!("account:{account}"), body));
+                            Json(serde_json::json!({
+                                "status": "ok",
+                                "chat": {
+                                    "remote_id": "thread-1",
+                                    "title": "Alice",
+                                    "username": "alice",
+                                    "avatar_url": "https://cdn.example/a.jpg"
+                                },
+                                "created": true,
+                                "needs_send": true
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/sessions/{user}/chats/direct",
+                post(
+                    move |Path(user): Path<String>, Json(body): Json<serde_json::Value>| {
+                        let sink = Arc::clone(&direct_sink_session);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .directs
+                                .push((format!("session:{user}"), body));
+                            Json(serde_json::json!({
+                                "status": "ok",
+                                "chat": {"remote_id": "420777111222@s.whatsapp.net", "title": "Alice"},
+                                "created": false
+                            }))
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), capture)
+    }
+
+    #[tokio::test]
+    async fn directory_and_direct_chat_client_use_bridge_contract() {
+        let (url, capture) = mock_directory_bridge().await;
+        let client = BridgeClient::new(&url, "secret-token").expect("client");
+        let account_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+
+        let contacts = client
+            .directory_search_account(account_id, "alice", 7)
+            .await
+            .expect("account search");
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(
+            contacts[0].remote_id.as_deref(),
+            Some("alice@s.whatsapp.net")
+        );
+        assert_eq!(contacts[0].title, "Alice");
+        assert_eq!(contacts[0].existing_chat, Some(true));
+        assert!(contacts[0].thread_id.is_none());
+
+        let session_contacts = client
+            .directory_search_session(user_id, "bob", 5)
+            .await
+            .expect("session search");
+        assert!(session_contacts.is_empty());
+
+        let request = BridgeDirectChatRequest {
+            remote_id: None,
+            user_id: None,
+            username: Some("alice".to_owned()),
+            phone: None,
+            title: Some("Alice".to_owned()),
+        };
+        let response = client
+            .direct_chat_account(account_id, &request)
+            .await
+            .expect("direct");
+        assert_eq!(response.chat.remote_id, "thread-1");
+        assert_eq!(response.chat.title, "Alice");
+        assert!(response.created);
+        assert_eq!(response.needs_send, Some(true));
+
+        let session_response = client
+            .direct_chat_session(user_id, &request)
+            .await
+            .expect("session direct");
+        assert_eq!(
+            session_response.chat.remote_id,
+            "420777111222@s.whatsapp.net"
+        );
+        assert!(!session_response.created);
+
+        let captured = capture.lock().expect("capture");
+        assert_eq!(captured.queries.len(), 2);
+        assert_eq!(captured.queries[0].0, format!("account:{account_id}"));
+        assert_eq!(
+            captured.queries[0].1.get("q").map(String::as_str),
+            Some("alice")
+        );
+        assert_eq!(
+            captured.queries[0].1.get("limit").map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(captured.queries[1].0, format!("session:{user_id}"));
+        assert_eq!(captured.directs.len(), 2);
+        assert_eq!(captured.directs[0].0, format!("account:{account_id}"));
+        assert_eq!(captured.directs[0].1["username"], "alice");
+        assert_eq!(captured.directs[0].1["title"], "Alice");
+        assert!(captured.directs[0].1.get("phone").is_none());
+        assert_eq!(captured.directs[1].0, format!("session:{user_id}"));
+    }
+
+    #[tokio::test]
+    async fn directory_and_direct_chat_errors_keep_bridge_codes() {
+        let app = Router::new()
+            .route(
+                "/accounts/{account}/directory/search",
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(serde_json::json!({
+                            "error": {"code": "rate_limited", "message": "slow down"}
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/accounts/{account}/chats/direct",
+                post(|| async {
+                    (
+                        StatusCode::NOT_IMPLEMENTED,
+                        Json(serde_json::json!({
+                            "error": {"code": "unsupported_source", "message": "no people API"}
+                        })),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let account_id = Uuid::new_v4();
+        let search_error = client
+            .directory_search_account(account_id, "x", 10)
+            .await
+            .expect_err("rate limited");
+        match search_error {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(status, 429);
+                assert_eq!(code.as_deref(), Some("rate_limited"));
+                assert_eq!(message.as_deref(), Some("slow down"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let direct_error = client
+            .direct_chat_account(account_id, &BridgeDirectChatRequest::default())
+            .await
+            .expect_err("unsupported");
+        match direct_error {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(status, 501);
+                assert_eq!(code.as_deref(), Some("unsupported_source"));
+                assert_eq!(message.as_deref(), Some("no people API"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

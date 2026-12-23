@@ -1079,6 +1079,127 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/directory/search:
+    get:
+      tags: [chats]
+      operationId: searchDirectory
+      summary: Unified "New chat" directory search
+      description: |
+        Searches the caller's existing direct chats across every source, stored
+        WhatsApp contacts, and connected bridge accounts (WhatsApp, Telegram,
+        Discord, Slack, Matrix, Instagram, Facebook) plus the legacy WhatsApp
+        session when connected. SMS includes existing SMS chats; device
+        contacts are merged by the mobile client and SMS creation uses
+        `POST /sms/chats` or `POST /chats/direct/start` with `source: "sms"`.
+
+        Results are ranked exact phone/username/remote id/title > prefix >
+        substring and deduplicated per `(source, account_id, remote_id/user_id/
+        chat_id)`. Existing chats are returned with `action: "open"` and
+        `chat_id`; new peers with `action: "create"`. A bridge failure or
+        timeout for one account is swallowed into a partial result with
+        `partial: true`. Bridge results are cached briefly (15 s) per account
+        and normalized query.
+
+        An empty/omitted `q` returns only recent direct chats from the local
+        vault (newest first, max `limit`) and makes no bridge calls.
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Trimmed query, at most 256 characters. Empty/omitted lists recent direct chats.
+          schema:
+            type: string
+            maxLength: 256
+        - name: source
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/Source"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: Ranked, deduplicated directory results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DirectorySearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats/direct/start:
+    post:
+      tags: [chats]
+      operationId: startDirectChat
+      summary: Open or create a direct chat on any connected source
+      description: |
+        Unified "New chat" start endpoint replacing direct-only creation.
+        Existing direct chats are reused without a bridge call (including
+        WhatsApp LID/phone aliases and Meta thread ids learned from the
+        bridge). Otherwise the source bridge's `POST .../chats/direct` resolves
+        or creates the network chat; the returned canonical `remote_id` is
+        stored on the chat row and broadcast as `chat.updated`.
+
+        `source: "sms"` reuses the `/sms/chats` logic: `phone` is required and
+        validated as E.164; one chat exists per phone number. `source: "local"`
+        is rejected with `unsupported_source` (use `POST /chats/direct`).
+        `account_id` is scoped to the caller's accounts and must match the
+        source; when omitted exactly one account of that source is selected,
+        otherwise `400 account_required`. WhatsApp with no bridge account uses
+        the legacy session route.
+
+        For a new Instagram peer the bridge returns the peer pk with
+        `needs_send: true`; the server stores the pk and returns
+        `needs_send: true`. The normal send route accepts that pk (the bridge
+        creates the thread on the first send and aliases subsequent sends).
+        Provider errors map to 400 `invalid_request`, 404 `not_found`,
+        422 `unsupported_source`, 429 `rate_limited`, 502 `bridge_unavailable`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DirectStartRequest"
+      responses:
+        "200":
+          description: The existing or newly created direct chat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DirectStartResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Source or provider cannot start a direct chat (`unsupported_source`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/assistant/chat:
     post:
       tags: [chats]
@@ -4191,6 +4312,112 @@ components:
           description: |
             Incoming message from another member of a group chat in the caller's
             own vault.
+
+    DirectoryContact:
+      type: object
+      description: One unified "New chat" directory result.
+      required: [source, title]
+      properties:
+        source:
+          $ref: "#/components/schemas/Source"
+        account_id:
+          type: string
+          format: uuid
+          description: Owning bridge account; omitted for legacy WhatsApp and SMS.
+        remote_id:
+          type: string
+          description: Send-ready chat target when the source knows one.
+        user_id:
+          type: string
+          description: Provider user id accepted by direct start.
+        thread_id:
+          type: string
+          description: Meta Instagram real thread id when known.
+        title:
+          type: string
+        username:
+          type: string
+        phone:
+          type: string
+        avatar_url:
+          type: string
+          format: uri
+        existing_chat:
+          type: boolean
+        action:
+          type: string
+          enum: [open, create, existing_only]
+          description: |
+            `open` = tap opens `chat_id`; `create` = call
+            `POST /chats/direct/start`; `existing_only` = source cannot create.
+        chat_id:
+          type: string
+          format: uuid
+          description: Local direct chat id when `action` is `open`.
+
+    DirectorySearchResponse:
+      type: object
+      required: [status, query, partial, contacts]
+      properties:
+        status:
+          type: string
+          const: ok
+        query:
+          type: string
+        partial:
+          type: boolean
+          description: True when at least one bridge directory call failed or timed out.
+        contacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/DirectoryContact"
+
+    DirectStartRequest:
+      type: object
+      description: Body for `POST /chats/direct/start`.
+      required: [source]
+      properties:
+        source:
+          $ref: "#/components/schemas/Source"
+        account_id:
+          type: string
+          format: uuid
+        remote_id:
+          type: string
+          maxLength: 512
+        user_id:
+          type: string
+          maxLength: 512
+        username:
+          type: string
+          maxLength: 256
+        phone:
+          type: string
+          maxLength: 64
+        title:
+          type: string
+          maxLength: 512
+
+    DirectStartResponse:
+      type: object
+      required: [status, chat, chat_id, created]
+      properties:
+        status:
+          type: string
+          const: ok
+        chat:
+          $ref: "#/components/schemas/Chat"
+        chat_id:
+          type: string
+          format: uuid
+        created:
+          type: boolean
+          description: True when this call created the local chat row.
+        needs_send:
+          type: boolean
+          description: |
+            Meta Instagram only: the network thread does not exist yet; the
+            first message send creates it. The chat's `remote_id` is the pk.
 
     ChatParticipant:
       type: object

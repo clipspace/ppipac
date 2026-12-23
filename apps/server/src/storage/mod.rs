@@ -1366,8 +1366,14 @@ impl UserStorage {
     /* --------------------------------------------------------------------- */
 
     pub async fn upsert_chat(&self, new: NewChat) -> Result<Chat, AppError> {
+        Ok(self.upsert_chat_created(new).await?.0)
+    }
+
+    /// Like [`Self::upsert_chat`], additionally reporting whether this call
+    /// inserted a new chat row (false when it merged into an existing one).
+    pub async fn upsert_chat_created(&self, new: NewChat) -> Result<(Chat, bool), AppError> {
         for attempt in 0..2 {
-            let (id, existing_title) = if let Some(remote_id) = &new.remote_id {
+            let (id, existing_title, existing_row) = if let Some(remote_id) = &new.remote_id {
                 let row = sqlx::query(
                     "SELECT id, title FROM chats WHERE remote_id = ? \
                      AND COALESCE(account_id, '') = COALESCE(?, '')",
@@ -1383,12 +1389,12 @@ impl UserStorage {
                         let id = Uuid::parse_str(&id).map_err(|error| {
                             AppError::internal(format_args!("invalid chat id: {error}"))
                         })?;
-                        (id, existing_title)
+                        (id, existing_title, true)
                     }
-                    None => (new.id.unwrap_or_else(Uuid::new_v4), None),
+                    None => (new.id.unwrap_or_else(Uuid::new_v4), None, false),
                 }
             } else {
-                (new.id.unwrap_or_else(Uuid::new_v4), None)
+                (new.id.unwrap_or_else(Uuid::new_v4), None, false)
             };
 
             // A bridge that has not learned the name yet sends an empty title for
@@ -1454,10 +1460,11 @@ impl UserStorage {
 
             match result {
                 Ok(_) => {
-                    return self
+                    let chat = self
                         .get_chat(id)
                         .await?
-                        .ok_or_else(|| AppError::internal("chat disappeared after upsert"));
+                        .ok_or_else(|| AppError::internal("chat disappeared after upsert"))?;
+                    return Ok((chat, !existing_row));
                 }
                 Err(error)
                     if is_unique_violation(&error) && attempt == 0 && new.remote_id.is_some() =>
