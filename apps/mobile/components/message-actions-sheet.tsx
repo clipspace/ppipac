@@ -29,6 +29,7 @@ import {
   reactionChoice,
   sameReactionEmoji,
 } from "@/lib/reaction-emoji";
+import { shouldDropPendingBurst } from "@/lib/reaction-feedback";
 import {
   fireReactionBurstFromRect,
   isBurstRectVisible,
@@ -230,23 +231,23 @@ export function MessageActionsSheet({
   const { t } = useI18n();
   /** Burst scheduled when the reaction was accepted; fires after Sheet.onClosed. */
   const pendingBurst = useRef<{
-    messageId: string;
     anchor: BurstRect;
     emoji: string;
     side: ReactionSide;
   } | null>(null);
+  const previousMessageId = useRef<string | null>(message?.id ?? null);
 
-  // A different message should not inherit the previous sheet state.
+  // A different message should not inherit the previous sheet state, and an
+  // open/reopen must drop a burst left armed by an interrupted close so it
+  // cannot fire stale when the sheet later closes for a different reason.
   useEffect(() => {
     setGalleryOpen(false);
     setMoreOpen(false);
-    if (
-      message?.id &&
-      pendingBurst.current &&
-      pendingBurst.current.messageId !== message.id
-    ) {
+    const nextId = message?.id ?? null;
+    if (shouldDropPendingBurst(previousMessageId.current, nextId)) {
       pendingBurst.current = null;
     }
+    previousMessageId.current = nextId;
   }, [message?.id]);
 
   useEffect(
@@ -412,7 +413,6 @@ export function MessageActionsSheet({
     const bounds = { width: window.width, height: window.height };
     if (!isBurstRectVisible(anchor, bounds)) return;
     pendingBurst.current = {
-      messageId: target.id,
       anchor,
       emoji,
       side,

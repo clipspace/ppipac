@@ -5,9 +5,8 @@ import {
   latestOwnReaction,
   mergeReactionEcho,
   newReactionKeys,
-  REACTION_CHIP_OVERLAP,
-  reactionBandLayout,
   rollbackOwnReaction,
+  shouldDropPendingBurst,
   shouldPulseOwnHeart,
 } from "./reaction-feedback";
 
@@ -105,17 +104,17 @@ describe("reaction feedback helpers", () => {
     ).toBe(false);
   });
 
-  it("computes the animated chip band height and overlap", () => {
-    expect(reactionBandLayout(24)).toEqual({
-      height: 24,
-      overlap: REACTION_CHIP_OVERLAP,
-    });
-    expect(reactionBandLayout(52)).toEqual({
-      height: 52,
-      overlap: REACTION_CHIP_OVERLAP,
-    });
-    expect(reactionBandLayout(0)).toEqual({ height: 0, overlap: 0 });
-    expect(reactionBandLayout(Number.NaN)).toEqual({ height: 0, overlap: 0 });
-    expect(reactionBandLayout(-4)).toEqual({ height: 0, overlap: 0 });
+  it("drops a stale pending burst on open or message switch, not on close", () => {
+    // Closing keeps the armed burst for Sheet.onClosed to fire.
+    expect(shouldDropPendingBurst("m1", null)).toBe(false);
+    // Normal open after a closed sheet.
+    expect(shouldDropPendingBurst(null, "m1")).toBe(true);
+    // Reopening the same message after an interrupted close.
+    expect(shouldDropPendingBurst(null, "m1")).toBe(true);
+    // Switching directly to another message.
+    expect(shouldDropPendingBurst("m1", "m2")).toBe(true);
+    // Re-rendering the already open message keeps state.
+    expect(shouldDropPendingBurst("m1", "m1")).toBe(false);
+    expect(shouldDropPendingBurst(null, null)).toBe(false);
   });
 });

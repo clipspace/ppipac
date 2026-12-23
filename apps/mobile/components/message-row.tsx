@@ -22,6 +22,7 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
+  LayoutAnimationConfig,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
@@ -2081,59 +2082,65 @@ export const MessageRow = memo(function MessageRow({
             reactionGroups.length > 0 ? styles.reactionBandOverlap : null,
           ]}
         >
-          <View style={styles.reactions}>
-            {reactionGroups.map((group) => {
-              const chipKey = reactionEmojiKey(group.emoji);
-              const interactive =
-                supports(capabilities, "reactions") && Boolean(onToggleReaction);
-              const reactionLabel =
-                group.names.length > 0
-                  ? t("message.reactionLabelFrom", {
-                      emoji: group.emoji,
-                      count: group.count,
-                      names: group.names.join(", "),
-                    })
-                  : t("message.reactionLabel", {
-                      emoji: group.emoji,
-                      count: group.count,
-                    });
-              return (
-                <ReactionChip
-                  key={chipKey}
-                  glyph={group.emoji}
-                  count={group.count}
-                  mine={group.mine}
-                  interactive={interactive}
-                  label={reactionLabel}
-                  hint={
-                    interactive
-                      ? t("message.addsOrRemovesReaction")
-                      : undefined
-                  }
-                  pop={!reduced && addedReactionKeys.has(chipKey)}
-                  reduced={reduced}
-                  onPress={(event) => {
-                    const { pageX, pageY } = event.nativeEvent;
-                    const anchor =
-                      Number.isFinite(pageX) && Number.isFinite(pageY)
-                        ? { x: pageX, y: pageY }
-                        : null;
-                    applyReaction(group.emoji, !group.mine, () => {
-                      if (anchor) {
-                        fireReactionBurst(anchor, group.emoji);
-                      } else {
-                        fireReactionBurstFromView(
-                          bubbleRef.current,
-                          group.emoji,
-                          burstSide,
-                        );
-                      }
-                    });
-                  }}
-                />
-              );
-            })}
-          </View>
+          {/* Keyed by row identity so recycling a cell into another message
+              skips the old chips' ZoomOut exits instead of ghosting them over
+              the new message's chips. Same-message removals still animate. */}
+          <LayoutAnimationConfig key={measureKey} skipExiting>
+            <View style={styles.reactions}>
+              {reactionGroups.map((group) => {
+                const chipKey = reactionEmojiKey(group.emoji);
+                const interactive =
+                  supports(capabilities, "reactions") &&
+                  Boolean(onToggleReaction);
+                const reactionLabel =
+                  group.names.length > 0
+                    ? t("message.reactionLabelFrom", {
+                        emoji: group.emoji,
+                        count: group.count,
+                        names: group.names.join(", "),
+                      })
+                    : t("message.reactionLabel", {
+                        emoji: group.emoji,
+                        count: group.count,
+                      });
+                return (
+                  <ReactionChip
+                    key={chipKey}
+                    glyph={group.emoji}
+                    count={group.count}
+                    mine={group.mine}
+                    interactive={interactive}
+                    label={reactionLabel}
+                    hint={
+                      interactive
+                        ? t("message.addsOrRemovesReaction")
+                        : undefined
+                    }
+                    pop={!reduced && addedReactionKeys.has(chipKey)}
+                    reduced={reduced}
+                    onPress={(event) => {
+                      const { pageX, pageY } = event.nativeEvent;
+                      const anchor =
+                        Number.isFinite(pageX) && Number.isFinite(pageY)
+                          ? { x: pageX, y: pageY }
+                          : null;
+                      applyReaction(group.emoji, !group.mine, () => {
+                        if (anchor) {
+                          fireReactionBurst(anchor, group.emoji);
+                        } else {
+                          fireReactionBurstFromView(
+                            bubbleRef.current,
+                            group.emoji,
+                            burstSide,
+                          );
+                        }
+                      });
+                    }}
+                  />
+                );
+              })}
+            </View>
+          </LayoutAnimationConfig>
         </View>
 
         {seenByLine ? (

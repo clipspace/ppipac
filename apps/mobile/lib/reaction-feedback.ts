@@ -1,7 +1,7 @@
 /**
  * Pure helpers for reaction feedback: merging optimistic/echo rows, working out
- * which chips are genuinely new, restoring a failed own reaction and laying
- * out the chip band under a bubble.
+ * which chips are genuinely new, restoring a failed own reaction and managing
+ * the deferred burst armed by the action sheet.
  *
  * Kept free of React Native imports so the row animation and the optimistic
  * queue can be unit tested.
@@ -95,23 +95,16 @@ export function rollbackOwnReaction(
   return confirmedOwn ? [...others, confirmedOwn] : others;
 }
 
-export interface ReactionBandLayout {
-  /** Full chip-row height, including the part that hangs over the bubble. */
-  height: number;
-  /** Negative marginTop pulling the row up over the bubble edge. */
-  overlap: number;
-}
-
 /**
- * The animated chip band takes the measured chip-row height, and pulls itself
- * up by the overlap only while it has chips. A zero/NaN measurement collapses
- * to the resting zero layout.
+ * Whether an action-sheet render transition must discard a burst armed by a
+ * previous close. Closing (`nextMessageId` null) keeps the armed burst so
+ * `Sheet.onClosed` can fire it once the modal is gone; opening another message
+ * or reopening the same one (including when a close animation was interrupted)
+ * drops any stale burst instead of firing it on a later close.
  */
-export function reactionBandLayout(measuredHeight: number): ReactionBandLayout {
-  const height =
-    Number.isFinite(measuredHeight) && measuredHeight > 0 ? measuredHeight : 0;
-  return {
-    height,
-    overlap: Math.min(REACTION_CHIP_OVERLAP, height),
-  };
+export function shouldDropPendingBurst(
+  previousMessageId: string | null,
+  nextMessageId: string | null,
+): boolean {
+  return nextMessageId !== null && nextMessageId !== previousMessageId;
 }
