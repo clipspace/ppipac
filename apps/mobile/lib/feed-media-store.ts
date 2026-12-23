@@ -35,7 +35,7 @@ import type { FeedDownloadPolicy } from "./device-prefs";
 import type { FeedPost } from "./experimental-feed";
 import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
-import { savePhotoFile } from "./media";
+import { registerMediaPurgeHook, savePhotoFile } from "./media";
 import type { UpdateNetwork } from "./update-network";
 
 let mediaGeneration = 0;
@@ -45,8 +45,25 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistChain: Promise<void> = Promise.resolve();
 const inFlightDownloads = new Map<string, Promise<string | null>>();
 const clearListeners = new Set<() => void>();
+const pinnedKeys = new Map<string, number>();
 const queue: Array<() => void> = [];
 let activeDownloads = 0;
+
+/** Pin a media URL so LRU eviction keeps it while a card/viewer shows it. */
+export function pinFeedMedia(uri: string | null | undefined): () => void {
+  const clean = typeof uri === "string" ? uri.trim() : "";
+  if (!clean) return () => {};
+  const key = feedMediaCacheKey(clean);
+  pinnedKeys.set(key, (pinnedKeys.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (pinnedKeys.get(key) ?? 0) - 1;
+    if (next > 0) pinnedKeys.set(key, next);
+    else pinnedKeys.delete(key);
+  };
+}
 
 function feedDir(): string | null {
   if (Platform.OS === "web") return null;
@@ -68,17 +85,21 @@ async function ensureFeedDir(dir: string): Promise<void> {
 async function loadIndex(): Promise<FeedMediaCacheIndex> {
   if (index) return index;
   if (!loadingIndex) {
-    loadingIndex = (async () => {
+    const generation = mediaGeneration;
+    const pending = (async () => {
       try {
         const raw = await kv.getItem(FEED_MEDIA_INDEX_KEY);
-        index = parseFeedMediaIndex(raw);
+        if (generation === mediaGeneration) {
+          index = parseFeedMediaIndex(raw);
+        }
       } catch {
-        index = {};
+        if (generation === mediaGeneration) index = {};
       }
-      return index;
+      return index ?? {};
     })().finally(() => {
-      loadingIndex = null;
+      if (loadingIndex === pending) loadingIndex = null;
     });
+    loadingIndex = pending;
   }
   return loadingIndex;
 }
@@ -268,7 +289,7 @@ export async function ensureCachedFeedMedia(
         lastAccessMs: Date.now(),
       };
       schedulePersist();
-      await evictIndex(current, [key]);
+      await evictIndex(current, [...pinnedKeys.keys(), key]);
       return current[key]?.fileUri ?? target;
     } catch {
       await discardTemp();
@@ -301,6 +322,7 @@ export async function clearFeedMediaCache(): Promise<boolean> {
   }
   index = {};
   loadingIndex = null;
+  pinnedKeys.clear();
   let ok = true;
   const dir = feedDir();
   if (dir) {
@@ -389,6 +411,11 @@ export function useFeedMediaUri(
   const [localUri, setLocalUri] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!clean) return;
+    return pinFeedMedia(clean);
+  }, [clean]);
+
+  useEffect(() => {
     let cancelled = false;
     setLocalUri(null);
     if (!clean || Platform.OS === "web") return;
@@ -463,5 +490,8 @@ export async function saveFeedPostMedia(
 }
 
 registerFeedCacheClearHook(async () => {
+  await clearFeedMediaCache();
+});
+registerMediaPurgeHook(async () => {
   await clearFeedMediaCache();
 });

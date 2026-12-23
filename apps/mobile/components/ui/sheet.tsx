@@ -68,6 +68,7 @@ export const SHEET_CONTENT_PADDING = 20;
 export function Sheet({
   visible,
   onClose,
+  onClosed,
   children,
   footer,
   header,
@@ -80,6 +81,8 @@ export function Sheet({
 }: {
   visible: boolean;
   onClose: () => void;
+  /** Called after the close animation finished and the Modal unmounted. */
+  onClosed?: () => void;
   children: ReactNode;
   /** Pinned below the scroll area, e.g. the primary action of a form. */
   footer?: ReactNode;
@@ -151,6 +154,14 @@ export function Sheet({
   onCloseRef.current = onClose;
   const callClose = useCallback(() => {
     onCloseRef.current();
+  }, []);
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
+  const notifyClosed = useCallback(() => {
+    const callback = onClosedRef.current;
+    if (!callback) return;
+    // Let the closed Modal unmount before a caller opens its next sheet.
+    setTimeout(callback, 0);
   }, []);
 
   const panelHeight = Math.min(
@@ -250,7 +261,10 @@ export function Sheet({
         0,
         { duration: reduced ? 0 : motion.duration.base },
         (finished) => {
-          if (finished) runOnJS(setClosing)(false);
+          if (finished) {
+            runOnJS(setClosing)(false);
+            runOnJS(notifyClosed)();
+          }
         },
       );
       fade.value = withTiming(0, { duration: reduced ? 0 : motion.duration.quick });
@@ -262,6 +276,7 @@ export function Sheet({
     fade,
     initialHeight,
     maxSnapHeight,
+    notifyClosed,
     offset,
     openIndex,
     progress,

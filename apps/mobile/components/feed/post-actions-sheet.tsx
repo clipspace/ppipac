@@ -30,16 +30,23 @@ export function PostActionsSheet({
   subtitle,
   actions,
   onClose,
+  onClosed,
 }: {
   visible: boolean;
   title: string;
   subtitle?: string;
   actions: readonly PostActionItem[];
   onClose: () => void;
+  onClosed?: () => void;
 }) {
   const { t } = useI18n();
   return (
-    <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.78}>
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      onClosed={onClosed}
+      maxHeightRatio={0.78}
+    >
       <View style={styles.content}>
         <View style={styles.header}>
           <View style={styles.headerCopy}>

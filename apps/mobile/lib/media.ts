@@ -438,20 +438,41 @@ export async function purgeMediaCache(): Promise<void> {
     }
   }
   activeMediaDownloads.clear();
-  if (Platform.OS === "web") return;
-  const root = FileSystem.cacheDirectory;
-  if (!root) return;
-  for (const dir of [
-    `${root}${MEDIA_CACHE_DIR}`,
-    `${root}${ONE_SHOT_CACHE_DIR}`,
-    `${root}ppipac-feed/`,
-  ]) {
-    try {
-      await FileSystem.deleteAsync(dir, { idempotent: true });
-    } catch {
-      // A cache folder that cannot be removed must not block sign-out.
+  if (Platform.OS !== "web") {
+    const root = FileSystem.cacheDirectory;
+    if (root) {
+      for (const dir of [
+        `${root}${MEDIA_CACHE_DIR}`,
+        `${root}${ONE_SHOT_CACHE_DIR}`,
+        `${root}ppipac-feed/`,
+      ]) {
+        try {
+          await FileSystem.deleteAsync(dir, { idempotent: true });
+        } catch {
+          // A cache folder that cannot be removed must not block sign-out.
+        }
+      }
     }
   }
+  for (const hook of [...mediaPurgeHooks]) {
+    try {
+      await hook();
+    } catch {
+      // An extra cache folder that fails to purge must not block sign-out.
+    }
+  }
+}
+
+const mediaPurgeHooks = new Set<() => Promise<void> | void>();
+
+/** Register extra cache cleanup (e.g. feed media files) for logout purges. */
+export function registerMediaPurgeHook(
+  hook: () => Promise<void> | void,
+): () => void {
+  mediaPurgeHooks.add(hook);
+  return () => {
+    mediaPurgeHooks.delete(hook);
+  };
 }
 
 async function joinPendingDownload(

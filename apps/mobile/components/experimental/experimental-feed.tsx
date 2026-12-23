@@ -116,6 +116,7 @@ import {
   resolveFeedSwipe,
 } from "@/lib/feed-gestures";
 import {
+  pinFeedMedia,
   prefetchFeedPostMedia,
   saveFeedPostMedia,
   useFeedMediaUri,
@@ -580,6 +581,14 @@ function FeedPostCard({
       network,
       visible: true,
     });
+    const releases: Array<() => void> = [];
+    for (const media of post.media) {
+      if (media.url) releases.push(pinFeedMedia(media.url));
+      if (media.videoUrl) releases.push(pinFeedMedia(media.videoUrl));
+    }
+    return () => {
+      for (const release of releases) release();
+    };
   }, [downloadPolicy, network, post, visible]);
 
   const heartScale = useSharedValue(1);
@@ -1147,7 +1156,7 @@ export function ExperimentalFeedView({
   const likeGenerationRef = useRef(0);
   const savingRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sheetSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSendRef = useRef<FeedPost | null>(null);
   const applyLikeRef = useRef<(post: FeedPost, desired: boolean) => void>(
     () => {},
   );
@@ -1270,12 +1279,13 @@ export function ExperimentalFeedView({
   useEffect(
     () => () => {
       clearToastTimer();
-      if (sheetSwitchTimerRef.current) {
-        clearTimeout(sheetSwitchTimerRef.current);
-        sheetSwitchTimerRef.current = null;
-      }
     },
     [clearToastTimer],
+  );
+
+  const likeStorageKey = useCallback(
+    (post: FeedPost): string => `${accountId ?? "none"}:${feedPostKey(post)}`,
+    [accountId],
   );
 
   const scheduleLikesSave = useCallback(() => {
@@ -1308,8 +1318,10 @@ export function ExperimentalFeedView({
     void readFeedLikes()
       .then((map) => {
         if (cancelled || getFeedCacheGeneration() !== generation) return;
-        likesRef.current = map;
-        setLikes(map);
+        // A like tapped before hydration finished wins over the stored copy.
+        const merged = { ...map, ...likesRef.current };
+        likesRef.current = merged;
+        setLikes(merged);
       })
       .catch(() => {
         // Missing/corrupt likes start clean; never block the feed.
@@ -1351,7 +1363,7 @@ export function ExperimentalFeedView({
       generation: number,
     ) => {
       const latest = likeRequestsRef.current.get(key);
-      if (!latest) return;
+      if (!latest) return null;
       const settled = settleLikeRequest(latest, outcome);
       const current = effectiveLikeState(post.likeCount, likesRef.current[key]);
       if (settled.state.liked !== settled.previousLiked) {
@@ -1371,6 +1383,7 @@ export function ExperimentalFeedView({
       if (settled.next !== null) {
         sendLikeRef.current(key, post, mediaId, settled.next, generation);
       }
+      return settled;
     },
     [setLikeOverride],
   );
@@ -1398,7 +1411,18 @@ export function ExperimentalFeedView({
         })
         .catch((cause) => {
           if (generation !== likeGenerationRef.current) return;
-          finishLike(key, post, mediaId, { ok: false }, generation);
+          const latestBefore = likeRequestsRef.current.get(key);
+          const hadQueued =
+            latestBefore !== undefined && latestBefore.queued !== null;
+          const settled = finishLike(
+            key,
+            post,
+            mediaId,
+            { ok: false },
+            generation,
+          );
+          const superseded =
+            hadQueued || (settled !== null && settled.next !== null);
           const kind = classifyFeedActionError(cause);
           if (kind === "unsupported") {
             likeUnsupportedRef.current = true;
@@ -1416,7 +1440,7 @@ export function ExperimentalFeedView({
               },
               ACTION_ERROR_TOAST_MS,
             );
-          } else if (isRetryableFeedActionError(kind)) {
+          } else if (isRetryableFeedActionError(kind) && !superseded) {
             showToast(
               {
                 message,
@@ -1445,7 +1469,7 @@ export function ExperimentalFeedView({
       }
       const mediaId = feedLikeMediaId(post);
       if (!mediaId) return;
-      const key = feedPostKey(post);
+      const key = likeStorageKey(post);
       const current = effectiveLikeState(post.likeCount, likesRef.current[key]);
       let state = likeRequestsRef.current.get(key);
       if (!state) {
@@ -1477,7 +1501,7 @@ export function ExperimentalFeedView({
         );
       }
     },
-    [accountId, setLikeOverride],
+    [accountId, likeStorageKey, setLikeOverride],
   );
   sendLikeRef.current = sendLike;
   applyLikeRef.current = applyLike;
@@ -1732,6 +1756,13 @@ export function ExperimentalFeedView({
     setChromeVisible(true);
     setActionsPost(null);
     setSendTarget(null);
+    pendingSendRef.current = null;
+    likeGenerationRef.current += 1;
+    likeRequestsRef.current.clear();
+    likeUnsupportedRef.current = false;
+    setLikeUnsupported(false);
+    savingRef.current.clear();
+    setSavingKeys(new Set());
     void loadFirst(false);
     return () => {
       requestRef.current += 1;
@@ -1770,10 +1801,7 @@ export function ExperimentalFeedView({
       setVisibleKeys(new Set());
       setActionsPost(null);
       setSendTarget(null);
-      if (sheetSwitchTimerRef.current) {
-        clearTimeout(sheetSwitchTimerRef.current);
-        sheetSwitchTimerRef.current = null;
-      }
+      pendingSendRef.current = null;
       savingRef.current.clear();
       setSavingKeys(new Set());
     });
@@ -1911,19 +1939,20 @@ export function ExperimentalFeedView({
         return;
       }
       if (fromActions) {
-        if (sheetSwitchTimerRef.current) {
-          clearTimeout(sheetSwitchTimerRef.current);
-        }
-        sheetSwitchTimerRef.current = setTimeout(() => {
-          sheetSwitchTimerRef.current = null;
-          setSendTarget(post);
-        }, motion.duration.base);
+        // Open the chat sheet only after the actions sheet's Modal has closed.
+        pendingSendRef.current = post;
       } else {
         setSendTarget(post);
       }
     },
     [actionsPost, showToast, t],
   );
+
+  const handleActionsClosed = useCallback(() => {
+    const pending = pendingSendRef.current;
+    pendingSendRef.current = null;
+    if (pending) setSendTarget(pending);
+  }, []);
 
   const handleSent = useCallback(
     (title: string | null) => {
@@ -2070,8 +2099,23 @@ export function ExperimentalFeedView({
         });
         return;
       }
-      if (hasMore && !loadingMoreRef.current && !loading && !refreshing) {
-        void loadMore();
+      if (loadingMoreRef.current) return;
+      if (hasMore && !loading && !refreshing) {
+        const beforeCount = displayRef.current.length;
+        void loadMore().then(() => {
+          if (displayRef.current.length > beforeCount) {
+            listRef.current?.scrollToIndex({
+              index: beforeCount,
+              animated: true,
+              viewPosition: 0,
+            });
+          } else {
+            showToast({
+              message: t("experimental.actions.noNextPost"),
+              tone: "plain",
+            });
+          }
+        });
         return;
       }
       showToast({
@@ -2103,7 +2147,7 @@ export function ExperimentalFeedView({
           visible={visibleKeys.has(key)}
           downloadPolicy={downloadPolicy}
           network={network}
-          likeOverride={likes[key]}
+          likeOverride={likes[likeStorageKey(item)]}
           likeSupported={
             Boolean(accountId) &&
             item.platform === "instagram" &&
@@ -2126,6 +2170,7 @@ export function ExperimentalFeedView({
       downloadPolicy,
       handleSavePost,
       handleSendPost,
+      likeStorageKey,
       likeUnsupported,
       likes,
       network,
@@ -2247,10 +2292,11 @@ export function ExperimentalFeedView({
 
   const actionPost = actionsPost;
   const actionPostKey = actionPost ? feedPostKey(actionPost) : null;
+  const actionLikeKey = actionPost ? likeStorageKey(actionPost) : null;
   const actionLiked = actionPost
     ? effectiveLikeState(
         actionPost.likeCount,
-        actionPostKey ? likes[actionPostKey] : undefined,
+        actionLikeKey ? likes[actionLikeKey] : undefined,
       ).liked
     : false;
   const actionSaving = actionPostKey ? savingKeys.has(actionPostKey) : false;
@@ -2407,6 +2453,7 @@ export function ExperimentalFeedView({
         subtitle={actionsPost ? `@${actionsPost.author.username}` : undefined}
         actions={postActions}
         onClose={closeActions}
+        onClosed={handleActionsClosed}
       />
       <SendToChatSheet
         visible={sendTarget !== null}

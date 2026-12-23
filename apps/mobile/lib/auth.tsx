@@ -44,6 +44,7 @@ import {
 import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
 import { clearLinkPreviewCaches } from "./link-preview-client";
+import { clearFeedCache } from "./feed-cache";
 import { resetCustomEmojiPaletteForAccountChange } from "./custom-emoji-palette-store";
 import { purgeMediaCache } from "./media";
 import { translateCurrent } from "./i18n/locales";
@@ -281,6 +282,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearSensitiveCaches = useCallback(() => {
     clearLinkPreviewCaches();
     resetCustomEmojiPaletteForAccountChange();
+    void clearFeedCache().catch(() => undefined);
     void purgeMediaCache().catch(() => undefined);
   }, []);
 
@@ -1008,6 +1010,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     dropSession();
     clearQueryCache();
     clearLinkPreviewCaches();
+    void clearFeedCache().catch(() => undefined);
     await purgeMediaCache().catch(() => undefined);
     setRestoreError(null);
     setAuthStatus("signed_out");
