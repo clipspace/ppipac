@@ -12041,7 +12041,13 @@ fn resolve_kind_with(
     parts: &mut UploadParts,
     allow_any_document: bool,
 ) -> Result<MediaKind, AppError> {
-    let mime = parts.mime_type.trim().to_ascii_lowercase();
+    let raw_mime = parts.mime_type.trim().to_ascii_lowercase();
+    let mime = raw_mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     let requested_kind = parts.kind.as_deref().map(str::trim);
     if allow_any_document && requested_kind == Some("document") {
         if is_unsafe_inline_mime(&mime) {
@@ -12080,6 +12086,11 @@ fn resolve_kind_with(
         | "audio/mp4" | "audio/x-m4a" | "audio/aac" => (MediaKind::Audio, mime),
         "application/pdf" | "text/plain" => (MediaKind::Document, mime),
         _ if allow_any_document => {
+            if requested_kind == Some("voice") {
+                return Err(AppError::bad_request(
+                    "media kind does not match the MIME type",
+                ));
+            }
             if is_unsafe_inline_mime(&mime) {
                 return Err(AppError::bad_request(
                     "svg documents are not accepted; they can run script when served",
@@ -12106,7 +12117,14 @@ fn resolve_kind_with(
         }
     };
     if let Some(requested) = parts.kind.as_deref() {
-        if requested.trim() != kind.as_str() {
+        let requested = requested.trim();
+        if requested == "voice" && kind == MediaKind::Audio {
+            // Older bridge builds sent `kind:"voice"` for voice notes. The
+            // server media model stores audio with a `voice_note` flag, so
+            // accept the alias and normalize it.
+            parts.voice_note = true;
+            parts.kind = Some("audio".to_owned());
+        } else if requested != kind.as_str() {
             return Err(AppError::bad_request(
                 "media kind does not match the MIME type",
             ));
@@ -15477,6 +15495,24 @@ async fn internal_upload_media(
     Path(user_id): Path<Uuid>,
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
+    let result = internal_upload_media_inner(state, group, user_id, multipart).await;
+    if let Err(error) = &result {
+        tracing::warn!(
+            user_id = %user_id,
+            status = error.status().as_u16(),
+            code = error.code(),
+            "bridge media upload failed"
+        );
+    }
+    result
+}
+
+async fn internal_upload_media_inner(
+    state: Arc<AppState>,
+    group: BridgeGroup,
+    user_id: Uuid,
+    multipart: Multipart,
+) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
     require_group(group, BridgeGroup::Whatsapp)?;
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
@@ -15581,6 +15617,24 @@ async fn internal_account_upload_media(
     State(state): State<Arc<AppState>>,
     Extension(group): Extension<BridgeGroup>,
     Path(account_id): Path<Uuid>,
+    multipart: Multipart,
+) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
+    let result = internal_account_upload_media_inner(state, group, account_id, multipart).await;
+    if let Err(error) = &result {
+        tracing::warn!(
+            account_id = %account_id,
+            status = error.status().as_u16(),
+            code = error.code(),
+            "bridge media upload failed"
+        );
+    }
+    result
+}
+
+async fn internal_account_upload_media_inner(
+    state: Arc<AppState>,
+    group: BridgeGroup,
+    account_id: Uuid,
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
     let (user_id, account) = state
@@ -16887,6 +16941,64 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn old_bridge_voice_kind_alias_uploads_as_audio_voice_note() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "old-voice-bridge").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let uri = format!("/internal/accounts/{}/media", account.id);
+
+        // Old bridge builds sent kind:"voice" without a voice_note flag for
+        // incoming audio. The server accepts it as audio + voice_note.
+        let (status, body) = server
+            .json(upload_form(
+                &uri,
+                &meta_token,
+                b"voice-bytes",
+                "audio/ogg",
+                Some("voice"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "audio");
+        assert_eq!(body["media"]["voice_note"], true);
+        assert_eq!(body["media"]["mime_type"], "audio/ogg");
+
+        // The alias is refused when the MIME is not audio.
+        for (mime, bytes) in [
+            ("image/png", tiny_png()),
+            ("video/mp4", vec![0u8; 4]),
+            ("application/octet-stream", vec![0u8; 4]),
+        ] {
+            let (status, body) = server
+                .json(upload_form(&uri, &meta_token, &bytes, mime, Some("voice")))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{mime}: {body}");
+            assert_eq!(body["error"]["code"], "bad_request", "{mime}: {body}");
+        }
+
+        // The public upload route accepts the same alias for old clients.
+        let (status, body) = server
+            .json(upload_form(
+                "/api/v1/media",
+                &token,
+                b"voice-bytes",
+                "audio/ogg",
+                Some("voice"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "audio");
+        assert_eq!(body["media"]["voice_note"], true);
     }
 
     #[tokio::test]
@@ -19300,6 +19412,134 @@ mod tests {
             transcription_status: None,
         };
         assert!(resolve_kind(&mut parts).is_err());
+    }
+
+    #[test]
+    fn voice_kind_alias_accepts_audio_and_sets_voice_note() {
+        for mime in [
+            "audio/ogg",
+            "audio/mpeg",
+            "audio/mp4",
+            "audio/webm",
+            "audio/aac",
+        ] {
+            let mut parts = UploadParts {
+                bytes: b"voice-bytes".to_vec(),
+                file_name: Some("voice.ogg".to_owned()),
+                mime_type: mime.to_owned(),
+                kind: Some("voice".to_owned()),
+                width: None,
+                height: None,
+                duration_ms: Some(1_200),
+                view_once: false,
+                voice_note: false,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+            };
+            assert_eq!(
+                resolve_kind(&mut parts).expect("voice alias is accepted for audio"),
+                MediaKind::Audio,
+                "{mime}"
+            );
+            assert!(parts.voice_note, "{mime}");
+            assert_eq!(parts.kind.as_deref(), Some("audio"), "{mime}");
+        }
+
+        // MIME parameters such as `; codecs=opus` do not hide audio.
+        let mut parts = UploadParts {
+            bytes: b"voice-bytes".to_vec(),
+            file_name: None,
+            mime_type: "audio/ogg; codecs=opus".to_owned(),
+            kind: Some("voice".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            voice_note: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert_eq!(
+            resolve_kind(&mut parts).expect("parameterized audio is accepted"),
+            MediaKind::Audio
+        );
+        assert!(parts.voice_note);
+        assert_eq!(parts.mime_type, "audio/ogg");
+
+        // The alias is rejected for every non-audio MIME, on both routes.
+        for (mime, bytes) in [
+            ("image/png", tiny_png()),
+            ("video/mp4", vec![0u8; 4]),
+            ("application/pdf", b"%PDF-1.7".to_vec()),
+            ("application/octet-stream", vec![0u8; 4]),
+        ] {
+            let mut parts = UploadParts {
+                bytes: bytes.clone(),
+                file_name: None,
+                mime_type: mime.to_owned(),
+                kind: Some("voice".to_owned()),
+                width: None,
+                height: None,
+                duration_ms: None,
+                view_once: false,
+                voice_note: false,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+            };
+            assert!(resolve_kind(&mut parts).is_err(), "public: {mime}");
+            let mut parts = UploadParts {
+                bytes,
+                file_name: None,
+                mime_type: mime.to_owned(),
+                kind: Some("voice".to_owned()),
+                width: None,
+                height: None,
+                duration_ms: None,
+                view_once: false,
+                voice_note: false,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+            };
+            assert!(
+                resolve_kind_internal(&mut parts).is_err(),
+                "internal: {mime}"
+            );
+        }
+
+        // Plain audio does not magically become a voice note.
+        let mut parts = UploadParts {
+            bytes: b"audio".to_vec(),
+            file_name: None,
+            mime_type: "audio/ogg".to_owned(),
+            kind: Some("audio".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            voice_note: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert_eq!(
+            resolve_kind(&mut parts).expect("plain audio"),
+            MediaKind::Audio
+        );
+        assert!(!parts.voice_note);
     }
 
     #[test]
