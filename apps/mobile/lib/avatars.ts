@@ -217,9 +217,35 @@ export function chatAvatarVersion(
 export function chatAvatarCacheKey(
   chatId: string,
   version?: string | null,
+  size?: number | null,
 ): string {
   const base = `chat:${chatId}`;
-  return version ? `${base}:${version}` : base;
+  return avatarVariantKey(version ? `${base}:${version}` : base, size);
+}
+
+/**
+ * Failure-cache key for a sender avatar, including the size variant so a
+ * failed `?s=64` request does not suppress the `?s=128` one for the TTL.
+ */
+export function senderAvatarCacheKey(
+  chatId: string,
+  senderId: string,
+  size?: number | null,
+): string {
+  return avatarVariantKey(`sender:${chatId}:${senderId}`, size);
+}
+
+/**
+ * Append the server size variant to a failure/attempt key. Two rendered sizes
+ * of the same avatar fetch different URLs (`?s=64` vs `?s=128`), so a failure
+ * or retry counter must be tracked per variant.
+ */
+export function avatarVariantKey(
+  baseKey: string,
+  size?: number | null,
+): string {
+  if (typeof size !== "number" || !Number.isFinite(size)) return baseKey;
+  return `${baseKey}:s=${avatarVariantSize(size)}`;
 }
 
 /**

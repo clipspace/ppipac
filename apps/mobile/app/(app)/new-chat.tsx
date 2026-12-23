@@ -39,6 +39,7 @@ import {
   dedupeDirectoryContacts,
   directoryContactKey,
   directoryContactSubtitle,
+  directorySearchDisplay,
   directorySearchFailed,
   directorySearchSucceeded,
   groupDirectoryContacts,
@@ -406,6 +407,7 @@ export default function NewChatScreen() {
 
   const { response, pending, errorKey } = search;
   const trimmedQuery = normalizeNewChatQuery(query);
+  const display = directorySearchDisplay(search, trimmedQuery);
 
   const sequenceRef = useRef<RequestSequence | null>(null);
   if (!sequenceRef.current) sequenceRef.current = new RequestSequence();
@@ -501,6 +503,12 @@ export default function NewChatScreen() {
 
   const mergedContacts = useMemo(() => {
     if (!response) return [];
+    // A stale response answers an older query; only merge address-book rows
+    // once the rows and the field's query agree, so names from the new term
+    // never appear under the old result set (or vice versa).
+    if (!display.allowDeviceMerge) {
+      return dedupeDirectoryContacts(response.contacts);
+    }
     return dedupeDirectoryContacts(
       mergeDirectoryContacts({
         contacts: response.contacts,
@@ -510,7 +518,14 @@ export default function NewChatScreen() {
         smsE164,
       }),
     );
-  }, [response, deviceContacts, trimmedQuery, region, smsE164]);
+  }, [
+    response,
+    deviceContacts,
+    trimmedQuery,
+    region,
+    smsE164,
+    display.allowDeviceMerge,
+  ]);
 
   const sections = useMemo(
     () => groupDirectoryContacts(mergedContacts),
@@ -644,7 +659,7 @@ export default function NewChatScreen() {
   const localRowKey = localUsername ? `ppipac:${localUsername}` : null;
 
   const partialHint =
-    response?.partial === true ? (
+    display.current && response?.partial === true ? (
       <Notice tone="warn">{t("newChat.partial")}</Notice>
     ) : null;
 
@@ -702,8 +717,7 @@ export default function NewChatScreen() {
     Boolean(smsE164) ||
     Boolean(localUsername);
   /** True only when the visible response belongs to the current query. */
-  const settled =
-    !pending && errorKey === null && search.responseQuery === trimmedQuery;
+  const settled = display.settled;
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -767,9 +781,9 @@ export default function NewChatScreen() {
 
         {partialHint}
 
-        {response && trimmedQuery !== "" ? (
+        {response && display.resultsQuery !== null ? (
           <AppText variant="label" color={colors.moss}>
-            {t("newChat.resultsFor", { query: trimmedQuery })}
+            {t("newChat.resultsFor", { query: display.resultsQuery })}
           </AppText>
         ) : null}
 
@@ -838,16 +852,16 @@ export default function NewChatScreen() {
           </View>
         ) : null}
 
-        {response && trimmedQuery !== "" && !hasContent && settled ? (
+        {response && display.resultsQuery !== null && !hasContent && settled ? (
           <EmptyState
             title={t("newChat.noResultsTitle")}
             body={t("newChat.noResultsBody", { query: trimmedQuery })}
           />
         ) : null}
 
-        {response && trimmedQuery === "" ? (
+        {response && display.showRecent ? (
           <>
-            {response.contacts.length > 0 ? (
+            {mergedContacts.length > 0 ? (
               <View style={styles.group}>
                 <View style={styles.sectionHeader}>
                   <AppText variant="label">{t("newChat.recent")}</AppText>
@@ -878,7 +892,10 @@ export default function NewChatScreen() {
           </>
         ) : null}
 
-        {response && trimmedQuery !== "" && !hasContent && settled
+        {response &&
+        display.resultsQuery !== null &&
+        !hasContent &&
+        settled
           ? quickActions
           : null}
 

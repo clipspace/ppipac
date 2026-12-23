@@ -4,10 +4,12 @@ import {
   AvatarFailureCache,
   avatarQueryString,
   avatarRetryUri,
+  avatarVariantKey,
   avatarVariantSize,
   canFetchSenderAvatar,
   chatAvatarCacheKey,
   chatAvatarVersion,
+  senderAvatarCacheKey,
   sourceHasProfilePhotos,
 } from "./avatars";
 
@@ -142,6 +144,28 @@ describe("group avatar version", () => {
     expect(second).not.toBe(first);
     expect(chatAvatarCacheKey("chat-1", null)).toBe("chat:chat-1");
     expect(chatAvatarCacheKey("chat-1", "")).toBe("chat:chat-1");
+  });
+
+  it("gives each avatar size variant its own failure cache key", () => {
+    expect(chatAvatarCacheKey("chat-1", "version-a", 28)).toBe(
+      "chat:chat-1:version-a:s=64",
+    );
+    expect(chatAvatarCacheKey("chat-1", "version-a", 44)).toBe(
+      "chat:chat-1:version-a:s=128",
+    );
+    expect(chatAvatarCacheKey("chat-1", null, 44)).toBe("chat:chat-1:s=128");
+    expect(chatAvatarCacheKey("chat-1", null, 96)).toBe("chat:chat-1:s=256");
+    expect(chatAvatarCacheKey("chat-1", "version-a")).toBe(
+      "chat:chat-1:version-a",
+    );
+    const small = senderAvatarCacheKey("chat-1", "42", 28);
+    const large = senderAvatarCacheKey("chat-1", "42", 44);
+    expect(small).toBe("sender:chat-1:42:s=64");
+    expect(large).toBe("sender:chat-1:42:s=128");
+    expect(small).not.toBe(large);
+    expect(avatarVariantKey("sender:chat-1:42", null)).toBe(
+      "sender:chat-1:42",
+    );
   });
 
   it("has no version for direct chats or before participants are known", () => {

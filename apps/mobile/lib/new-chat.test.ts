@@ -13,6 +13,7 @@ import {
   directoryContactKey,
   directoryContactSubtitle,
   beginDirectorySearch,
+  directorySearchDisplay,
   directorySearchFailed,
   directorySearchSucceeded,
   groupDirectoryContacts,
@@ -211,6 +212,88 @@ describe("stable directory keys and stale-while-refresh state", () => {
     expect(beginDirectorySearch(settled).errorKey).toBeNull();
     const inFlight = { ...settled, pending: true, errorKey: null };
     expect(beginDirectorySearch(inFlight)).toBe(inFlight);
+  });
+
+  it("gates stale labels, recent layout and device merge by responseQuery", () => {
+    const response = { query: "al", partial: true, contacts: [contact()] };
+    const loaded = directorySearchSucceeded(
+      initialDirectorySearchState(),
+      response,
+      "al",
+    );
+    const current = directorySearchDisplay(loaded, "al");
+    expect(current).toEqual({
+      responseQuery: "al",
+      current: true,
+      settled: true,
+      stale: false,
+      resultsQuery: "al",
+      showRecent: false,
+      allowDeviceMerge: true,
+    });
+
+    // Typing a new query keeps old rows visible, but under the old header and
+    // without merging address-book rows for the new term yet.
+    const refreshing = beginDirectorySearch(loaded);
+    const stale = directorySearchDisplay(refreshing, "ali");
+    expect(stale).toEqual({
+      responseQuery: "al",
+      current: false,
+      settled: false,
+      stale: true,
+      resultsQuery: "al",
+      showRecent: false,
+      allowDeviceMerge: false,
+    });
+
+    // Clearing the field must not relabel old hits as Recent.
+    const cleared = directorySearchDisplay(refreshing, "");
+    expect(cleared.resultsQuery).toBe("al");
+    expect(cleared.showRecent).toBe(false);
+    expect(cleared.current).toBe(false);
+    expect(cleared.allowDeviceMerge).toBe(false);
+
+    // The empty-query response is recent; typing again keeps Recent honestly.
+    const recent = directorySearchSucceeded(
+      initialDirectorySearchState(),
+      { query: "", partial: false, contacts: [] },
+      "",
+    );
+    const recentCurrent = directorySearchDisplay(recent, "");
+    expect(recentCurrent.showRecent).toBe(true);
+    expect(recentCurrent.resultsQuery).toBeNull();
+    expect(recentCurrent.settled).toBe(true);
+    const recentStale = directorySearchDisplay(
+      beginDirectorySearch(recent),
+      "al",
+    );
+    expect(recentStale.showRecent).toBe(true);
+    expect(recentStale.resultsQuery).toBeNull();
+    expect(recentStale.allowDeviceMerge).toBe(false);
+    expect(recentStale.settled).toBe(false);
+
+    // A fresh response switches labels/layout cleanly.
+    const fresh = directorySearchSucceeded(
+      beginDirectorySearch(loaded),
+      { query: "ali", partial: false, contacts: [] },
+      "ali",
+    );
+    const freshView = directorySearchDisplay(fresh, "ali");
+    expect(freshView.resultsQuery).toBe("ali");
+    expect(freshView.current).toBe(true);
+    expect(freshView.settled).toBe(true);
+
+    // No response yet: no stale label/layout, even while the first request loads.
+    const empty = directorySearchDisplay(initialDirectorySearchState(), "al");
+    expect(empty).toEqual({
+      responseQuery: null,
+      current: false,
+      settled: false,
+      stale: false,
+      resultsQuery: null,
+      showRecent: false,
+      allowDeviceMerge: false,
+    });
   });
 });
 

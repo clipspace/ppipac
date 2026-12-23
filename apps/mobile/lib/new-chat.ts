@@ -190,6 +190,50 @@ export function settleDirectorySearch(
   return { ...state, pending: false };
 }
 
+/**
+ * Render-time gating for stale-while-refresh search state. `response` can
+ * belong to an earlier query while the current one is debounced/fetched, so
+ * labels, recent-vs-results layout and device-contact merging must follow
+ * `responseQuery` (what the rows actually answer), never the field's text.
+ */
+export interface DirectorySearchDisplay {
+  /** Query the visible response answers; null when no response is loaded. */
+  responseQuery: string | null;
+  /** Visible response answers the current trimmed query. */
+  current: boolean;
+  /** Visible rows/empty states can be trusted as final for the current query. */
+  settled: boolean;
+  /** Stale rows are visible while a newer query refreshes. */
+  stale: boolean;
+  /** Query for the "Results for …" header; null hides it (recent layout). */
+  resultsQuery: string | null;
+  /** Render the Recent section for the visible response. */
+  showRecent: boolean;
+  /** Merge address-book rows only when the response matches the query. */
+  allowDeviceMerge: boolean;
+}
+
+export function directorySearchDisplay(
+  state: Pick<
+    DirectorySearchState,
+    "response" | "responseQuery" | "pending" | "errorKey"
+  >,
+  query: string,
+): DirectorySearchDisplay {
+  const responseQuery = state.response ? state.responseQuery : null;
+  const current = responseQuery !== null && responseQuery === query;
+  return {
+    responseQuery,
+    current,
+    settled: current && !state.pending && state.errorKey === null,
+    stale: responseQuery !== null && !current,
+    resultsQuery:
+      responseQuery !== null && responseQuery !== "" ? responseQuery : null,
+    showRecent: responseQuery === "",
+    allowDeviceMerge: current,
+  };
+}
+
 /* ------------------------------------------------------- phone / SMS rows */
 
 const PHONE_QUERY_CHARS = /^[\d+\-()./\s]+$/;

@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable } from "react-native";
 
-import { api } from "@/lib/api";
+import { api, getApiToken, getSessionGeneration } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
@@ -14,6 +14,7 @@ import {
   chatAvatarVersion,
   isAvatarMissing,
   markAvatarFailure,
+  senderAvatarCacheKey,
   subscribeAvatarFailures,
 } from "@/lib/avatars";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
@@ -117,7 +118,14 @@ function Avatar({
   }, [allowed, cacheKey, failed]);
 
   const sourceUri = avatarRetryUri(uri, attempt);
-  const headers = useMemo(() => api.mediaHeaders(), [sourceUri]);
+  // `mediaHeaders()` reads the module token, so a rotated credential must
+  // invalidate the memo even when the avatar URL itself is unchanged.
+  const authToken = getApiToken();
+  const authGeneration = getSessionGeneration();
+  const headers = useMemo(
+    () => api.mediaHeaders(),
+    [sourceUri, authToken, authGeneration],
+  );
   const canEnlarge = enlarge && !failed && viewer !== null;
 
   /**
@@ -215,7 +223,7 @@ export const ChatAvatar = memo(function ChatAvatar({
   const version = chatAvatarVersion(chat, participants);
   return (
     <Avatar
-      cacheKey={chatAvatarCacheKey(chatId, version)}
+      cacheKey={chatAvatarCacheKey(chatId, version, size)}
       colorKey={chatId}
       uri={api.chatAvatarUri(chatId, version, size)}
       title={title}
@@ -255,7 +263,7 @@ export const SenderAvatar = memo(function SenderAvatar({
   const { t } = useI18n();
   const photo = (
     <Avatar
-      cacheKey={`sender:${chatId}:${senderId}`}
+      cacheKey={senderAvatarCacheKey(chatId, senderId, size)}
       colorKey={senderId || title}
       uri={api.senderAvatarUri(chatId, senderId, size)}
       title={title}
