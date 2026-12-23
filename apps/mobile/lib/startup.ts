@@ -157,3 +157,93 @@ export function epochIsCurrent(startedAt: number, current: number): boolean {
 export function shouldRetryRestoreOnActive(status: AuthStatus): boolean {
   return status === "restore_failed";
 }
+
+/* ---------------------------------------------------------- boot gathering */
+
+export interface BootAuthReaders<C, S> {
+  refreshQuickUnlock: () => Promise<unknown>;
+  loadServerUrl: () => Promise<C>;
+  readSession: () => Promise<S>;
+}
+
+/**
+ * Run the three independent local boot reads at once instead of one after the
+ * other. Quick-unlock status, the configured server URL and the stored session
+ * live in separate stores (SecureStore / SQLite), so no read depends on
+ * another's result. The caller still decides what to do with the values only
+ * after all have settled and the restore token is still current.
+ *
+ * The URL and session readers are defensive: a failure reads as absent, as it
+ * did before. A quick-unlock failure still propagates so the caller's restore
+ * error path stays exactly the same.
+ */
+export async function gatherBootAuth<C, S>(readers: BootAuthReaders<C, S>): Promise<{
+  configured: C | null;
+  stored: S | null;
+}> {
+  const [, configured, stored] = await Promise.all([
+    readers.refreshQuickUnlock(),
+    readers.loadServerUrl().catch(() => null),
+    readers.readSession().catch(() => null),
+  ]);
+  return { configured, stored };
+}
+
+export interface PrefetchedValue<T> {
+  /** Resolves when the load settled (never rejects). */
+  promise: Promise<void>;
+  /** Use the value once. Call after awaiting `promise`. */
+  take: () => T | undefined;
+  /** Abandon the value; a late resolution is disposed immediately. */
+  dispose: () => void;
+}
+
+/**
+ * Start loading a value that may turn out not to be needed (e.g. the OS
+ * keystore DEK while the session check is still in flight). Whoever owns the
+ * value must `dispose()` on every early return; a promise that resolves after
+ * disposal is handed straight to `dispose` so a secret is never stranded.
+ */
+export function prefetchValue<T>(
+  load: () => Promise<T>,
+  dispose: (value: T) => void,
+): PrefetchedValue<T> {
+  let state: "pending" | "ready" | "taken" | "disposed" = "pending";
+  let value: T | undefined;
+  const promise = load().then(
+    (result) => {
+      if (state === "pending") {
+        value = result;
+        state = "ready";
+        return;
+      }
+      // Disposed or already taken before the load settled: never leak it.
+      dispose(result);
+    },
+    () => {
+      // Failure is the same as "no value"; the caller falls back to locked.
+    },
+  );
+  return {
+    promise,
+    take: () => {
+      if (state === "ready") {
+        state = "taken";
+        const result = value;
+        value = undefined;
+        return result;
+      }
+      if (state === "pending") {
+        state = "taken";
+      }
+      return undefined;
+    },
+    dispose: () => {
+      if (state === "ready" && value !== undefined) {
+        dispose(value);
+        value = undefined;
+      }
+      state = "disposed";
+    },
+  };
+}

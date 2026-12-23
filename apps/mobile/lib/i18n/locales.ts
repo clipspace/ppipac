@@ -3,24 +3,6 @@ import type { TranslationKey } from "./locales/en";
 import { en } from "./locales/en";
 
 export type { TranslationKey } from "./locales/en";
-import { cs } from "./locales/cs";
-import { de } from "./locales/de";
-import { es } from "./locales/es";
-import { fr } from "./locales/fr";
-import { it } from "./locales/it";
-import { pl } from "./locales/pl";
-import { pt } from "./locales/pt";
-import { ru } from "./locales/ru";
-import { uk } from "./locales/uk";
-import { sk } from "./locales/sk";
-import { nl } from "./locales/nl";
-import { tr } from "./locales/tr";
-import { ja } from "./locales/ja";
-import { ko } from "./locales/ko";
-import { zh } from "./locales/zh";
-import { id } from "./locales/id";
-import { vi } from "./locales/vi";
-import { genz } from "./locales/genz";
 
 export const SUPPORTED_LOCALES = [
   "en",
@@ -90,29 +72,83 @@ export const LOCALES: readonly LocaleInfo[] = [
 ] as const;
 
 export type Dictionary = Record<TranslationKey, string>;
-export type Dictionaries = Record<Locale, Partial<Record<TranslationKey, string>>>;
+/**
+ * Only the locales loaded so far. English is always present so every lookup
+ * has a safe fallback while another locale is still being imported.
+ */
+export type Dictionaries = Partial<
+  Record<Locale, Partial<Record<TranslationKey, string>>>
+>;
 
+/**
+ * Boot used to import all 19 locale files eagerly (~2.8 MB of TypeScript
+ * sources) even though a launch shows exactly one language. English ships in
+ * the main chunk; every other dictionary is a lazy import resolved on demand
+ * (stored locale at boot, or the language picker later). The object is filled
+ * in place so existing `translate()` callers keep their synchronous lookup.
+ */
 export const dictionaries: Dictionaries = {
   en,
-  cs,
-  de,
-  es,
-  fr,
-  it,
-  pl,
-  pt,
-  ru,
-  uk,
-  sk,
-  nl,
-  tr,
-  ja,
-  ko,
-  zh,
-  id,
-  vi,
-  genz,
 };
+
+type LocaleLoader = () => Promise<Partial<Record<TranslationKey, string>>>;
+
+const localeLoaders: Record<Exclude<Locale, "en">, LocaleLoader> = {
+  cs: () => import("./locales/cs").then((module) => module.cs),
+  de: () => import("./locales/de").then((module) => module.de),
+  es: () => import("./locales/es").then((module) => module.es),
+  fr: () => import("./locales/fr").then((module) => module.fr),
+  it: () => import("./locales/it").then((module) => module.it),
+  pl: () => import("./locales/pl").then((module) => module.pl),
+  pt: () => import("./locales/pt").then((module) => module.pt),
+  ru: () => import("./locales/ru").then((module) => module.ru),
+  uk: () => import("./locales/uk").then((module) => module.uk),
+  sk: () => import("./locales/sk").then((module) => module.sk),
+  nl: () => import("./locales/nl").then((module) => module.nl),
+  tr: () => import("./locales/tr").then((module) => module.tr),
+  ja: () => import("./locales/ja").then((module) => module.ja),
+  ko: () => import("./locales/ko").then((module) => module.ko),
+  zh: () => import("./locales/zh").then((module) => module.zh),
+  id: () => import("./locales/id").then((module) => module.id),
+  vi: () => import("./locales/vi").then((module) => module.vi),
+  genz: () => import("./locales/genz").then((module) => module.genz),
+};
+
+const pendingLoads = new Map<Locale, Promise<boolean>>();
+
+/** Whether a locale's dictionary is resident in memory already. */
+export function isDictionaryLoaded(locale: Locale): boolean {
+  return locale === "en" || Boolean(dictionaries[locale]);
+}
+
+/**
+ * Import one dictionary and publish it into `dictionaries`. Concurrent
+ * callers share one import; a failed import is forgotten so a later attempt
+ * can retry. Until it settles `translate()` falls back to English.
+ */
+export function loadDictionary(locale: Locale): Promise<boolean> {
+  if (isDictionaryLoaded(locale)) return Promise.resolve(true);
+  const existing = pendingLoads.get(locale);
+  if (existing) return existing;
+  const loader = localeLoaders[locale as Exclude<Locale, "en">];
+  if (!loader) return Promise.resolve(false);
+  const task = loader()
+    .then((dictionary) => {
+      dictionaries[locale] = dictionary;
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      pendingLoads.delete(locale);
+    });
+  pendingLoads.set(locale, task);
+  return task;
+}
+
+/** Used by parity tests and scripts that must inspect every dictionary. */
+export async function loadAllDictionaries(): Promise<void> {
+  await Promise.all(SUPPORTED_LOCALES.map((locale) => loadDictionary(locale)));
+}
 
 /** Stable key list for the translation-feedback picker and tests. */
 export const TRANSLATION_KEYS = Object.keys(en) as TranslationKey[];
@@ -174,7 +210,8 @@ export function interpolate(
 /**
  * Looks up a message in the selected locale, then English. Empty values and
  * unknown keys produce an empty string rather than leaking the raw key into
- * the interface.
+ * the interface. A locale that has not finished lazy-loading yet simply falls
+ * back to English instead of crashing.
  */
 export function translate(
   locale: Locale,

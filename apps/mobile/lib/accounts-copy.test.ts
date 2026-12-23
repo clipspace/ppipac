@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { ApiError } from "@ppipac/client-core";
 
 import {
@@ -13,8 +13,12 @@ import {
   SIGN_IN_AGAIN_SENTENCE,
   STILL_CONNECTING_SENTENCE,
 } from "./accounts-copy";
-import { SUPPORTED_LOCALES, translate } from "./i18n/locales";
+import { loadAllDictionaries, SUPPORTED_LOCALES, translate } from "./i18n/locales";
 import type { BridgeAccount } from "./types";
+
+beforeAll(async () => {
+  await loadAllDictionaries();
+});
 
 function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
   return {

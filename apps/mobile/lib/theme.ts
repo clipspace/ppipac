@@ -48,13 +48,13 @@ const resolvedScheme = resolveScheme(schemePreference, Appearance.getColorScheme
 /**
  * A mode pins its palette (imitations), `ppipac` keeps whatever the user
  * picked; either way the palette is mirrored to the resolved scheme, so Light
- * and Dark both produce a usable palette for every mode.
+ * and Dark both produce a usable palette for every mode. Modes with a pinned
+ * palette ignore the user's file, so do not pay its synchronous read at boot.
  */
-const palette = paletteForAppearance(
-  mode.id,
-  resolvedScheme,
-  paletteById(readPaletteId()),
-);
+const userPalette = mode.inkFromPalette
+  ? paletteById(readPaletteId())
+  : paletteById(mode.paletteId);
+const palette = paletteForAppearance(mode.id, resolvedScheme, userPalette);
 const paletteColors = palette.colors;
 
 export const colors = {

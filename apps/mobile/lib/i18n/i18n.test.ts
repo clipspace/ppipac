@@ -1,10 +1,11 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   dictionaries,
   detectDeviceLocale,
   interpolate,
+  loadAllDictionaries,
   LOCALES,
   normalizeLocale,
   resolveLocale,
@@ -17,6 +18,11 @@ import {
   buildTranslationIssueUrl,
   TRANSLATION_REPO_URL,
 } from "./suggestion";
+
+beforeAll(async () => {
+  // Production loads only the active locale; parity checks inspect them all.
+  await loadAllDictionaries();
+});
 
 describe("locale normalization", () => {
   it("reduces a regional tag to its base language", () => {
@@ -63,7 +69,7 @@ describe("locale normalization", () => {
 describe("dictionary completeness", () => {
   it("has the same keys in every locale", () => {
     for (const locale of SUPPORTED_LOCALES) {
-      const dictionary = dictionaries[locale];
+      const dictionary = dictionaries[locale] ?? {};
       expect(Object.keys(dictionary).sort(), locale).toEqual(
         [...TRANSLATION_KEYS].sort(),
       );
@@ -73,7 +79,7 @@ describe("dictionary completeness", () => {
   it("does not ship empty translations", () => {
     for (const locale of SUPPORTED_LOCALES) {
       for (const key of TRANSLATION_KEYS) {
-        expect(dictionaries[locale][key]?.trim(), `${locale} ${key}`).toBeTruthy();
+        expect(dictionaries[locale]?.[key]?.trim(), `${locale} ${key}`).toBeTruthy();
       }
     }
   });
@@ -98,13 +104,13 @@ describe("welcome copy", () => {
     const counts =
       /four|quatre|cuatro|vier|quattro|cztery|quatro|dört|четыре|чотири|čtyři|štyri|4 つ|네 가지|四种|bốn/i;
     for (const locale of SUPPORTED_LOCALES) {
-      expect(dictionaries[locale]["welcome.lede"], locale).not.toMatch(counts);
+      expect(dictionaries[locale]?.["welcome.lede"], locale).not.toMatch(counts);
     }
   });
 
   it("separates YORD from the imitation looks in every locale", () => {
     for (const locale of SUPPORTED_LOCALES) {
-      expect(dictionaries[locale]["welcome.originalNote"], locale).toContain(
+      expect(dictionaries[locale]?.["welcome.originalNote"], locale).toContain(
         "YORD",
       );
     }
@@ -114,7 +120,7 @@ describe("welcome copy", () => {
 describe("registration limit copy", () => {
   it("describes unlimited accounts in every locale", () => {
     for (const locale of SUPPORTED_LOCALES) {
-      const hint = dictionaries[locale]["auth.maxUsersHint"];
+      const hint = dictionaries[locale]?.["auth.maxUsersHint"];
       expect(hint, locale).toContain("0");
     }
   });
@@ -126,7 +132,7 @@ describe("registration limit copy", () => {
         "auth.registrationClosedHint",
         "auth.serverSectionHint",
       ] as const) {
-        expect(dictionaries[locale][key], `${locale} ${key}`).not.toMatch(
+        expect(dictionaries[locale]?.[key], `${locale} ${key}`).not.toMatch(
           /1000/,
         );
       }

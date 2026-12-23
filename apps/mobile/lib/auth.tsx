@@ -83,6 +83,8 @@ import {
   RESTORE_DEADLINE_MS,
   advanceEpoch,
   epochIsCurrent,
+  gatherBootAuth,
+  prefetchValue,
   resultWithin,
   settleWithin,
 } from "./startup";
@@ -345,10 +347,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setRestoreError(null);
 
     const work = (async () => {
+      let prefetchedKey: ReturnType<
+        typeof prefetchValue<Uint8Array | null>
+      > | null = null;
       try {
-        // The keystore can hang forever: it is inside the deadline too.
-        await refreshQuickUnlock();
-        const configured = await loadServerUrl();
+        // The keystore, SQLite URL and SecureStore session are independent:
+        // read all three at once instead of stacking their native RTTs.
+        const { configured, stored } = await gatherBootAuth({
+          refreshQuickUnlock,
+          loadServerUrl,
+          readSession,
+        });
         if (!current()) return;
         if (!configured) {
           apply("needs_setup");
@@ -357,8 +366,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setServerUrl(configured);
         setApiBaseUrl(configured);
 
-        const stored = await readSession();
-        if (!current()) return;
         if (!stored) {
           apply("signed_out");
           return;
@@ -370,8 +377,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSessionToken(stored.token);
         setUser(stored.user);
 
+        // The sealed DEK is in SecureStore and does not depend on the session
+        // RTT. Read it in parallel with `/auth/session`; it is only consumed
+        // after the server confirms the session and still-zeroed on every
+        // early return. No stale key can open the vault because unlockOnServer
+        // still has to accept it.
+        const vault = stored.vault;
+        if (hasEncryptedVault(vault)) {
+          prefetchedKey = prefetchValue(
+            () => openQuickDevice(stored.user.username, vault),
+            (key) => {
+              if (key) zeroize(key);
+            },
+          );
+        }
+
         const snapshot = await api.session();
-        if (!current()) return;
+        if (!current()) {
+          prefetchedKey?.dispose();
+          return;
+        }
         const merged: StoredSession = {
           ...stored,
           user: snapshot.user,
@@ -383,6 +408,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.user.storage_mode === "encrypted") {
           if (!hasEncryptedVault(stored.vault)) {
+            prefetchedKey?.dispose();
             dropSession();
             setRestoreError(translateCurrent("auth.sessionNoVault"));
             apply("signed_out");
@@ -393,14 +419,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Automatic unlock: the DEK was sealed by the OS keystore on the last
           // successful unlock. The server still has to accept it, so a key that
           // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
-          const auto = await openQuickDevice(
-            stored.user.username,
-            stored.vault,
-          ).catch(() => null);
+          if (prefetchedKey) await prefetchedKey.promise;
           if (!current()) {
-            if (auto) zeroize(auto);
+            prefetchedKey?.dispose();
             return;
           }
+          const auto = prefetchedKey?.take() ?? null;
           if (auto) {
             try {
               // This is an unlock too: a lock in flight must not apply after it.
@@ -432,9 +456,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           apply("locked");
         } else {
+          prefetchedKey?.dispose();
           apply("unlocked");
         }
       } catch (error) {
+        prefetchedKey?.dispose();
         if (!current()) return;
         const code =
           error && typeof error === "object" && "status" in error

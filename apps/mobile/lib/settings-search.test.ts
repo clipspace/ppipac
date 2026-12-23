@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import {
+  loadDictionary,
   translate,
   TRANSLATION_KEYS,
   type TranslationKey,
@@ -15,6 +16,10 @@ import {
   sections,
   type SettingsSectionState,
 } from "./settings-sections";
+
+beforeAll(async () => {
+  await loadDictionary("cs");
+});
 
 function state(
   overrides: Partial<SettingsSectionState> = {},
