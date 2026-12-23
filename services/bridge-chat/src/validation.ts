@@ -591,6 +591,14 @@ export function parseDirectChatRequest(body: unknown): DirectChatRequest {
       "one of remote_id, user_id, username, or phone is required",
     );
   }
+  if (
+    phone !== undefined &&
+    (remoteId !== undefined || userId !== undefined || username !== undefined)
+  ) {
+    throw new InvalidRequestError(
+      "phone cannot be combined with remote_id, user_id, or username",
+    );
+  }
   const request: DirectChatRequest = {};
   if (remoteId !== undefined) request.remote_id = remoteId;
   if (userId !== undefined) request.user_id = userId;

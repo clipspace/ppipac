@@ -14,7 +14,12 @@ import {
   type TelegramUserDialog,
   type TelegramUserLookup,
 } from "../src/adapters/telegram-user.js";
-import { RateLimitedError, UnsupportedSourceError } from "../src/errors.js";
+import {
+  BridgeUnavailableError,
+  RateLimitedError,
+  UnsupportedError,
+  UnsupportedSourceError,
+} from "../src/errors.js";
 import type { LoggerLike } from "../src/events.js";
 import { buildServer } from "../src/server.js";
 import type { Source } from "../src/types.js";
@@ -61,7 +66,7 @@ interface CapturedCall {
   body: unknown;
 }
 
-type FetchResult = { status?: number; json?: unknown };
+type FetchResult = { status?: number; json?: unknown; headers?: Record<string, string> };
 
 function stubFetch(
   route: (url: string, init: RequestInit, method: string) => FetchResult | undefined,
@@ -88,7 +93,7 @@ function stubFetch(
       const status = result.status ?? 200;
       return new Response(JSON.stringify(result.json ?? {}), {
         status,
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...(result.headers ?? {}) },
       });
     },
   );
@@ -114,6 +119,10 @@ describe("directory and direct chat validation", () => {
     expect(() => parseDirectorySearchQuery({ limit: "51" })).toThrowError(/limit/);
     expect(() => parseDirectorySearchQuery({ limit: "abc" })).toThrowError(/limit/);
     expect(() => parseDirectorySearchQuery({ q: ["a", "b"] })).toThrowError(/q/);
+    expect(parseDirectorySearchQuery({ q: "a".repeat(256) }).q).toHaveLength(256);
+    expect(() => parseDirectorySearchQuery({ q: "a".repeat(257) })).toThrowError(/too long/);
+    expect(() => parseDirectorySearchQuery({ limit: "0" })).toThrowError(/limit/);
+    expect(() => parseDirectorySearchQuery({ limit: "1.5" })).toThrowError(/limit/);
   });
 
   it("parses direct chat bodies and requires an identifier", () => {
@@ -124,10 +133,16 @@ describe("directory and direct chat validation", () => {
         title: " Alice ",
       }),
     ).toEqual({ user_id: "U1", username: "alice", title: "Alice" });
+    expect(parseDirectChatRequest({ phone: "+15551234567" })).toEqual({
+      phone: "+15551234567",
+    });
     expect(() => parseDirectChatRequest({})).toThrowError(/one of/);
     expect(() => parseDirectChatRequest({ username: "" })).toThrowError(/one of/);
     expect(() => parseDirectChatRequest(null)).toThrowError(/JSON object/);
     expect(() => parseDirectChatRequest({ user_id: 123 })).toThrowError(/user_id/);
+    expect(() =>
+      parseDirectChatRequest({ phone: "+15551234567", username: "alice" }),
+    ).toThrowError(/phone cannot be combined/);
   });
 });
 
@@ -301,6 +316,245 @@ describe("directory and direct chat HTTP routes", () => {
       });
       expect(direct.statusCode).toBe(501);
       expect(direct.json().error.code).toBe("unsupported_source");
+    } finally {
+      await app.close();
+      await collector.close();
+    }
+  });
+
+  it("keeps mock directory/direct semantics and validation consistent", async () => {
+    const app = buildServer(testConfig());
+    const collector = await startEventCollector();
+    try {
+      await startMockAccount(app, collector, ACCOUNT_ID);
+      const empty = await app.inject({
+        method: "GET",
+        url: `/accounts/${ACCOUNT_ID}/directory/search?q=&limit=20`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(empty.statusCode).toBe(200);
+      expect(empty.json().contacts).toEqual([
+        {
+          remote_id: "mock-telegram-direct-alice",
+          user_id: "mock-telegram-alice",
+          title: "Mock Alice",
+          username: "alice",
+          existing_chat: true,
+        },
+      ]);
+
+      const bob = await app.inject({
+        method: "GET",
+        url: `/accounts/${ACCOUNT_ID}/directory/search?q=bob`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(bob.statusCode).toBe(200);
+      expect(bob.json().contacts).toEqual([
+        { user_id: "mock-telegram-bob", title: "Mock Bob", username: "bob" },
+      ]);
+
+      const q256 = await app.inject({
+        method: "GET",
+        url: `/accounts/${ACCOUNT_ID}/directory/search?q=${"a".repeat(256)}`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(q256.statusCode).toBe(200);
+      expect(q256.json().contacts).toEqual([]);
+      const q257 = await app.inject({
+        method: "GET",
+        url: `/accounts/${ACCOUNT_ID}/directory/search?q=${"a".repeat(257)}`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(q257.statusCode).toBe(400);
+      expect(q257.json().error.code).toBe("invalid_request");
+
+      const phone = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { phone: "+15551234567" },
+      });
+      expect(phone.statusCode).toBe(501);
+      expect(phone.json().error.code).toBe("unsupported");
+
+      const conflictingPhone = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { phone: "+15551234567", username: "bob" },
+      });
+      expect(conflictingPhone.statusCode).toBe(400);
+      expect(conflictingPhone.json().error.code).toBe("invalid_request");
+
+      const malformed = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN, "content-type": "application/json" },
+        payload: "{not json",
+      });
+      expect(malformed.statusCode).toBe(400);
+      expect(malformed.json().error.code).toBe("bad_request");
+
+      const nullBody = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN, "content-type": "application/json" },
+        payload: "null",
+      });
+      expect(nullBody.statusCode).toBe(400);
+      expect(nullBody.json().error.code).toBe("invalid_request");
+
+      const special = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { username: "alice & bob?#/x" },
+      });
+      expect(special.statusCode).toBe(200);
+      expect(special.json().created).toBe(true);
+      expect(special.json().chat.remote_id).toBe("mock-telegram-direct-alice-bob-x");
+    } finally {
+      await app.close();
+      await collector.close();
+    }
+  });
+
+  it("routes mock directory/direct calls per account", async () => {
+    const APPLE = "3a1c0000-0000-4000-8000-000000000311";
+    const BANANA = "3a1c0000-0000-4000-8000-000000000312";
+    const app = buildServer(testConfig());
+    const collector = await startEventCollector();
+    const start = async (accountId: string, source: Source) => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/accounts/${accountId}/start`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: {
+          source,
+          user_id: USER_ID,
+          event_url: collector.url,
+          internal_base_url: collector.url,
+          credentials: {},
+        },
+      });
+      expect(response.statusCode).toBe(200);
+    };
+    try {
+      await start(APPLE, "telegram");
+      await start(BANANA, "discord");
+      const appleSearch = await app.inject({
+        method: "GET",
+        url: `/accounts/${APPLE}/directory/search?q=bob`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(appleSearch.json().contacts[0].user_id).toBe("mock-telegram-bob");
+      const bananaSearch = await app.inject({
+        method: "GET",
+        url: `/accounts/${BANANA}/directory/search?q=bob`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      expect(bananaSearch.json().contacts[0].user_id).toBe("mock-discord-bob");
+      const appleDirect = await app.inject({
+        method: "POST",
+        url: `/accounts/${APPLE}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { username: "bob" },
+      });
+      expect(appleDirect.json().chat.remote_id).toBe("mock-telegram-direct-bob");
+      const bananaDirect = await app.inject({
+        method: "POST",
+        url: `/accounts/${BANANA}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { username: "bob" },
+      });
+      expect(bananaDirect.json().chat.remote_id).toBe("mock-discord-direct-bob");
+    } finally {
+      await app.close();
+      await collector.close();
+    }
+  });
+
+  it("maps 429/501/502 errors to consistent HTTP envelopes", async () => {
+    const failing = (
+      source: Source,
+      error: Error,
+    ) => ({
+      source,
+      createSession: (context: AdapterContext) =>
+        new (class extends BaseChatSession {
+          async start(): Promise<void> {
+            this.setConnected("bot", "bot");
+          }
+          async stop(): Promise<void> {
+            this.setDisconnected();
+          }
+          override async searchDirectory(): Promise<never> {
+            throw error;
+          }
+          override async resolveDirectChat(): Promise<never> {
+            throw error;
+          }
+        })(context),
+    });
+    const app = buildServer(testConfig({ mockBridges: true }), {
+      adapters: {
+        telegram: failing("telegram", new RateLimitedError()),
+        discord: failing("discord", new UnsupportedError()),
+        slack: failing("slack", new BridgeUnavailableError("timeout", 502)),
+      },
+    });
+    const collector = await startEventCollector();
+    const cases: Array<{ id: string; source: Source; status: number; code: string }> = [
+      {
+        id: "3a1c0000-0000-4000-8000-000000000321",
+        source: "telegram",
+        status: 429,
+        code: "rate_limited",
+      },
+      {
+        id: "3a1c0000-0000-4000-8000-000000000322",
+        source: "discord",
+        status: 501,
+        code: "unsupported",
+      },
+      {
+        id: "3a1c0000-0000-4000-8000-000000000323",
+        source: "slack",
+        status: 502,
+        code: "bridge_unavailable",
+      },
+    ];
+    try {
+      for (const item of cases) {
+        const started = await app.inject({
+          method: "POST",
+          url: `/accounts/${item.id}/start`,
+          headers: { "x-bridge-token": TOKEN },
+          payload: {
+            source: item.source,
+            user_id: USER_ID,
+            event_url: collector.url,
+            internal_base_url: collector.url,
+            credentials: {},
+          },
+        });
+        expect(started.statusCode).toBe(200);
+        const search = await app.inject({
+          method: "GET",
+          url: `/accounts/${item.id}/directory/search?q=x`,
+          headers: { "x-bridge-token": TOKEN },
+        });
+        expect(search.statusCode).toBe(item.status);
+        expect(search.json().error.code).toBe(item.code);
+        const direct = await app.inject({
+          method: "POST",
+          url: `/accounts/${item.id}/chats/direct`,
+          headers: { "x-bridge-token": TOKEN },
+          payload: { username: "bob" },
+        });
+        expect(direct.statusCode).toBe(item.status);
+        expect(direct.json().error.code).toBe(item.code);
+      }
     } finally {
       await app.close();
       await collector.close();
@@ -659,6 +913,215 @@ describe("Discord directory and direct chats", () => {
     }
   });
 
+  it("skips guild search when existing DMs already fill the limit", async () => {
+    const calls = stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") {
+        return { json: [discordDmChannel("dm-alice", alice)] };
+      }
+      if (url.endsWith("/users/@me/guilds")) return { json: [{ id: "g1" }] };
+      if (url.includes("/guilds/g1/members/search")) return { json: [{ user: bob }] };
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    const full = await session.searchDirectory({ q: "alice", limit: 1 });
+    expect(full.contacts.map((contact) => contact.user_id)).toEqual(["2001"]);
+    expect(calls.some((call) => call.url.includes("/users/@me/guilds"))).toBe(false);
+    expect(calls.some((call) => call.url.includes("/members/search"))).toBe(false);
+
+    const partial = await session.searchDirectory({ q: "alice", limit: 2 });
+    expect(partial.contacts.map((contact) => contact.user_id)).toEqual(["2001", "2002"]);
+    expect(calls.some((call) => call.url.includes("/users/@me/guilds"))).toBe(true);
+  });
+
+  it("finds an exact username in a later guild across fuzzy matches", async () => {
+    const fuzzy = Array.from({ length: 30 }, (_, index) => ({
+      user: {
+        id: String(4100 + index),
+        username: `target_fan_${index}`,
+        global_name: "Target Fan",
+      },
+    }));
+    const calls = stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) {
+        return { json: [{ id: "g1" }, { id: "g2" }] };
+      }
+      if (url.includes("/guilds/g1/members/search")) {
+        return {
+          json: [
+            { user: { id: "4001", username: "wrong", global_name: "target" } },
+            ...fuzzy,
+          ],
+        };
+      }
+      if (url.includes("/guilds/g2/members/search")) {
+        return {
+          json: [
+            { user: { id: "5001", username: "target", global_name: "Target Real" } },
+          ],
+        };
+      }
+      if (url.endsWith("/users/@me/channels") && method === "POST") {
+        return {
+          status: 201,
+          json: discordDmChannel("dm-target", {
+            id: "5001",
+            username: "target",
+            global_name: "Target Real",
+          }),
+        };
+      }
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    const result = await session.resolveDirectChat({ username: "@target" });
+    expect(result.chat).toMatchObject({
+      remote_id: "dm-target",
+      username: "target",
+      title: "Target Real",
+    });
+    const post = calls.find(
+      (call) => call.method === "POST" && call.url.endsWith("/users/@me/channels"),
+    );
+    expect(post?.body).toEqual({ recipient_id: "5001" });
+    const firstGuild = calls.find((call) => call.url.includes("/guilds/g1/members/search"));
+    expect(firstGuild?.url).toContain("limit=100");
+    expect(calls.some((call) => call.url.includes("/guilds/g2/members/search"))).toBe(true);
+  });
+
+  it("skips a 404 guild and continues searching later guilds", async () => {
+    const calls = stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) {
+        return { json: [{ id: "g1" }, { id: "g2" }] };
+      }
+      if (url.includes("/guilds/g1/members/search")) {
+        return { status: 404, json: { message: "Unknown Guild" } };
+      }
+      if (url.includes("/guilds/g2/members/search")) return { json: [{ user: bob }] };
+      if (url.endsWith("/users/@me/channels") && method === "POST") {
+        return { status: 201, json: discordDmChannel("dm-bob", bob) };
+      }
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    const listed = await session.searchDirectory({ q: "bob", limit: 10 });
+    expect(listed.contacts).toEqual([
+      { user_id: "2002", title: "bob", username: "bob" },
+    ]);
+    expect(calls.some((call) => call.url.includes("/guilds/g2/members/search"))).toBe(true);
+    const direct = await session.resolveDirectChat({ username: "bob" });
+    expect(direct.chat.remote_id).toBe("dm-bob");
+  });
+
+  it("maps forbidden username lookup to bridge_unavailable instead of not_found", async () => {
+    stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) return { json: [{ id: "g1" }] };
+      if (url.includes("/guilds/g1/members/search")) {
+        return { status: 403, json: { code: 50001, message: "Missing Access" } };
+      }
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    await expect(
+      session.resolveDirectChat({ username: "alice" }),
+    ).rejects.toMatchObject({ code: "bridge_unavailable", statusCode: 502 });
+    const directory = await session.searchDirectory({ q: "alice", limit: 5 });
+    expect(directory.contacts).toEqual([]);
+  });
+
+  it("maps Discord timeouts to bridge_unavailable", async () => {
+    stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) return { json: [{ id: "g1" }] };
+      if (url.includes("/guilds/g1/members/search")) {
+        throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      }
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    await expect(
+      session.searchDirectory({ q: "bob", limit: 5 }),
+    ).rejects.toMatchObject({ code: "bridge_unavailable", statusCode: 502 });
+
+    stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) {
+        throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      }
+      return undefined;
+    });
+    const directSession = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    await expect(
+      directSession.resolveDirectChat({ username: "bob" }),
+    ).rejects.toMatchObject({ code: "bridge_unavailable", statusCode: 502 });
+  });
+
+  it("shares one deadline across guild searches instead of resetting per guild", async () => {
+    let now = 1_700_000_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const calls = stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) {
+        return { json: [{ id: "g1" }, { id: "g2" }] };
+      }
+      if (url.includes("/guilds/g1/members/search")) {
+        now += 9_000;
+        return {
+          json: [{ user: { id: "6001", username: "someone_else", global_name: "Other" } }],
+        };
+      }
+      if (url.includes("/guilds/g2/members/search")) {
+        return { json: [{ user: { id: "6002", username: "target" } }] };
+      }
+      return undefined;
+    });
+    try {
+      const session = new DiscordSession(
+        contextFor("discord", { bot_token: "discord-bot-secret" }),
+      );
+      await expect(
+        session.resolveDirectChat({ username: "target" }),
+      ).rejects.toMatchObject({ code: "bridge_unavailable", statusCode: 502 });
+      expect(calls.some((call) => call.url.includes("/guilds/g2/members/search"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("encodes special characters in guild member search queries", async () => {
+    const calls = stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
+      if (url.endsWith("/users/@me/guilds")) return { json: [{ id: "g1" }] };
+      if (url.includes("/members/search")) return { json: [] };
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    const result = await session.searchDirectory({ q: "alice & bob?#", limit: 5 });
+    expect(result.contacts).toEqual([]);
+    const search = calls.find((call) => call.url.includes("/members/search"));
+    expect(search).toBeDefined();
+    expect(search?.url).toContain("query=alice%20%26%20bob%3F%23");
+    const parsed = new URL(search?.url ?? "");
+    expect(parsed.searchParams.get("query")).toBe("alice & bob?#");
+    expect(parsed.searchParams.get("limit")).toBe("5");
+  });
+
   void discordRoutes;
 });
 
@@ -978,6 +1441,321 @@ describe("Slack directory and direct chats", () => {
     await expect(
       phoneSession.resolveDirectChat({ phone: "+15551234567" }),
     ).rejects.toMatchObject({ code: "unsupported", statusCode: 501 });
+  });
+
+  it("verifies remote_id and lets username take precedence", async () => {
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/users.list")) {
+        return { json: { ok: true, members: slackUsers, response_metadata: {} } };
+      }
+      if (url.endsWith("/conversations.list")) {
+        return { json: { ok: true, channels: [], response_metadata: {} } };
+      }
+      if (url.endsWith("/conversations.info")) {
+        const body = JSON.parse(String(init.body ?? "{}")) as { channel?: string };
+        if (body.channel === "D9") {
+          return { json: { ok: true, channel: { id: "D9", is_im: true, user: "U2" } } };
+        }
+        return { json: { ok: false, error: "channel_not_found" } };
+      }
+      if (url.endsWith("/conversations.open")) {
+        return { json: { ok: true, channel: { id: "D2" } } };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    await expect(
+      session.resolveDirectChat({ remote_id: "D999" }),
+    ).rejects.toMatchObject({ code: "not_found", statusCode: 404 });
+    expect(calls.some((call) => call.url.endsWith("/conversations.open"))).toBe(false);
+
+    const viaUsername = await session.resolveDirectChat({
+      username: "@bob",
+      remote_id: "D999",
+    });
+    expect(viaUsername).toEqual({
+      chat: { remote_id: "D2", title: "Bob B", username: "bob" },
+      created: true,
+    });
+    const open = calls.find((call) => call.url.endsWith("/conversations.open"));
+    expect(open?.body).toEqual({ users: ["U2"] });
+
+    const verified = await session.resolveDirectChat({ remote_id: "D9" });
+    expect(verified).toEqual({
+      chat: { remote_id: "D9", title: "Bob B", username: "bob" },
+      created: false,
+    });
+    expect(
+      calls.filter((call) => call.url.endsWith("/conversations.open")),
+    ).toHaveLength(1);
+  });
+
+  it("rejects a verified remote_id belonging to a different user when username wins", async () => {
+    const calls = stubFetch((url) => {
+      if (url.endsWith("/users.list")) {
+        return { json: { ok: true, members: slackUsers, response_metadata: {} } };
+      }
+      if (url.endsWith("/conversations.list")) {
+        return {
+          json: {
+            ok: true,
+            channels: [{ id: "D1", user: "U1", is_im: true }],
+            response_metadata: {},
+          },
+        };
+      }
+      if (url.endsWith("/conversations.open")) {
+        return { json: { ok: true, channel: { id: "D2" } } };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    const resolved = await session.resolveDirectChat({
+      username: "bob",
+      remote_id: "D1",
+    });
+    expect(resolved.chat.remote_id).toBe("D2");
+    expect(resolved.created).toBe(true);
+    expect(calls.some((call) => call.url.endsWith("/conversations.open"))).toBe(true);
+  });
+
+  it("does not treat one opened DM as a complete IM cache", async () => {
+    let imListAvailable = false;
+    let listCalls = 0;
+    stubFetch((url) => {
+      if (url.endsWith("/users.list")) {
+        return { json: { ok: true, members: slackUsers, response_metadata: {} } };
+      }
+      if (url.endsWith("/conversations.list")) {
+        listCalls += 1;
+        if (!imListAvailable) {
+          return { status: 500, json: { ok: false, error: "internal_error" } };
+        }
+        return {
+          json: {
+            ok: true,
+            channels: [
+              { id: "D1", user: "U1", is_im: true },
+              { id: "D2", user: "U2", is_im: true },
+            ],
+            response_metadata: {},
+          },
+        };
+      }
+      if (url.endsWith("/conversations.open")) {
+        return { json: { ok: true, channel: { id: "D2" } } };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    const resolved = await session.resolveDirectChat({ username: "bob" });
+    expect(resolved.chat.remote_id).toBe("D2");
+    expect(listCalls).toBe(1);
+    imListAvailable = true;
+    const searched = await session.searchDirectory({ q: "", limit: 20 });
+    expect(listCalls).toBe(2);
+    expect(searched.contacts.map((contact) => contact.user_id)).toEqual(["U1", "U2"]);
+  });
+
+  it("does not cache a failed conversations.list as an empty result", async () => {
+    let available = false;
+    let listCalls = 0;
+    stubFetch((url) => {
+      if (url.endsWith("/users.list")) {
+        return { json: { ok: true, members: slackUsers, response_metadata: {} } };
+      }
+      if (url.endsWith("/conversations.list")) {
+        listCalls += 1;
+        if (!available) return { status: 500, json: { ok: false, error: "internal_error" } };
+        return {
+          json: {
+            ok: true,
+            channels: [{ id: "D1", user: "U1", is_im: true }],
+            response_metadata: {},
+          },
+        };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    expect((await session.searchDirectory({ q: "", limit: 20 })).contacts).toEqual([]);
+    available = true;
+    const retried = await session.searchDirectory({ q: "", limit: 20 });
+    expect(listCalls).toBe(2);
+    expect(retried.contacts.map((contact) => contact.user_id)).toEqual(["U1"]);
+  });
+
+  it("skips deleted and bot users from IM placeholders", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/users.list")) {
+        return { json: { ok: true, members: slackUsers, response_metadata: {} } };
+      }
+      if (url.endsWith("/conversations.list")) {
+        return {
+          json: {
+            ok: true,
+            channels: [
+              { id: "D1", user: "U1", is_im: true },
+              { id: "D3", user: "U3", is_im: true },
+              { id: "D4", user: "U4", is_im: true },
+              { id: "D10", user: "U10", is_im: true },
+            ],
+            response_metadata: {},
+          },
+        };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    const empty = await session.searchDirectory({ q: "", limit: 20 });
+    expect(empty.contacts.map((contact) => contact.user_id)).toEqual(["U1", "U10"]);
+    expect((await session.searchDirectory({ q: "gone", limit: 20 })).contacts).toEqual([]);
+    expect((await session.searchDirectory({ q: "helper", limit: 20 })).contacts).toEqual([]);
+    const fallback = await session.searchDirectory({ q: "u10", limit: 20 });
+    expect(fallback.contacts).toEqual([
+      { remote_id: "D10", user_id: "U10", title: "U10", existing_chat: true },
+    ]);
+  });
+
+  it("enforces the Slack user cache TTL on empty queries and profile lookups", async () => {
+    let now = 1_700_000_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let usersCalls = 0;
+    let usersListFails = false;
+    let usersInfoCalls = 0;
+    const member = (display: string) => ({
+      id: "U1",
+      name: "alice",
+      real_name: "Alice",
+      is_bot: false,
+      deleted: false,
+      profile: {
+        display_name: display,
+        real_name: display,
+        email: "alice@example.com",
+        image_72: "https://cdn.slack.com/u1.png",
+      },
+    });
+    stubFetch((url) => {
+      if (url.endsWith("/users.list")) {
+        if (usersListFails) return { status: 403, json: { ok: false, error: "missing_scope" } };
+        usersCalls += 1;
+        return {
+          json: {
+            ok: true,
+            members: [member(usersCalls === 1 ? "Old Alice" : "New Alice")],
+            response_metadata: {},
+          },
+        };
+      }
+      if (url.endsWith("/conversations.list")) {
+        return {
+          json: {
+            ok: true,
+            channels: [{ id: "D1", user: "U1", is_im: true }],
+            response_metadata: {},
+          },
+        };
+      }
+      if (url.endsWith("/conversations.info")) {
+        return { json: { ok: true, channel: { id: "D9", is_im: true, user: "U1" } } };
+      }
+      if (url.endsWith("/users.info")) {
+        usersInfoCalls += 1;
+        return { json: { ok: true, user: member("Fresh Alice") } };
+      }
+      return undefined;
+    });
+    try {
+      const session = new SlackSession(
+        contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+      );
+      const first = await session.searchDirectory({ q: "", limit: 5 });
+      expect(first.contacts[0]?.title).toBe("Old Alice");
+      expect(usersCalls).toBe(1);
+      now += 60_001;
+      const second = await session.searchDirectory({ q: "", limit: 5 });
+      expect(second.contacts[0]?.title).toBe("New Alice");
+      expect(usersCalls).toBe(2);
+
+      now += 60_001;
+      usersListFails = true;
+      const profile = await session.resolveDirectChat({ remote_id: "D9" });
+      expect(profile.chat.title).toBe("Fresh Alice");
+      expect(usersInfoCalls).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("caps Slack user and IM pages and refetches an incomplete IM list", async () => {
+    const calls = stubFetch((url) => {
+      if (url.endsWith("/users.list")) {
+        return {
+          json: { ok: true, members: [], response_metadata: { next_cursor: "more" } },
+        };
+      }
+      if (url.endsWith("/conversations.list")) {
+        return {
+          json: { ok: true, channels: [], response_metadata: { next_cursor: "more" } },
+        };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    await session.searchDirectory({ q: "alice", limit: 5 });
+    expect(calls.filter((call) => call.url.endsWith("/users.list"))).toHaveLength(5);
+    expect(calls.filter((call) => call.url.endsWith("/conversations.list"))).toHaveLength(3);
+    await session.searchDirectory({ q: "alice", limit: 5 });
+    expect(calls.filter((call) => call.url.endsWith("/users.list"))).toHaveLength(5);
+    expect(calls.filter((call) => call.url.endsWith("/conversations.list"))).toHaveLength(6);
+  });
+
+  it("maps Slack Retry-After 429 and ratelimited payloads to rate_limited", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/conversations.list")) {
+        return {
+          status: 429,
+          headers: { "retry-after": "1" },
+          json: { ok: false, error: "ratelimited" },
+        };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    await expect(
+      session.searchDirectory({ q: "alice", limit: 5 }),
+    ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
+
+    stubFetch((url) => {
+      if (url.endsWith("/conversations.list")) {
+        return { json: { ok: true, channels: [], response_metadata: {} } };
+      }
+      if (url.endsWith("/users.list")) {
+        return { status: 200, json: { ok: false, error: "ratelimited" } };
+      }
+      return undefined;
+    });
+    const lambdaSession = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    await expect(
+      lambdaSession.searchDirectory({ q: "alice", limit: 5 }),
+    ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
   });
 });
 

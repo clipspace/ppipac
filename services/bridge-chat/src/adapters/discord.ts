@@ -276,7 +276,31 @@ interface DiscordMemberMatch {
 
 const DISCORD_DM_CACHE_TTL_MS = 15_000;
 const DISCORD_DIRECTORY_MAX_GUILDS = 8;
+/** Total wall-clock budget for one directory search or direct-chat resolve. */
 const DISCORD_DIRECTORY_BUDGET_MS = 8_000;
+/** Discord accepts up to 1000 members per search; keep each guild page bounded. */
+const DISCORD_MEMBER_SEARCH_PAGE_LIMIT = 100;
+/** Total unique member hits collected across guilds for one username resolve. */
+const DISCORD_MEMBER_MATCH_BUDGET = 200;
+
+function isDiscordTimeout(error: unknown): boolean {
+  return error instanceof UpstreamError && error.upstreamCode === "timeout";
+}
+
+interface DiscordMemberSearchOptions {
+  guilds: string[];
+  deadline: number;
+  limit: number;
+  perGuildLimit: number;
+  strict: boolean;
+  stopWhen?: (match: DiscordMemberMatch) => boolean;
+}
+
+interface DiscordMemberSearchResult {
+  matches: DiscordMemberMatch[];
+  timedOut: boolean;
+  upstreamError: UpstreamError | null;
+}
 
 function discordUserTitle(user: Record<string, unknown> | null): string | null {
   return str(user, "global_name") ?? str(user, "username") ?? str(user, "display_name");
@@ -328,7 +352,9 @@ class DiscordApi {
         signal: signal ?? AbortSignal.timeout(30_000),
       });
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") throw error;
+      const name = error instanceof Error ? error.name : "";
+      if (name === "TimeoutError") throw new UpstreamError("discord", null, "timeout");
+      if (name === "AbortError") throw new UpstreamError("discord", null, "aborted");
       throw new UpstreamError("discord", null);
     }
     if (response.status === 204) return undefined as T;
@@ -762,8 +788,18 @@ export class DiscordSession extends BaseChatSession {
     this.dmByUser.set(peer.userId, peer.channelId);
   }
 
+  /** Signal bounded by the shared operation deadline; expired budgets fail as timeout. */
+  private directorySignal(deadline: number): AbortSignal {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new UpstreamError("discord", null, "timeout");
+    return AbortSignal.timeout(remaining);
+  }
+
   /** Refresh the DM channel cache from Discord; falls back to cached entries. */
-  private async refreshDmChannels(force = false): Promise<void> {
+  private async refreshDmChannels(
+    force = false,
+    deadline = Date.now() + DISCORD_DIRECTORY_BUDGET_MS,
+  ): Promise<void> {
     if (!force && Date.now() - this.dmChannelsFetchedAt < DISCORD_DM_CACHE_TTL_MS) {
       return;
     }
@@ -772,7 +808,7 @@ export class DiscordSession extends BaseChatSession {
         "GET",
         "/users/@me/channels",
         undefined,
-        AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+        this.directorySignal(deadline),
       );
       for (const raw of asArray(channels)) {
         const record = asRecord(raw);
@@ -782,6 +818,7 @@ export class DiscordSession extends BaseChatSession {
       this.dmChannelsFetchedAt = Date.now();
     } catch (error) {
       rethrowIfRateLimited(error, "discord");
+      if (isDiscordTimeout(error)) throw error;
       // User sessions may lack access to the DM list; cached channels remain.
       this.context.logger.debug(
         {
@@ -826,24 +863,28 @@ export class DiscordSession extends BaseChatSession {
 
   private async searchGuildMembers(
     query: string,
-    limit: number,
-    guilds: string[],
-    deadline: number,
-  ): Promise<DiscordMemberMatch[]> {
+    options: DiscordMemberSearchOptions,
+  ): Promise<DiscordMemberSearchResult> {
     const matches: DiscordMemberMatch[] = [];
     const seen = new Set<string>();
-    for (const guildId of guilds) {
-      if (matches.length >= limit || Date.now() >= deadline) break;
+    let timedOut = false;
+    let upstreamError: UpstreamError | null = null;
+    for (const guildId of options.guilds) {
+      if (matches.length >= options.limit) break;
+      if (Date.now() >= options.deadline) {
+        timedOut = true;
+        break;
+      }
       try {
-        const remaining = Math.max(1, Math.min(limit - matches.length, 25));
+        const perGuildLimit = Math.max(1, Math.min(1_000, options.perGuildLimit));
         const result = await this.api.call<unknown>(
           "GET",
-          `/guilds/${encodeURIComponent(guildId)}/members/search?query=${encodeURIComponent(query)}&limit=${remaining}`,
+          `/guilds/${encodeURIComponent(guildId)}/members/search?query=${encodeURIComponent(query)}&limit=${perGuildLimit}`,
           undefined,
-          AbortSignal.timeout(Math.max(1_000, deadline - Date.now())),
+          this.directorySignal(options.deadline),
         );
         for (const raw of asArray(result)) {
-          if (matches.length >= limit) break;
+          if (matches.length >= options.limit) break;
           const member = asRecord(raw);
           const user = asRecord(member?.["user"]);
           if (user === null) continue;
@@ -851,33 +892,49 @@ export class DiscordSession extends BaseChatSession {
           const userId = firstNonNull(str(user, "id"), num(user, "id"));
           if (userId === null || userId === this.botId || seen.has(userId)) continue;
           seen.add(userId);
-          matches.push({
+          const match: DiscordMemberMatch = {
             userId,
             title: discordUserTitle(user) ?? str(member, "nick") ?? userId,
             username: str(user, "username"),
             avatarUrl: discordAvatarUrl(user),
-          });
+          };
+          matches.push(match);
+          if (options.stopWhen !== undefined && options.stopWhen(match)) {
+            return { matches, timedOut, upstreamError };
+          }
         }
       } catch (error) {
         rethrowIfRateLimited(error, "discord");
-        if (error instanceof UpstreamError && (error.status === 403 || error.status === 401 || error.status === 404)) {
-          // Missing GUILD_MEMBERS intent/permission or a scope-limited user
-          // token: stop calling member search and keep existing DMs/results.
-          break;
+        if (isDiscordTimeout(error)) throw error;
+        if (error instanceof UpstreamError) {
+          if (error.status === 404) {
+            // Guild vanished or is not visible to this token: skip it and
+            // keep searching the remaining guilds.
+            continue;
+          }
+          if (error.status === 401 || error.status === 403) {
+            if (options.strict) throw error;
+            // Missing GUILD_MEMBERS intent/permission or a scope-limited user
+            // token: stop calling member search and keep existing DMs/results.
+            break;
+          }
+          upstreamError = upstreamError ?? error;
+          // Other guild failures are skipped so one guild cannot break search.
+          continue;
         }
-        // Other guild failures are skipped so one guild cannot break search.
+        upstreamError = upstreamError ?? new UpstreamError("discord", null);
       }
     }
-    return matches;
+    return { matches, timedOut, upstreamError };
   }
 
-  private async resolveGuildIds(): Promise<string[]> {
+  private async resolveGuildIds(deadline: number, strict: boolean): Promise<string[]> {
     try {
       const guilds = await this.api.call<unknown>(
         "GET",
         "/users/@me/guilds",
         undefined,
-        AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+        this.directorySignal(deadline),
       );
       const ids: string[] = [];
       for (const raw of asArray(guilds)) {
@@ -889,6 +946,8 @@ export class DiscordSession extends BaseChatSession {
       return ids;
     } catch (error) {
       rethrowIfRateLimited(error, "discord");
+      if (isDiscordTimeout(error)) throw error;
+      if (strict && error instanceof UpstreamError && error.status !== 404) throw error;
       return [];
     }
   }
@@ -896,32 +955,48 @@ export class DiscordSession extends BaseChatSession {
   private async searchGuildMembersForQuery(
     query: string,
     limit: number,
-  ): Promise<DiscordMemberMatch[]> {
-    const guilds = await this.resolveGuildIds();
-    if (guilds.length === 0) return [];
-    return await this.searchGuildMembers(
-      query,
-      limit,
+    deadline: number,
+    options: {
+      strict?: boolean;
+      perGuildLimit?: number;
+      stopWhen?: (match: DiscordMemberMatch) => boolean;
+    } = {},
+  ): Promise<DiscordMemberSearchResult> {
+    const strict = options.strict === true;
+    const guilds = await this.resolveGuildIds(deadline, strict);
+    if (guilds.length === 0) return { matches: [], timedOut: false, upstreamError: null };
+    return await this.searchGuildMembers(query, {
       guilds,
-      Date.now() + DISCORD_DIRECTORY_BUDGET_MS,
-    );
+      deadline,
+      limit,
+      perGuildLimit:
+        options.perGuildLimit ?? Math.max(1, Math.min(limit, DISCORD_MEMBER_SEARCH_PAGE_LIMIT)),
+      strict,
+      ...(options.stopWhen === undefined ? {} : { stopWhen: options.stopWhen }),
+    });
   }
 
   override async searchDirectory(
     request: DirectorySearchRequest,
   ): Promise<DirectorySearchResult> {
+    const deadline = Date.now() + DISCORD_DIRECTORY_BUDGET_MS;
     const limit = boundedLimit(request.limit);
-    await this.refreshDmChannels();
+    await this.refreshDmChannels(false, deadline);
     const query = request.q.trim();
     if (query === "") {
       return { contacts: this.existingDmContacts("", limit) };
     }
     const contacts = this.existingDmContacts(query, limit);
+    if (contacts.length >= limit) return { contacts };
     const seen = new Set(
       contacts.map((contact) => contact.user_id).filter((id): id is string => id !== undefined),
     );
-    const matches = await this.searchGuildMembersForQuery(query, limit - contacts.length);
-    for (const match of matches) {
+    const remaining = limit - contacts.length;
+    if (Date.now() >= deadline) return { contacts };
+    const search = await this.searchGuildMembersForQuery(query, remaining, deadline, {
+      perGuildLimit: remaining,
+    });
+    for (const match of search.matches) {
       if (contacts.length >= limit) break;
       if (seen.has(match.userId)) continue;
       seen.add(match.userId);
@@ -950,7 +1025,8 @@ export class DiscordSession extends BaseChatSession {
     ) {
       throw new UnsupportedError("discord does not support phone number lookup");
     }
-    await this.refreshDmChannels();
+    const deadline = Date.now() + DISCORD_DIRECTORY_BUDGET_MS;
+    await this.refreshDmChannels(false, deadline);
 
     const existingResult = (peer: DiscordDmPeer): DirectChatResult => ({
       chat: makeDirectChatInfo({
@@ -981,7 +1057,7 @@ export class DiscordSession extends BaseChatSession {
           "GET",
           `/channels/${encodeURIComponent(request.remote_id)}`,
           undefined,
-          AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+          this.directorySignal(deadline),
         );
         const record = asRecord(channel);
         if (record !== null && num(record, "type") === 1) {
@@ -991,8 +1067,13 @@ export class DiscordSession extends BaseChatSession {
         }
       } catch (error) {
         rethrowIfRateLimited(error, "discord");
+        if (isDiscordTimeout(error)) throw error;
       }
-      userId = request.remote_id;
+      // Legacy callers may pass a user id as remote_id; only use that when
+      // no explicit user_id/username takes precedence.
+      if (request.user_id === undefined && request.username === undefined) {
+        userId = request.remote_id;
+      }
     }
     if (request.user_id !== undefined) userId = request.user_id;
 
@@ -1005,21 +1086,34 @@ export class DiscordSession extends BaseChatSession {
     if (userId === null && request.username !== undefined) {
       const username = request.username.trim().replace(/^@/, "");
       const lower = username.toLowerCase();
-      for (const peer of this.dmChannels.values()) {
-        if (
-          (peer.username ?? "").toLowerCase() === lower ||
-          peer.title.toLowerCase() === lower
-        ) {
-          return existingResult(peer);
-        }
-      }
+      const existingDmPeers = [...this.dmChannels.values()];
+      const existingUsername = existingDmPeers.find(
+        (peer) => (peer.username ?? "").toLowerCase() === lower,
+      );
+      if (existingUsername !== undefined) return existingResult(existingUsername);
+      const existingTitle = existingDmPeers.find(
+        (peer) => peer.title.toLowerCase() === lower,
+      );
       // Discord usernames are unique under the new system; resolve through
-      // shared-guild member search and require an exact username match.
-      const matches = await this.searchGuildMembersForQuery(username, 25);
+      // shared-guild member search and require an exact username/global_name
+      // match. Search across guilds until an exact username match is found.
+      const search = await this.searchGuildMembersForQuery(
+        username,
+        DISCORD_MEMBER_MATCH_BUDGET,
+        deadline,
+        {
+          strict: true,
+          perGuildLimit: DISCORD_MEMBER_SEARCH_PAGE_LIMIT,
+          stopWhen: (item) => (item.username ?? "").toLowerCase() === lower,
+        },
+      );
       const match =
-        matches.find((item) => (item.username ?? "").toLowerCase() === lower) ??
-        matches.find((item) => item.title.toLowerCase() === lower);
+        search.matches.find((item) => (item.username ?? "").toLowerCase() === lower) ??
+        search.matches.find((item) => item.title.toLowerCase() === lower);
       if (match === undefined) {
+        if (search.upstreamError !== null) throw search.upstreamError;
+        if (search.timedOut) throw new UpstreamError("discord", null, "timeout");
+        if (existingTitle !== undefined) return existingResult(existingTitle);
         throw new NotFoundError("discord user not found");
       }
       userId = match.userId;
@@ -1046,7 +1140,7 @@ export class DiscordSession extends BaseChatSession {
         "POST",
         "/users/@me/channels",
         { recipient_id: userId },
-        AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+        this.directorySignal(deadline),
       );
     } catch (error) {
       rethrowIfRateLimited(error, "discord");

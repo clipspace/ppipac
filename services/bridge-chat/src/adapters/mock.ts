@@ -265,9 +265,16 @@ export class MockSession extends BaseChatSession {
       }),
     ];
     const needle = request.q.trim().toLowerCase();
+    if (needle === "") {
+      // Empty query returns only existing direct peers that are send-ready.
+      return {
+        contacts: all
+          .filter((contact) => contact.existing_chat === true && contact.remote_id !== undefined)
+          .slice(0, limit),
+      };
+    }
     const contacts = all.filter(
       (contact) =>
-        needle === "" ||
         contact.title.toLowerCase().includes(needle) ||
         (contact.username ?? "").toLowerCase().includes(needle) ||
         (contact.user_id ?? "").toLowerCase().includes(needle),
@@ -276,6 +283,14 @@ export class MockSession extends BaseChatSession {
   }
 
   override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    if (
+      request.phone !== undefined &&
+      request.remote_id === undefined &&
+      request.user_id === undefined &&
+      request.username === undefined
+    ) {
+      throw new UnsupportedError("mock does not support phone number lookup");
+    }
     if (request.remote_id !== undefined) {
       return {
         chat: makeDirectChatInfo({
@@ -289,9 +304,6 @@ export class MockSession extends BaseChatSession {
     }
     const raw = request.username ?? request.user_id ?? request.phone;
     if (raw === undefined) {
-      if (request.phone !== undefined) {
-        throw new UnsupportedError("mock direct chat requires an identifier");
-      }
       throw new NotFoundError("mock contact not found");
     }
     const safe = raw.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 64);
