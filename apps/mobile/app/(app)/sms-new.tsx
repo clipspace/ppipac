@@ -21,7 +21,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
-import { openChat } from "@/lib/chat-nav";
+import { openChatFromNewChat } from "@/lib/chat-nav";
 import {
   loadDeviceContacts,
   suggestFor,
@@ -30,6 +30,7 @@ import {
 import { offlineCopy } from "@/lib/offline";
 import { formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { sanitizeSmsPhonePrefill } from "@/lib/new-chat";
 import {
   COUNTRIES,
   countryForRegion,
@@ -47,9 +48,7 @@ import { useOffline } from "@/lib/use-offline";
 export default function NewSmsScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ phone?: string | string[] }>();
-  const initialPhone = Array.isArray(params.phone)
-    ? (params.phone[0] ?? "")
-    : (params.phone ?? "");
+  const initialPhone = sanitizeSmsPhonePrefill(params.phone);
   const { t } = useI18n();
   const { offline } = useOffline();
   const keyboardInset = useKeyboardInset();
@@ -122,7 +121,7 @@ export default function NewSmsScreen() {
       const chat = await api.createSmsChat(e164);
       rememberRegion(country.region);
       await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-      openChat(router, chat.id);
+      openChatFromNewChat(router, chat.id);
     } catch (cause) {
       setError(describeError(cause));
     } finally {

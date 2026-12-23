@@ -21,6 +21,15 @@ import type {
 export const DIRECTORY_DEBOUNCE_MS = 280;
 /** Upper cap for address-book rows added to one search result list. */
 export const MAX_DEVICE_SMS_RESULTS = 10;
+/** Server-side limit for the directory search query (trimmed characters). */
+export const NEW_CHAT_QUERY_MAX_LENGTH = 256;
+/** Longest phone prefill accepted from a query or route parameter. */
+export const SMS_PREFILL_MAX_LENGTH = 32;
+
+/** Trim and cap a search query to the server's accepted length. */
+export function normalizeNewChatQuery(query: string): string {
+  return query.trim().slice(0, NEW_CHAT_QUERY_MAX_LENGTH);
+}
 
 /* ----------------------------------------------------------- async guards */
 
@@ -92,7 +101,10 @@ export function newChatErrorKey(error: unknown): NewChatErrorKey {
 
   if (code === "aborted" || code === "abort") return "newChat.errGeneric";
   if (code === "network_error" || code === "timeout") return "newChat.errOffline";
+  if (code === "locked" || status === 423) return "err.vaultLocked";
+  if (code === "forbidden" || status === 403) return "err.forbidden";
   if (code === "unauthorized" || status === 401) return "newChat.errUnauthorized";
+  if (code === "conflict" || status === 409) return "err.conflict";
   if (code === "rate_limited" || status === 429) return "newChat.errRateLimited";
   if (code === "account_required") return "newChat.errAccountRequired";
   if (code === "account_not_found") return "newChat.errAccountNotFound";
@@ -132,6 +144,27 @@ export function looksLikePhoneQuery(query: string): boolean {
 export function querySmsE164(query: string, region: string): string | null {
   if (!looksLikePhoneQuery(query)) return null;
   return smsPhoneToE164(query, region);
+}
+
+/**
+ * Normalize a phone prefill (New chat query or `?phone=` route param).
+ * Returns "" unless the value is trimmed, short and phone-shaped, so arbitrary
+ * search text or a malformed deep link never lands in the SMS number field.
+ */
+export function sanitizeSmsPhonePrefill(
+  value: string | string[] | null | undefined,
+): string {
+  const raw = Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > SMS_PREFILL_MAX_LENGTH) return "";
+  if (!looksLikePhoneQuery(trimmed)) return "";
+  return trimmed;
+}
+
+/** Route param for the SMS quick action: only phone-shaped queries carry phone. */
+export function smsNewPhoneParam(query: string): string | null {
+  const phone = sanitizeSmsPhonePrefill(query);
+  return phone || null;
 }
 
 export function normalizePhoneKey(value: string | null | undefined): string {

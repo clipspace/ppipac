@@ -60,6 +60,16 @@ export interface ChatNavRouter {
 /** The stack root: the inbox every conversation is opened above. */
 const ROOT_TAB: TabPath = "/(app)";
 
+/** Collapse to the inbox and anchor the chat above it (`[inbox, chat]`). */
+function openAnchoredChat(
+  router: ChatNavRouter,
+  chatId: string,
+  params?: ChatNavParams,
+): void {
+  router.dismissTo(ROOT_TAB);
+  router.navigate(chatHref(chatId, params), NOTIFICATION_CHAT_OPTIONS);
+}
+
 /** Open a conversation, reusing an existing screen for the same chat id. */
 export function openChat(
   router: ChatNavRouter,
@@ -82,8 +92,22 @@ export function openChatFromNotification(
   chatId: string,
   params?: ChatNavParams,
 ): void {
-  router.dismissTo(ROOT_TAB);
-  router.navigate(chatHref(chatId, params), NOTIFICATION_CHAT_OPTIONS);
+  openAnchoredChat(router, chatId, params);
+}
+
+/**
+ * Open a conversation created or picked in a pushed flow (New chat, New SMS).
+ *
+ * Same stack shape as a notification open: drop the intermediate screens and
+ * anchor the conversation on the inbox, so back from the chat returns to the
+ * inbox instead of a stale New chat form.
+ */
+export function openChatFromNewChat(
+  router: ChatNavRouter,
+  chatId: string,
+  params?: ChatNavParams,
+): void {
+  openAnchoredChat(router, chatId, params);
 }
 
 /**

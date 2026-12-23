@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   DIRECTORY_DEBOUNCE_MS,
+  NEW_CHAT_QUERY_MAX_LENGTH,
   RequestSequence,
+  SMS_PREFILL_MAX_LENGTH,
   buildDirectStartPayload,
   createDebouncer,
   deviceContactMatchesQuery,
@@ -14,8 +16,11 @@ import {
   looksLikePhoneQuery,
   mergeDirectoryContacts,
   newChatErrorKey,
+  normalizeNewChatQuery,
   querySmsE164,
   resolveContactAction,
+  sanitizeSmsPhonePrefill,
+  smsNewPhoneParam,
 } from "./new-chat";
 import { smsPhoneToE164 } from "./phone";
 import {
@@ -95,6 +100,30 @@ describe("phone detection and local usernames", () => {
     expect(querySmsE164("alice", "CZ")).toBeNull();
     // The shared helper re-exported through sms.ts keeps the same rule.
     expect(smsPhoneToE164("792 311 999", "CZ")).toBe("+420792311999");
+  });
+
+  it("trims and caps search queries to the server limit", () => {
+    expect(NEW_CHAT_QUERY_MAX_LENGTH).toBe(256);
+    expect(normalizeNewChatQuery("  alice  ")).toBe("alice");
+    expect(normalizeNewChatQuery("a".repeat(300))).toHaveLength(256);
+    expect(normalizeNewChatQuery(`  ${"b".repeat(256)}  `)).toBe(
+      "b".repeat(256),
+    );
+  });
+
+  it("sanitizes the SMS phone prefill and only forwards phone-shaped queries", () => {
+    expect(SMS_PREFILL_MAX_LENGTH).toBeLessThanOrEqual(32);
+    expect(sanitizeSmsPhonePrefill(" +420 777 123 456 ")).toBe(
+      "+420 777 123 456",
+    );
+    expect(sanitizeSmsPhonePrefill(["+420777123456"])).toBe("+420777123456");
+    expect(sanitizeSmsPhonePrefill("alice")).toBe("");
+    expect(sanitizeSmsPhonePrefill("+420 777 123 456 <script>")).toBe("");
+    expect(sanitizeSmsPhonePrefill("1".repeat(40))).toBe("");
+    expect(sanitizeSmsPhonePrefill(null)).toBe("");
+    expect(sanitizeSmsPhonePrefill(undefined)).toBe("");
+    expect(smsNewPhoneParam("alice")).toBeNull();
+    expect(smsNewPhoneParam("420777123456")).toBe("420777123456");
   });
 
   it("extracts a plain local username and strips a leading @", () => {
@@ -425,6 +454,10 @@ describe("error mapping", () => {
     expect(key(0, "network_error")).toBe("newChat.errOffline");
     expect(key(0, "timeout")).toBe("newChat.errOffline");
     expect(key(401, "unauthorized")).toBe("newChat.errUnauthorized");
+    expect(key(403, "forbidden")).toBe("err.forbidden");
+    expect(key(403, "other")).toBe("err.forbidden");
+    expect(key(409, "conflict")).toBe("err.conflict");
+    expect(key(423, "locked")).toBe("err.vaultLocked");
     expect(key(429, "rate_limited")).toBe("newChat.errRateLimited");
     expect(key(400, "account_required")).toBe("newChat.errAccountRequired");
     expect(key(404, "account_not_found")).toBe("newChat.errAccountNotFound");

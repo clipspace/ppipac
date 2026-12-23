@@ -42,14 +42,7 @@ export function DirectSheet({
       setUsername("");
       onClose();
     } catch (cause) {
-      const mapped = t(newChatErrorKey(cause));
-      setError(
-        mapped === t("newChat.errGeneric") &&
-          cause instanceof Error &&
-          cause.message
-          ? cause.message
-          : mapped,
-      );
+      setError(t(newChatErrorKey(cause)));
     } finally {
       setBusy(false);
     }

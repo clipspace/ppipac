@@ -7,6 +7,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
+import { ApiError } from "@ppipac/client-core";
 
 import { DirectSheet } from "@/components/direct-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
@@ -21,7 +22,7 @@ import { SkeletonBlock } from "@/components/ui/skeleton";
 import { SourceGlyph } from "@/components/ui/source-glyph";
 import { api } from "@/lib/api";
 import { normalizeChat, sourceLabel } from "@/lib/beta";
-import { openChat } from "@/lib/chat-nav";
+import { openChatFromNewChat } from "@/lib/chat-nav";
 import {
   loadDeviceContacts,
   type DeviceContact,
@@ -30,6 +31,7 @@ import { colorForKey, formatPhone, initials } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   DIRECTORY_DEBOUNCE_MS,
+  NEW_CHAT_QUERY_MAX_LENGTH,
   RequestSequence,
   buildDirectStartPayload,
   createDebouncer,
@@ -41,7 +43,9 @@ import {
   looksLikePhoneQuery,
   mergeDirectoryContacts,
   newChatErrorKey,
+  normalizeNewChatQuery,
   resolveContactAction,
+  smsNewPhoneParam,
   type NewChatErrorKey,
 } from "@/lib/new-chat";
 import {
@@ -260,7 +264,7 @@ export default function NewChatScreen() {
   const [ppipacOpen, setPpipacOpen] = useState(false);
   const [deviceContacts, setDeviceContacts] = useState<DeviceContact[]>([]);
 
-  const trimmedQuery = query.trim();
+  const trimmedQuery = normalizeNewChatQuery(query);
 
   const sequenceRef = useRef<RequestSequence | null>(null);
   if (!sequenceRef.current) sequenceRef.current = new RequestSequence();
@@ -331,15 +335,24 @@ export default function NewChatScreen() {
     [sequence],
   );
 
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let active = true;
-    void loadDeviceContacts().then((list) => {
-      if (active) setDeviceContacts(list);
-    });
+    mountedRef.current = true;
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
   }, []);
+
+  // Ask for address-book access lazily on the first query, not when the screen
+  // merely opens (recent chats do not use device contacts).
+  const contactsRequestedRef = useRef(false);
+  useEffect(() => {
+    if (trimmedQuery === "" || contactsRequestedRef.current) return;
+    contactsRequestedRef.current = true;
+    void loadDeviceContacts().then((list) => {
+      if (mountedRef.current) setDeviceContacts(list);
+    });
+  }, [trimmedQuery]);
 
   const smsE164 = useMemo(
     () => (looksLikePhoneQuery(trimmedQuery) ? smsPhoneToE164(trimmedQuery, region) : null),
@@ -407,7 +420,7 @@ export default function NewChatScreen() {
       try {
         const result = await api.startDirectChat(payload);
         await refreshAfterCreate();
-        openChat(router, result.chat_id);
+        openChatFromNewChat(router, result.chat_id);
       } catch (cause) {
         setRowError({ key, messageKey: newChatErrorKey(cause) });
       } finally {
@@ -429,7 +442,7 @@ export default function NewChatScreen() {
         const chat = await api.createSmsChat(e164);
         rememberRegion(region);
         await refreshAfterCreate();
-        openChat(router, chat.id);
+        openChatFromNewChat(router, chat.id);
       } catch (cause) {
         setRowError({ key, messageKey: newChatErrorKey(cause) });
       } finally {
@@ -454,7 +467,7 @@ export default function NewChatScreen() {
           return;
         }
         await refreshAfterCreate();
-        openChat(router, chat.id);
+        openChatFromNewChat(router, chat.id);
       } catch (cause) {
         setRowError({ key, messageKey: newChatErrorKey(cause) });
       } finally {
@@ -466,11 +479,15 @@ export default function NewChatScreen() {
 
   const openLocalFromSheet = useCallback(
     async (username: string) => {
-      if (offline) throw new Error(t("newChat.errOffline"));
+      if (offline) {
+        throw new ApiError(0, "network_error", t("newChat.errOffline"));
+      }
       const chat = normalizeChat(await api.openDirectChat(username));
-      if (!chat) throw new Error(t("newChat.errGeneric"));
+      if (!chat) {
+        throw new ApiError(500, "invalid_response", t("newChat.errGeneric"));
+      }
       await refreshAfterCreate();
-      openChat(router, chat.id);
+      openChatFromNewChat(router, chat.id);
     },
     [offline, refreshAfterCreate, router, t],
   );
@@ -510,13 +527,14 @@ export default function NewChatScreen() {
         title={t("newChat.smsQuickAction")}
         subtitle={t("newChat.smsRowSubtitle")}
         action={t("newChat.actionOpen")}
-        onPress={() =>
+        onPress={() => {
+          const phone = smsNewPhoneParam(trimmedQuery);
           router.push(
-            trimmedQuery
-              ? { pathname: "/(app)/sms-new", params: { phone: trimmedQuery } }
+            phone
+              ? { pathname: "/(app)/sms-new", params: { phone } }
               : "/(app)/sms-new",
-          )
-        }
+          );
+        }}
       />
       <ActionRow
         avatar={
@@ -564,6 +582,7 @@ export default function NewChatScreen() {
           accessibilityLabel={t("newChat.placeholder")}
           clearLabel={t("chat.clearSearch")}
           autoFocus
+          maxLength={NEW_CHAT_QUERY_MAX_LENGTH}
           trailing={
             loading ? (
               <ActivityIndicator
@@ -661,7 +680,7 @@ export default function NewChatScreen() {
                   }
                   onPress={() => {
                     if (action === "open" && contact.chat_id) {
-                      openChat(router, contact.chat_id);
+                      openChatFromNewChat(router, contact.chat_id);
                     } else if (action === "create") {
                       void startDirectory(contact, key);
                     }
@@ -743,7 +762,7 @@ export default function NewChatScreen() {
                       errorText={rowErrorText(key)}
                       onPress={() => {
                         if (action === "open" && contact.chat_id) {
-                          openChat(router, contact.chat_id);
+                          openChatFromNewChat(router, contact.chat_id);
                         } else if (action === "create") {
                           void startDirectory(contact, key);
                         }

@@ -20,6 +20,8 @@ interface SearchFieldProps {
   trailing?: ReactNode;
   /** Focus the field when the screen opens (e.g. New chat). */
   autoFocus?: boolean;
+  /** Maximum accepted input length, forwarded to TextInput. */
+  maxLength?: number;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -38,6 +40,7 @@ export function SearchField({
   leadingPressHint,
   trailing,
   autoFocus = false,
+  maxLength,
   style,
 }: SearchFieldProps) {
   const glyph = <Icon name="search" size={18} color={colors.moss} />;
@@ -67,6 +70,7 @@ export function SearchField({
         autoCapitalize="none"
         autoCorrect={false}
         autoFocus={autoFocus}
+        maxLength={maxLength}
         returnKeyType="search"
         selectionColor={colors.signal}
         style={styles.input}

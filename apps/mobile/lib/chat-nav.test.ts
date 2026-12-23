@@ -8,6 +8,7 @@ import {
   chatHref,
   dismissToChat,
   openChat,
+  openChatFromNewChat,
   openChatFromNotification,
   openNoticeChat,
   openTab,
@@ -131,6 +132,34 @@ describe("openChatFromNotification", () => {
         params: { id: "chat-2", message: "msg-5" },
       },
       options: { dangerouslySingular: true, withAnchor: true },
+    });
+  });
+});
+
+describe("openChatFromNewChat", () => {
+  it("replaces the New chat flow with the inbox-anchored chat stack", () => {
+    const { calls, router } = fakeRouter();
+    openChatFromNewChat(router, "chat-3");
+
+    expect(calls).toEqual([
+      { kind: "dismissTo", href: "/(app)", options: undefined },
+      {
+        kind: "navigate",
+        href: {
+          pathname: "/(app)/chat/[id]",
+          params: { id: "chat-3" },
+        },
+        options: { dangerouslySingular: true, withAnchor: true },
+      },
+    ]);
+  });
+
+  it("forwards params to the opened chat", () => {
+    const { calls, router } = fakeRouter();
+    openChatFromNewChat(router, "chat-3", { message: "msg-1" });
+    expect(calls[1]?.href).toEqual({
+      pathname: "/(app)/chat/[id]",
+      params: { id: "chat-3", message: "msg-1" },
     });
   });
 });
