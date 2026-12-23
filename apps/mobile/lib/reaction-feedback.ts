@@ -65,6 +65,24 @@ export function newReactionKeys(
 }
 
 /**
+ * Whether the own-heart state just changed from absent to present for the same
+ * row. A mount, a recycled cell (different owner) or a server echo that lands
+ * after the optimistic heart already exists must not pulse the bubble again.
+ */
+export function shouldPulseOwnHeart(
+  previous: { owner: string; hearted: boolean } | null,
+  owner: string,
+  hearted: boolean,
+): boolean {
+  return Boolean(
+    previous &&
+      previous.owner === owner &&
+      !previous.hearted &&
+      hearted,
+  );
+}
+
+/**
  * Restore only the current user's reaction after a failed request, keeping
  * other people's reactions that may have arrived over realtime meanwhile.
  */

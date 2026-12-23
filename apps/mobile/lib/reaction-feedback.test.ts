@@ -8,6 +8,7 @@ import {
   REACTION_CHIP_OVERLAP,
   reactionBandLayout,
   rollbackOwnReaction,
+  shouldPulseOwnHeart,
 } from "./reaction-feedback";
 
 function reaction(emoji: string, sender_id: string, timestamp: string): Reaction {
@@ -83,6 +84,25 @@ describe("reaction feedback helpers", () => {
     expect(
       rollbackOwnReaction(current, "u1", null).map((item) => item.sender_id),
     ).toEqual(["u2"]);
+  });
+
+  it("pulses the bubble only on an absent→present own heart for the same row", () => {
+    // First render / mount / recycled cell: no previous snapshot or new owner.
+    expect(shouldPulseOwnHeart(null, "m1", true)).toBe(false);
+    expect(
+      shouldPulseOwnHeart({ owner: "m0", hearted: false }, "m1", true),
+    ).toBe(false);
+    // The actual user add.
+    expect(
+      shouldPulseOwnHeart({ owner: "m1", hearted: false }, "m1", true),
+    ).toBe(true);
+    // Echo/rerender after the heart already exists, or removal.
+    expect(
+      shouldPulseOwnHeart({ owner: "m1", hearted: true }, "m1", true),
+    ).toBe(false);
+    expect(
+      shouldPulseOwnHeart({ owner: "m1", hearted: true }, "m1", false),
+    ).toBe(false);
   });
 
   it("computes the animated chip band height and overlap", () => {

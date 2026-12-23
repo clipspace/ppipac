@@ -2249,17 +2249,17 @@ export default function ConversationScreen() {
   );
 
   const toggleReactionFor = useCallback(
-    (message: BetaMessage, emoji: string): Promise<boolean> => {
-      if (!auth.user) return Promise.resolve(false);
+    (message: BetaMessage, emoji: string): boolean | Promise<boolean> => {
+      if (!auth.user) return false;
       if (!capabilities.reactions) {
         setError(t("chat.reactionsUnavailable"));
-        return Promise.resolve(false);
+        return false;
       }
       // Before the optimistic chip: a reaction that visibly lands and then
       // rolls back is worse than one line saying it needs a connection.
       if (offline) {
         setError(offlineCopy("react"));
-        return Promise.resolve(false);
+        return false;
       }
       const userId = auth.user.id;
       const machine = reactionMachineRef.current!;

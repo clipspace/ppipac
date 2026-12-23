@@ -33,6 +33,8 @@ import {
   fireReactionBurstFromRect,
   isBurstRectVisible,
   reactionBubbleRect,
+  type BurstRect,
+  type ReactionSide,
 } from "@/lib/reaction-burst";
 
 import { motion } from "@/lib/motion";
@@ -51,8 +53,6 @@ import { ReactionGallery } from "./reaction-gallery";
 /** Rows arrive in reading order, 20 ms apart, and the stagger stops at six. */
 const ROW_STAGGER_MS = 20;
 const MAX_STAGGERED_ROWS = 6;
-/** The sheet slides away over `motion.duration.base`; fire the row burst after. */
-const SHEET_CLOSE_BURST_DELAY_MS = motion.duration.base;
 
 /**
  * The reaction strip is the one thing that pops: it is a row of finger targets,
@@ -228,24 +228,30 @@ export function MessageActionsSheet({
   const genZ = useGenZMode();
   const customPalette = useCustomEmojiPalette();
   const { t } = useI18n();
-  const burstTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Burst scheduled when the reaction was accepted; fires after Sheet.onClosed. */
+  const pendingBurst = useRef<{
+    messageId: string;
+    anchor: BurstRect;
+    emoji: string;
+    side: ReactionSide;
+  } | null>(null);
 
   // A different message should not inherit the previous sheet state.
   useEffect(() => {
     setGalleryOpen(false);
     setMoreOpen(false);
-    if (message?.id && burstTimer.current) {
-      clearTimeout(burstTimer.current);
-      burstTimer.current = null;
+    if (
+      message?.id &&
+      pendingBurst.current &&
+      pendingBurst.current.messageId !== message.id
+    ) {
+      pendingBurst.current = null;
     }
   }, [message?.id]);
 
   useEffect(
     () => () => {
-      if (burstTimer.current) {
-        clearTimeout(burstTimer.current);
-        burstTimer.current = null;
-      }
+      pendingBurst.current = null;
     },
     [],
   );
@@ -385,52 +391,46 @@ export function MessageActionsSheet({
       emoji,
     );
     // Snapshot the bubble rect captured when the long press opened the sheet;
-    // the Modal window goes away and the root overlay shows the burst after it.
+    // the Modal window goes away and the root overlay shows the burst after
+    // Sheet.onClosed reports the close animation actually finished.
     const anchor = reactionBubbleRect(target.id);
-    tapLight();
+    const side: ReactionSide = target.direction === "outgoing" ? "out" : "in";
     // Optimistic toggle runs in the parent; do not block the close on HTTP.
     // The parent owns rollback + the error notice if the request fails. A
-    // synchronous/early false (offline, unsupported, missing auth) skips the
-    // burst instead of celebrating a reaction that never landed.
-    let rejected = false;
+    // synchronous false (offline, unsupported, missing auth) is an immediate
+    // rejection and must not buzz or celebrate.
+    let accepted = false;
     try {
-      const outcome = onReact(target, emoji);
-      if (outcome === false) {
-        rejected = true;
-      } else if (
-        outcome !== null &&
-        typeof outcome === "object" &&
-        typeof (outcome as Promise<boolean>).then === "function"
-      ) {
-        void (outcome as Promise<boolean>).then(
-          (ok) => {
-            if (ok === false) rejected = true;
-          },
-          () => {
-            rejected = true;
-          },
-        );
-      }
+      accepted = onReact(target, emoji) !== false;
     } catch {
-      rejected = true;
+      accepted = false;
     }
     onClose();
-    if (rejected || removing || reduced || !anchor) return;
+    if (!accepted) return;
+    tapLight();
+    if (removing || reduced || !anchor) return;
     const bounds = { width: window.width, height: window.height };
     if (!isBurstRectVisible(anchor, bounds)) return;
-    if (burstTimer.current) clearTimeout(burstTimer.current);
-    burstTimer.current = setTimeout(() => {
-      burstTimer.current = null;
-      if (!rejected && isBurstRectVisible(anchor, bounds)) {
-        fireReactionBurstFromRect(anchor, emoji);
-      }
-    }, SHEET_CLOSE_BURST_DELAY_MS);
+    pendingBurst.current = {
+      messageId: target.id,
+      anchor,
+      emoji,
+      side,
+    };
   }
 
   return (
     <Sheet
       visible={Boolean(message)}
       onClose={onClose}
+      onClosed={() => {
+        const pending = pendingBurst.current;
+        pendingBurst.current = null;
+        if (!pending || reduced) return;
+        const bounds = { width: window.width, height: window.height };
+        if (!isBurstRectVisible(pending.anchor, bounds)) return;
+        fireReactionBurstFromRect(pending.anchor, pending.emoji, pending.side);
+      }}
       dragFromHandleOnly={galleryOpen}
       header={
         <View style={styles.header}>

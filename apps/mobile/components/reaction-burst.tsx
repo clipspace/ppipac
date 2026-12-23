@@ -29,6 +29,7 @@ import {
   TIMELINE,
   type BurstAnchor,
   type BurstRequest,
+  type ReactionSide,
 } from "@/lib/reaction-burst";
 import { colors } from "@/lib/theme";
 
@@ -76,6 +77,13 @@ const LIFT_OUTPUT = [
   TIMELINE.lift.rest,
   TIMELINE.lift.rest,
   TIMELINE.lift.gone,
+] as const;
+const DRIFT_OUTPUT = [
+  TIMELINE.drift.from,
+  TIMELINE.drift.peak,
+  TIMELINE.drift.rest,
+  TIMELINE.drift.rest,
+  TIMELINE.drift.gone,
 ] as const;
 
 interface LiveBurst {
@@ -143,6 +151,14 @@ function BurstBox({ emoji, left, top, size, sparks, onDone }: BurstBoxProps) {
         Extrapolation.CLAMP,
       ),
       transform: [
+        {
+          translateX: interpolate(
+            value,
+            [...BOX_INPUT],
+            [...DRIFT_OUTPUT],
+            Extrapolation.CLAMP,
+          ),
+        },
         {
           translateY: interpolate(
             value,
@@ -237,7 +253,7 @@ function Spark({
 }
 
 export interface ReactionBurstProps {
-  /** Glyph box and emoji font size in dp. Defaults to `BURST_SIZE` (20). */
+  /** Glyph box and emoji font size in dp. Defaults to `BURST_SIZE` (26). */
   size?: number;
   /** Thin radiating lines. Off by default; verify on a device before enabling. */
   sparks?: boolean;
@@ -342,12 +358,13 @@ export function ReactionBurst({
 export function fireReactionBurstFromView(
   view: ViewHandle | null,
   emoji: string,
+  side: ReactionSide = "out",
 ): void {
   if (!view) return;
   view.measureInWindow((x, y, width, height) => {
     // A row that unmounted mid-press reports an empty rect; skip that burst.
     if (width <= 0 || height <= 0) return;
-    fireReactionBurst(anchorFromRect({ x, y, width, height }), emoji);
+    fireReactionBurst(anchorFromRect({ x, y, width, height }, side), emoji);
   });
 }
 
