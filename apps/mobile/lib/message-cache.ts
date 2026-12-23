@@ -14,6 +14,10 @@ import type {
 
 import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
+import {
+  isLinkedMediaMessage,
+  stripResidualMediaCaptions,
+} from "./media-group";
 import { mergeReactionEcho } from "./reaction-feedback";
 import type {
   BetaChat,
@@ -194,14 +198,28 @@ function allMessages(data: MessagePages): BetaMessage[] {
 function carryLocalPending(target: BetaMessage, source: BetaMessage): BetaMessage {
   const pendingMentions = target.pending_mentions ?? source.pending_mentions;
   const pendingMentionAll = target.pending_mention_all ?? source.pending_mention_all;
+  // A split caption send (Instagram private API) returns only the media row
+  // from POST /messages; the linked caption row arrives later over WS/sync.
+  // Carry the optimistic caption text on the media row in the meantime so the
+  // caption does not flash away, and keep it on a failed media row so a retry
+  // resends text + media together (the server splits it again).
+  const pendingCaptionText =
+    target.text == null &&
+    typeof source.text === "string" &&
+    source.text.trim() !== "" &&
+    isLinkedMediaMessage(target)
+      ? source.text
+      : undefined;
   if (
     pendingMentions === target.pending_mentions &&
-    pendingMentionAll === target.pending_mention_all
+    pendingMentionAll === target.pending_mention_all &&
+    (pendingCaptionText === undefined || pendingCaptionText === target.text)
   ) {
     return target;
   }
   return {
     ...target,
+    ...(pendingCaptionText !== undefined ? { text: pendingCaptionText } : {}),
     ...(pendingMentions !== undefined
       ? { pending_mentions: [...pendingMentions] }
       : {}),
@@ -531,7 +549,7 @@ export function insertMessage(data: MessagePages, message: BetaMessage): Message
       ...first,
       messages: sortNewestFirst([...first.messages, incoming]),
     };
-    return { ...data, pages };
+    return stripCaptionResiduals({ ...data, pages });
   }
 
   // Remove every row that represents the same message: the primary row, a
@@ -584,7 +602,18 @@ export function insertMessage(data: MessagePages, message: BetaMessage): Message
   if (!placed) {
     return insertMessage({ ...data, pages }, reconciled);
   }
-  return { ...data, pages };
+  return stripCaptionResiduals({ ...data, pages });
+}
+
+function stripCaptionResiduals(data: MessagePages): MessagePages {
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    const messages = stripResidualMediaCaptions(page.messages);
+    if (messages === page.messages) return page;
+    changed = true;
+    return { ...page, messages };
+  });
+  return changed ? { ...data, pages } : data;
 }
 
 export function replaceOptimistic(

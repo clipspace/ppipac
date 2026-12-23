@@ -40,7 +40,19 @@ export interface Capabilities {
   edits: boolean;
   deletes: boolean;
   native_polls: boolean;
+  /**
+   * Whether the network accepts creating a native poll from this account.
+   * Absent on older servers and treated as `true` when `native_polls` is set
+   * (Instagram user sessions advertise `native_polls: true` with this false).
+   */
+  native_poll_create?: boolean;
   local_polls: boolean;
+  /**
+   * Whether media and text travel in one network message. When false the
+   * server splits a media+caption send into two linked rows; absent on older
+   * servers and treated as `true`.
+   */
+  media_captions?: boolean;
   read_receipts: boolean;
   typing: boolean;
   presence: boolean;

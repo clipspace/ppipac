@@ -11,6 +11,7 @@ import {
   avatarFailureRetryAfter,
   avatarRetryUri,
   canFetchSenderAvatar,
+  chatAvatarVersion,
   isAvatarMissing,
   markAvatarFailure,
   subscribeAvatarFailures,
@@ -205,6 +206,10 @@ export const ChatAvatar = memo(function ChatAvatar({
   const cachedChat = useCachedData<BetaChat>(queryKeys.chat(chatId));
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const chat = cachedChat ?? rows?.find((row) => row.chat.id === chatId)?.chat;
+  const participants = useCachedData<{ id: string; name?: string | null }[]>([
+    "chat-participants",
+    chatId,
+  ]);
   if (chatAvatarKind(chat) === "paperclip") {
     return <ClipPalAvatar size={size} />;
   }
@@ -213,7 +218,7 @@ export const ChatAvatar = memo(function ChatAvatar({
     <Avatar
       cacheKey={`chat:${chatId}`}
       colorKey={chatId}
-      uri={api.chatAvatarUri(chatId)}
+      uri={api.chatAvatarUri(chatId, chatAvatarVersion(chat, participants))}
       title={title}
       size={size}
       enabled={enabled}

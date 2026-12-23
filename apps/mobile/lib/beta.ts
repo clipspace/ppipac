@@ -72,7 +72,10 @@ const CAPABILITY_DEFAULTS: Capabilities = {
   edits: false,
   deletes: false,
   native_polls: false,
+  native_poll_create: true,
   local_polls: false,
+  // Older servers omit this; media and text travel together by default.
+  media_captions: true,
   read_receipts: false,
   typing: false,
   presence: false,
@@ -92,7 +95,9 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "edits",
   "deletes",
   "native_polls",
+  "native_poll_create",
   "local_polls",
+  "media_captions",
   "read_receipts",
   "typing",
   "presence",
@@ -307,17 +312,22 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
   instagram: {
     id: "instagram",
     label: "Instagram",
+    // Matches the server's Instagram user-session capabilities: native polls
+    // are readable/votable but not creatable, local polls are off, and
+    // media+captions split into two linked rows on the private API.
     capabilities: caps({
       media: true,
       attachments: true,
       reactions: true,
       replies: true,
       deletes: true,
-      local_polls: true,
+      native_polls: true,
+      native_poll_create: false,
+      local_polls: false,
+      media_captions: false,
       read_receipts: true,
-      typing: true,
+      typing: false,
       voice: true,
-      mentions: true,
     }),
     credential_fields: [
       // The app signs in as the person, like the Instagram app itself.
@@ -886,6 +896,14 @@ export function normalizeCapabilities(input: unknown, fallback: Capabilities): C
     const value = record[key];
     if (typeof value === "boolean") next[key] = value;
   }
+  // Newer server fields: an older server omits them, which means the old
+  // behaviour (captions inline, native poll creation allowed when advertised).
+  if (typeof record.native_poll_create !== "boolean") {
+    next.native_poll_create = true;
+  }
+  if (typeof record.media_captions !== "boolean") {
+    next.media_captions = true;
+  }
   return next;
 }
 
@@ -1287,15 +1305,53 @@ export function supports(
 }
 
 export function canCreatePoll(capabilities: Capabilities | null | undefined): boolean {
-  return Boolean(capabilities?.native_polls || capabilities?.local_polls);
+  return Boolean(
+    (capabilities?.native_polls && capabilities?.native_poll_create !== false) ||
+      capabilities?.local_polls,
+  );
 }
 
 export function pollKind(
   capabilities: Capabilities | null | undefined,
 ): "native" | "local" | null {
-  if (capabilities?.native_polls) return "native";
+  if (capabilities?.native_polls && capabilities?.native_poll_create !== false) {
+    return "native";
+  }
   if (capabilities?.local_polls) return "local";
   return null;
+}
+
+/**
+ * Whether the chat's composer may create a poll. Native creation needs the
+ * account, the `native_polls` and `native_poll_create` capabilities, and the
+ * server-resolved `chat.native_polls` must not say false; a local poll only
+ * needs `local_polls`. Instagram user sessions advertise `native_polls: true`
+ * with `native_poll_create: false` and `local_polls: false`, so they can vote
+ * in existing polls but cannot create one.
+ */
+export function canCreatePollInChat(
+  capabilities: Capabilities | null | undefined,
+  account: BridgeAccount | null | undefined,
+  nativePolls: boolean | null | undefined,
+): boolean {
+  if (!capabilities) return false;
+  if (capabilities.local_polls) return true;
+  if (nativePolls === false) return false;
+  return canCreateNativePoll(capabilities, account);
+}
+
+/**
+ * Whether a source can only read/vote in polls (for the composer's honest
+ * "polls are read-only here" explanation when creation is unavailable).
+ */
+export function pollCreationReadOnly(
+  capabilities: Capabilities | null | undefined,
+): boolean {
+  return Boolean(
+    capabilities?.native_polls &&
+      capabilities?.native_poll_create === false &&
+      !capabilities?.local_polls,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1554,24 +1610,26 @@ export function hasVotedInPoll(poll: Poll, voterId: string): boolean {
 }
 
 /**
- * Where the bridge may cast a ballot on a native poll. Only WhatsApp: the
- * linked device *is* the account owner's own client, so its vote is a real vote
- * from them. Every other bridge is a bot with no vote endpoint, and the server
- * answers `409 unsupported_capability` for those native polls. The server uses
- * the same rule (`Source::supports_bot_voting`), so the UI never offers a tap
- * that is guaranteed to fail.
+ * Where the bridge may cast a ballot on a native poll. WhatsApp's linked
+ * device always votes as the account; other sources opt in through their
+ * capabilities (`native_polls`, e.g. an Instagram user session), which the
+ * server's vote gate also requires. Callers with no capability set keep the
+ * legacy WhatsApp-only answer.
  */
 export function supportsNativePollVoting(
   source: ChatSource | null | undefined,
+  capabilities?: Capabilities | null,
 ): boolean {
-  return source === "whatsapp";
+  if (source === "whatsapp") return true;
+  return Boolean(capabilities?.native_polls);
 }
 
 /**
- * Local polls are voted in ppipac. A native poll is voted through the bridge,
- * which only works where the source can vote as the account (`native_polls`
- * plus WhatsApp). Closed polls accept nothing, and a bot on another network
- * keeps the ballot read-only instead of sending an impersonating request.
+ * Local polls are voted in ppipac. A native poll is voted through the bridge
+ * where the account's capabilities advertise `native_polls` (WhatsApp, and
+ * Instagram user sessions); closed polls accept nothing, and a source without
+ * the capability keeps the ballot read-only instead of sending an
+ * impersonating request.
  */
 export function canVoteInPoll(
   poll: Poll,
@@ -1581,7 +1639,10 @@ export function canVoteInPoll(
 ): boolean {
   if (!pollIsOpen(poll, now)) return false;
   if (poll.native) {
-    return supports(capabilities, "native_polls") && supportsNativePollVoting(source);
+    return (
+      supports(capabilities, "native_polls") &&
+      supportsNativePollVoting(source, capabilities)
+    );
   }
   return supports(capabilities, "local_polls");
 }
@@ -1604,12 +1665,16 @@ export function canCastPollVote(
   return canVoteInPoll(poll, capabilities, source, now);
 }
 
-/** Native polls need a bridge account as well as the capability. */
+/** Native polls need a bridge account and network creation as well as the capability. */
 export function canCreateNativePoll(
   capabilities: Capabilities | null | undefined,
   account: BridgeAccount | null | undefined,
 ): boolean {
-  return supports(capabilities, "native_polls") && Boolean(account);
+  return (
+    supports(capabilities, "native_polls") &&
+    capabilities?.native_poll_create !== false &&
+    Boolean(account)
+  );
 }
 
 /**

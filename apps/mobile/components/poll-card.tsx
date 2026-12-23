@@ -110,7 +110,7 @@ export function PollCard({
     } catch (cause) {
       // Put the previous ballot back so the card never shows a selection the
       // server refused, then explain the reason inline.
-      const failure = pollVoteFailure(previous, cause);
+      const failure = pollVoteFailure(previous, cause, source);
       setSelected(failure.selected);
       setError(failure.error);
     } finally {

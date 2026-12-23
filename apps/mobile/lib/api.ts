@@ -992,9 +992,14 @@ export const api = {
     return token ? { Authorization: `Bearer ${token}` } : {};
   },
 
-  /** Authenticated URL for a chat's cached profile photo. */
-  chatAvatarUri(chatId: string): string {
-    return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
+  /**
+   * Authenticated URL for a chat's cached profile photo. An optional group
+   * membership version (`?v=`) busts expo-image's disk cache; the server
+   * ignores it except as a client cache key.
+   */
+  chatAvatarUri(chatId: string, version?: string | null): string {
+    const base = `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
+    return version ? `${base}?v=${encodeURIComponent(version)}` : base;
   },
 
   /** Authenticated URL for a group participant's cached profile photo. */

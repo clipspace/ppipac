@@ -3,6 +3,11 @@ import type { Message } from "@ppipac/contracts";
 
 import { dayKey, formatDayLabel } from "./format";
 import { translateCurrent } from "./i18n/locales";
+import {
+  canPairMediaCaption,
+  isLinkedCaptionMessage,
+  isLinkedMediaMessage,
+} from "./media-group";
 import type { BetaMessage } from "./types";
 
 export type ConversationItem =
@@ -13,6 +18,16 @@ export type ConversationItem =
       /** First (oldest) message of a group: sender name and avatar go here. */
       showMeta: boolean;
       /** Last (newest) message of a group: time, ticks and the tail corner. */
+      showTime: boolean;
+    }
+  | {
+      kind: "mediaGroup";
+      key: string;
+      /** Visual half: older, keeps reply/thread metadata and the viewer item. */
+      media: BetaMessage;
+      /** Text half: newer linked caption row. */
+      caption: BetaMessage;
+      showMeta: boolean;
       showTime: boolean;
     }
   | {
@@ -74,6 +89,10 @@ function albumEligible(message: BetaMessage): boolean {
       message.status !== "failed" &&
       !message.view_once &&
       !message.deleted &&
+      // A linked media+caption pair is rendered by its own grouped item; an
+      // orphan media half must not be folded into an album and lose its link.
+      !isLinkedMediaMessage(message) &&
+      !isLinkedCaptionMessage(message) &&
       !message.text &&
       !message.reply_to &&
       !message.poll &&
@@ -122,6 +141,34 @@ export function buildConversationItems(
     if (day !== currentDay) {
       currentDay = day;
       dayAnchor = message.timestamp;
+    }
+
+    // The server stores a split media+caption send newest-first as
+    // [caption, media]: pair the linked caption row with the older media row
+    // into one visual bubble. Only neighbouring rows on the same day pair; an
+    // unpaired row falls back to the ordinary message path below.
+    if (isLinkedCaptionMessage(message)) {
+      const media = messagesNewestFirst[index + 1];
+      if (
+        media &&
+        canPairMediaCaption(media, message) &&
+        dayKey(media.timestamp) === day
+      ) {
+        const older = messagesNewestFirst[index + 2];
+        const newer = messagesNewestFirst[index - 1];
+        items.push({
+          kind: "mediaGroup",
+          // Same key as the media row's own message bubble, so the optimistic
+          // single bubble → split pair transition keeps the row mounted.
+          key: media.client_id || media.id,
+          media,
+          caption: message,
+          showMeta: !(older && sameGroup(older, media, senderKey)),
+          showTime: !(newer && sameGroup(message, newer, senderKey)),
+        });
+        index += 1;
+        continue;
+      }
     }
 
     // Consecutive photos/clips from one sender in one window are one grid

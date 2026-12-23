@@ -4,7 +4,7 @@
  * cannot stream through expo-image is downloaded to the cache on demand.
  */
 
-import { Linking, Platform } from "react-native";
+import { Image as RNImage, Linking, Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
@@ -24,7 +24,7 @@ export function kindForMime(mime: string): MediaKind {
 }
 
 function extensionFor(mime: string): string {
-  if (mime.includes("jpeg")) return "jpg";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
   if (mime.includes("png")) return "png";
   if (mime.includes("webp")) return "webp";
   if (mime.includes("gif")) return "gif";
@@ -156,15 +156,145 @@ export async function uploadAsset(
     onProgress?: (percent: number) => void;
   } = {},
 ): Promise<MediaRef> {
-  return api.uploadMedia(asset, {
-    kind: options.kind ?? kindForMime(asset.type),
+  const prepared = await prepareUploadAsset(asset, options.kind);
+  return api.uploadMedia(prepared, {
+    kind: options.kind ?? kindForMime(prepared.type),
     ...(options.viewOnce ? { viewOnce: true } : {}),
     ...(options.voiceNote ? { voiceNote: true } : {}),
-    ...(asset.width !== undefined ? { width: asset.width } : {}),
-    ...(asset.height !== undefined ? { height: asset.height } : {}),
-    ...(asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}),
+    ...(prepared.width !== undefined ? { width: prepared.width } : {}),
+    ...(prepared.height !== undefined ? { height: prepared.height } : {}),
+    ...(prepared.durationMs !== undefined
+      ? { durationMs: prepared.durationMs }
+      : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });
+}
+
+/** Largest edge kept when converting a photo for upload; preserves detail. */
+export const MAX_UPLOAD_IMAGE_DIMENSION = 4096;
+/** High-quality JPEG output; Instagram requires JPEG bytes for photos. */
+export const JPEG_UPLOAD_QUALITY = 0.9;
+
+/** Keep a file's stem and give it the `.jpg` extension. */
+export function jpegFileName(name: string): string {
+  const trimmed = (name ?? "").trim();
+  if (!trimmed) return "photo.jpg";
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const base = trimmed.slice(slash + 1);
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return `${stem || "photo"}.jpg`;
+}
+
+function imageSize(uri: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const getter = (
+      RNImage as unknown as {
+        getSize?: (
+          target: string,
+          success: (width: number, height: number) => void,
+          failure?: () => void,
+        ) => void;
+      }
+    )?.getSize;
+    if (typeof getter !== "function") {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (size: { width: number; height: number } | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(size);
+    };
+    timer = setTimeout(() => finish(null), 1_500);
+    try {
+      getter(
+        uri,
+        (width, height) => {
+          finish(
+            Number.isFinite(width) &&
+              Number.isFinite(height) &&
+              width > 0 &&
+              height > 0
+              ? { width, height }
+              : null,
+          );
+        },
+        () => finish(null),
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/**
+ * Instagram's private media API only accepts JPEG photos (with JPEG magic
+ * bytes), and the server stores the MIME the client uploads. Convert every
+ * non-JPEG image to JPEG at high quality before it leaves the phone and give
+ * it a truthful `.jpg` name/MIME. Videos are not transcoded here (no
+ * transcoder in the app); a non-MP4 clip reaches the bridge's honest
+ * `send_error` instead.
+ */
+export async function prepareUploadAsset(
+  asset: UploadAsset,
+  kind?: MediaKind,
+): Promise<UploadAsset> {
+  const type = (asset.type ?? "").trim().toLowerCase();
+  const resolvedKind = kind ?? kindForMime(type);
+  if (resolvedKind !== "image") return asset;
+  if (type === "image/jpg") {
+    return {
+      ...asset,
+      name: jpegFileName(asset.name),
+      type: "image/jpeg",
+    };
+  }
+  if (type === "image/jpeg") return asset;
+  let converted: { uri: string; width?: number; height?: number };
+  try {
+    // Loaded lazily: non-image uploads and tests that never convert a photo
+    // do not pull the native module (or its Expo dev setup) into memory.
+    const { manipulateAsync, SaveFormat } = await import(
+      "expo-image-manipulator"
+    );
+    const size = await imageSize(asset.uri);
+    const actions: Array<{ resize: { width?: number; height?: number } }> = [];
+    if (size && Math.max(size.width, size.height) > MAX_UPLOAD_IMAGE_DIMENSION) {
+      if (size.width >= size.height) {
+        actions.push({ resize: { width: MAX_UPLOAD_IMAGE_DIMENSION } });
+      } else {
+        actions.push({ resize: { height: MAX_UPLOAD_IMAGE_DIMENSION } });
+      }
+    }
+    converted = await manipulateAsync(asset.uri, actions, {
+      compress: JPEG_UPLOAD_QUALITY,
+      format: SaveFormat.JPEG,
+    });
+  } catch {
+    throw new Error(translateCurrent("media.imageConvertFailed"));
+  }
+  if (!converted?.uri) {
+    throw new Error(translateCurrent("media.imageConvertFailed"));
+  }
+  // The converted bytes live at the new URI: drop the original Web `File`
+  // handle and stale size so `uploadMedia` sends the JPEG, not the source.
+  const { file: _file, size: _size, ...rest } = asset;
+  return {
+    ...rest,
+    uri: converted.uri,
+    ...(typeof converted.width === "number" && converted.width > 0
+      ? { width: converted.width }
+      : {}),
+    ...(typeof converted.height === "number" && converted.height > 0
+      ? { height: converted.height }
+      : {}),
+    name: jpegFileName(asset.name),
+    type: "image/jpeg",
+  };
 }
 
 export function imageSource(

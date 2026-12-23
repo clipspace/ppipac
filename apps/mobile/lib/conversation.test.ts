@@ -372,6 +372,190 @@ describe("conversation item key stability with client_id", () => {
     expect(after.find((item) => item.kind === "message")?.key).toBe("cid-1");
   });
 
+  it("pairs a linked media row and newer caption row into one visual item", () => {
+    const media = message("m1", {
+      client_id: "cid-1",
+      kind: "image",
+      text: null,
+      media: { id: "media-1" } as BetaMessage["media"],
+      timestamp: "2026-12-09T10:00:00.000Z",
+      raw_metadata: {
+        media_group_id: "group-1",
+        media_group_role: "media",
+      },
+    });
+    const caption = message("cap", {
+      client_id: "caption:abc",
+      text: "sunset caption",
+      edited_at: "2026-12-09T10:00:02.000Z",
+      timestamp: "2026-12-09T10:00:00.001Z",
+      raw_metadata: {
+        media_group_id: "group-1",
+        media_group_role: "caption",
+        caption_of: "m1",
+      },
+    });
+    const rawNewestFirst = [caption, media];
+    const before = rawNewestFirst.map((entry) => ({ ...entry }));
+    const items = buildConversationItems(rawNewestFirst);
+    const group = items.find((item) => item.kind === "mediaGroup");
+    expect(group).toBeDefined();
+    if (group?.kind !== "mediaGroup") throw new Error("expected mediaGroup");
+    expect(group.key).toBe("cid-1");
+    expect(group.media.id).toBe("m1");
+    expect(group.caption.id).toBe("cap");
+    expect(group.caption.text).toBe("sunset caption");
+    expect(group.caption.edited_at).toBe("2026-12-09T10:00:02.000Z");
+    expect(group.showMeta).toBe(true);
+    expect(group.showTime).toBe(true);
+    // Raw message rows stay untouched for replies/viewer/preview consumers.
+    expect(rawNewestFirst).toEqual(before);
+    expect(rawNewestFirst).toHaveLength(2);
+    expect(items.filter((item) => item.kind === "message")).toHaveLength(0);
+  });
+
+  it("computes media group metadata flags from neighbours outside the pair", () => {
+    const media = message("m1", {
+      kind: "image",
+      text: null,
+      media: { id: "media-1" } as BetaMessage["media"],
+      timestamp: "2026-12-09T10:00:00.000Z",
+      raw_metadata: { media_group_id: "g", media_group_role: "media" },
+    });
+    const caption = message("cap", {
+      text: "caption",
+      timestamp: "2026-12-09T10:00:00.001Z",
+      raw_metadata: {
+        media_group_id: "g",
+        media_group_role: "caption",
+        caption_of: "m1",
+      },
+    });
+    const newer = message("newer", {
+      timestamp: "2026-12-09T10:00:03.000Z",
+      raw_metadata: null,
+    });
+    const older = message("older", {
+      timestamp: "2026-12-09T09:59:59.000Z",
+      raw_metadata: null,
+    });
+    const items = buildConversationItems([newer, caption, media, older]);
+    const group = items.find((item) => item.kind === "mediaGroup");
+    if (group?.kind !== "mediaGroup") throw new Error("expected mediaGroup");
+    expect(group.showMeta).toBe(false);
+    expect(group.showTime).toBe(false);
+    expect(flags(items)).toEqual([
+      { id: "newer", showMeta: false, showTime: true },
+      { id: "older", showMeta: true, showTime: false },
+    ]);
+  });
+
+  it("falls back to ordinary rows for unpaired, deleted or cross-day halves", () => {
+    const media = (id = "m1", overrides: Partial<BetaMessage> = {}) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        media: { id: `media-${id}` } as BetaMessage["media"],
+        timestamp: "2026-12-09T10:00:00.000Z",
+        raw_metadata: { media_group_id: "g", media_group_role: "media" },
+        ...overrides,
+      });
+    const caption = (overrides: Partial<BetaMessage> = {}) =>
+      message("cap", {
+        text: "caption",
+        timestamp: "2026-12-09T10:00:00.001Z",
+        raw_metadata: {
+          media_group_id: "g",
+          media_group_role: "caption",
+          caption_of: "m1",
+        },
+        ...overrides,
+      });
+
+    // Caption without its media falls back to a text message.
+    const orphanCaption = buildConversationItems([caption()]);
+    expect(orphanCaption.some((item) => item.kind === "mediaGroup")).toBe(false);
+    expect(orphanCaption.filter((item) => item.kind === "message")).toHaveLength(1);
+
+    // Media without a caption falls back to a media message (never an album).
+    const orphanMedia = buildConversationItems([
+      media("m2"),
+      media("m1"),
+    ]);
+    expect(orphanMedia.some((item) => item.kind === "mediaGroup")).toBe(false);
+    expect(orphanMedia.some((item) => item.kind === "album")).toBe(false);
+    expect(orphanMedia.filter((item) => item.kind === "message")).toHaveLength(2);
+
+    // A deleted caption does not get folded into the media bubble.
+    const deleted = buildConversationItems([
+      caption({ deleted: true, text: null }),
+      media(),
+    ]);
+    expect(deleted.some((item) => item.kind === "mediaGroup")).toBe(false);
+    expect(deleted.filter((item) => item.kind === "message")).toHaveLength(2);
+
+    // Different days never pair and do not skip the day separator.
+    const crossDay = buildConversationItems([
+      caption({ timestamp: "2026-12-10T10:00:00.001Z" }),
+      media("m1", { timestamp: "2026-12-09T10:00:00.000Z" }),
+    ]);
+    expect(crossDay.some((item) => item.kind === "mediaGroup")).toBe(false);
+    expect(crossDay.filter((item) => item.kind === "day")).toHaveLength(2);
+    expect(crossDay.filter((item) => item.kind === "message")).toHaveLength(2);
+  });
+
+  it("keeps the media group key stable when the caption arrives", () => {
+    const optimistic = message("local:1:2", {
+      client_id: "cid-1",
+      kind: "image",
+      text: "caption",
+      media: null,
+      pending_media_id: "media-1",
+      status: "pending",
+    });
+    const media = message("srv-1", {
+      client_id: "cid-1",
+      kind: "image",
+      text: null,
+      media: { id: "media-1" } as BetaMessage["media"],
+      status: "sent",
+      raw_metadata: { media_group_id: "g", media_group_role: "media" },
+    });
+    const caption = message("cap", {
+      client_id: "caption:abc",
+      text: "caption",
+      timestamp: "2026-12-09T10:00:00.001Z",
+      raw_metadata: {
+        media_group_id: "g",
+        media_group_role: "caption",
+        caption_of: "srv-1",
+      },
+    });
+    const before = buildConversationItems([optimistic]);
+    const after = buildConversationItems([caption, media]);
+    expect(before[0]!.key).toBe("cid-1");
+    expect(after[0]!.key).toBe("cid-1");
+  });
+
+  it("does not merge a linked media half into an uncaptioned album", () => {
+    const linked = message("m1", {
+      kind: "image",
+      text: null,
+      media: { id: "media-1" } as BetaMessage["media"],
+      timestamp: "2026-12-09T10:00:00.000Z",
+      raw_metadata: { media_group_id: "g", media_group_role: "media" },
+    });
+    const plain = message("m2", {
+      kind: "image",
+      text: null,
+      media: { id: "media-2" } as BetaMessage["media"],
+      timestamp: "2026-12-09T10:00:01.000Z",
+    });
+    const items = buildConversationItems([plain, linked]);
+    expect(items.some((item) => item.kind === "album")).toBe(false);
+    expect(items.filter((item) => item.kind === "message")).toHaveLength(2);
+  });
+
   it("keeps an album key stable when its oldest photo is reconciled", () => {
     const photo = (id: string, client_id: string, timestamp: string) =>
       message(id, {

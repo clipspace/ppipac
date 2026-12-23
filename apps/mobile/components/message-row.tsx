@@ -127,9 +127,17 @@ import { LinkPreviewCard } from "./link-preview-card";
 import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
 import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
+import { sendErrorDetail } from "@/lib/send-error";
 
 interface MessageRowProps {
   message: BetaMessage;
+  /**
+   * Linked caption row of an Instagram split media+caption send. Drawn inside
+   * the same bubble directly beneath the media; actions/reply swipe stay on the
+   * media row (primary) while long-pressing the caption targets the caption's
+   * own row (edit/delete/retry).
+   */
+  captionMessage?: BetaMessage | null;
   chatTitle: string;
   /** Oldest message of a group: sender name goes here. */
   showMeta: boolean;
@@ -664,6 +672,7 @@ function GenZEmojiMemeSticker({
 
 export const MessageRow = memo(function MessageRow({
   message,
+  captionMessage = null,
   chatTitle,
   showMeta,
   showTime,
@@ -704,6 +713,13 @@ export const MessageRow = memo(function MessageRow({
   const wallpaper = useChatWallpaper(message.chat_id);
   const [instagramLink, setInstagramLink] = useState<string | null>(null);
   const outgoing = message.direction === "outgoing";
+  /** Linked caption half of a split media+caption send, when present. */
+  const caption = captionMessage ?? null;
+  const captionId = caption?.id ?? null;
+  const captionFailed = caption?.status === "failed";
+  const captionPending = caption?.status === "pending";
+  const captionErrorDetail = caption ? sendErrorDetail(caption) : null;
+  const failedDetail = sendErrorDetail(message);
   const hidden = message.deleted && !message.text && !message.media;
   const canReply = supports(capabilities, "replies") && Boolean(onReply);
   const canQuickReact =
@@ -728,6 +744,12 @@ export const MessageRow = memo(function MessageRow({
   /** One buzz per gesture: crossing the threshold back and forth must not hum twice. */
   const armedBuzzed = useSharedValue(false);
   const clearDoubleTap = useCallback(() => doubleTapRef.current.reset(), []);
+  /**
+   * Swipe-reply always targets the media row (the primary message, which
+   * carries reply/thread metadata). Replying to the caption text itself is
+   * available from the caption's long-press action sheet, which targets the
+   * linked caption row.
+   */
   const fireReply = useCallback(() => onReply(message), [onReply, message]);
   /**
    * Where the time row goes. `stacked` keeps a line of its own under the text,
@@ -850,13 +872,17 @@ export const MessageRow = memo(function MessageRow({
   );
 
   const showPoll = Boolean(message.poll) && !message.deleted;
-  // First URL of an eligible text message, unless this chat stays quiet. A
-  // shared Instagram item's metadata target takes priority over links in its
-  // caption; privacy-gated messages (deleted/view-once/ephemeral/poll) never
-  // get a preview from either source.
-  const linkPreviewUrl = previewUrlForMessage(message, {
+  // Shared Instagram metadata on the media row stays eligible; a linked
+  // caption row is preferred so its own links work too. Privacy-gated messages
+  // (deleted/view-once/ephemeral/poll) never get a preview from either source.
+  const mediaLinkPreviewUrl = previewUrlForMessage(message, {
     disabled: linkPreviewsDisabled,
   });
+  const captionLinkPreviewUrl = caption
+    ? previewUrlForMessage(caption, { disabled: linkPreviewsDisabled })
+    : null;
+  const linkPreviewUrl = captionLinkPreviewUrl ?? mediaLinkPreviewUrl;
+  const linkPreviewIsCaption = captionLinkPreviewUrl !== null;
   /**
    * A poll is a card, not a line of text: WhatsApp gives it the whole bubble
    * column. Same width as a media/text bubble gets from the mode's max-width
@@ -1000,7 +1026,10 @@ export const MessageRow = memo(function MessageRow({
   // band for them so the last line and the time keep their distance; media and
   // stickers without a time row let the chip sit on their own art instead.
   const timeInside =
-    showTime || variant["meta.everyBubble"] || message.status === "failed";
+    showTime ||
+    variant["meta.everyBubble"] ||
+    message.status === "failed" ||
+    captionFailed;
   const reserveChipBand =
     message.reactions.length > 0 && (!hasMedia || timeInside);
   /** The bubble's bottom padding before any reaction band is reserved. */
@@ -1151,10 +1180,28 @@ export const MessageRow = memo(function MessageRow({
       forgetReactionBubbleRect(id);
     };
   }, [message.id]);
+  useEffect(() => {
+    if (!captionId) return;
+    return () => {
+      forgetReactionBubbleRect(captionId);
+    };
+  }, [captionId]);
   const openActions = useCallback(() => {
     rememberBubbleRect();
     onActions(message);
   }, [message, onActions, rememberBubbleRect]);
+  const openCaptionActions = useCallback(() => {
+    if (!caption) return;
+    const id = caption.id;
+    const view = bubbleRef.current;
+    if (view && id) {
+      view.measureInWindow((x, y, width, height) => {
+        if (width <= 0 || height <= 0) return;
+        rememberReactionBubbleRect(id, { x, y, width, height });
+      });
+    }
+    onActions(caption);
+  }, [caption, onActions]);
 
   // Must run unconditionally: a system/placeholder row below returns early, and
   // FlashList recycles the same MessageRow instance into a normal bubble.
@@ -1267,11 +1314,13 @@ export const MessageRow = memo(function MessageRow({
     senderName,
     formatTime(message.timestamp),
     message.text ??
+      caption?.text ??
       (message.media || message.poll || message.view_once
         ? messageSnippet(message)
         : t("message.messageDeleted")),
-    message.edited_at ? t("message.edited") : "",
+    message.edited_at || caption?.edited_at ? t("message.edited") : "",
     deliveryLabel(message.status),
+    captionFailed ? t("message.notSent") : "",
     seenByLine ?? "",
   ]
     .filter(Boolean)
@@ -1378,7 +1427,7 @@ export const MessageRow = memo(function MessageRow({
       ]}
       onLayout={measureMeta}
     >
-      {message.edited_at ? (
+      {message.edited_at || caption?.edited_at ? (
         <AppText variant="micro" color={metaInk}>
           {t("message.edited")}
         </AppText>
@@ -1644,6 +1693,98 @@ export const MessageRow = memo(function MessageRow({
             </View>
           ) : null}
 
+          {caption ? (
+            <View style={styles.groupCaption}>
+              <Pressable
+                accessible={false}
+                onLongPress={() => {
+                  doubleTapRef.current.reset();
+                  tapMedium();
+                  openCaptionActions();
+                }}
+                delayLongPress={350}
+              >
+                <AppText
+                  variant="reading"
+                  color={ink}
+                  style={styles.captionText}
+                >
+                  {linkify(caption.text ?? "", mentionNames).map((part, index) =>
+                    part.type === "link" ? (
+                      <AppText
+                        key={`caption-link-${part.value}-${index}`}
+                        variant="reading"
+                        color={linkInk}
+                        style={styles.link}
+                        onPress={() => {
+                          if (part.href && isInstagramReelUrl(part.href)) {
+                            setInstagramLink(part.href);
+                            return;
+                          }
+                          if (part.href) void Linking.openURL(part.href);
+                        }}
+                        accessibilityRole="link"
+                      >
+                        {part.value}
+                      </AppText>
+                    ) : part.type === "mention" ? (
+                      <AppText
+                        key={`caption-mention-${part.value}-${index}`}
+                        variant="reading"
+                        color={linkInk}
+                        style={styles.mention}
+                      >
+                        {part.value}
+                      </AppText>
+                    ) : (
+                      <AppText
+                        key={`caption-text-${index}`}
+                        variant="reading"
+                        color={ink}
+                        style={styles.captionText}
+                      >
+                        {part.value}
+                      </AppText>
+                    ),
+                  )}
+                </AppText>
+              </Pressable>
+              {captionPending ? (
+                <View style={styles.captionState}>
+                  <Icon name="clock" size={11} color={metaInk} />
+                  <AppText variant="micro" color={metaInk}>
+                    {t("format.sending")}
+                  </AppText>
+                </View>
+              ) : null}
+              {captionFailed ? (
+                <View style={styles.captionFailedRow}>
+                  <View style={styles.failedDot} />
+                  <AppText variant="micro" color={colors.danger}>
+                    {t("message.notSent")}
+                  </AppText>
+                  {canRetryMessage(caption) ? (
+                    <TextButton
+                      onPress={() => onRetry(caption)}
+                      color={colors.danger}
+                    >
+                      {t("common.tryAgain")}
+                    </TextButton>
+                  ) : null}
+                </View>
+              ) : null}
+              {captionFailed && captionErrorDetail ? (
+                <AppText
+                  variant="micro"
+                  color={colors.danger}
+                  style={styles.failedDetail}
+                >
+                  {captionErrorDetail}
+                </AppText>
+              ) : null}
+            </View>
+          ) : null}
+
           {hidden ? (
             <View style={styles.deleted}>
               <AppText variant="body" color={colors.muted}>
@@ -1762,11 +1903,14 @@ export const MessageRow = memo(function MessageRow({
           {linkPreviewUrl ? (
             <LinkPreviewCard
               url={linkPreviewUrl}
-              messageId={message.id}
+              messageId={
+                linkPreviewIsCaption && caption ? caption.id : message.id
+              }
               maxWidth={previewCardMaxWidth}
               onLongPress={() => {
                 tapMedium();
-                openActions();
+                if (linkPreviewIsCaption) openCaptionActions();
+                else openActions();
               }}
             />
           ) : null}
@@ -1813,6 +1957,15 @@ export const MessageRow = memo(function MessageRow({
           ) : null}
 
           {timePlacement === "stacked" ? meta : null}
+          {message.status === "failed" && failedDetail ? (
+            <AppText
+              variant="micro"
+              color={colors.danger}
+              style={styles.failedDetail}
+            >
+              {failedDetail}
+            </AppText>
+          ) : null}
           <QuoteFlash active={quoteHighlighted} />
         </Animated.View>
         </Pressable>
@@ -2362,6 +2515,31 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
     backgroundColor: colors.danger,
+  },
+  failedDetail: {
+    alignSelf: "flex-end",
+    textAlign: "right",
+    maxWidth: "100%",
+    paddingHorizontal: 2,
+  },
+  groupCaption: {
+    paddingHorizontal: 6,
+    paddingBottom: 4,
+    paddingTop: 2,
+    gap: 3,
+  },
+  captionText: { flexShrink: 1, lineHeight: frame.lineHeight },
+  captionState: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-end",
+    gap: 4,
+  },
+  captionFailedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-end",
+    gap: 4,
   },
   replyQuote: {
     borderLeftWidth: 2,

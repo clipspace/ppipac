@@ -147,6 +147,35 @@ export function clearAvatarFailures(): void {
 }
 
 /**
+ * Cache key for a group avatar that changes when the participant list does.
+ * The server serves a composite JPEG for Instagram groups and invalidates its
+ * copy on membership change; expo-image's disk cache needs a different URL to
+ * refetch. Empty until participants are known (the plain URL stays). The
+ * server ignores `v` except as a client cache key.
+ */
+export function chatAvatarVersion(
+  chat: { kind?: string | null; avatar_url?: string | null } | null | undefined,
+  participants:
+    | readonly { id: string; name?: string | null }[]
+    | null
+    | undefined,
+): string | null {
+  if (!chat || chat.kind !== "group") return null;
+  if (!participants || participants.length === 0) return null;
+  const signature = participants
+    .map((participant) => `${participant.id}\u0000${participant.name ?? ""}`)
+    .sort()
+    .join("\u0001");
+  const seed = `${signature}\u0002${chat.avatar_url ?? ""}`;
+  let hash = 2_166_136_261;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
  * Only a retried avatar gets a cache-busting query parameter: the first
  * request keeps the plain URL, while a retry after a failed image adds `v=N`
  * so a native image cache holding the old failure does not answer instead.

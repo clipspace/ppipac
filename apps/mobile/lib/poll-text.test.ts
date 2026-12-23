@@ -248,9 +248,14 @@ describe("poll copy", () => {
         now,
       ),
     ).toBe("read_only");
-    // A native poll whose bridge cannot cast a ballot.
+    // A native poll whose capabilities cannot cast a ballot.
     expect(
-      pollVoteAffordance(poll({ native: true }), TELEGRAM, "u1", "telegram"),
+      pollVoteAffordance(
+        poll({ native: true }),
+        { ...TELEGRAM, native_polls: false },
+        "u1",
+        "telegram",
+      ),
     ).toBe("read_only");
     // A local ballot without the capability.
     expect(
@@ -268,6 +273,12 @@ describe("poll copy", () => {
     expect(pollVoteAffordance(poll({ native: true }), WHATSAPP, "u1", "whatsapp")).toBe(
       "vote",
     );
+    // Instagram user sessions advertise native_polls and can vote, even
+    // though they cannot create polls.
+    const instagram = SOURCE_META.instagram.capabilities;
+    expect(
+      pollVoteAffordance(poll({ native: true }), instagram, "u1", "instagram"),
+    ).toBe("vote");
   });
 
   it("keeps a settled ballot tappable, because a vote can move or be taken back", () => {

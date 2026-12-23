@@ -893,4 +893,91 @@ describe("preserveOptimisticOnPage", () => {
     const merged = preserveOptimisticOnPage(page, cached, Date.parse("2026-12-20T10:00:05.000Z"));
     expect(merged.messages).toHaveLength(1);
   });
+
+  it("keeps the optimistic caption until the linked caption row arrives", () => {
+    const mediaRef = { id: "media-1", kind: "image" } as BetaMessage["media"];
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-cap",
+      text: "sunset caption",
+      pending_media_id: "media-1",
+      kind: "image",
+    });
+    const mediaRow = (status: BetaMessage["status"]) =>
+      outgoing("server-1", {
+        client_id: "cid-cap",
+        kind: "image",
+        text: null,
+        media: mediaRef,
+        pending_media_id: null,
+        status,
+        raw_metadata: {
+          media_group_id: "group-1",
+          media_group_role: "media",
+        },
+      });
+    // WS echo arrives first and reconciles the optimistic row by client_id.
+    let data = insertMessage(pages(null), temp);
+    data = insertMessage(data, mediaRow("pending"));
+    let rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.text).toBe("sunset caption");
+    expect(rows[0]!.id).toBe("server-1");
+    // HTTP response (still text-less) must not drop the local caption.
+    data = replaceOptimistic(data, temp.id, mediaRow("sent"));
+    rows = data.pages.flatMap((page) => page.messages);
+    expect(rows[0]!.text).toBe("sunset caption");
+    expect(rows[0]!.status).toBe("sent");
+    // The real caption row arrives and replaces the local residual text.
+    const caption = outgoing("cap-1", {
+      client_id: "caption:abc",
+      kind: "text",
+      text: "sunset caption",
+      status: "sent",
+      timestamp: "2026-12-20T10:00:00.001Z",
+      raw_metadata: {
+        media_group_id: "group-1",
+        media_group_role: "caption",
+        caption_of: "server-1",
+      },
+    });
+    data = insertMessage(data, caption);
+    rows = data.pages.flatMap((page) => page.messages);
+    expect(rows.map((row) => row.id).sort()).toEqual(["cap-1", "server-1"]);
+    const media = rows.find((row) => row.id === "server-1")!;
+    expect(media.text).toBeNull();
+    expect(rows.find((row) => row.id === "cap-1")!.text).toBe("sunset caption");
+  });
+
+  it("keeps the caption on a failed split media row so retry resends both", () => {
+    const mediaRef = { id: "media-1", kind: "image" } as BetaMessage["media"];
+    const temp = outgoing("local:1:2", {
+      client_id: "cid-fail",
+      text: "no caption row",
+      pending_media_id: "media-1",
+      kind: "image",
+    });
+    const failed = outgoing("server-fail", {
+      client_id: "cid-fail",
+      kind: "image",
+      text: null,
+      media: mediaRef,
+      pending_media_id: null,
+      status: "failed",
+      raw_metadata: {
+        media_group_id: "group-fail",
+        media_group_role: "media",
+        send_error: {
+          code: "bridge_unavailable",
+          message: "Instagram rejected the photo (HTTP 404).",
+          at: "2026-12-20T10:00:00.000Z",
+        },
+      },
+    });
+    const data = replaceOptimistic(insertMessage(pages(null), temp), temp.id, failed);
+    const rows = data.pages.flatMap((page) => page.messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("failed");
+    expect(rows[0]!.text).toBe("no caption row");
+    expect(rows[0]!.raw_metadata?.send_error?.code).toBe("bridge_unavailable");
+  });
 });

@@ -31,7 +31,11 @@ import {
 } from "expo-audio";
 import type { ChatParticipant, MediaKind, MediaRef } from "@ppipac/contracts";
 
-import { canCreatePoll, supports } from "@/lib/beta";
+import {
+  canCreatePoll,
+  pollCreationReadOnly,
+  supports,
+} from "@/lib/beta";
 import type { Capabilities, UploadAsset } from "@/lib/types";
 import {
   imageSource,
@@ -151,6 +155,11 @@ interface ComposerProps {
   /** `false` stops the indicator immediately (send, blur); omitted means typing. */
   onTyping: (typing?: boolean) => void;
   onCreatePoll: () => void;
+  /**
+   * Chat-level poll creation gate (local polls or account-backed native
+   * polls). Omitted falls back to the capability check alone.
+   */
+  pollCreationAllowed?: boolean;
   /** Device-local draft restored when the chat opens. */
   initialText?: string;
   /** Identity of that draft's owner (the chat); a change reseeds the field. */
@@ -306,6 +315,7 @@ export const Composer = memo(function Composer({
   onEditSubmit,
   onTyping,
   onCreatePoll,
+  pollCreationAllowed,
   initialText = "",
   draftKey = "",
   onTextChange,
@@ -543,8 +553,11 @@ export const Composer = memo(function Composer({
       }),
     );
   }
-  const canAttach = canPhoto || canFile || canVoice;
-  const canPoll = canCreatePoll(capabilities) && !editing;
+  const canPoll =
+    (pollCreationAllowed ?? canCreatePoll(capabilities)) && !editing;
+  const pollReadOnly = pollCreationReadOnly(capabilities) && !editing;
+  const canAttach =
+    canPhoto || canFile || canVoice || canPoll || pollReadOnly;
   /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
   const photoRoom = Math.max(0, MAX_PHOTOS - staged.length);
 
@@ -1690,6 +1703,13 @@ export const Composer = memo(function Composer({
                   setTimeout(onCreatePoll, SHEET_CLOSE_MS);
                 }}
               />
+            ) : pollReadOnly ? (
+              <AttachTile
+                icon="poll"
+                label={t("composer.pollUnavailable")}
+                disabled
+                onPress={() => {}}
+              />
             ) : null}
             {onSchedule && !editing ? (
               <AttachTile
@@ -1703,6 +1723,11 @@ export const Composer = memo(function Composer({
               />
             ) : null}
           </View>
+          {pollReadOnly ? (
+            <AppText variant="micro" color={colors.muted}>
+              {t("composer.pollUnavailableHint")}
+            </AppText>
+          ) : null}
         </View>
       </Sheet>
 

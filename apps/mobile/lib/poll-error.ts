@@ -9,14 +9,14 @@
 import { isApiError } from "@ppipac/client-core";
 
 import { translateCurrent } from "./i18n/locales";
-import type { Poll } from "./types";
+import type { ChatSource, Poll } from "./types";
 
 /**
  * Map a rejected vote to human copy. `cause` is either an `ApiError` from the
  * client (mapped by code/status, message ignored) or an error the app itself
  * raised with copy meant for people (offline notice, validation hint).
  */
-export function voteErrorMessage(cause: unknown): string {
+export function voteErrorMessage(cause: unknown, source?: ChatSource | null): string {
   if (isApiError(cause)) {
     if (cause.status === 0) {
       return cause.code === "timeout"
@@ -39,7 +39,11 @@ export function voteErrorMessage(cause: unknown): string {
       case "bad_request":
         return translateCurrent("err.badChoice");
       case "bridge_unavailable":
-        return translateCurrent("err.voteBridgeDown");
+        return translateCurrent(
+          source && source !== "whatsapp"
+            ? "err.voteBridgeDownOther"
+            : "err.voteBridgeDown",
+        );
       case "account_not_found":
         return translateCurrent("err.accountNotFound");
       default:
@@ -54,7 +58,11 @@ export function voteErrorMessage(cause: unknown): string {
       case 423:
         return translateCurrent("err.vaultLocked");
       case 502:
-        return translateCurrent("err.voteBridgeDown");
+        return translateCurrent(
+          source && source !== "whatsapp"
+            ? "err.voteBridgeDownOther"
+            : "err.voteBridgeDown",
+        );
       default:
         return translateCurrent("err.voteNotSaved");
     }
@@ -83,8 +91,9 @@ export interface PollVoteFailure {
 export function pollVoteFailure(
   previous: string[],
   cause: unknown,
+  source?: ChatSource | null,
 ): PollVoteFailure {
-  return { selected: [...previous], error: voteErrorMessage(cause) };
+  return { selected: [...previous], error: voteErrorMessage(cause, source) };
 }
 
 /**

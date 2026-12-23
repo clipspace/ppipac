@@ -11,6 +11,7 @@ import {
   canClosePoll,
   canCreateNativePoll,
   canCreatePoll,
+  canCreatePollInChat,
   canVoteInPoll,
   capabilitiesForChat,
   chatMatchesFilters,
@@ -43,7 +44,9 @@ import {
   pollFromResponse,
   pollExpiryLabel,
   pollIsOpen,
+  pollKind,
   pollPercent,
+  pollCreationReadOnly,
   pollTotals,
   pollVoteCount,
   qrAcceptsScan,
@@ -248,6 +251,86 @@ describe("source metadata and gating", () => {
     expect(canCreateNativePoll(CAPS, account)).toBe(true);
     expect(canCreateNativePoll(CAPS, null)).toBe(false);
     expect(canCreateNativePoll({ ...CAPS, native_polls: false }, account)).toBe(false);
+    // An account whose network cannot create polls is gated even when it can
+    // read/vote in them.
+    expect(
+      canCreateNativePoll({ ...CAPS, native_poll_create: false }, account),
+    ).toBe(false);
+  });
+
+  it("defaults new capability fields to true for older servers", () => {
+    const legacy = normalizeAccount({
+      id: "acc1",
+      source: "telegram",
+      display_name: "Work",
+      status: "connected",
+      capabilities: { native_polls: true, local_polls: false },
+    });
+    expect(legacy?.capabilities.native_poll_create).toBe(true);
+    expect(legacy?.capabilities.media_captions).toBe(true);
+    const explicit = normalizeAccount({
+      id: "acc2",
+      source: "instagram",
+      display_name: "IG",
+      status: "connected",
+      capabilities: {
+        native_polls: true,
+        native_poll_create: false,
+        local_polls: false,
+        media_captions: false,
+      },
+    });
+    expect(explicit?.capabilities.native_poll_create).toBe(false);
+    expect(explicit?.capabilities.media_captions).toBe(false);
+  });
+
+  it("matches Instagram user-session capabilities and gates poll creation", () => {
+    const ig = SOURCE_META.instagram.capabilities;
+    expect(ig.native_polls).toBe(true);
+    expect(ig.native_poll_create).toBe(false);
+    expect(ig.local_polls).toBe(false);
+    expect(ig.media_captions).toBe(false);
+    expect(canCreatePoll(ig)).toBe(false);
+    expect(pollKind(ig)).toBeNull();
+    expect(pollCreationReadOnly(ig)).toBe(true);
+    expect(pollKind(SOURCE_META.whatsapp.capabilities)).toBe("native");
+    expect(pollKind({ ...CAPS, native_polls: false, local_polls: true })).toBe(
+      "local",
+    );
+    const account = normalizeAccount({
+      id: "ig1",
+      source: "instagram",
+      display_name: "IG",
+      status: "connected",
+      capabilities: ig,
+    });
+    expect(canCreatePollInChat(ig, account, false)).toBe(false);
+    expect(canCreatePollInChat(ig, null, undefined)).toBe(false);
+    expect(canCreatePollInChat(SOURCE_META.whatsapp.capabilities, account, true)).toBe(
+      true,
+    );
+    expect(
+      canCreatePollInChat(
+        { ...CAPS, native_polls: true, native_poll_create: true, local_polls: false },
+        account,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      canCreatePollInChat(
+        { ...CAPS, native_polls: true, native_poll_create: true, local_polls: false },
+        account,
+        true,
+      ),
+    ).toBe(true);
+    // Local ppipac polls stay creatable regardless of account/native state.
+    expect(
+      canCreatePollInChat(
+        { ...CAPS, native_polls: false, local_polls: true },
+        null,
+        false,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -605,14 +688,17 @@ describe("poll helpers", () => {
     expect(canCastPollVote(voted, whatsapp, "u2", "whatsapp")).toBe(true);
   });
 
-  it("keeps a native poll read-only where the bridge cannot vote", () => {
+  it("keeps a native poll read-only where the capabilities cannot vote", () => {
     const p = poll({ native: true });
-    // Telegram advertises native polls, but only WhatsApp's linked device may
-    // cast a ballot as the account; the server answers 409 for the rest.
-    expect(SOURCE_META.telegram.capabilities.native_polls).toBe(true);
+    // Without capabilities the historical WhatsApp-only default stays; with
+    // account capabilities, any source advertising native_polls can vote
+    // (WhatsApp paired devices and Instagram user sessions).
     expect(supportsNativePollVoting("telegram")).toBe(false);
-    expect(canVoteInPoll(p, CAPS, "telegram")).toBe(false);
-    expect(canCastPollVote(p, CAPS, "u1", "telegram")).toBe(false);
+    expect(canVoteInPoll(p, CAPS, "telegram")).toBe(true);
+    const instagram = SOURCE_META.instagram.capabilities;
+    expect(supportsNativePollVoting("instagram", instagram)).toBe(true);
+    expect(canVoteInPoll(p, instagram, "instagram")).toBe(true);
+    expect(canCastPollVote(p, instagram, "u1", "instagram")).toBe(true);
     // A native poll on a source without the capability is closed too.
     expect(
       canVoteInPoll(
@@ -621,6 +707,12 @@ describe("poll helpers", () => {
         "whatsapp",
       ),
     ).toBe(false);
+    expect(canVoteInPoll(p, { ...CAPS, native_polls: false }, "telegram")).toBe(
+      false,
+    );
+    expect(canCastPollVote(p, { ...CAPS, native_polls: false }, "u1", "telegram")).toBe(
+      false,
+    );
   });
 
   it("lets a recorded vote be changed or taken back", () => {

@@ -4,6 +4,7 @@ import {
   AvatarFailureCache,
   avatarRetryUri,
   canFetchSenderAvatar,
+  chatAvatarVersion,
   sourceHasProfilePhotos,
 } from "./avatars";
 
@@ -77,6 +78,38 @@ describe("avatar failure cache", () => {
     // A failure can be recorded again after a clear.
     cache.mark("chat:1", 102);
     expect(cache.isMissing("chat:1", 103)).toBe(true);
+  });
+});
+
+describe("group avatar version", () => {
+  it("changes when the participant list changes and stays stable otherwise", () => {
+    const group = { kind: "group", avatar_url: null };
+    const members = [
+      { id: "7", name: "Friend" },
+      { id: "8", name: "Other" },
+    ];
+    const first = chatAvatarVersion(group, members);
+    expect(first).toBeTruthy();
+    expect(chatAvatarVersion(group, [...members].reverse())).toBe(first);
+    expect(
+      chatAvatarVersion(group, [...members, { id: "9", name: "New" }]),
+    ).not.toBe(first);
+    expect(
+      chatAvatarVersion(group, [
+        { id: "7", name: "Renamed" },
+        { id: "8", name: "Other" },
+      ]),
+    ).not.toBe(first);
+    expect(
+      chatAvatarVersion({ ...group, avatar_url: "https://x/photo" }, members),
+    ).not.toBe(first);
+  });
+
+  it("has no version for direct chats or before participants are known", () => {
+    expect(chatAvatarVersion({ kind: "direct" }, [{ id: "7", name: "A" }])).toBeNull();
+    expect(chatAvatarVersion({ kind: "group" }, [])).toBeNull();
+    expect(chatAvatarVersion({ kind: "group" }, undefined)).toBeNull();
+    expect(chatAvatarVersion(null, [{ id: "7" }])).toBeNull();
   });
 });
 

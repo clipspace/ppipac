@@ -75,7 +75,7 @@ import {
   accountForChat,
   applyPollVote,
   canCreateNativePoll,
-  canCreatePoll,
+  canCreatePollInChat,
   capabilitiesForChat,
   normalizeChat,
   sourceLabel,
@@ -100,6 +100,7 @@ import {
   planOlderPageLoad,
   type ConversationItem,
 } from "@/lib/conversation";
+import { groupedMediaForDisplay } from "@/lib/media-group";
 import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import {
@@ -615,6 +616,13 @@ export default function ConversationScreen() {
   // The server resolves native vs local (it can adopt the single connected
   // account of a legacy chat); fall back to the local check on older servers.
   const nativePoll = chat?.native_polls ?? canCreateNativePoll(capabilities, account);
+  // Instagram user sessions advertise native_polls without native_poll_create
+  // and with local_polls off, so they can vote but cannot create a poll.
+  const canCreatePollNow = canCreatePollInChat(
+    capabilities,
+    account,
+    chat?.native_polls,
+  );
   const typing = useTyping(chatId);
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
   const participants = participantsQuery.data ?? NO_PARTICIPANTS;
@@ -1838,8 +1846,8 @@ export default function ConversationScreen() {
     [onQuotePress],
   );
   const openPollComposer = useCallback(() => {
-    if (canCreatePoll(capabilities)) setPollOpen(true);
-  }, [capabilities]);
+    if (canCreatePollNow) setPollOpen(true);
+  }, [canCreatePollNow]);
 
   const patchInCache = useCallback(
     (message: BetaMessage) => {
@@ -2245,9 +2253,22 @@ export default function ConversationScreen() {
           />
         );
       }
+      // An Instagram split send arrives as two linked rows; the visual item
+      // draws the caption inside the media bubble and keeps the raw arrays for
+      // replies, unread counts and the viewer queue untouched.
+      const primary = item.kind === "mediaGroup" ? item.media : item.message;
+      const captionMessage =
+        item.kind === "mediaGroup" ? item.caption : null;
+      const message = captionMessage
+        ? groupedMediaForDisplay(primary, captionMessage)
+        : primary;
+      const itemMessages = captionMessage
+        ? [primary, captionMessage]
+        : [primary];
       return (
         <MessageRow
-          message={item.message}
+          message={message}
+          captionMessage={captionMessage}
           chatTitle={chatTitle}
           showMeta={item.showMeta}
           showTime={item.showTime}
@@ -2255,27 +2276,29 @@ export default function ConversationScreen() {
           mentionNames={mentionNames}
           participantNames={participantNames}
           participantPhones={participantPhoneLabels}
-          highlighted={highlightId === item.message.id}
-          quoteHighlighted={quoteFlashId === item.message.id}
-          animateEntrance={entranceIds.has(messageKey(item.message))}
-          showSeenBy={item.message.id === latestSeenById}
+          highlighted={itemMessages.some((entry) => entry.id === highlightId)}
+          quoteHighlighted={itemMessages.some(
+            (entry) => entry.id === quoteFlashId,
+          )}
+          animateEntrance={entranceIds.has(messageKey(primary))}
+          showSeenBy={itemMessages.some((entry) => entry.id === latestSeenById)}
           onQuotePress={onQuotePress}
           replyMessage={
-            item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
+            primary.reply_to ? (replies.get(primary.reply_to) ?? null) : null
           }
           capabilities={capabilities}
           source={chat?.source ?? "local"}
           userId={auth.user?.id ?? ""}
           threadCount={
-            item.message.thread_id
+            primary.thread_id
               ? Math.max(
                   0,
-                  (threadCounts.get(item.message.thread_id) ?? 0) -
-                    (item.message.id === item.message.thread_id ? 0 : 1),
+                  (threadCounts.get(primary.thread_id) ?? 0) -
+                    (primary.id === primary.thread_id ? 0 : 1),
                 )
               : 0
           }
-          pollBusy={pollBusyId === item.message.id}
+          pollBusy={pollBusyId === primary.id}
           linkPreviewsDisabled={linkPreviewsDisabled}
           onReply={setReplyTo}
           onActions={setActionMessage}
@@ -2777,6 +2800,7 @@ export default function ConversationScreen() {
               onEditSubmit={submitEdit}
               onTyping={onTyping}
               onCreatePoll={openPollComposer}
+              pollCreationAllowed={canCreatePollNow}
               initialText={draft}
               draftKey={chatId}
               onTextChange={setDraft}
