@@ -30,6 +30,7 @@ import {
   classifyTikTokNavigation,
   TIKTOK_BANNER_KEYS as K,
   TIKTOK_WEB_INBOX_URL,
+  tiktokExternalUrl,
   tiktokOriginWhitelist,
 } from "@/lib/tiktok-webview";
 
@@ -176,14 +177,27 @@ export default function ExperimentalTikTokChatsScreen() {
             onShouldStartLoadWithRequest={(request) => {
               const decision = classifyTikTokNavigation(request?.url ?? "");
               if (request?.isTopFrame === false) {
-                // Subframes (player, login widgets) may sit on TikTok's asset
-                // hosts; only dangerous schemes are refused and external
-                // subframes never leave for the system browser.
-                return decision.kind !== "block";
+                // Subframes (player, login widgets) may only load TikTok's
+                // own allowlisted pages. External https iframes would load
+                // with third-party cookies, so refuse them instead of opening
+                // them in the system browser.
+                return decision.kind === "allow";
               }
               if (decision.kind === "allow") return true;
               if (decision.kind === "external") {
-                void Linking.openURL(decision.url).catch(() => undefined);
+                const external = tiktokExternalUrl(decision.url);
+                const scheme = external
+                  ?.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]
+                  ?.toLowerCase();
+                if (
+                  external &&
+                  (scheme === "http" ||
+                    scheme === "https" ||
+                    scheme === "mailto" ||
+                    scheme === "tel")
+                ) {
+                  void Linking.openURL(external).catch(() => undefined);
+                }
               }
               return false;
             }}

@@ -43,6 +43,41 @@ describe("TikTok inbox URL policy", () => {
   it("accepts the blank document the WebView starts with", () => {
     expect(classifyTikTokNavigation("about:blank")).toEqual({ kind: "allow" });
     expect(classifyTikTokNavigation("about:srcdoc")).toEqual({ kind: "allow" });
+    expect(classifyTikTokNavigation("about:blank#frag")).toEqual({
+      kind: "block",
+    });
+  });
+
+  it("handles scheme case and surrounding whitespace consistently", () => {
+    expect(
+      classifyTikTokNavigation("  https://www.tiktok.com/messages  "),
+    ).toEqual({ kind: "allow" });
+    expect(classifyTikTokNavigation("HTTPS://WWW.TIKTOK.COM/messages")).toEqual(
+      { kind: "allow" },
+    );
+    expect(classifyTikTokNavigation("ABOUT:BLANK")).toEqual({ kind: "allow" });
+    expect(classifyTikTokNavigation("ABOUT:CONFIG")).toEqual({ kind: "block" });
+    expect(classifyTikTokNavigation("HTTPS://example.com/path")).toEqual({
+      kind: "external",
+      url: "HTTPS://example.com/path",
+    });
+    expect(classifyTikTokNavigation("MAILTO:help@example.com")).toEqual({
+      kind: "external",
+      url: "MAILTO:help@example.com",
+    });
+    expect(classifyTikTokNavigation("TEL:+420123456789")).toEqual({
+      kind: "external",
+      url: "TEL:+420123456789",
+    });
+    expect(classifyTikTokNavigation("Intent://scan/#Intent;end")).toEqual({
+      kind: "block",
+    });
+    expect(classifyTikTokNavigation("JAVASCRIPT:alert(1)")).toEqual({
+      kind: "block",
+    });
+    expect(classifyTikTokNavigation("\thttps://www.tiktok.com/messages")).toEqual(
+      { kind: "block" },
+    );
   });
 
   it("rejects lookalike hosts and userinfo tricks from the in-app allowlist", () => {
@@ -122,11 +157,8 @@ describe("TikTok inbox URL policy", () => {
     }
   });
 
-  it("exposes a WebView origin whitelist that includes blank and web origins", () => {
-    const whitelist = tiktokOriginWhitelist();
-    expect(whitelist).toContain("about:blank");
-    expect(whitelist).toContain("https://*");
-    expect(whitelist).toContain("http://*");
+  it("routes every scheme through navigation policy via a wildcard whitelist", () => {
+    expect(tiktokOriginWhitelist()).toEqual(["*"]);
   });
 });
 

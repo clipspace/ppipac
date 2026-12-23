@@ -119,10 +119,17 @@ export function classifyTikTokNavigation(
 ): TikTokNavigationDecision {
   const url = cleanUrl(rawUrl);
   if (!url) return { kind: "block" };
-  if (url === "about:blank" || url === "about:srcdoc") return { kind: "allow" };
 
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
-  if (!scheme) return { kind: "block" };
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+  if (!schemeMatch) return { kind: "block" };
+  const scheme = (schemeMatch[1] ?? "").toLowerCase();
+
+  if (scheme === "about") {
+    const target = url.slice(schemeMatch[0].length).toLowerCase();
+    return target === "blank" || target === "srcdoc"
+      ? { kind: "allow" }
+      : { kind: "block" };
+  }
 
   if (scheme === "http" || scheme === "https") {
     const parsed = parseHttpUrl(url);
@@ -154,7 +161,12 @@ export function tiktokExternalUrl(rawUrl: string): string | null {
   return decision.kind === "external" ? decision.url : null;
 }
 
-/** Origin patterns for the WebView; navigation policy still guards links. */
+/**
+ * Origin patterns for the WebView. `*` is deliberate: react-native-webview
+ * hands URLs that miss originWhitelist to native Linking (Android intents)
+ * before onShouldStartLoadWithRequest runs. Accepting all origins here routes
+ * every scheme through classifyTikTokNavigation first.
+ */
 export function tiktokOriginWhitelist(): string[] {
-  return ["about:blank", "https://*", "http://*"];
+  return ["*"];
 }
