@@ -1,11 +1,13 @@
 # ppipac project status
 
-Last updated: 2026-12-23 afternoon (after `4500697`; commits `c2e4c9f`,
-`06867ea`, `794f6e3`, `e6a5fed` + docs)
-Branch: `beta` at `e6a5fed` + docs (after Dec 21–23 batch `511376d..a2a4670`,
+Last updated: 2026-12-23 evening (after `044e36d`; commits `c2e4c9f`,
+`06867ea`, `794f6e3`, `e6a5fed`, `f251b68`, `ce4231a`, `3b57ad3`, `044e36d`,
+`8b30d7d` + docs)
+Branch: `beta` at `044e36d` + docs (after Dec 21–23 batch `511376d..a2a4670`,
 release `3f91812`, mobile smoothness `a313403`/`4c257db`, web/desktop parity
 `7570c3c..e802068` + `71a0032`, IG session persistence `e9ae751..b654ed6`,
-afternoon WhatsApp HD fix + like animation + manifest cache-bust + docs).
+afternoon HD fix + like animation + manifest cache-bust, evening flying heart
++ avatar/Caddy/Clip pal fixes + YORD concepts + docs).
 Shipped batches and test/deploy records live in
 [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
@@ -33,40 +35,45 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 
 ## Current state — active items
 
-1. **Afternoon hotfix + refinements (2026-12-23 ~13:18 CET, after
-   `4500697`).**
-   - **WhatsApp HD duplicate media fix `c2e4c9f`** (whatsapp-bridge ignores
-     8 media dual-upload companion types; 276 tests) deployed: only
-     whatsapp-bridge rebuilt/restarted ~13:18 via transient
-     `ppipac-bridge-whatsapp-hotfix.service`; stack supervisor PID frozen
-     (`SIGSTOP`) so other children will not auto-restart until next full stack
-     restart. WhatsApp state connected, vault stayed unlocked. Existing
-     duplicate DB rows are historical (optional cleanup remains).
-   - **Cleanup before next full deploy:** stop
-     `ppipac-bridge-whatsapp-hotfix` and restart the stack normally.
-   - **Like animation refinement `06867ea` + nits `794f6e3`** (bubble pulse,
-     chip spring pop, 520 ms burst anchored at bubble bottom by direction/chip
-     press, removed row-height timing, gated burst/haptic on accepted toggle,
-     sheet `onClosed`, pending-burst cleanup, `LayoutAnimationConfig` keyed
-     skip-exiting, dead `reactionBandLayout` removed; 174 files / 2287+ tests).
-   - **Update manifest cache-bust mobile `e6a5fed`** (unique `?t=` + no-cache
-     headers; 2299 tests) fixes false "Up to date" caused by `expo/fetch`
-     ignoring the `cache` option + OkHttp heuristic cache.
-   - **Caddy `/home/jachym/web/Caddyfile` fix** (outside repo, watermarked;
-     backup `/tmp/opencode/ppipac-caddy-20261223-134607/`): both `/downloads/*`
-     blocks send no-cache/no-store for `latest.json`/JSON + OTA manifests; APK
-     keeps 4 h cache; `solta-web` reloaded; public + loopback verified.
-     Existing cached phone entries need cache clear or heuristic expiry.
+1. **Evening final state (2026-12-23, after `8b30d7d`).**
+   - **WhatsApp HD duplicate media fix `c2e4c9f`** deployed + verified
+     (whatsapp-bridge 276 tests). The 1.5 h hotfix supervisor was removed by a
+     clean stack restart at 16:55; normal supervision restored. Historical
+     duplicate rows remain.
+   - **Like animation TikTok-style flying heart for chat + experimental feed**
+     (`3b57ad3` + `044e36d`; overlay `lib/flying-like.ts` /
+     `components/flying-like-overlay.tsx`, 520 ms flight, anchors to measured
+     like button/reaction chip, reduced-motion fallback) plus earlier
+     refinement `06867ea`/`794f6e3`; feed filters behind Filters button/sheet
+     (`ce4231a`).
+   - **Avatars always load regardless of data-saver policy** (`f251b68`:
+     ChatAvatar/SenderAvatar/directory contact avatars; fixes missing avatars
+     on cellular after cache clear) + update manifest cache-bust (`e6a5fed`)
+     + Caddy no-cache headers for `latest.json`/OTA manifests (outside repo,
+     backup `/tmp/opencode/ppipac-caddy-20261223-134607/`, `solta-web`
+     reloaded; APK cache kept 4 h).
+   - **Clip pal stale notification avatar fixed** (`8b30d7d`: assistant avatar
+     checked before cached avatar + cache refresh; notification avatar URLs
+     `?v=<sha256-16hex>`; 575 tests / 1 ignored). Deployed 16:55:57 CET
+     (backup `/tmp/opencode/ppipac-deploy-20261223-165155/`), stale cache file
+     moved to `/tmp/opencode/ppipac-clippal-avatar-20261223-163241/`, stack
+     clean under `ppipac-stack.service`, health OK, vault locked pending user
+     unlock.
    - **Final OTA runtime 0.7.0:** update id
-     `b829c3cc-d563-5aee-a0b9-2614447dcc97` (10,456,345 B bundle, 11.79 MB
-     total; includes `a313403`, `4c257db`, `06867ea`, `794f6e3`, `e6a5fed`);
-     0.6.0 OTA untouched. APK 0.7.0 / 58 unchanged (debug cert). OTA check is
-     WIFI_ONLY (on 5G, connect to Wi-Fi for the OTA JS update after installing
-     APK 58).
-   - **User state/actions:** on 0.6.28 / 57 until APK 58 is installed (clear
-     app cache → Check for updates / `/dl`); IG account empty in DB, vault
-     needs unlock, re-add IG after unlock; passkey spinner fixed in APK ≥57/58
-     (old ≤49 native patch).
+     `56abe4f9-d7c1-5b03-a90c-0afe6937ad19` (10.49 MB bundle, 11.82 MB total;
+     includes `a313403`, `4c257db`, `06867ea`, `794f6e3`, `e6a5fed`,
+     `f251b68`, `ce4231a`, `3b57ad3`, `044e36d`). 0.6.0 OTA untouched
+     (`0b4343ed`). OTA check is WIFI_ONLY.
+   - **YORD logo concepts:** 16 SVG + PNG previews + `index.html` under
+     untracked `docs/branding/yord/` (awaiting user selection; branding not yet
+     changed; image-gen API had no credits so SVGs were hand-coded).
+   - **User state/actions:** APK 58 install blocked by Google Play Protect
+     because 0.7.0 adds SMS permissions (`SEND_SMS/READ_SMS/RECEIVE_SMS/
+     READ_PHONE_STATE`); cert/ABI identical. Workaround: temporarily disable
+     Play Protect scanning or `adb install -r`, or ship a no-SMS build flavor
+     later. Then Wi-Fi OTA `56abe4f9`; vault unlock; re-add IG. The 0.6.28
+     false "Up to date" was OkHttp heuristic cache + missing Caddy
+     Cache-Control (fixed server-side + mobile `e6a5fed`).
 2. **Live deploy complete — IG session persistence + web parity live.**
    Deployed HEAD `b654ed6` at 2026-12-23 12:01:33 CET (backup
    `/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web
