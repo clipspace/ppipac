@@ -51,8 +51,8 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
-import { IconButton, TextButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icons";
+import { TextButton } from "@/components/ui/button";
+import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import { createDoubleTapDetector } from "@/lib/double-tap";
@@ -69,7 +69,13 @@ import {
 } from "@/lib/experimental-instagram";
 import {
   clampReelIndex,
+  REEL_BOTTOM_INFO_RIGHT,
+  REEL_BOTTOM_SCRIM_ALPHAS,
+  REEL_BOTTOM_SCRIM_BAND_HEIGHT,
   REEL_CAPTION_COLLAPSED_LINES,
+  REEL_RAIL_RIGHT,
+  REEL_RAIL_WIDTH,
+  REEL_TOP_SCRIM_ALPHAS,
   REEL_VIEWABILITY_PERCENT,
   reelIndexAtOffset,
   reelPageOffset,
@@ -123,13 +129,30 @@ const playback = sharedPlaybackArbiter;
 
 /** White-on-media chrome: reels are full-bleed over any photo palette. */
 const REEL_INK = "#FFFFFF";
-const REEL_INK_MUTED = "rgba(255,255,255,0.74)";
+const REEL_INK_TAB = "rgba(255,255,255,0.70)";
+const REEL_INK_MUTED = "rgba(255,255,255,0.72)";
 const REEL_INK_SOFT = "rgba(255,255,255,0.55)";
+const REEL_META = "rgba(255,255,255,0.65)";
+const REEL_DISPLAY_NAME = "rgba(255,255,255,0.80)";
+const REEL_CAPTION_INK = "rgba(255,255,255,0.95)";
+const REEL_LIKE_RED = "#ec2555";
 const REEL_BG = "#000000";
-const REEL_TOP_SCRIM = "rgba(0,0,0,0.36)";
-const REEL_BOTTOM_SCRIM_A = "rgba(0,0,0,0.22)";
-const REEL_BOTTOM_SCRIM_B = "rgba(0,0,0,0.34)";
-const REEL_RAIL_BACKING = "rgba(0,0,0,0.28)";
+const REEL_ICON_SHADOW = {
+  shadowColor: "#000000",
+  shadowOpacity: 0.35,
+  shadowRadius: 3,
+  shadowOffset: { width: 0, height: 1 },
+  elevation: 2,
+};
+const REEL_TEXT_SHADOW = {
+  textShadowColor: "rgba(0,0,0,0.75)",
+  textShadowRadius: 3,
+  textShadowOffset: { width: 0, height: 1 },
+};
+
+function scrimColor(alpha: number): string {
+  return `rgba(0,0,0,${alpha})`;
+}
 
 export interface ReelPageTargets {
   likeButton: Measurable;
@@ -165,6 +188,38 @@ export interface ExperimentalReelsTopOverlayProps {
   onToggleMute?: () => void;
 }
 
+function ReelTopAction({
+  icon,
+  label,
+  onPress,
+  expanded,
+}: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  expanded?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
+      onPress={() => {
+        tapLight();
+        onPress();
+      }}
+      style={({ pressed }) => [
+        styles.topAction,
+        pressed ? styles.topPressed : null,
+      ]}
+    >
+      <View style={styles.iconShadow}>
+        <Icon name={icon} size={24} color={REEL_INK} strokeWidth={2} />
+      </View>
+    </Pressable>
+  );
+}
+
 /**
  * Transparent top chrome shared by the pager and the reels loading/empty/error
  * states, so back and Filters stay reachable even when there is no reel yet.
@@ -192,18 +247,39 @@ export function ExperimentalReelsTopOverlay({
       pointerEvents="box-none"
       style={[
         styles.topOverlay,
-        { paddingTop: insets.top + space.xs },
+        { paddingTop: insets.top + 6 },
       ]}
     >
+      <View
+        pointerEvents="none"
+        style={[styles.topScrim, { height: insets.top + 76 }]}
+      >
+        {REEL_TOP_SCRIM_ALPHAS.map((alpha, index) => (
+          <View
+            key={index}
+            style={[styles.scrimBand, { backgroundColor: scrimColor(alpha) }]}
+          />
+        ))}
+      </View>
       <View style={styles.topRow} pointerEvents="box-none">
         {onBack ? (
-          <IconButton
-            icon="back"
-            label={t("common.back")}
-            color={REEL_INK}
-            onPress={onBack}
-            style={styles.topIcon}
-          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("common.back")}
+            hitSlop={4}
+            onPress={() => {
+              tapLight();
+              onBack();
+            }}
+            style={({ pressed }) => [
+              styles.topBack,
+              pressed ? styles.topPressed : null,
+            ]}
+          >
+            <View style={styles.iconShadow}>
+              <Icon name="back" size={28} color={REEL_INK} strokeWidth={2.2} />
+            </View>
+          </Pressable>
         ) : null}
         <View style={styles.topTabs} pointerEvents="box-none">
           {tabs.map((tab) => {
@@ -222,50 +298,49 @@ export function ExperimentalReelsTopOverlay({
                 }}
                 style={({ pressed }) => [
                   styles.topTab,
-                  active ? styles.topTabActive : null,
                   pressed ? styles.topPressed : null,
                 ]}
               >
                 <AppText
-                  variant="label"
-                  color={active ? REEL_INK : REEL_INK_MUTED}
+                  variant="body"
+                  color={active ? REEL_INK : REEL_INK_TAB}
                   numberOfLines={1}
                   style={styles.topTabLabel}
                 >
                   {tab.label}
                 </AppText>
+                <View
+                  style={[
+                    styles.topTabUnderline,
+                    active ? styles.topTabUnderlineActive : null,
+                  ]}
+                />
               </Pressable>
             );
           })}
         </View>
         <View style={styles.topActions} pointerEvents="box-none">
           {showTikTokInbox && onOpenTikTokChats ? (
-            <IconButton
+            <ReelTopAction
               icon="chat"
               label={t("experimental.feedScreen.openTiktokChats")}
-              color={REEL_INK}
               onPress={onOpenTikTokChats}
-              style={styles.topIcon}
             />
           ) : null}
           {showMute && onToggleMute ? (
-            <IconButton
+            <ReelTopAction
               icon={muted ? "volumeOff" : "volume"}
               label={t(
                 muted ? "experimental.reels.unmute" : "experimental.reels.mute",
               )}
-              color={REEL_INK}
               onPress={onToggleMute}
-              style={styles.topIcon}
             />
           ) : null}
-          <IconButton
-            icon="settings"
+          <ReelTopAction
+            icon="sliders"
             label={t("experimental.mixed.filters")}
-            color={REEL_INK}
+            expanded={filtersOpen}
             onPress={onOpenFilters}
-            style={styles.topIcon}
-            accessibilityState={{ expanded: filtersOpen }}
           />
         </View>
       </View>
@@ -576,7 +651,7 @@ function ReelBottomInfo({
             <AppText
               variant="micro"
               color={REEL_INK}
-              style={styles.avatarInitials}
+              style={styles.authorAvatarInitials}
               accessibilityElementsHidden
               importantForAccessibility="no"
             >
@@ -584,9 +659,9 @@ function ReelBottomInfo({
             </AppText>
           )}
         </View>
-        <View style={styles.authorCopy}>
+        <View style={styles.authorNameRow}>
           <AppText
-            variant="label"
+            variant="body"
             color={REEL_INK}
             numberOfLines={1}
             style={styles.authorUsername}
@@ -595,8 +670,8 @@ function ReelBottomInfo({
           </AppText>
           {showDisplayName ? (
             <AppText
-              variant="micro"
-              color={REEL_INK_MUTED}
+              variant="meta"
+              color={REEL_DISPLAY_NAME}
               numberOfLines={1}
               style={styles.authorDisplayName}
             >
@@ -610,7 +685,7 @@ function ReelBottomInfo({
         <View pointerEvents="none">
           <AppText
             variant="micro"
-            color={REEL_INK_MUTED}
+            color={REEL_META}
             numberOfLines={1}
             style={styles.bottomMeta}
           >
@@ -624,7 +699,7 @@ function ReelBottomInfo({
           <View pointerEvents="none">
             <AppText
               variant="body"
-              color={REEL_INK}
+              color={REEL_CAPTION_INK}
               numberOfLines={
                 expanded ? undefined : REEL_CAPTION_COLLAPSED_LINES
               }
@@ -1114,14 +1189,14 @@ function ReelPage({
         accessibilityLabel={label}
       />
 
-      <View
-        pointerEvents="none"
-        style={[styles.bottomScrim, styles.bottomScrimA]}
-      />
-      <View
-        pointerEvents="none"
-        style={[styles.bottomScrim, styles.bottomScrimB]}
-      />
+      <View pointerEvents="none" style={styles.bottomScrim}>
+        {REEL_BOTTOM_SCRIM_ALPHAS.map((alpha, index) => (
+          <View
+            key={index}
+            style={[styles.scrimBand, { backgroundColor: scrimColor(alpha) }]}
+          />
+        ))}
+      </View>
 
       {showPausedBadge ? (
         <View style={styles.centerOverlay} pointerEvents="none">
@@ -1187,7 +1262,7 @@ function ReelPage({
             <AppText
               variant="micro"
               color={REEL_INK}
-              style={styles.avatarInitials}
+              style={styles.railAvatarInitials}
               accessibilityElementsHidden
               importantForAccessibility="no"
             >
@@ -1201,7 +1276,6 @@ function ReelPage({
         {showHeart ? (
           canLike ? (
             <Pressable
-              ref={likeButtonRef}
               collapsable={false}
               accessibilityRole="button"
               accessibilityLabel={t(
@@ -1211,21 +1285,27 @@ function ReelPage({
                 { count: likes },
               )}
               accessibilityState={{ selected: liked }}
-              hitSlop={4}
               onPress={handleLikePress}
               style={({ pressed }) => [
                 styles.railItem,
                 pressed ? styles.railPressed : null,
               ]}
             >
-              <View style={styles.railGlyph}>
+              <View
+                ref={likeButtonRef}
+                collapsable={false}
+                style={styles.railGlyph}
+              >
                 <Animated.View style={heartStyle}>
-                  <Icon
-                    name="heart"
-                    size={26}
-                    color={liked ? colors.danger : REEL_INK}
-                    filled={liked}
-                  />
+                  <View style={styles.iconShadow}>
+                    <Icon
+                      name="heart"
+                      size={32}
+                      color={liked ? REEL_LIKE_RED : REEL_INK}
+                      filled={liked}
+                      strokeWidth={2}
+                    />
+                  </View>
                 </Animated.View>
               </View>
               <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
@@ -1235,7 +1315,14 @@ function ReelPage({
           ) : (
             <View style={styles.railItem} pointerEvents="none">
               <View style={styles.railGlyph}>
-                <Icon name="heart" size={26} color={REEL_INK_SOFT} />
+                <View style={styles.iconShadow}>
+                  <Icon
+                    name="heart"
+                    size={32}
+                    color={REEL_INK_SOFT}
+                    strokeWidth={2}
+                  />
+                </View>
               </View>
               <AppText
                 variant="micro"
@@ -1256,7 +1343,9 @@ function ReelPage({
             accessibilityLabel={`${comments} ${commentWord}`}
           >
             <View style={styles.railGlyph}>
-              <Icon name="chat" size={24} color={REEL_INK} />
+              <View style={styles.iconShadow}>
+                <Icon name="comment" size={29} color={REEL_INK} strokeWidth={2} />
+              </View>
             </View>
             <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
               {comments}
@@ -1267,7 +1356,6 @@ function ReelPage({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("experimental.actions.send")}
-          hitSlop={4}
           onPress={handleSendPress}
           style={({ pressed }) => [
             styles.railItem,
@@ -1275,7 +1363,9 @@ function ReelPage({
           ]}
         >
           <View style={styles.railGlyph}>
-            <Icon name="send" size={24} color={REEL_INK} />
+            <View style={styles.iconShadow}>
+              <Icon name="send" size={29} color={REEL_INK} strokeWidth={2} />
+            </View>
           </View>
         </Pressable>
 
@@ -1287,7 +1377,6 @@ function ReelPage({
             )}
             accessibilityState={{ disabled: saving, busy: saving }}
             disabled={saving}
-            hitSlop={4}
             onPress={handleSavePress}
             style={({ pressed }) => [
               styles.railItem,
@@ -1299,7 +1388,9 @@ function ReelPage({
               {saving ? (
                 <ActivityIndicator size="small" color={REEL_INK} />
               ) : (
-                <Icon name="download" size={24} color={REEL_INK} />
+                <View style={styles.iconShadow}>
+                  <Icon name="download" size={28} color={REEL_INK} strokeWidth={2} />
+                </View>
               )}
             </View>
           </Pressable>
@@ -1308,7 +1399,6 @@ function ReelPage({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("experimental.actions.more")}
-          hitSlop={4}
           onPress={handleMorePress}
           style={({ pressed }) => [
             styles.railItem,
@@ -1316,7 +1406,9 @@ function ReelPage({
           ]}
         >
           <View style={styles.railGlyph}>
-            <Icon name="more" size={24} color={REEL_INK} />
+            <View style={styles.iconShadow}>
+              <Icon name="more" size={28} color={REEL_INK} />
+            </View>
           </View>
         </Pressable>
       </View>
@@ -1773,39 +1865,71 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: space.xs,
-    paddingBottom: space.xs,
-    backgroundColor: REEL_TOP_SCRIM,
+    paddingBottom: 26,
   },
+  topScrim: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  scrimBand: { flex: 1 },
   topRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: space.xs,
+    paddingHorizontal: 12,
     minHeight: 44,
   },
-  topIcon: { backgroundColor: "rgba(0,0,0,0.18)" },
+  topBack: {
+    width: 44,
+    height: 44,
+    marginLeft: -8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iconShadow: REEL_ICON_SHADOW,
   topTabs: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: space.xs,
+    gap: 12,
+    marginLeft: 2,
     minWidth: 0,
   },
   topTab: {
+    minHeight: 44,
     paddingHorizontal: 6,
-    minHeight: 34,
     justifyContent: "center",
+    alignItems: "center",
     flexShrink: 1,
-    borderRadius: radius.pill,
   },
-  topTabActive: { backgroundColor: "rgba(255,255,255,0.2)" },
-  topTabLabel: { fontFamily: fonts.uiSemibold },
+  topTabLabel: {
+    fontFamily: fonts.uiBold,
+    fontSize: 16,
+    lineHeight: 20,
+    letterSpacing: -0.1,
+    ...REEL_TEXT_SHADOW,
+  },
+  topTabUnderline: {
+    width: 18,
+    height: 2,
+    marginTop: 2,
+    borderRadius: 1,
+    backgroundColor: REEL_INK,
+    opacity: 0,
+  },
+  topTabUnderlineActive: { opacity: 1 },
   topPressed: { opacity: 0.65 },
   topActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 2,
+    marginRight: -6,
+  },
+  topAction: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
 
   bottomScrim: {
@@ -1813,9 +1937,8 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
+    height: REEL_BOTTOM_SCRIM_ALPHAS.length * REEL_BOTTOM_SCRIM_BAND_HEIGHT,
   },
-  bottomScrimA: { height: 230, backgroundColor: REEL_BOTTOM_SCRIM_A },
-  bottomScrimB: { height: 130, backgroundColor: REEL_BOTTOM_SCRIM_B },
 
   centerOverlay: {
     position: "absolute",
@@ -1876,102 +1999,119 @@ const styles = StyleSheet.create({
 
   rail: {
     position: "absolute",
-    right: space.xs,
-    bottom: space.lg,
+    right: REEL_RAIL_RIGHT,
+    bottom: 24,
     alignItems: "center",
-    gap: space.sm,
-    width: 64,
+    gap: 18,
+    width: REEL_RAIL_WIDTH,
   },
   railAvatar: {
+    width: 46,
+    height: 46,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: REEL_INK,
+    backgroundColor: "rgba(0,0,0,0.32)",
+  },
+  railAvatarImage: { width: "100%", height: "100%" },
+  railAvatarInitials: {
+    fontFamily: fonts.uiSemibold,
+    fontSize: 15,
+    lineHeight: 18,
+  },
+  railItem: {
+    alignItems: "center",
+    justifyContent: "center",
+    width: REEL_RAIL_WIDTH,
+  },
+  railGlyph: {
     width: 44,
     height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  railCount: {
+    marginTop: 3,
+    fontFamily: fonts.uiBold,
+    fontSize: 13,
+    lineHeight: 16,
+    ...REEL_TEXT_SHADOW,
+  },
+  railPressed: { opacity: 0.6 },
+  railBusy: { opacity: 0.65 },
+
+  bottomInfo: {
+    position: "absolute",
+    left: 14,
+    right: REEL_BOTTOM_INFO_RIGHT,
+    bottom: 16,
+    gap: 5,
+  },
+  authorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  authorAvatar: {
+    width: 36,
+    height: 36,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
     borderRadius: radius.pill,
     borderWidth: 1.5,
-    borderColor: REEL_INK,
-    backgroundColor: "rgba(0,0,0,0.45)",
-    marginBottom: space.xs,
-  },
-  railAvatarImage: { width: "100%", height: "100%" },
-  railItem: {
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 2,
-    minWidth: 52,
-  },
-  railGlyph: {
-    width: 46,
-    height: 46,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.pill,
-    backgroundColor: REEL_RAIL_BACKING,
-  },
-  railCount: {
-    fontFamily: fonts.uiSemibold,
-    textShadowColor: "rgba(0,0,0,0.75)",
-    textShadowRadius: 3,
-    textShadowOffset: { width: 0, height: 1 },
-  },
-  railPressed: { opacity: 0.6 },
-  railBusy: { opacity: 0.65 },
-  avatarInitials: { fontFamily: fonts.uiSemibold },
-
-  bottomInfo: {
-    position: "absolute",
-    left: space.md,
-    right: 78,
-    bottom: space.md,
-    gap: space.xs,
-  },
-  authorRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-  },
-  authorAvatar: {
-    width: 38,
-    height: 38,
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.65)",
-    backgroundColor: "rgba(0,0,0,0.45)",
+    borderColor: "rgba(255,255,255,0.9)",
+    backgroundColor: "rgba(0,0,0,0.32)",
   },
   authorAvatarImage: { width: "100%", height: "100%" },
-  authorCopy: { flex: 1, minWidth: 0, gap: 1 },
-  authorUsername: {
+  authorAvatarInitials: {
     fontFamily: fonts.uiSemibold,
-    textShadowColor: "rgba(0,0,0,0.75)",
-    textShadowRadius: 3,
-    textShadowOffset: { width: 0, height: 1 },
+    fontSize: 13,
+    lineHeight: 16,
+  },
+  authorNameRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 6,
+  },
+  authorUsername: {
+    flexShrink: 0,
+    fontFamily: fonts.uiBold,
+    fontSize: 15,
+    lineHeight: 19,
+    ...REEL_TEXT_SHADOW,
   },
   authorDisplayName: {
-    textShadowColor: "rgba(0,0,0,0.7)",
-    textShadowRadius: 3,
-    textShadowOffset: { width: 0, height: 1 },
+    flexShrink: 1,
+    fontFamily: fonts.ui,
+    fontSize: 13,
+    lineHeight: 18,
+    ...REEL_TEXT_SHADOW,
   },
   bottomMeta: {
-    textShadowColor: "rgba(0,0,0,0.7)",
-    textShadowRadius: 3,
-    textShadowOffset: { width: 0, height: 1 },
+    fontFamily: fonts.ui,
+    fontSize: 12,
+    lineHeight: 16,
+    ...REEL_TEXT_SHADOW,
   },
   captionBlock: { gap: 2 },
   captionText: {
-    textShadowColor: "rgba(0,0,0,0.8)",
-    textShadowRadius: 4,
-    textShadowOffset: { width: 0, height: 1 },
+    fontFamily: fonts.ui,
+    fontSize: 14,
+    lineHeight: 19,
+    ...REEL_TEXT_SHADOW,
   },
   seeMoreHit: { alignSelf: "flex-start", minHeight: 24, justifyContent: "center" },
   seeMoreText: {
-    fontFamily: fonts.uiSemibold,
-    textShadowColor: "rgba(0,0,0,0.75)",
-    textShadowRadius: 3,
-    textShadowOffset: { width: 0, height: 1 },
+    fontFamily: fonts.uiBold,
+    fontSize: 14,
+    lineHeight: 19,
+    ...REEL_TEXT_SHADOW,
   },
 
   bannerWrap: {

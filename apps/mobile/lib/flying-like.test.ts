@@ -7,8 +7,10 @@ import {
   FLYING_LIKE_APPEAR_MS,
   FLYING_LIKE_ARC_HEIGHT,
   FLYING_LIKE_ARRIVE_MS,
+  FLYING_LIKE_HOLD_MS,
   FLYING_LIKE_MAX_CONCURRENT,
   FLYING_LIKE_MS,
+  FLYING_LIKE_SIZE,
   FLYING_LIKE_TIMELINE,
   fireFlyingLike,
   flyingLikeControlPoint,
@@ -42,13 +44,30 @@ describe("flying like timeline", () => {
     expect(frame.opacity).toBeCloseTo(0, 5);
   });
 
-  it("pops to 1.05 and opacity 1 by the end of the appear phase", () => {
-    const frame = sampleFlyingLike(FLYING_LIKE_APPEAR_MS, path);
-    expect(frame.phase).toBe("fly");
-    expect(frame.x).toBeCloseTo(40, 5);
-    expect(frame.y).toBeCloseTo(300, 5);
-    expect(frame.scale).toBeCloseTo(1.05, 5);
-    expect(frame.opacity).toBeCloseTo(1, 5);
+  it("pops to 1.18 then settles to 1.0 during the appear phase", () => {
+    const peakAt = FLYING_LIKE_APPEAR_MS * FLYING_LIKE_TIMELINE.peakAt;
+    const peak = sampleFlyingLike(peakAt, path);
+    expect(peak.phase).toBe("appear");
+    expect(peak.scale).toBeCloseTo(1.18, 5);
+    expect(peak.opacity).toBeCloseTo(1, 5);
+
+    const settling = sampleFlyingLike(FLYING_LIKE_APPEAR_MS - 0.001, path);
+    expect(settling.phase).toBe("appear");
+    expect(settling.scale).toBeCloseTo(1.0, 3);
+
+    const hold = sampleFlyingLike(FLYING_LIKE_APPEAR_MS, path);
+    expect(hold.phase).toBe("hold");
+    expect(hold.x).toBeCloseTo(40, 5);
+    expect(hold.y).toBeCloseTo(300, 5);
+    expect(hold.scale).toBeCloseTo(1.0, 5);
+    expect(hold.opacity).toBeCloseTo(1, 5);
+
+    const flyStart = sampleFlyingLike(
+      FLYING_LIKE_APPEAR_MS + FLYING_LIKE_HOLD_MS,
+      path,
+    );
+    expect(flyStart.phase).toBe("fly");
+    expect(flyStart.scale).toBeCloseTo(1.0, 5);
   });
 
   it("reaches the target at arrival and stays there through the tail", () => {
@@ -56,7 +75,7 @@ describe("flying like timeline", () => {
     expect(arrival.phase).toBe("landed");
     expect(arrival.x).toBeCloseTo(path.to.x, 5);
     expect(arrival.y).toBeCloseTo(path.to.y, 5);
-    expect(arrival.scale).toBeCloseTo(0.35, 5);
+    expect(arrival.scale).toBeCloseTo(0.3, 5);
     expect(arrival.opacity).toBeCloseTo(0, 5);
 
     for (const t of [FLYING_LIKE_MS, FLYING_LIKE_MS + 1, FLYING_LIKE_MS + 5000]) {
@@ -65,7 +84,7 @@ describe("flying like timeline", () => {
       expect(done.x).toBeCloseTo(path.to.x, 5);
       expect(done.y).toBeCloseTo(path.to.y, 5);
       expect(done.opacity).toBeCloseTo(0, 5);
-      expect(done.scale).toBeCloseTo(0.28, 5);
+      expect(done.scale).toBeCloseTo(0.26, 5);
     }
   });
 
@@ -75,26 +94,43 @@ describe("flying like timeline", () => {
     expect(sampleFlyingLike(Number.NEGATIVE_INFINITY, path).x).toBe(path.from.x);
   });
 
-  it("keeps the exact phase boundary durations", () => {
+  it("keeps the exact phase boundary durations and big glyph size", () => {
     expect(FLYING_LIKE_MS).toBe(
       FLYING_LIKE_TIMELINE.appear +
+        FLYING_LIKE_TIMELINE.hold +
         FLYING_LIKE_TIMELINE.fly +
         FLYING_LIKE_TIMELINE.tail,
     );
     expect(FLYING_LIKE_ARRIVE_MS).toBe(
-      FLYING_LIKE_TIMELINE.appear + FLYING_LIKE_TIMELINE.fly,
+      FLYING_LIKE_TIMELINE.appear +
+        FLYING_LIKE_TIMELINE.hold +
+        FLYING_LIKE_TIMELINE.fly,
     );
-    expect(FLYING_LIKE_MS).toBe(520);
-    expect(FLYING_LIKE_APPEAR_MS).toBe(70);
+    expect(FLYING_LIKE_MS).toBe(560);
+    expect(FLYING_LIKE_ARRIVE_MS).toBe(520);
+    expect(FLYING_LIKE_APPEAR_MS).toBe(90);
+    expect(FLYING_LIKE_HOLD_MS).toBe(50);
+    expect(FLYING_LIKE_SIZE).toBe(96);
+    // The landing scale shrinks the 96 dp glyph to roughly the rail heart.
+    expect(FLYING_LIKE_SIZE * FLYING_LIKE_TIMELINE.scale.land).toBeCloseTo(
+      28.8,
+      1,
+    );
   });
 
   it("scales all phases with an explicit duration", () => {
     const normal = sampleFlyingLike(100, path);
     const half = sampleFlyingLike(100, path, FLYING_LIKE_MS * 2);
-    // At 100 ms a doubled flight is still in its appearance (140 ms);
-    // the default flight is already 30 ms into the fly phase.
-    expect(normal.phase).toBe("fly");
+    // At 100 ms the default flight is in its 50 ms hold (90–140 ms), while a
+    // doubled flight is still in its 180 ms appearance.
+    expect(normal.phase).toBe("hold");
     expect(half.phase).toBe("appear");
+    expect(
+      sampleFlyingLike(
+        FLYING_LIKE_APPEAR_MS + FLYING_LIKE_HOLD_MS + 1,
+        path,
+      ).phase,
+    ).toBe("fly");
     expect(sampleFlyingLike(FLYING_LIKE_MS * 2, path, FLYING_LIKE_MS * 2).phase).toBe(
       "landed",
     );
@@ -114,7 +150,10 @@ describe("flying like timeline", () => {
 
     // q = 0.5 happens at raw = 1 - cbrt(0.5) for easeOutCubic.
     const rawAtHalf = 1 - Math.cbrt(0.5);
-    const tAtHalf = FLYING_LIKE_APPEAR_MS + rawAtHalf * FLYING_LIKE_TIMELINE.fly;
+    const tAtHalf =
+      FLYING_LIKE_APPEAR_MS +
+      FLYING_LIKE_HOLD_MS +
+      rawAtHalf * FLYING_LIKE_TIMELINE.fly;
     const midway = sampleFlyingLike(tAtHalf, horizontal);
     expect(midway.x).toBeCloseTo(100, 3);
     // Midpoint of the Bezier sits half the control offset off the chord.
@@ -136,23 +175,26 @@ describe("flying like timeline", () => {
     expect(Number.isFinite(diagonal.x)).toBe(true);
   });
 
-  it("shrinks monotonically while flying and fades out over the last 80 ms", () => {
-    let previousScale = sampleFlyingLike(FLYING_LIKE_APPEAR_MS, path).scale;
+  it("shrinks monotonically while flying and fades out over the last 70 ms", () => {
+    const flyStart = FLYING_LIKE_APPEAR_MS + FLYING_LIKE_HOLD_MS;
+    let previousScale = sampleFlyingLike(flyStart, path).scale;
+    expect(previousScale).toBeCloseTo(1.0, 5);
     let previousOpacity = 1;
-    for (let t = FLYING_LIKE_APPEAR_MS + 1; t < FLYING_LIKE_ARRIVE_MS; t += 4) {
+    for (let t = flyStart + 1; t < FLYING_LIKE_ARRIVE_MS; t += 4) {
       const frame = sampleFlyingLike(t, path);
       expect(frame.scale).toBeLessThanOrEqual(previousScale + 1e-9);
       expect(frame.opacity).toBeLessThanOrEqual(previousOpacity + 1e-9);
       previousScale = frame.scale;
       previousOpacity = frame.opacity;
     }
-    expect(sampleFlyingLike(FLYING_LIKE_APPEAR_MS + 1, path).opacity).toBeGreaterThan(0.9);
+    expect(sampleFlyingLike(flyStart + 1, path).opacity).toBeGreaterThan(0.9);
     const fadeStartT =
-      FLYING_LIKE_APPEAR_MS +
+      flyStart +
       (1 - FLYING_LIKE_TIMELINE.fadeTailMs / FLYING_LIKE_TIMELINE.fly) *
         FLYING_LIKE_TIMELINE.fly;
     expect(sampleFlyingLike(fadeStartT, path).opacity).toBeCloseTo(0.9, 3);
     expect(sampleFlyingLike(FLYING_LIKE_ARRIVE_MS - 1, path).opacity).toBeLessThan(0.05);
+    expect(sampleFlyingLike(FLYING_LIKE_ARRIVE_MS - 1, path).scale).toBeLessThan(0.35);
   });
 
   it("drops everything in reduced motion", () => {

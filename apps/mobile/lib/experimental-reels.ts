@@ -11,6 +11,36 @@ export const REEL_VIEWABILITY_PERCENT = 60;
 /** Collapsed caption line count before offering "See more". */
 export const REEL_CAPTION_COLLAPSED_LINES = 3;
 
+/** Right action rail geometry shared by the overlay styles and tests. */
+export const REEL_RAIL_RIGHT = 10;
+export const REEL_RAIL_WIDTH = 52;
+/** Gap kept between the bottom-left copy block and the right rail. */
+export const REEL_RAIL_GAP = 12;
+export const REEL_BOTTOM_INFO_INSET = 14;
+/** Distance from the screen's right edge to the bottom-left copy block. */
+export const REEL_BOTTOM_INFO_RIGHT =
+  REEL_RAIL_RIGHT + REEL_RAIL_WIDTH + REEL_RAIL_GAP;
+
+/** Width available to the author/meta/caption block beside the rail. */
+export function reelBottomInfoWidth(screenWidth: number): number {
+  if (!Number.isFinite(screenWidth) || screenWidth <= 0) return 0;
+  return Math.max(0, screenWidth - REEL_BOTTOM_INFO_INSET - REEL_BOTTOM_INFO_RIGHT);
+}
+
+/**
+ * Stacked translucent black bands approximating a gradient scrim. Alpha rises
+ * from the top (faint) to the bottom of the bottom scrim; the top scrim fades
+ * downward away from the status bar.
+ */
+export const REEL_TOP_SCRIM_ALPHAS = [
+  0.4, 0.32, 0.24, 0.16, 0.08, 0.03,
+] as const;
+export const REEL_BOTTOM_SCRIM_ALPHAS = [
+  0.04, 0.06, 0.09, 0.12, 0.15, 0.19, 0.24, 0.31, 0.41, 0.55,
+] as const;
+/** Height of one bottom-scrim band; ten bands cover the lower ~280 dp. */
+export const REEL_BOTTOM_SCRIM_BAND_HEIGHT = 28;
+
 /** Long captions always offer expansion, even on one or two lines. */
 export const REEL_CAPTION_TOGGLE_CHARS = 90;
 

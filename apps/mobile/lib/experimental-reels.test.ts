@@ -2,8 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   clampReelIndex,
+  REEL_BOTTOM_INFO_INSET,
+  REEL_BOTTOM_INFO_RIGHT,
+  REEL_BOTTOM_SCRIM_ALPHAS,
   REEL_CAPTION_COLLAPSED_LINES,
+  REEL_RAIL_GAP,
+  REEL_RAIL_RIGHT,
+  REEL_RAIL_WIDTH,
+  REEL_TOP_SCRIM_ALPHAS,
   REEL_VIEWABILITY_PERCENT,
+  reelBottomInfoWidth,
   reelIndexAtOffset,
   reelPageOffset,
   shouldShowReelCaptionToggle,
@@ -80,5 +88,41 @@ describe("reel caption overflow", () => {
     // 42 wide glyphs fit exactly three 28-column lines; 43 spill to four.
     expect(shouldShowReelCaptionToggle("漢".repeat(42))).toBe(false);
     expect(shouldShowReelCaptionToggle("漢".repeat(43))).toBe(true);
+  });
+});
+
+describe("reel overlay layout and scrims", () => {
+  it("keeps the bottom-left copy clear of the right action rail", () => {
+    expect(REEL_BOTTOM_INFO_RIGHT).toBe(
+      REEL_RAIL_RIGHT + REEL_RAIL_WIDTH + REEL_RAIL_GAP,
+    );
+    for (const width of [320, 360, 393, 412]) {
+      const copyWidth = reelBottomInfoWidth(width);
+      expect(copyWidth).toBeGreaterThan(0);
+      const copyRightEdge = REEL_BOTTOM_INFO_INSET + copyWidth;
+      const railLeftEdge = width - REEL_RAIL_RIGHT - REEL_RAIL_WIDTH;
+      expect(copyRightEdge).toBeLessThanOrEqual(railLeftEdge - REEL_RAIL_GAP + 1e-6);
+      expect(copyWidth).toBeLessThanOrEqual(
+        width - REEL_RAIL_WIDTH - REEL_RAIL_RIGHT - REEL_RAIL_GAP,
+      );
+    }
+    expect(reelBottomInfoWidth(0)).toBe(0);
+    expect(reelBottomInfoWidth(Number.NaN)).toBe(0);
+  });
+
+  it("uses stacked gradient bands for readable chrome without boxes", () => {
+    expect(REEL_TOP_SCRIM_ALPHAS.length).toBeGreaterThanOrEqual(3);
+    expect(REEL_BOTTOM_SCRIM_ALPHAS.length).toBeGreaterThanOrEqual(6);
+    expect(REEL_BOTTOM_SCRIM_ALPHAS.length).toBeLessThanOrEqual(10);
+    expect(REEL_TOP_SCRIM_ALPHAS[0]).toBeGreaterThan(
+      REEL_TOP_SCRIM_ALPHAS[REEL_TOP_SCRIM_ALPHAS.length - 1]!,
+    );
+    for (let i = 1; i < REEL_BOTTOM_SCRIM_ALPHAS.length; i += 1) {
+      expect(REEL_BOTTOM_SCRIM_ALPHAS[i]).toBeGreaterThan(
+        REEL_BOTTOM_SCRIM_ALPHAS[i - 1]!,
+      );
+    }
+    expect(REEL_BOTTOM_SCRIM_ALPHAS[0]).toBeLessThan(0.1);
+    expect(REEL_BOTTOM_SCRIM_ALPHAS[REEL_BOTTOM_SCRIM_ALPHAS.length - 1]).toBe(0.55);
   });
 });

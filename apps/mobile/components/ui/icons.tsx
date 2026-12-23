@@ -47,6 +47,8 @@ export type IconName =
   | "copy"
   | "arrowUp"
   | "chat"
+  | "comment"
+  | "sliders"
   | "status"
   | "poll"
   | "thread"
@@ -328,6 +330,25 @@ export function Icon({
       {name === "arrowUp" ? <Path d="M12 20V4m0 0-6 6m6-6 6 6" {...stroke} /> : null}
       {name === "chat" ? (
         <Path d="M4 5h16v11H9l-5 4V5Z" {...stroke} />
+      ) : null}
+      {name === "comment" ? (
+        <Path
+          d="M12 3.5c4.7 0 8.5 3.4 8.5 7.6s-3.8 7.6-8.5 7.6c-1 0-2-.15-2.9-.43L5 20.5v-3.7A7.3 7.3 0 0 1 3.5 11.1C3.5 6.9 7.3 3.5 12 3.5Z"
+          {...stroke}
+        />
+      ) : null}
+      {name === "sliders" ? (
+        <>
+          <Line x1={3} y1={6} x2={11} y2={6} {...stroke} />
+          <Circle cx={14} cy={6} r={2} {...stroke} />
+          <Line x1={17} y1={6} x2={21} y2={6} {...stroke} />
+          <Line x1={3} y1={12} x2={5} y2={12} {...stroke} />
+          <Circle cx={8} cy={12} r={2} {...stroke} />
+          <Line x1={11} y1={12} x2={21} y2={12} {...stroke} />
+          <Line x1={3} y1={18} x2={14} y2={18} {...stroke} />
+          <Circle cx={17} cy={18} r={2} {...stroke} />
+          <Line x1={20} y1={18} x2={21} y2={18} {...stroke} />
+        </>
       ) : null}
       {name === "status" ? (
         <>

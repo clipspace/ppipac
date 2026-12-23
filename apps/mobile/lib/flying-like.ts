@@ -5,17 +5,20 @@
  * UI thread; keeping the sampling here means the motion can be unit tested
  * without React Native or Reanimated.
  *
- * One flight (default 520 ms total):
+ * One flight (default 560 ms total, 96 dp base glyph):
  *
- *   appear   0 →  70 ms   at `from`, scale 0.20 → 1.05, opacity 0 → 1
- *   fly     70 → 470 ms   quadratic Bezier arc to `to`,
- *                         scale 1.05 → 0.35, opacity 1 → 0.9 and then
- *                         fades to 0 across the last 80 ms
- *   tail   470 → 520 ms   parked at `to`, opacity 0 (the landing beat)
+ *   appear   0 →  90 ms   at `from`, scale 0.20 → 1.18 → 1.00, opacity 0 → 1
+ *   hold    90 → 140 ms   parked at `from`, scale 1.00 (the big landing beat)
+ *   fly    140 → 520 ms   quadratic Bezier arc to `to`,
+ *                         scale 1.00 → 0.30, opacity 1 → 0.9 and then
+ *                         fades to 0 across the last 70 ms
+ *   tail   520 → 560 ms   parked at `to`, opacity 0, scale 0.30 → 0.26
  *
- * The control point is pushed 48 dp away from the straight line, biased
- * upward so the heart visibly arcs instead of sliding. A few flights can be
- * alive at once (up to 6); rapid taps append instead of overwriting.
+ * The glyph appears large at the tap and shrinks while it flies so it lands
+ * at roughly the size of the rail heart / reaction chip (~29 dp). The control
+ * point is pushed 38 dp away from the straight line, biased upward so the
+ * heart visibly arcs instead of sliding. A few flights can be alive at once
+ * (up to 6); rapid taps append instead of overwriting.
  */
 
 export interface FlyingLikePoint {
@@ -33,11 +36,11 @@ export interface FlyingLikeRect {
 export interface FlyingLikePath {
   from: FlyingLikePoint;
   to: FlyingLikePoint;
-  /** Perpendicular / upward bow in dp. Defaults to 48. */
+  /** Perpendicular / upward bow in dp. Defaults to 38. */
   arcHeight?: number;
 }
 
-export type FlyingLikePhase = "appear" | "fly" | "landed";
+export type FlyingLikePhase = "appear" | "hold" | "fly" | "landed";
 
 export interface FlyingLikeFrame {
   phase: FlyingLikePhase;
@@ -51,18 +54,22 @@ export interface FlyingLikeFrame {
 }
 
 export const FLYING_LIKE_TIMELINE = {
-  appear: 70,
-  fly: 400,
-  tail: 50,
+  appear: 90,
+  hold: 50,
+  fly: 380,
+  tail: 40,
   /** Last part of the fly phase in which the heart fades out. */
-  fadeTailMs: 80,
-  arcHeight: 48,
-  size: 26,
+  fadeTailMs: 70,
+  /** Fraction of the appear phase where the overshoot peak is reached. */
+  peakAt: 0.6,
+  arcHeight: 38,
+  size: 96,
   scale: {
     from: 0.2,
-    peak: 1.05,
-    land: 0.35,
-    gone: 0.28,
+    peak: 1.18,
+    settle: 1.0,
+    land: 0.3,
+    gone: 0.26,
   },
   opacity: {
     from: 0,
@@ -77,11 +84,12 @@ export const FLYING_LIKE_TIMELINE = {
 } as const;
 
 export const FLYING_LIKE_APPEAR_MS = FLYING_LIKE_TIMELINE.appear;
+export const FLYING_LIKE_HOLD_MS = FLYING_LIKE_TIMELINE.hold;
 export const FLYING_LIKE_FLY_MS = FLYING_LIKE_TIMELINE.fly;
 export const FLYING_LIKE_TAIL_MS = FLYING_LIKE_TIMELINE.tail;
 /** End of the fly phase: the flight has reached the target and can pulse it. */
 export const FLYING_LIKE_ARRIVE_MS =
-  FLYING_LIKE_APPEAR_MS + FLYING_LIKE_FLY_MS;
+  FLYING_LIKE_APPEAR_MS + FLYING_LIKE_HOLD_MS + FLYING_LIKE_FLY_MS;
 /** Whole flight including the short landing tail. */
 export const FLYING_LIKE_MS =
   FLYING_LIKE_ARRIVE_MS + FLYING_LIKE_TAIL_MS;
@@ -227,9 +235,11 @@ export function sampleFlyingLike(
   const totalMs = normalizeFlyingLikeDuration(durationMs);
   const scaleDuration = totalMs / FLYING_LIKE_MS;
   const appearMs = FLYING_LIKE_APPEAR_MS * scaleDuration;
+  const holdMs = FLYING_LIKE_HOLD_MS * scaleDuration;
   const flyMs = FLYING_LIKE_FLY_MS * scaleDuration;
   const tailMs = FLYING_LIKE_TAIL_MS * scaleDuration;
-  const arriveMs = appearMs + flyMs;
+  const flyStartMs = appearMs + holdMs;
+  const arriveMs = flyStartMs + flyMs;
 
   const elapsed = Number.isFinite(elapsedMs)
     ? Math.max(0, Math.min(totalMs, elapsedMs))
@@ -245,27 +255,49 @@ export function sampleFlyingLike(
   );
 
   if (elapsed < appearMs) {
-    const p = easeOutCubic(clamp01(elapsed / Math.max(1, appearMs)));
+    const peakAt = appearMs * FLYING_LIKE_TIMELINE.peakAt;
+    const opacityP = easeOutCubic(clamp01(elapsed / Math.max(1, peakAt)));
+    const scale =
+      elapsed < peakAt
+        ? lerp(
+            FLYING_LIKE_TIMELINE.scale.from,
+            FLYING_LIKE_TIMELINE.scale.peak,
+            easeOutCubic(clamp01(elapsed / Math.max(1, peakAt))),
+          )
+        : lerp(
+            FLYING_LIKE_TIMELINE.scale.peak,
+            FLYING_LIKE_TIMELINE.scale.settle,
+            easeOutCubic(
+              clamp01((elapsed - peakAt) / Math.max(1, appearMs - peakAt)),
+            ),
+          );
     return {
       phase: "appear",
       x: from.x,
       y: from.y,
-      scale: lerp(
-        FLYING_LIKE_TIMELINE.scale.from,
-        FLYING_LIKE_TIMELINE.scale.peak,
-        p,
-      ),
+      scale,
       opacity: lerp(
         FLYING_LIKE_TIMELINE.opacity.from,
         FLYING_LIKE_TIMELINE.opacity.peak,
-        p,
+        opacityP,
       ),
       rotation: 0,
     };
   }
 
+  if (elapsed < flyStartMs) {
+    return {
+      phase: "hold",
+      x: from.x,
+      y: from.y,
+      scale: FLYING_LIKE_TIMELINE.scale.settle,
+      opacity: FLYING_LIKE_TIMELINE.opacity.peak,
+      rotation: 0,
+    };
+  }
+
   if (elapsed < arriveMs) {
-    const raw = clamp01((elapsed - appearMs) / Math.max(1, flyMs));
+    const raw = clamp01((elapsed - flyStartMs) / Math.max(1, flyMs));
     const q = easeOutCubic(raw);
     const fadeStart =
       1 - FLYING_LIKE_TIMELINE.fadeTailMs / FLYING_LIKE_TIMELINE.fly;
@@ -286,7 +318,7 @@ export function sampleFlyingLike(
       x: quadraticBezier(from.x, control.x, to.x, q),
       y: quadraticBezier(from.y, control.y, to.y, q),
       scale: lerp(
-        FLYING_LIKE_TIMELINE.scale.peak,
+        FLYING_LIKE_TIMELINE.scale.settle,
         FLYING_LIKE_TIMELINE.scale.land,
         q,
       ),
@@ -346,7 +378,7 @@ export interface FlyingLikeRequest {
   to?: FlyingLikePoint;
   /** Defaults to ❤️. */
   emoji?: string;
-  /** Total flight length in ms; defaults to 520. */
+  /** Total flight length in ms; defaults to 560. */
   duration?: number;
   /** Called once the heart has reached the target (end of the fly phase). */
   onArrive?: () => void;

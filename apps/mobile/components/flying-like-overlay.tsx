@@ -215,34 +215,57 @@ function FlightGlyph({
   const glyphStyle = useAnimatedStyle(() => {
     const elapsed = progress.value * totalMs;
     const appearMs = FLYING_LIKE_APPEAR_MS * scaleDuration;
+    const holdMs = FLYING_LIKE_TIMELINE.hold * scaleDuration;
     const flyMs = FLYING_LIKE_TIMELINE.fly * scaleDuration;
-    const arriveAt = appearMs + flyMs;
+    const flyStart = appearMs + holdMs;
+    const arriveAt = flyStart + flyMs;
 
     if (elapsed < appearMs) {
-      const p = wEaseOutCubic(wClamp01(elapsed / Math.max(1, appearMs)));
+      const peakAt = appearMs * FLYING_LIKE_TIMELINE.peakAt;
+      const opacity = wLerp(
+        FLYING_LIKE_TIMELINE.opacity.from,
+        FLYING_LIKE_TIMELINE.opacity.peak,
+        wEaseOutCubic(wClamp01(elapsed / Math.max(1, peakAt))),
+      );
+      const scale =
+        elapsed < peakAt
+          ? wLerp(
+              FLYING_LIKE_TIMELINE.scale.from,
+              FLYING_LIKE_TIMELINE.scale.peak,
+              wEaseOutCubic(wClamp01(elapsed / Math.max(1, peakAt))),
+            )
+          : wLerp(
+              FLYING_LIKE_TIMELINE.scale.peak,
+              FLYING_LIKE_TIMELINE.scale.settle,
+              wEaseOutCubic(
+                wClamp01((elapsed - peakAt) / Math.max(1, appearMs - peakAt)),
+              ),
+            );
       return {
-        opacity: wLerp(
-          FLYING_LIKE_TIMELINE.opacity.from,
-          FLYING_LIKE_TIMELINE.opacity.peak,
-          p,
-        ),
+        opacity,
         transform: [
           { translateX: fromX - size / 2 },
           { translateY: fromY - size / 2 },
           { rotate: "0deg" },
-          {
-            scale: wLerp(
-              FLYING_LIKE_TIMELINE.scale.from,
-              FLYING_LIKE_TIMELINE.scale.peak,
-              p,
-            ),
-          },
+          { scale },
+        ],
+      };
+    }
+
+    if (elapsed < flyStart) {
+      return {
+        opacity: FLYING_LIKE_TIMELINE.opacity.peak,
+        transform: [
+          { translateX: fromX - size / 2 },
+          { translateY: fromY - size / 2 },
+          { rotate: "0deg" },
+          { scale: FLYING_LIKE_TIMELINE.scale.settle },
         ],
       };
     }
 
     if (elapsed < arriveAt) {
-      const raw = wClamp01((elapsed - appearMs) / Math.max(1, flyMs));
+      const raw = wClamp01((elapsed - flyStart) / Math.max(1, flyMs));
       const q = wEaseOutCubic(raw);
       const fadeStart =
         1 - FLYING_LIKE_TIMELINE.fadeTailMs / FLYING_LIKE_TIMELINE.fly;
@@ -275,7 +298,7 @@ function FlightGlyph({
           { rotate: `${rotation}deg` },
           {
             scale: wLerp(
-              FLYING_LIKE_TIMELINE.scale.peak,
+              FLYING_LIKE_TIMELINE.scale.settle,
               FLYING_LIKE_TIMELINE.scale.land,
               q,
             ),
@@ -329,7 +352,7 @@ function FlightGlyph({
 }
 
 export interface FlyingLikeOverlayProps {
-  /** Glyph box / emoji size in dp. Defaults to `FLYING_LIKE_SIZE` (26). */
+  /** Glyph box / emoji size in dp. Defaults to `FLYING_LIKE_SIZE` (96). */
   size?: number;
 }
 
