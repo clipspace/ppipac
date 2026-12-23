@@ -1,8 +1,9 @@
 # ppipac project status
 
 Last updated: 2026-12-23
-Branch: `beta` at `a2a4670` (Dec 21–23 batch `511376d..a2a4670`, 108 commits
-since the last published OTA). Shipped batches and test/deploy records live in
+Branch: `beta` at `0685971` + docs (Dec 21–23 batch `511376d..a2a4670` plus
+release `3f91812` and docs; 108 commits since the previous published OTA).
+Shipped batches and test/deploy records live in
 [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -29,21 +30,26 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 
 ## Current state — active items
 
-1. **Release the Dec 21–23 mobile batch (APK + OTA).** The release bump
-   `3f91812` sets `apps/mobile/app.json` to 0.7.0 / versionCode 58 / runtime
-   0.7.0 (needed for new native modules `modules/sms`,
-   `modules/notification-reply`, `expo-camera`, `expo-image-manipulator`).
-   As of this documentation update, APK build/publish + OTA publication and
-   public `latest.json` (still 0.6.28 / 57) are pending; newest published OTA
-   remains `96326b8b` (2026-12-21). Run
-   `node scripts/preflight-release.mjs`, build/sign and publish APK 58, publish
-   the OTA for runtime 0.7.0, verify local + public manifests/assets and record
-   hashes in DONE.md. New APK required before SMS/camera/inline-reply work on a
-   device.
-2. **Record/complete the stack deploy for the Dec 21–23 batch.** No deploy
-   entry exists in these docs after the 2026-12-21 OTA. Rebuild/restart server,
-   WhatsApp/chat/Meta bridges, web, contracts and client-core from the batch
-   with backups, then record hashes, migrations and health checks in DONE.md.
+1. **Release 0.7.0 published (APK + OTA) — device QA remains.** Release bump
+   `3f91812` (0.7.0 / versionCode 58 / runtime 0.7.0) is published:
+   - APK: GitHub release `mobile-v0.7.0-beta`, `ppipac-mobile-0.7.0-beta.apk`
+     (51,881,331 bytes, SHA-256
+     `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
+     debug cert matching prior releases — debug signing caveat remains).
+     `/home/jachym/web/site/downloads/latest.json` + `ppipac-mobile-latest.apk`
+     updated; public `/dl` 302→200 new APK, `latest.json` serves 0.7.0 /
+     versionCode 58. Manual install required: old 0.6.28 cannot OTA onto the
+     new runtime.
+   - OTA for runtime 0.7.0: update `247a3299-c2ee-5091-a087-edd72bc744d2`,
+     bundle ~10.45 MB + assets ~1.33 MB; 0.6.0 OTA `96326b8b` intact.
+   - Remaining: device-only checks in item 6 and a real release keystore
+     (debug signing is still a caveat). New APK needed for SMS/camera/
+     inline-reply work on a device.
+2. **Dec 21–23 stack deploy done; vault unlock pending.** Live stack deployed
+   2026-12-23 08:03 CET from HEAD before the docs commits (`a2a4670` + docs):
+   server, WhatsApp/chat/Meta bridges, web, contracts and client-core.
+   **Vault is locked after the restart — Jáchym must unlock it with the PIN
+   in the app.** Health checks recorded in DONE.md.
 3. **Web + desktop parity batch** for the recent mobile-first chat work. Order
    in [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) §3: per-chat notification
    levels, unified New chat, `@all` picker, Instagram caption grouping / safe
@@ -118,11 +124,18 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   chat bridge `18101`, Meta bridge `18102`.
 - Downloads: `/home/jachym/web/site/downloads`; the API serves the same
   folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
-  Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`. Release bump
-  `3f91812` prepares 0.7.0 / APK 58 / runtime 0.7.0, but as of this update
-  public `latest.json` still serves 0.6.28 / APK 57 and the newest published
-  OTA is `96326b8b` (runtime 0.6.0, 2026-12-21 07:42); APK/OTA publication for
-  0.7.0 is pending.
+  Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`. Release
+  0.7.0 (commit `3f91812`, versionCode 58, runtime 0.7.0) is published: public
+  `latest.json` serves 0.7.0 / 58 and `/dl` returns the new APK
+  `ppipac-mobile-0.7.0-beta.apk` (51,881,331 bytes, SHA-256
+  `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
+  GitHub release `mobile-v0.7.0-beta`, debug cert matching prior releases).
+  OTA for runtime 0.7.0 is update `247a3299-c2ee-5091-a087-edd72bc744d2`
+  (~10.45 MB bundle + ~1.33 MB assets); 0.6.0 OTA `96326b8b` remains intact.
+  Devices on 0.6.28 need a manual APK install (old runtime cannot OTA onto
+  0.7.0). Stack redeployed 2026-12-23 08:03 CET from HEAD before the docs
+  commits (`a2a4670` + docs); vault locked after restart awaiting Jáchym's PIN
+  unlock.
 - Desktop releases: version 0.1.3 (`53396bf`); `desktop-v0.1.1` was the first
   tag built entirely by `.github/workflows/desktop-release.yml`
   (linux-x86_64 glibc 2.35, linux-aarch64, macOS arm64/x86_64,

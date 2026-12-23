@@ -11,10 +11,16 @@ that stood when they were closed.
 108 commits after OTA `96326b8b` / `749e761`; branch `beta` at `a2a4670`.
 Per-client status and deferred web/desktop work are in
 [CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **No deploy, APK or OTA
-publication for this batch is recorded in these docs**; the release bump
-`3f91812` prepares 0.7.0 / versionCode 58 / runtime 0.7.0, while the newest
-published OTA remains `96326b8b` (2026-12-21) and public `latest.json` still
-serves 0.6.28 / versionCode 57, which predates the new native modules.
+publication for this batch is now published: stack deployed 2026-12-23
+08:03 CET from HEAD before the docs commits (`a2a4670` + docs; vault locked
+awaiting user PIN unlock), APK 0.7.0 / versionCode 58 / runtime 0.7.0 is
+`ppipac-mobile-0.7.0-beta.apk` (51,881,331 bytes, SHA-256
+`8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`, debug
+cert matching prior releases; GitHub release `mobile-v0.7.0-beta`), public
+`latest.json` serves 0.7.0 / 58 and `/dl` returns the new APK, and OTA for
+runtime 0.7.0 is update `247a3299-c2ee-5091-a087-edd72bc744d2` (~10.45 MB
+bundle + ~1.33 MB assets) with 0.6.0 OTA `96326b8b` intact. Devices on 0.6.28
+need a manual APK install (old runtime cannot OTA onto 0.7.0).
 
 - **Health watchdog (`0b36efc`).** `scripts/ppipac-watchdog.mjs` plus
   `deploy/systemd/ppipac-watchdog.{service,timer}` checks server, web and
@@ -112,10 +118,12 @@ mirror mobile mute levels, New chat, `@all` picker, Instagram caption grouping,
 safe send-error copy, post carousel viewer, custom emoji palette UI or partial
 group Seen-by (see CLIENT-PARITY §3); custom camera, notification inline reply,
 SMS gateway pairing/import and experimental feed/TikTok are mobile-only by
-design; APK + OTA for the new native modules (`sms`, `notification-reply`,
-`expo-camera`, `expo-image-manipulator`) are pending; Resend mail is still 550;
-PNG icon/splash assets are still old palette; device-only checks remain in
-TODO.md.
+design; Resend mail is still 550; PNG icon/splash assets are still old
+palette; device-only checks remain in TODO.md. Release 0.7.0 is published
+(APK `ppipac-mobile-0.7.0-beta.apk` SHA-256
+`8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`, OTA
+`247a3299-c2ee-5091-a087-edd72bc744d2`, debug signing caveat) and the stack
+was redeployed 08:03 CET with the vault locked awaiting PIN unlock.
 
 ### OTA `96326b8b` + manifest deep-link fix `749e761` (JS-only, 2026-12-21 ~07:42)
 

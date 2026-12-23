@@ -83,9 +83,15 @@ These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
 ## 4. Verification notes
 
 - Client status was checked against the `beta` tree at `a2a4670` and the
-  commits named in the matrix; release bump `3f91812` prepares 0.7.0 /
-  versionCode 58 / runtime 0.7.0, but there are no recorded deploy/APK/OTA
-  publication steps for this batch in [DONE.md](../DONE.md) yet.
+  commits named in the matrix; release `3f91812` (0.7.0 / versionCode 58 /
+  runtime 0.7.0) is published as APK `ppipac-mobile-0.7.0-beta.apk`
+  (SHA-256 `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
+  debug cert matching prior releases) + OTA
+  `247a3299-c2ee-5091-a087-edd72bc744d2`, with public `latest.json` serving
+  0.7.0 / 58 and 0.6.0 OTA `96326b8b` intact; stack deployed 2026-12-23
+  08:03 CET from HEAD before docs (`a2a4670` + docs), vault locked awaiting
+  user PIN unlock. Devices on 0.6.28 need manual APK install (no OTA across
+  runtime). See [DONE.md](../DONE.md).
 - Device-only checks (SMS module, camera, inline reply, mute propagation,
   New chat, experimental feed/WebView, YORD splash/icon) remain in
   [TODO.md](../TODO.md).
