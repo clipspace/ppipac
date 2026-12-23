@@ -266,7 +266,7 @@ function asString(value: unknown): string | null {
 
 function directoryContactFromEntry(
   entry: DirectoryUserEntry,
-  options: { existing_chat?: boolean } = {},
+  options: { existing_chat?: boolean; thread_id?: string } = {},
 ): DirectoryContact {
   return {
     remote_id: entry.remote_id,
@@ -275,6 +275,7 @@ function directoryContactFromEntry(
     ...(entry.username === undefined ? {} : { username: entry.username }),
     ...(entry.avatar_url === undefined ? {} : { avatar_url: entry.avatar_url }),
     ...(options.existing_chat === true ? { existing_chat: true } : {}),
+    ...(options.thread_id === undefined ? {} : { thread_id: options.thread_id }),
   };
 }
 
@@ -2609,17 +2610,16 @@ export class InstagramUserSession implements MetaSession {
     return result.slice(0, bounded);
   }
 
-  private peerHasExistingChat(pk: string): boolean {
-    return (
-      this.peerThreads.has(pk) || this.findDirectThreadForPeer(pk) !== null
-    );
-  }
-
   private directoryContactForEntry(
     entry: DirectoryUserEntry,
   ): DirectoryContact {
+    const existingThread = this.findDirectThreadForPeer(entry.remote_id);
+    const threadId =
+      this.peerThreads.get(entry.remote_id) ?? existingThread?.id;
     return directoryContactFromEntry(entry, {
-      existing_chat: this.peerHasExistingChat(entry.remote_id),
+      existing_chat:
+        threadId !== undefined || this.peerThreads.has(entry.remote_id),
+      ...(threadId === undefined ? {} : { thread_id: threadId }),
     });
   }
 

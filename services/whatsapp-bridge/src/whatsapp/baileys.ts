@@ -1194,10 +1194,19 @@ class BaileysSession implements WhatsAppSession {
           502,
         );
       }
-      const found = Array.isArray(results)
-        ? results.find((entry) => entry?.exists === true) ??
-          results.find((entry) => entry?.exists !== false && entry?.jid !== undefined)
-        : undefined;
+      if (!Array.isArray(results)) {
+        this.logger.debug(
+          { lookup: results === undefined ? "undefined" : typeof results },
+          "WhatsApp onWhatsApp lookup returned no array",
+        );
+        throw new BridgeUnavailableError(
+          "WhatsApp contact lookup failed",
+          502,
+        );
+      }
+      const found =
+        results.find((entry) => entry?.exists === true) ??
+        results.find((entry) => entry?.exists !== false && entry?.jid !== undefined);
       if (found === undefined) {
         throw new NotFoundError("WhatsApp user not found");
       }

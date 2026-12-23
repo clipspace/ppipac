@@ -447,7 +447,10 @@ describe("WhatsApp direct chat resolution", () => {
       socket.onWhatsApp.mockResolvedValueOnce(undefined);
       await expect(
         session.resolveDirectChat({ phone: "420777000998" }),
-      ).rejects.toMatchObject({ code: "not_found", statusCode: 404 });
+      ).rejects.toMatchObject({
+        code: "bridge_unavailable",
+        statusCode: 502,
+      });
 
       socket.onWhatsApp.mockRejectedValueOnce(new Error("network down"));
       await expect(
@@ -519,6 +522,41 @@ describe("WhatsApp direct chat resolution", () => {
       await session.stop();
     }
   });
+
+  it("maps onWhatsApp non-array/undefined to bridge_unavailable and empty results to not_found", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("no socket");
+      socket.onWhatsApp.mockResolvedValueOnce(undefined);
+      await expect(
+        session.resolveDirectChat({ phone: "420777000998" }),
+      ).rejects.toMatchObject({
+        code: "bridge_unavailable",
+        statusCode: 502,
+      });
+      socket.onWhatsApp.mockResolvedValueOnce(null);
+      await expect(
+        session.resolveDirectChat({ phone: "420777000997" }),
+      ).rejects.toMatchObject({
+        code: "bridge_unavailable",
+        statusCode: 502,
+      });
+      socket.onWhatsApp.mockResolvedValueOnce([
+        { jid: "420777000996@s.whatsapp.net", exists: false },
+      ]);
+      await expect(
+        session.resolveDirectChat({ phone: "420777000996" }),
+      ).rejects.toMatchObject({ code: "not_found", statusCode: 404 });
+      socket.onWhatsApp.mockResolvedValueOnce([]);
+      await expect(
+        session.resolveDirectChat({ phone: "420777000995" }),
+      ).rejects.toMatchObject({ code: "not_found", statusCode: 404 });
+    } finally {
+      await session.stop();
+    }
+  });
 });
 
 describe("WhatsApp directory/direct routes", () => {
@@ -548,6 +586,26 @@ describe("WhatsApp directory/direct routes", () => {
     expect(() => parseDirectChatRequest({})).toThrow();
     expect(() => parseDirectChatRequest({ title: "only title" })).toThrow();
     expect(() => parseDirectChatRequest({ phone: 123 })).toThrow();
+    expect(parseDirectChatRequest({ phone: "+420 777 111 222", title: "Anna" })).toEqual({
+      phone: "+420 777 111 222",
+      title: "Anna",
+    });
+    for (const other of [
+      { remote_id: "420777111222@s.whatsapp.net" },
+      { user_id: "420777111222@s.whatsapp.net" },
+      { username: "anna" },
+    ]) {
+      expect(() =>
+        parseDirectChatRequest({ phone: "+420777111222", ...other }),
+      ).toThrow(/phone cannot be combined/);
+    }
+    expect(() =>
+      parseDirectChatRequest({
+        phone: "+420777111222",
+        username: "anna",
+        title: "Anna",
+      }),
+    ).toThrow(/phone cannot be combined/);
   });
 
   it("serves session and account routes through the mock session", async () => {
@@ -619,6 +677,15 @@ describe("WhatsApp directory/direct routes", () => {
       });
       expect(bad.statusCode).toBe(400);
       expect(bad.json().error.code).toBe("invalid_request");
+
+      const conflict = await app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { phone: "+420777111222", username: "anna" },
+      });
+      expect(conflict.statusCode).toBe(400);
+      expect(conflict.json().error.code).toBe("invalid_request");
 
       const missing = await app.inject({
         method: "POST",

@@ -214,6 +214,12 @@ export interface DirectoryContact {
   avatar_url?: string;
   /** True when a direct thread with this person already exists in the cache. */
   existing_chat?: boolean;
+  /**
+   * Real Instagram thread id when `existing_chat` is true. Meta directory
+   * results keep the peer pk in `remote_id`; callers that need the canonical
+   * send target should call `POST /chats/direct` or use this id.
+   */
+  thread_id?: string;
 }
 
 export interface DirectChatRequest {

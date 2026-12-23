@@ -279,9 +279,22 @@ Routes:
 | POST | `/accounts/:accountId/react` | Add/remove reaction |
 | POST | `/accounts/:accountId/vote` | Local poll no-op (`synced_to_meta:false`) |
 | POST | `/accounts/:accountId/poll/close` | Close the local bridge poll |
+| GET | `/accounts/:accountId/directory/search` | Search cached direct peers/contacts |
+| POST | `/accounts/:accountId/chats/direct` | Resolve or create a direct chat |
 | POST | `/accounts/:accountId/login/start` | Start an Instagram user sign-in |
 | POST | `/accounts/:accountId/login/verify` | Submit a 2FA code or checkpoint code |
 | POST | `/accounts/:accountId/logout` | Stop and drop in-memory credentials |
+
+### Directory and direct chats
+
+Only Instagram user sessions implement directory search today; Graph sources
+return `contacts: []` and `501 unsupported_source` for `/chats/direct`.
+`DirectoryContact.remote_id` is the peer pk. When `existing_chat` is true and
+the thread id is known, `thread_id` carries the real Instagram thread id;
+otherwise call `POST /chats/direct` to obtain the canonical `chat.remote_id`
+for sending. `POST /chats/direct` requires one of `remote_id`, `user_id`,
+`username`, or `phone`; `phone` cannot be combined with the other three
+identifiers (`400 invalid_request`), while `title` may accompany any of them.
 
 The `login/*` routes take `{ "source": "instagram", "credentials": {…} }` and
 reply with `{ "state": "code_sent" | "connected" | "code_invalid" | "error",

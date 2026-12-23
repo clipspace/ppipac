@@ -307,6 +307,7 @@ describe("Instagram directory search", () => {
         username: "anna",
         avatar_url: "https://cdn.test/anna.jpg?stp=s320x320",
         existing_chat: true,
+        thread_id: "t1",
       });
       const byUsername = await session.searchDirectory("@ANNA", 20);
       expect(byUsername).toEqual([
@@ -317,6 +318,7 @@ describe("Instagram directory search", () => {
           username: "anna",
           avatar_url: "https://cdn.test/anna.jpg?stp=s320x320",
           existing_chat: true,
+          thread_id: "t1",
         },
       ]);
       // Exact cached username is found without spending another API lookup.
@@ -709,6 +711,26 @@ describe("directory/direct routes for Meta sessions", () => {
     });
     expect(() => parseDirectChatRequest({})).toThrow();
     expect(() => parseDirectChatRequest({ phone: 1 })).toThrow();
+    expect(parseDirectChatRequest({ phone: "+420777111222", title: "Anna" })).toEqual({
+      phone: "+420777111222",
+      title: "Anna",
+    });
+    for (const other of [
+      { remote_id: "7" },
+      { user_id: "7" },
+      { username: "anna" },
+    ]) {
+      expect(() =>
+        parseDirectChatRequest({ phone: "+420777111222", ...other }),
+      ).toThrow(/phone cannot be combined/);
+    }
+    expect(() =>
+      parseDirectChatRequest({
+        phone: "+420777111222",
+        user_id: "7",
+        title: "Anna",
+      }),
+    ).toThrow(/phone cannot be combined/);
   });
 
   it("answers empty directory and unsupported_source for Graph accounts", async () => {
@@ -743,6 +765,15 @@ describe("directory/direct routes for Meta sessions", () => {
       });
       expect(direct.statusCode).toBe(501);
       expect(direct.json().error.code).toBe("unsupported_source");
+
+      const conflict = await app.inject({
+        method: "POST",
+        url: `/accounts/${FACEBOOK_ACCOUNT_ID}/chats/direct`,
+        headers: { "x-bridge-token": TOKEN },
+        payload: { phone: "+15551234567", username: "anna" },
+      });
+      expect(conflict.statusCode).toBe(400);
+      expect(conflict.json().error.code).toBe("invalid_request");
 
       const bad = await app.inject({
         method: "GET",
