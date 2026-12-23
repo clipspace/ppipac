@@ -677,6 +677,7 @@ pub fn spine(_theme: &Theme) -> container::Style {
 }
 
 /// Hover hints: an ink plate with paper text, matching the chips' radius.
+#[allow(dead_code)]
 pub fn tooltip(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(ink())),

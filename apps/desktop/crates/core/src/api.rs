@@ -18,11 +18,13 @@ use crate::error::{CoreError, Result};
 use crate::models::{
     AccountCreateRequest, AccountLoginResult, AccountLoginVerifyRequest, AccountResponse,
     AccountUpdateRequest, AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Chat,
-    ChatUpdateRequest, ChatWithLastMessage, ChatsResponse, ContactsResponse, Health, LoginQrStart,
-    LoginQrStatus, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
-    MessagePatch, PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate,
-    RegisterRequest, SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse,
-    UnlockRequest, UserPreferences, UsernameCheck, WhatsAppStatus,
+    ChatParticipant, ChatParticipantsResponse, ChatPatchResponse, ChatUpdateRequest,
+    ChatWithLastMessage, ChatsResponse, ContactsResponse, DirectStartRequest, DirectStartResponse,
+    DirectorySearchResponse, Health, LoginQrStart, LoginQrStatus, LoginRequest, LoginResponse,
+    MediaResponse, Message, MessageCreate, MessagePage, MessagePatch, PollActionResult,
+    PollCreateRequest, PollVoteRequest, ReactionCreate, RegisterRequest, SavedMessages,
+    SessionResponse, SourcesResponse, StarRequest, SyncResponse, UnlockRequest, UserPreferences,
+    UsernameCheck, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -387,14 +389,60 @@ impl ApiClient {
             .await
     }
 
-    /// Update chat-level settings. The server returns the whole chat, and
-    /// broadcasts `chat.updated` to every other client of this user.
-    pub async fn update_chat(&self, chat_id: &str, patch: &ChatUpdateRequest) -> Result<Chat> {
+    /// Update chat-level settings. The server returns the whole chat plus the
+    /// bridge propagation result, and broadcasts `chat.updated` to every other
+    /// client of this user.
+    pub async fn update_chat(
+        &self,
+        chat_id: &str,
+        patch: &ChatUpdateRequest,
+    ) -> Result<ChatPatchResponse> {
         self.execute(
             self.request(Method::PATCH, &format!("chats/{chat_id}"))?
                 .json(patch),
         )
         .await
+    }
+
+    /// Unified directory search across every connected source. An empty/omitted
+    /// query returns recent direct chats only and makes no bridge calls.
+    pub async fn directory_search(
+        &self,
+        query: Option<&str>,
+        source: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<DirectorySearchResponse> {
+        let mut request = self.request(Method::GET, "directory/search")?;
+        let term = query.map(str::trim).filter(|value| !value.is_empty());
+        if let Some(term) = term {
+            request = request.query(&[("q", term)]);
+        }
+        if let Some(source) = source {
+            request = request.query(&[("source", source)]);
+        }
+        if let Some(limit) = limit {
+            request = request.query(&[("limit", limit.to_string())]);
+        }
+        self.execute(request).await
+    }
+
+    /// Open or create a direct chat on one connected source.
+    pub async fn start_direct_chat(
+        &self,
+        input: &DirectStartRequest,
+    ) -> Result<DirectStartResponse> {
+        let request = self
+            .request(Method::POST, "chats/direct/start")?
+            .json(input);
+        self.execute(request).await
+    }
+
+    /// Members of a chat (or the peer of a 1:1), used by the mention picker.
+    pub async fn chat_participants(&self, chat_id: &str) -> Result<Vec<ChatParticipant>> {
+        let response: ChatParticipantsResponse = self
+            .execute(self.request(Method::GET, &format!("chats/{chat_id}/participants"))?)
+            .await?;
+        Ok(response.participants)
     }
 
     /// Open or reuse a 1:1 ppipac room by username. Text-only and local to

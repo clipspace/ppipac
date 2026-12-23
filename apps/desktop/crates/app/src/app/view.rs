@@ -1,18 +1,22 @@
 //! Native iced views for every ppipac desktop screen.
 
-use std::time::Duration;
-
 use chrono::{Local, Utc};
 use iced::widget::{
     button, canvas, column, container, image, progress_bar, row, rule, scrollable, space, svg,
-    text, text_editor, text_input, toggler, tooltip,
+    text, text_editor, text_input, toggler,
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
+use ppipac_desktop_core::directory::{
+    directory_contact_key, directory_contact_subtitle, group_directory_contacts,
+    local_username_for_query, normalize_new_chat_query, query_sms_e164, resolve_contact_action,
+};
 use ppipac_desktop_core::models::{
-    fields_for_mode, preference_is_pending, shows_mode_selector, source_label, source_short,
-    supports_native_poll_voting, supports_qr_login, Capabilities, Capability, LoginPhase,
-    LoginQrPhase, MediaRef, Message as WireMessage, Poll, SourceInfo, StorageMode, SIGN_IN_MODES,
+    can_create_poll_in_chat, can_pair_media_caption, can_vote_native_poll, fields_for_mode,
+    find_media_for_caption, preference_is_pending, shows_mode_selector, source_label, source_short,
+    supports_qr_login, Capabilities, Capability, DirectoryContact, LoginPhase, LoginQrPhase,
+    MediaRef, Message as WireMessage, NotificationLevel, Poll, SourceInfo, StorageMode,
+    SIGN_IN_MODES,
 };
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
@@ -610,6 +614,7 @@ impl App {
         let chat_list = self.chat_list_view();
         let main = match self.workspace_view {
             WorkspaceView::Conversation => self.conversation_view(),
+            WorkspaceView::NewChat => self.new_chat_view(),
             WorkspaceView::Saved => self.saved_view(),
             WorkspaceView::WhatsApp => self.whatsapp_view(),
             WorkspaceView::Accounts => self.accounts_view(),
@@ -932,38 +937,14 @@ impl App {
                 .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
             row![
-                text_input("New ppipac message · username", &self.direct_username)
-                    .on_input(Message::DirectUsernameChanged)
-                    .on_submit(Message::OpenDirect)
-                    .padding(8.0)
-                    .size(12.0)
-                    .font(ui_font())
-                    .style(theme::search)
-                    .width(Length::Fill),
-                gap(6),
-                button(label(
-                    if self.direct_busy {
-                        "Opening…"
-                    } else {
-                        "Open"
-                    },
-                    11,
-                    theme::signal_text(),
-                ))
-                .padding(Padding::from([6, 10]))
-                .style(theme::ghost)
-                .on_press(Message::OpenDirect),
+                button(label("New chat", 12, theme::signal_ink()))
+                    .padding(Padding::from([7, 12]))
+                    .style(theme::primary)
+                    .on_press(Message::OpenNewChat),
+                space().width(Length::Fill),
+                label("Ctrl+N", 9, theme::moss()),
             ]
             .align_y(Alignment::Center),
-            if let Some(error) = &self.direct_error {
-                Element::from(label(error.clone(), 10, theme::danger_color()))
-            } else {
-                Element::from(label(
-                    "Stays on this instance; text only.",
-                    9,
-                    theme::moss(),
-                ))
-            },
             space().height(Length::Fixed(10.0)),
             row![
                 filter_button("All", Filter::All, self.filter),
@@ -1221,8 +1202,11 @@ impl App {
         ]
         .align_y(Alignment::Center)
         .spacing(5);
-        if meta.muted || entry.chat.muted {
+        let level = entry.chat.effective_level();
+        if level == NotificationLevel::None {
             title_bits = title_bits.push(bell_off(theme::moss()));
+        } else if level == NotificationLevel::Mentions {
+            title_bits = title_bits.push(chip("Mentions", theme::moss(), theme::paper_color()));
         }
         title_bits = title_bits.push(text(time).size(10.0).font(ui_font()).color(theme::moss()));
         if starred {
@@ -1367,42 +1351,38 @@ impl App {
         } else {
             "Details"
         };
-        let muted = chat.muted || self.chat_meta_for(&chat.id).muted;
+        let level = chat.effective_level();
         let mute_busy = self.mute_busy.as_deref() == Some(chat.id.as_str());
-        let mute_control = tooltip(
-            button(
-                if muted {
-                    row![
-                        bell_off(theme::moss()),
-                        label("Unmute", 11, theme::signal_text())
-                    ]
-                } else {
-                    row![label("Mute", 11, theme::moss())]
-                }
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([5, 7]))
-            .style(theme::ghost)
-            .on_press_maybe((!mute_busy).then(|| Message::ToggleChatMeta {
-                chat_id: chat.id.clone(),
-                action: ChatMetaAction::Mute,
-            })),
-            label(
-                if muted {
-                    "Unmute notifications everywhere · Ctrl+M"
-                } else {
-                    "Mute notifications everywhere · Ctrl+M"
-                },
-                10,
-                theme::paper_color(),
-            ),
-            tooltip::Position::Bottom,
-        )
-        .padding(7.0)
-        .gap(4.0)
-        .delay(Duration::from_millis(400))
-        .style(theme::tooltip);
+        let mut level_row = row![label("Notify", 10, theme::moss())]
+            .spacing(2)
+            .align_y(Alignment::Center);
+        for option in [
+            NotificationLevel::All,
+            NotificationLevel::Mentions,
+            NotificationLevel::None,
+        ] {
+            let active = level == option;
+            level_row = level_row.push(
+                button(label(
+                    option.short_label(),
+                    10,
+                    if active {
+                        theme::signal_text()
+                    } else {
+                        theme::moss()
+                    },
+                ))
+                .padding(Padding::from([4, 7]))
+                .style(theme::choice(active))
+                .on_press_maybe(
+                    (!mute_busy && !active).then(|| Message::SetNotificationLevel {
+                        chat_id: chat.id.clone(),
+                        level: option,
+                    }),
+                ),
+            );
+        }
+        let mute_control: Element<'_, Message> = level_row.into();
         let thread_badge = if let Some(root) = &self.thread_root {
             let replies = self
                 .messages
@@ -1449,6 +1429,11 @@ impl App {
         .spacing(8)]
         .spacing(0)
         .width(Length::Fill);
+        if let Some(notice) = &self.mute_notice {
+            header_column = header_column
+                .push(space().height(Length::Fixed(4.0)))
+                .push(label(notice.clone(), 10, theme::moss()));
+        }
         if let Some(error) = &self.mute_error {
             header_column = header_column
                 .push(space().height(Length::Fixed(4.0)))
@@ -1524,6 +1509,24 @@ impl App {
         let mut previous: Option<&WireMessage> = None;
         let thread_root = self.thread_root.as_deref();
 
+        // Pair split Instagram media+caption rows into one visual bubble while
+        // keeping each row's own status/retry state.
+        let mut caption_for_media: std::collections::HashMap<String, &WireMessage> =
+            std::collections::HashMap::new();
+        let mut paired_captions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for message in &self.messages {
+            if !message.is_linked_caption() {
+                continue;
+            }
+            if let Some(media) = find_media_for_caption(message, &self.messages) {
+                if can_pair_media_caption(media, message) {
+                    caption_for_media.insert(media.id.clone(), message);
+                    paired_captions.insert(message.id.clone());
+                }
+            }
+        }
+
         for message in &self.messages {
             match thread_root {
                 Some(root) => {
@@ -1539,6 +1542,9 @@ impl App {
                     }
                 }
             }
+            if paired_captions.contains(&message.id) {
+                continue;
+            }
             let day = day_key(&message.timestamp);
             if day != previous_day {
                 previous_day.clone_from(&day);
@@ -1551,8 +1557,9 @@ impl App {
                     || previous.direction != message.direction
                     || timestamp_gap(&previous.timestamp, &message.timestamp) > 5
             });
+            let caption = caption_for_media.get(&message.id).copied();
 
-            content = content.push(self.message_view(message, show_meta));
+            content = content.push(self.message_view(message, show_meta, caption));
             previous = Some(message);
         }
 
@@ -1568,7 +1575,12 @@ impl App {
             .into()
     }
 
-    fn message_view(&self, message: &WireMessage, show_meta: bool) -> Element<'static, Message> {
+    fn message_view(
+        &self,
+        message: &WireMessage,
+        show_meta: bool,
+        caption: Option<&WireMessage>,
+    ) -> Element<'static, Message> {
         let outgoing = message.is_outgoing();
         // Legacy modes keep using the shared ink/moss/link colours inside both
         // bubbles; YORD's outgoing accent fill gets its own readable ink
@@ -1672,7 +1684,12 @@ impl App {
                     .unwrap_or_else(|| "Them".to_owned())
             };
             let status = if outgoing {
-                format!(" · {}", status_label(&message.status))
+                let failed_caption = caption.is_some_and(|caption| caption.is_failed());
+                if failed_caption && !message.is_failed() {
+                    " · caption failed".to_owned()
+                } else {
+                    format!(" · {}", status_label(&message.status))
+                }
             } else {
                 String::new()
             };
@@ -1736,9 +1753,12 @@ impl App {
             if let Some(poll) = &message.poll {
                 body = body.push(self.poll_view(message, poll, &caps));
             }
-            if let Some(value) = &message.text {
+            let display_text = caption
+                .map(|caption| caption.text.clone())
+                .unwrap_or_else(|| message.text.clone());
+            if let Some(value) = display_text {
                 body = body.push(
-                    text(value.clone())
+                    text(value)
                         .size(17.0)
                         .font(reading_font())
                         .color(bubble_ink)
@@ -1752,9 +1772,46 @@ impl App {
             }
         }
 
-        if !message.reactions.is_empty() {
+        let mut failed_rows: Vec<(&WireMessage, Option<String>)> = Vec::new();
+        if message.is_failed() {
+            failed_rows.push((message, message.safe_send_error_detail()));
+        }
+        if let Some(caption) = caption {
+            if caption.is_failed() {
+                failed_rows.push((caption, caption.safe_send_error_detail()));
+            }
+        }
+        for (failed, detail) in failed_rows {
+            if let Some(detail) = detail {
+                body = body.push(label(detail, 11, bubble_muted));
+            }
+            body = body.push(
+                row![
+                    quiet_action(
+                        "Retry",
+                        bubble_muted,
+                        outgoing,
+                        Message::RetrySend(failed.id.clone()),
+                    ),
+                    quiet_action(
+                        "Delete",
+                        bubble_muted,
+                        outgoing,
+                        Message::DeleteFailed(failed.id.clone()),
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let mut all_reactions = message.reactions.clone();
+        if let Some(caption) = caption {
+            all_reactions.extend(caption.reactions.clone());
+        }
+        if !all_reactions.is_empty() {
             let mut counts: Vec<(String, usize)> = Vec::new();
-            for reaction in &message.reactions {
+            for reaction in &all_reactions {
                 if let Some(entry) = counts
                     .iter_mut()
                     .find(|(emoji, _)| emoji == &reaction.emoji)
@@ -1796,7 +1853,12 @@ impl App {
                 Message::OpenThread(message.id.clone()),
             ));
         }
-        if outgoing && !message.deleted && message.text.is_some() && caps.edits {
+        if outgoing
+            && !message.deleted
+            && message.text.is_some()
+            && caps.edits
+            && !message.is_failed()
+        {
             actions = actions.push(quiet_action(
                 "Edit",
                 bubble_muted,
@@ -1804,7 +1866,7 @@ impl App {
                 Message::Edit(message.id.clone()),
             ));
         }
-        if outgoing && !message.deleted && caps.deletes {
+        if outgoing && !message.deleted && caps.deletes && !message.is_failed() {
             actions = actions.push(quiet_action(
                 "Delete",
                 bubble_muted,
@@ -1849,26 +1911,18 @@ impl App {
                 ));
             }
         }
-        if message.is_failed() {
-            actions = actions.push(quiet_action(
-                "Retry",
-                bubble_muted,
-                outgoing,
-                Message::RetrySend(message.id.clone()),
-            ));
-        }
         body = body.push(actions);
 
         if self.reaction_picker.as_deref() == Some(message.id.as_str()) {
             let mut picker = row![].spacing(3).align_y(Alignment::Center);
-            for emoji in ["👍", "❤", "😂", "🎉", "👀", "🙏"] {
+            for emoji in self.custom_quick_emojis() {
                 picker = picker.push(
-                    button(label(emoji, 13, bubble_ink))
+                    button(label(emoji.clone(), 13, bubble_ink))
                         .padding(Padding::from([2, 5]))
                         .style(bubble_ghost(outgoing))
                         .on_press(Message::React {
                             message_id: message.id.clone(),
-                            emoji: emoji.to_owned(),
+                            emoji,
                         }),
                 );
             }
@@ -2021,14 +2075,16 @@ impl App {
         let chat_source = chat
             .map(|chat| chat.source.as_str())
             .unwrap_or(message.source.as_str());
-        // A native ballot is only real when a paired account owns the chat:
-        // the bridge then votes as that account. Everything else is read-only.
+        // A native ballot is only real when the server supports a vote
+        // transport for this chat: WhatsApp (paired account or legacy bridge
+        // session), or an Instagram user-session account advertising native
+        // polls. Everything else stays read-only.
         let account_backed = chat
             .and_then(|chat| chat.account_id.as_deref())
             .or(message.account_id.as_deref())
             .is_some();
         let voting_enabled = if poll.native {
-            caps.native_polls && account_backed && supports_native_poll_voting(chat_source)
+            can_vote_native_poll(caps, chat_source, account_backed)
         } else {
             caps.local_polls
         };
@@ -2350,6 +2406,24 @@ impl App {
 
     fn composer_view(&self) -> Element<'_, Message> {
         let caps = self.selected_capabilities();
+        let selected_chat = self.selected_chat().cloned();
+        let account_backed = selected_chat
+            .as_ref()
+            .and_then(|chat| chat.account_id.as_deref())
+            .is_some();
+        let chat_native_polls = selected_chat.as_ref().and_then(|chat| chat.native_polls);
+        let chat_source_owned = selected_chat
+            .as_ref()
+            .map(|chat| chat.source.clone())
+            .unwrap_or_else(|| "local".to_owned());
+        let chat_source = chat_source_owned.as_str();
+        let can_mention_all = chat_source == "whatsapp"
+            && selected_chat
+                .as_ref()
+                .is_some_and(|chat| chat.kind == "group");
+        let can_create_poll =
+            can_create_poll_in_chat(&caps, account_backed, chat_native_polls, chat_source);
+        let poll_read_only = caps.poll_creation_read_only();
         let mut content = column![].spacing(7).width(Length::Fill);
 
         if self.poll_form.is_some() {
@@ -2496,6 +2570,51 @@ impl App {
 
         content = content.push(editor);
 
+        if self.mention_picker_open {
+            let mut picker = row![].spacing(4).align_y(Alignment::Center);
+            if self.participants_loading {
+                picker = picker.push(label("Loading members…", 10, theme::moss()));
+            } else {
+                if can_mention_all {
+                    picker = picker.push(
+                        button(label("@all", 11, theme::signal_text()))
+                            .padding(Padding::from([3, 6]))
+                            .style(theme::ghost)
+                            .on_press(Message::InsertMentionAll),
+                    );
+                }
+                for participant in self.participants.iter().take(12) {
+                    picker = picker.push(
+                        button(label(
+                            format!("@{}", participant.display_name()),
+                            11,
+                            theme::ink(),
+                        ))
+                        .padding(Padding::from([3, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::InsertMention {
+                            participant: participant.clone(),
+                        }),
+                    );
+                }
+                if self.participants.is_empty() && !can_mention_all {
+                    picker = picker.push(label("No members found.", 10, theme::moss()));
+                }
+            }
+            picker = picker.push(
+                button(label("Close", 10, theme::moss()))
+                    .padding(Padding::from([3, 6]))
+                    .style(theme::ghost)
+                    .on_press(Message::ToggleMentionPicker),
+            );
+            content = content.push(
+                container(picker.wrap())
+                    .width(Length::Fill)
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::paper_raised),
+            );
+        }
+
         if self.attach_open {
             content = content.push(
                 row![
@@ -2531,6 +2650,41 @@ impl App {
                     .on_press(Message::ToggleAttach),
             );
         }
+        if self.pending_mention_all || !self.pending_mentions.is_empty() {
+            let mut names: Vec<String> = self
+                .pending_mentions
+                .iter()
+                .map(|participant| format!("@{}", participant.display_name()))
+                .collect();
+            if self.pending_mention_all {
+                names.push("@all".to_owned());
+            }
+            footer_bits = footer_bits.push(label(
+                format!("Mentions: {}", names.join(" ")),
+                10,
+                theme::moss(),
+            ));
+        }
+        if caps.mentions {
+            footer_bits = footer_bits.push(
+                button(label(
+                    if self.mention_picker_open {
+                        "Close mentions"
+                    } else {
+                        "Mention"
+                    },
+                    11,
+                    if self.mention_picker_open {
+                        theme::signal_text()
+                    } else {
+                        theme::moss()
+                    },
+                ))
+                .padding(Padding::from([4, 7]))
+                .style(theme::ghost)
+                .on_press(Message::ToggleMentionPicker),
+            );
+        }
         if caps.voice {
             footer_bits = footer_bits.push(
                 button(label("Voice file", 11, theme::moss()))
@@ -2559,7 +2713,7 @@ impl App {
                 .on_press(Message::ToggleViewOnce),
             );
         }
-        if caps.polls() {
+        if can_create_poll {
             footer_bits = footer_bits.push(
                 button(label(
                     if self.poll_form.is_some() {
@@ -2578,6 +2732,12 @@ impl App {
                 .style(theme::ghost)
                 .on_press(Message::TogglePollForm),
             );
+        } else if poll_read_only {
+            footer_bits = footer_bits.push(label(
+                "Polls are read-only here — you can vote, but this account cannot create one.",
+                10,
+                theme::moss(),
+            ));
         }
 
         let footer = row![
@@ -2634,13 +2794,19 @@ impl App {
             return space().into();
         };
         let caps = self.selected_capabilities();
-        // The server only creates a native poll for account-backed chats;
-        // legacy source-only chats get an ppipac-owned local poll.
+        // The server resolves native vs local; fall back to the local check on
+        // older servers. Native needs native_poll_create (IG user sessions can
+        // only vote, never create).
         let account_backed = self
             .selected_chat()
             .and_then(|chat| chat.account_id.as_deref())
             .is_some();
-        let mode = if caps.native_polls && account_backed {
+        let chat = self.selected_chat();
+        let source = chat.map(|chat| chat.source.as_str()).unwrap_or("local");
+        let native = chat.and_then(|chat| chat.native_polls).unwrap_or_else(|| {
+            caps.can_create_native_poll() && (account_backed || source == "whatsapp")
+        });
+        let mode = if native {
             "Native poll · votes sync with the chat app"
         } else {
             "Local poll · votes stay in ppipac and the bridge posts a summary"
@@ -2756,6 +2922,291 @@ impl App {
                 ..iced::widget::container::Style::default()
             })
             .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Unified New chat                                                      */
+    /* --------------------------------------------------------------------- */
+
+    fn new_chat_view(&self) -> Element<'_, Message> {
+        let query = normalize_new_chat_query(&self.new_chat_query);
+        let active_query = !query.is_empty();
+        let sms_e164 = query_sms_e164(&self.new_chat_query);
+        let local_username = local_username_for_query(&self.new_chat_query);
+        let busy_key = self.new_chat_busy_key.clone();
+        let row_error = self.new_chat_row_error.clone();
+
+        let header = row![
+            button(label("Back", 11, theme::moss()))
+                .padding(Padding::from([5, 8]))
+                .style(theme::ghost)
+                .on_press(Message::OpenConversation),
+            gap(8),
+            reading("New chat", 22, theme::ink()),
+            space().width(Length::Fill),
+            if self.new_chat_loading {
+                Element::from(label("Searching…", 11, theme::moss()))
+            } else {
+                Element::from(space().width(Length::Fixed(0.0)))
+            },
+        ]
+        .align_y(Alignment::Center);
+
+        let search = text_input("Search people or type a number", &self.new_chat_query)
+            .on_input(Message::NewChatQueryChanged)
+            .padding(10.0)
+            .size(14.0)
+            .font(ui_font())
+            .style(theme::search)
+            .width(Length::Fill);
+
+        let mut content = column![].spacing(10).width(Length::Fill);
+
+        if let Some(error) = &self.new_chat_error {
+            content = content.push(
+                row![
+                    label(error.clone(), 12, theme::danger_color()),
+                    gap(8),
+                    button(label("Try again", 11, theme::signal_text()))
+                        .padding(Padding::from([3, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::NewChatRetry),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        if self
+            .new_chat_response
+            .as_ref()
+            .is_some_and(|response| response.partial)
+        {
+            content = content.push(label(
+                "Some accounts couldn't be searched. Results may be incomplete.",
+                11,
+                theme::signal_text(),
+            ));
+        }
+
+        if self.new_chat_loading && self.new_chat_response.is_none() {
+            content = content.push(label("Searching…", 12, theme::moss()));
+        }
+
+        if active_query {
+            if self.new_chat_response.is_some() {
+                content = content.push(label(format!("Results for “{query}”"), 11, theme::moss()));
+            }
+            let mut has_content = false;
+
+            if let Some(e164) = sms_e164.clone() {
+                has_content = true;
+                let key = format!("sms:{e164}");
+                let contact = DirectoryContact {
+                    source: "sms".to_owned(),
+                    account_id: None,
+                    remote_id: Some(e164.clone()),
+                    user_id: None,
+                    thread_id: None,
+                    title: e164.clone(),
+                    username: None,
+                    phone: Some(e164.clone()),
+                    avatar_url: None,
+                    existing_chat: false,
+                    action: "create".to_owned(),
+                    chat_id: None,
+                };
+                let busy = busy_key.as_deref() == Some(key.as_str());
+                let error = row_error
+                    .as_ref()
+                    .filter(|(row_key, _)| row_key == &key)
+                    .map(|(_, message)| message.clone());
+                content = content.push(new_chat_row(
+                    format!("New SMS to {e164}"),
+                    "Text this number".to_owned(),
+                    if busy {
+                        "Working…".to_owned()
+                    } else {
+                        "New chat".to_owned()
+                    },
+                    busy,
+                    false,
+                    None,
+                    error,
+                    Some(Message::NewChatActivate { key, contact }),
+                ));
+            }
+
+            if let Some(response) = &self.new_chat_response {
+                let sections = group_directory_contacts(&response.contacts);
+                for (source, contacts) in sections {
+                    has_content = true;
+                    content = content.push(
+                        row![
+                            chip(source_short(&source), theme::moss(), theme::paper_color()),
+                            gap(6),
+                            label(source_label(&source), 11, theme::moss()),
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                    for (index, contact) in contacts.iter().enumerate() {
+                        let key = format!("{}:{index}", directory_contact_key(contact));
+                        let action = resolve_contact_action(contact);
+                        let action_label = match action {
+                            "open" => "Open",
+                            "create" => "New chat",
+                            _ => "Unavailable",
+                        };
+                        let subtitle = directory_contact_subtitle(contact)
+                            .unwrap_or_else(|| source_label(&contact.source).to_owned());
+                        let explanation = (action == "existing_only").then(|| {
+                            format!(
+                                "Can only open existing chats on {}.",
+                                source_label(&contact.source)
+                            )
+                        });
+                        let busy = busy_key.as_deref() == Some(key.as_str());
+                        let error = row_error
+                            .as_ref()
+                            .filter(|(row_key, _)| row_key == &key)
+                            .map(|(_, message)| message.clone());
+                        let message =
+                            (action != "existing_only").then(|| Message::NewChatActivate {
+                                key: key.clone(),
+                                contact: contact.clone(),
+                            });
+                        content = content.push(new_chat_row(
+                            contact.title.clone(),
+                            subtitle,
+                            if busy {
+                                "Working…".to_owned()
+                            } else {
+                                action_label.to_owned()
+                            },
+                            busy,
+                            action == "existing_only",
+                            explanation,
+                            error,
+                            message,
+                        ));
+                    }
+                }
+            }
+
+            if let Some(username) = local_username.clone() {
+                has_content = true;
+                let key = format!("ppipac:{username}");
+                let busy = busy_key.as_deref() == Some(key.as_str());
+                let error = row_error
+                    .as_ref()
+                    .filter(|(row_key, _)| row_key == &key)
+                    .map(|(_, message)| message.clone());
+                content = content.push(new_chat_row(
+                    format!("New ppipac chat with @{username}"),
+                    "Local room on this server".to_owned(),
+                    if busy {
+                        "Working…".to_owned()
+                    } else {
+                        "New chat".to_owned()
+                    },
+                    busy,
+                    false,
+                    None,
+                    error,
+                    Some(Message::NewChatStartLocal { key, username }),
+                ));
+            }
+
+            if !has_content && self.new_chat_response.is_some() && !self.new_chat_loading {
+                content = content.push(label("No one found", 15, theme::ink()));
+                content = content.push(label(
+                    format!("Nothing matches “{query}” in your connected accounts."),
+                    12,
+                    theme::moss(),
+                ));
+            }
+        } else if let Some(response) = &self.new_chat_response {
+            if response.contacts.is_empty() {
+                if !self.new_chat_loading {
+                    content = content.push(label("No recent chats yet", 15, theme::ink()));
+                    content = content.push(label(
+                        "Search for a name, @username or phone number to start a chat.",
+                        12,
+                        theme::moss(),
+                    ));
+                }
+            } else {
+                content = content.push(label("Recent chats", 11, theme::moss()));
+                for (index, contact) in response.contacts.iter().enumerate() {
+                    let key = format!("{}:{index}", directory_contact_key(contact));
+                    let action = resolve_contact_action(contact);
+                    let action_label = match action {
+                        "open" => "Open",
+                        "create" => "New chat",
+                        _ => "Unavailable",
+                    };
+                    let subtitle = match directory_contact_subtitle(contact) {
+                        Some(subtitle) => format!("{} · {subtitle}", source_label(&contact.source)),
+                        None => source_label(&contact.source).to_owned(),
+                    };
+                    let explanation = (action == "existing_only").then(|| {
+                        format!(
+                            "Can only open existing chats on {}.",
+                            source_label(&contact.source)
+                        )
+                    });
+                    let busy = busy_key.as_deref() == Some(key.as_str());
+                    let error = row_error
+                        .as_ref()
+                        .filter(|(row_key, _)| row_key == &key)
+                        .map(|(_, message)| message.clone());
+                    let message = (action != "existing_only").then(|| Message::NewChatActivate {
+                        key: key.clone(),
+                        contact: contact.clone(),
+                    });
+                    content = content.push(new_chat_row(
+                        contact.title.clone(),
+                        subtitle,
+                        if busy {
+                            "Working…".to_owned()
+                        } else {
+                            action_label.to_owned()
+                        },
+                        busy,
+                        action == "existing_only",
+                        explanation,
+                        error,
+                        message,
+                    ));
+                }
+            }
+            content = content.push(label("Start another way", 11, theme::moss()));
+            content = content.push(label(
+                "Type a phone number above for SMS, or a username for a ppipac room.",
+                12,
+                theme::moss(),
+            ));
+        }
+
+        let body = scrollable(
+            container(content)
+                .width(Length::Fill)
+                .max_width(720.0)
+                .padding(Padding::from([14, 24])),
+        )
+        .height(Length::Fill)
+        .style(theme::scrollable_style);
+
+        container(column![
+            container(
+                column![header, space().height(Length::Fixed(12.0)), search].width(Length::Fill)
+            )
+            .padding(Padding::from([16, 22])),
+            hr(),
+            container(body).width(Length::Fill).center_x(Length::Fill),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::paper)
+        .into()
     }
 
     /* --------------------------------------------------------------------- */
@@ -4164,6 +4615,73 @@ impl App {
     /* Preferences                                                           */
     /* --------------------------------------------------------------------- */
 
+    fn custom_emoji_editor(&self) -> Element<'static, Message> {
+        const CHOICES: &[&str] = &[
+            "👍", "❤️", "😂", "🎉", "👀", "🙏", "🔥", "😮", "😢", "💯", "✅", "❌", "😍", "🤔",
+            "😅", "🥳", "👏", "💪", "👌", "🤝", "🚀", "☕", "🍕", "🌙", "✨", "😎", "🤯", "🫡",
+            "💀", "🫠", "🫶", "🙈", "🫣", "🤌", "🧠", "💡", "📌", "⚠️", "🔔", "💬",
+        ];
+        let selected: Vec<&str> = self.custom_palette_input.split_whitespace().collect();
+        let mut grid = column![].spacing(4);
+        for chunk in CHOICES.chunks(10) {
+            let mut line = row![].spacing(3).align_y(Alignment::Center);
+            for emoji in chunk {
+                let active = selected.contains(emoji);
+                line = line.push(
+                    button(label(
+                        *emoji,
+                        16,
+                        if active {
+                            theme::signal_text()
+                        } else {
+                            theme::ink()
+                        },
+                    ))
+                    .padding(Padding::from([2, 4]))
+                    .style(theme::choice(active))
+                    .on_press(Message::TogglePaletteEmoji((*emoji).to_owned())),
+                );
+            }
+            grid = grid.push(line);
+        }
+        column![
+            medium("Custom emoji palette", 14, theme::ink()),
+            space().height(Length::Fixed(3.0)),
+            label(
+                "Pick up to six quick reactions for the message reaction row. Save to apply them to your account; Clear returns to the default six.",
+                11,
+                theme::moss(),
+            ),
+            space().height(Length::Fixed(8.0)),
+            grid,
+            space().height(Length::Fixed(8.0)),
+            row![
+                button(label("Save palette", 11, theme::signal_ink()))
+                    .padding(Padding::from([5, 9]))
+                    .style(theme::primary)
+                    .on_press(Message::SaveCustomPalette),
+                gap(6),
+                button(label("Clear", 11, theme::moss()))
+                    .padding(Padding::from([5, 9]))
+                    .style(theme::ghost)
+                    .on_press(Message::ClearCustomPalette),
+                gap(8),
+                label(
+                    if selected.is_empty() {
+                        "Using the default six reactions.".to_owned()
+                    } else {
+                        format!("Quick reactions: {}", selected.join(" "))
+                    },
+                    10,
+                    theme::moss(),
+                ),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(0)
+        .into()
+    }
+
     fn preferences_section(&self) -> Element<'static, Message> {
         let boolean = |key: &str| {
             self.preferences
@@ -4320,6 +4838,7 @@ impl App {
                     boolean("messaging.rules"),
                     true,
                 ),
+                self.custom_emoji_editor(),
             ],
         );
 
@@ -4744,6 +5263,59 @@ impl App {
             space().height(Length::Fixed(14.0)),
             hr(),
             space().height(Length::Fixed(14.0)),
+            label("Notifications", 11, theme::moss()),
+            space().height(Length::Fixed(6.0)),
+            {
+                let level = chat.effective_level();
+                let busy = self.mute_busy.as_deref() == Some(chat.id.as_str());
+                let mut level_row = row![].spacing(4).align_y(Alignment::Center);
+                for option in [
+                    NotificationLevel::All,
+                    NotificationLevel::Mentions,
+                    NotificationLevel::None,
+                ] {
+                    let active = level == option;
+                    level_row = level_row.push(
+                        button(label(
+                            option.label(),
+                            10,
+                            if active {
+                                theme::signal_text()
+                            } else {
+                                theme::moss()
+                            },
+                        ))
+                        .padding(Padding::from([4, 7]))
+                        .style(theme::choice(active))
+                        .on_press_maybe((!busy && !active).then(|| {
+                            Message::SetNotificationLevel {
+                                chat_id: chat.id.clone(),
+                                level: option,
+                            }
+                        })),
+                    );
+                }
+                let hint = match level {
+                    NotificationLevel::All => "Every message notifies you",
+                    NotificationLevel::Mentions => "Only mentions, @all and direct messages",
+                    NotificationLevel::None => "Silenced — no notifications or sounds",
+                };
+                let mut block = column![
+                    level_row,
+                    space().height(Length::Fixed(4.0)),
+                    label(hint, 10, theme::moss())
+                ];
+                if let Some(notice) = &self.mute_notice {
+                    block = block.push(label(notice.clone(), 10, theme::moss()));
+                }
+                if let Some(error) = &self.mute_error {
+                    block = block.push(label(error.clone(), 10, theme::danger_color()));
+                }
+                Element::from(block)
+            },
+            space().height(Length::Fixed(14.0)),
+            hr(),
+            space().height(Length::Fixed(14.0)),
             label("Local organisation", 11, theme::moss()),
             space().height(Length::Fixed(6.0)),
             {
@@ -5050,6 +5622,56 @@ impl App {
 /* ------------------------------------------------------------------------- */
 /* Standalone widgets                                                        */
 /* ------------------------------------------------------------------------- */
+
+fn new_chat_row(
+    title: String,
+    subtitle: String,
+    action: String,
+    busy: bool,
+    disabled: bool,
+    explanation: Option<String>,
+    error: Option<String>,
+    message: Option<Message>,
+) -> Element<'static, Message> {
+    let mut body = column![
+        medium(title, 13, theme::ink()),
+        label(subtitle, 11, theme::moss())
+    ]
+    .spacing(1)
+    .width(Length::Fill);
+    if let Some(explanation) = explanation {
+        body = body.push(label(explanation, 10, theme::moss()));
+    }
+    if let Some(error) = error {
+        body = body.push(label(error, 10, theme::danger_color()));
+    }
+    let action_text = if busy {
+        "Working…".to_owned()
+    } else {
+        action
+    };
+    let inner = row![
+        body,
+        label(
+            action_text,
+            11,
+            if disabled {
+                theme::moss()
+            } else {
+                theme::signal_text()
+            },
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(8);
+    let press = if disabled || busy { None } else { message };
+    button(inner)
+        .width(Length::Fill)
+        .padding(Padding::from([9, 12]))
+        .style(theme::chat_row(false))
+        .on_press_maybe(press)
+        .into()
+}
 
 fn source_rail_button(
     label_text: &'static str,

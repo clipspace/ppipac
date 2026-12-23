@@ -258,10 +258,145 @@ async fn mute_is_a_patch_and_returns_the_chat() {
         .await;
 
     let client = ApiClient::new(&server.uri()).expect("client");
-    let patch = ppipac_desktop_core::models::ChatUpdateRequest { muted: Some(true) };
+    let patch = ppipac_desktop_core::models::ChatUpdateRequest {
+        muted: Some(true),
+        notification_level: None,
+    };
     let updated = client.update_chat("c1", &patch).await.expect("mute");
-    assert!(updated.muted);
-    assert_eq!(updated.source, "whatsapp");
+    assert!(updated.chat.muted);
+    assert_eq!(updated.chat.source, "whatsapp");
+    assert!(updated.mute_result.is_none());
+}
+
+#[tokio::test]
+async fn notification_level_patch_returns_mute_result() {
+    let server = MockServer::start().await;
+    let chat = json!({
+        "id": "c1",
+        "title": "Alice",
+        "kind": "direct",
+        "avatar_url": null,
+        "last_message_at": "2026-12-02T18:00:00Z",
+        "unread_count": 0,
+        "archived": false,
+        "muted": false,
+        "notification_level": "mentions",
+        "source": "whatsapp",
+        "last_message_preview": "Hello",
+        "mute_result": {
+            "applied": false,
+            "reason": "mentions_only_unsupported"
+        }
+    });
+    Mock::given(method("PATCH"))
+        .and(path("/api/v1/chats/c1"))
+        .and(body_partial_json(
+            json!({ "notification_level": "mentions" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(chat))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let patch = ppipac_desktop_core::models::ChatUpdateRequest {
+        muted: None,
+        notification_level: Some(ppipac_desktop_core::models::NotificationLevel::Mentions),
+    };
+    let updated = client.update_chat("c1", &patch).await.expect("level");
+    assert_eq!(
+        updated.chat.notification_level,
+        ppipac_desktop_core::models::NotificationLevel::Mentions
+    );
+    let result = updated.mute_result.expect("mute result");
+    assert!(!result.applied);
+    assert_eq!(result.reason.as_deref(), Some("mentions_only_unsupported"));
+}
+
+#[tokio::test]
+async fn directory_search_and_direct_start_roundtrip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/directory/search"))
+        .and(query_param("q", "alice"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": "ok",
+            "query": "alice",
+            "partial": true,
+            "contacts": [{
+                "source": "instagram",
+                "account_id": "a1",
+                "remote_id": "pk1",
+                "user_id": "uid1",
+                "username": "alice",
+                "title": "Alice",
+                "existing_chat": false,
+                "action": "create"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let found = client
+        .directory_search(Some(" alice "), None, None)
+        .await
+        .expect("search");
+    assert!(found.partial);
+    assert_eq!(found.contacts.len(), 1);
+    assert_eq!(found.contacts[0].source, "instagram");
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/chats/direct/start"))
+        .and(body_partial_json(json!({
+            "source": "instagram",
+            "account_id": "a1",
+            "remote_id": "pk1",
+            "user_id": "uid1",
+            "username": "alice",
+            "title": "Alice"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": "ok",
+            "chat": {
+                "id": "c9",
+                "title": "Alice",
+                "kind": "direct",
+                "avatar_url": null,
+                "last_message_at": null,
+                "unread_count": 0,
+                "archived": false,
+                "muted": false,
+                "notification_level": "all",
+                "source": "instagram",
+                "last_message_preview": null
+            },
+            "chat_id": "c9",
+            "created": true
+        })))
+        .mount(&server)
+        .await;
+
+    let payload = ppipac_desktop_core::directory::build_direct_start_payload(&found.contacts[0])
+        .expect("payload");
+    let started = client.start_direct_chat(&payload).await.expect("start");
+    assert_eq!(started.chat_id, "c9");
+    assert!(started.created);
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/chats/c9/participants"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "participants": [{
+                "id": "p1",
+                "name": "Alice",
+                "phone_number": null,
+                "admin": null
+            }]
+        })))
+        .mount(&server)
+        .await;
+    let participants = client.chat_participants("c9").await.expect("participants");
+    assert_eq!(participants.len(), 1);
+    assert_eq!(participants[0].display_name(), "Alice");
 }
 
 #[tokio::test]
@@ -276,7 +411,8 @@ async fn sync_passes_cursor() {
             "contacts": [],
             "whatsapp": null,
             "cursor": "cursor-2",
-            "has_more": false
+            "has_more": false,
+            "deleted_chat_ids": ["gone-1"]
         })))
         .mount(&server)
         .await;
@@ -284,6 +420,7 @@ async fn sync_passes_cursor() {
     let client = ApiClient::new(&server.uri()).expect("client");
     let sync = client.sync(Some("cursor-1")).await.expect("sync");
     assert_eq!(sync.cursor.as_deref(), Some("cursor-2"));
+    assert_eq!(sync.deleted_chat_ids, vec!["gone-1".to_owned()]);
 }
 
 #[tokio::test]

@@ -39,7 +39,16 @@ pub struct Capabilities {
     pub edits: bool,
     pub deletes: bool,
     pub native_polls: bool,
+    /// Whether the network accepts creating a native poll from this account.
+    /// `None` on older servers means fall back to `native_polls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_poll_create: Option<bool>,
     pub local_polls: bool,
+    /// Whether media and text travel in one network message. `None` means
+    /// true (older servers); Instagram user sessions send `false` and split
+    /// a media+caption send into two linked rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_captions: Option<bool>,
     pub read_receipts: bool,
     pub typing: bool,
     pub presence: bool,
@@ -204,6 +213,8 @@ impl Capabilities {
                 caps.local_polls = true;
             }
         }
+        caps.native_poll_create = Some(caps.native_polls);
+        caps.media_captions = Some(true);
         caps
     }
 
@@ -242,10 +253,86 @@ impl Capabilities {
         self.native_polls || self.local_polls
     }
 
+    /// Whether the network accepts creating a native poll (older servers omit
+    /// `native_poll_create`, so fall back to `native_polls`).
+    #[must_use]
+    pub fn can_create_native_poll(&self) -> bool {
+        self.native_polls && self.native_poll_create.unwrap_or(true)
+    }
+
+    /// Whether the composer may create a poll at all: local polls always work;
+    /// native creation needs `native_poll_create`.
+    #[must_use]
+    pub fn can_create_poll_capability(&self) -> bool {
+        self.local_polls || self.can_create_native_poll()
+    }
+
+    /// True when a source can read/vote native polls but cannot create one
+    /// (e.g. Instagram user sessions with `native_polls: true`,
+    /// `native_poll_create: false`, `local_polls: false`).
+    #[must_use]
+    pub fn poll_creation_read_only(&self) -> bool {
+        self.native_polls && self.native_poll_create == Some(false) && !self.local_polls
+    }
+
+    /// Whether media and text travel together on this source.
+    #[must_use]
+    pub fn media_captions_supported(&self) -> bool {
+        self.media_captions.unwrap_or(true)
+    }
+
     #[must_use]
     pub fn can_send_media(&self) -> bool {
         self.media || self.attachments
     }
+}
+
+/// Whether the composer may create a poll in this chat, mirroring the server
+/// resolution: local polls first, then native creation gated by
+/// `native_polls` + `native_poll_create` and the server-resolved
+/// `chat.native_polls` flag (which covers a connected legacy WhatsApp session
+/// without an account row).
+#[must_use]
+pub fn can_create_poll_in_chat(
+    capabilities: &Capabilities,
+    account_backed: bool,
+    chat_native_polls: Option<bool>,
+    source: &str,
+) -> bool {
+    if capabilities.local_polls {
+        return true;
+    }
+    if !capabilities.can_create_native_poll() {
+        return false;
+    }
+    if chat_native_polls == Some(false) {
+        return false;
+    }
+    if chat_native_polls == Some(true) {
+        return true;
+    }
+    if account_backed {
+        return true;
+    }
+    // Older servers omit chat.native_polls; legacy WhatsApp still sends
+    // through the user's paired bridge session.
+    source == "whatsapp"
+}
+
+/// Whether a native poll ballot can be cast from the desktop: WhatsApp (paired
+/// account or legacy bridge session), or an Instagram user-session account
+/// whose capabilities advertise native polls.
+#[must_use]
+pub fn can_vote_native_poll(
+    capabilities: &Capabilities,
+    source: &str,
+    account_backed: bool,
+) -> bool {
+    if !capabilities.native_polls {
+        return false;
+    }
+    supports_native_poll_voting(source)
+        || (source == "instagram" && capabilities.native_polls && account_backed)
 }
 
 /// One credential input a source needs. Values are never returned by the API.
@@ -862,6 +949,63 @@ mod tests {
         assert!(!sms.mentions);
         assert!(!sms.private_reply);
         assert!(!sms.polls());
+    }
+
+    #[test]
+    fn native_poll_creation_and_voting_follow_server_gates() {
+        let ig_user = Capabilities {
+            text: true,
+            native_polls: true,
+            native_poll_create: Some(false),
+            local_polls: false,
+            media_captions: Some(false),
+            ..Capabilities::default()
+        };
+        assert!(ig_user.polls(), "can read/vote");
+        assert!(ig_user.poll_creation_read_only());
+        assert!(!ig_user.can_create_poll_capability());
+        assert!(!ig_user.can_create_native_poll());
+        assert!(!ig_user.media_captions_supported());
+        assert!(!can_create_poll_in_chat(
+            &ig_user,
+            true,
+            Some(false),
+            "instagram"
+        ));
+        assert!(can_vote_native_poll(&ig_user, "instagram", true));
+        assert!(!can_vote_native_poll(&ig_user, "instagram", false));
+        assert!(!can_vote_native_poll(&ig_user, "telegram", true));
+
+        let legacy = Capabilities::default();
+        let whatsapp = Capabilities {
+            native_polls: true,
+            ..Capabilities::default()
+        };
+        assert!(whatsapp.can_create_poll_capability());
+        assert!(can_create_poll_in_chat(&whatsapp, false, None, "whatsapp"));
+        assert!(can_create_poll_in_chat(
+            &whatsapp,
+            true,
+            Some(true),
+            "whatsapp"
+        ));
+        assert!(!can_create_poll_in_chat(
+            &whatsapp,
+            true,
+            Some(false),
+            "whatsapp"
+        ));
+        assert!(can_vote_native_poll(&whatsapp, "whatsapp", false));
+        assert!(!can_vote_native_poll(&legacy, "whatsapp", false));
+
+        let older: Capabilities = serde_json::from_value(serde_json::json!({
+            "text": true,
+            "native_polls": true,
+            "local_polls": false
+        }))
+        .expect("caps");
+        assert!(older.can_create_native_poll());
+        assert!(older.media_captions_supported());
     }
 
     #[test]

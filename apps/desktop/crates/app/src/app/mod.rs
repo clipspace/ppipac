@@ -16,18 +16,24 @@ use iced::{window, Animation, Subscription, Task};
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::cache::Cache;
 use ppipac_desktop_core::config::{AppearanceMode, ConfigStore, DesktopConfig};
+use ppipac_desktop_core::directory::{
+    build_direct_start_payload, new_chat_error_message, normalize_new_chat_query,
+    resolve_contact_action, DIRECTORY_DEBOUNCE_MS,
+};
+use ppipac_desktop_core::emoji_palette::CustomEmojiPalette;
 use ppipac_desktop_core::models::{
-    build_credentials_for_mode, default_credential_fields, default_preferences,
-    default_sign_in_mode, default_sources, merge_sources, poll_expiry, poll_options, poll_question,
-    qr_credentials, source_label, supports_interactive_login, supports_qr_login,
-    supports_user_mode, validate_display_name, AccountCreateRequest, AccountLoginResult,
-    AccountLoginVerifyRequest, AccountUpdateRequest, AccountsResponse, AuthResponse,
-    BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta, ChatUpdateRequest,
-    ChatWithLastMessage, Contact, CredentialField, Health, LoginPhase, LoginQrPhase, LoginQrStart,
-    LoginQrStatus, LoginResponse, MediaRef, MediaResponse, Message as WireMessage, MessageCreate,
-    MessagePage, Poll, PollActionResult, PollCreateRequest, SavedMessages, SessionResponse,
-    SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault,
-    WhatsAppStatus, WsEvent,
+    build_credentials_for_mode, can_create_poll_in_chat, default_credential_fields,
+    default_preferences, default_sign_in_mode, default_sources, find_media_for_caption,
+    merge_sources, poll_expiry, poll_options, poll_question, qr_credentials, source_label,
+    supports_interactive_login, supports_qr_login, supports_user_mode, validate_display_name,
+    AccountCreateRequest, AccountLoginResult, AccountLoginVerifyRequest, AccountUpdateRequest,
+    AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
+    ChatParticipant, ChatPatchResponse, ChatUpdateRequest, ChatWithLastMessage, Contact,
+    CredentialField, DirectoryContact, DirectorySearchResponse, Health, LoginPhase, LoginQrPhase,
+    LoginQrStart, LoginQrStatus, LoginResponse, MediaRef, MediaResponse, Message as WireMessage,
+    MessageCreate, MessagePage, NotificationLevel, Poll, PollActionResult, PollCreateRequest,
+    SavedMessages, SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User,
+    UserPreferences, Vault, WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
@@ -76,6 +82,7 @@ pub enum Screen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceView {
     Conversation,
+    NewChat,
     Saved,
     WhatsApp,
     Accounts,
@@ -403,9 +410,6 @@ pub enum Message {
     },
     LoadOlder,
     SearchChanged(String),
-    DirectUsernameChanged(String),
-    OpenDirect,
-    DirectOpened(Result<Chat, String>),
     SetFilter(Filter),
     OpenSaved,
     SavedLoaded {
@@ -423,6 +427,15 @@ pub enum Message {
     // Composer
     ComposerAction(text_editor::Action),
     Send,
+    ToggleMentionPicker,
+    ParticipantsLoaded {
+        chat_id: String,
+        result: Result<Vec<ChatParticipant>, String>,
+    },
+    InsertMention {
+        participant: ChatParticipant,
+    },
+    InsertMentionAll,
     SendDone {
         local_id: String,
         result: Result<WireMessage, String>,
@@ -522,12 +535,45 @@ pub enum Message {
         chat_id: String,
         action: ChatMetaAction,
     },
-    /// The server answered a mute toggle. `muted` is what the UI already shows.
+    /// The server answered a notification-level change. `requested` is what
+    /// the UI already shows, `previous` is restored on failure.
     ChatMuteDone {
         chat_id: String,
-        muted: bool,
+        requested: NotificationLevel,
+        previous: Chat,
+        result: Result<ChatPatchResponse, String>,
+    },
+    SetNotificationLevel {
+        chat_id: String,
+        level: NotificationLevel,
+    },
+    DeleteFailed(String),
+    // Unified New chat
+    OpenNewChat,
+    NewChatQueryChanged(String),
+    NewChatDebounced {
+        token: u64,
+    },
+    NewChatSearchDone {
+        token: u64,
+        result: Result<DirectorySearchResponse, String>,
+    },
+    NewChatRetry,
+    NewChatActivate {
+        key: String,
+        contact: DirectoryContact,
+    },
+    NewChatStartLocal {
+        key: String,
+        username: String,
+    },
+    NewChatRowDone {
+        key: String,
         result: Result<Chat, String>,
     },
+    TogglePaletteEmoji(String),
+    SaveCustomPalette,
+    ClearCustomPalette,
     LabelsChanged(String),
     SaveLabels,
     ToggleStar(String),
@@ -687,9 +733,6 @@ pub struct App {
     pub search: String,
     pub filter: Filter,
     pub search_focused: bool,
-    pub direct_username: String,
-    pub direct_busy: bool,
-    pub direct_error: Option<String>,
     pub presence: HashMap<String, bool>,
     pub sources: Vec<SourceInfo>,
     pub sources_error: Option<String>,
@@ -702,10 +745,12 @@ pub struct App {
     pub source_filter: Option<String>,
     pub account_filter: Option<String>,
     pub chat_meta: HashMap<String, ChatMeta>,
-    /// Chat whose mute request is on the wire, if any.
+    /// Chat whose notification-level request is on the wire, if any.
     pub mute_busy: Option<String>,
-    /// Failure from the last mute toggle, shown under the conversation header.
+    /// Failure from the last notification-level change, shown under the header.
     pub mute_error: Option<String>,
+    /// Honest bridge-propagation hint for the last notification change.
+    pub mute_notice: Option<String>,
     pub labels_input: String,
     pub starred: HashSet<String>,
     pub starred_chats: HashSet<String>,
@@ -721,6 +766,16 @@ pub struct App {
     pub voice_downloads: HashMap<String, String>,
     pub transcripts: HashSet<String>,
 
+    // Unified New chat
+    pub new_chat_query: String,
+    pub new_chat_response: Option<DirectorySearchResponse>,
+    pub new_chat_loading: bool,
+    pub new_chat_error: Option<String>,
+    pub new_chat_token: u64,
+    pub new_chat_busy_key: Option<String>,
+    pub new_chat_row_error: Option<(String, String)>,
+    pub custom_palette_input: String,
+
     // Composer
     pub composer: text_editor::Content,
     pub reply_to: Option<WireMessage>,
@@ -730,6 +785,17 @@ pub struct App {
     pub attach_path: String,
     pub pending_attachment: Option<MediaRef>,
     pub uploading: Option<(String, f32)>,
+    /// One outgoing send/retry in flight; blocks double-send from Enter + button.
+    pub send_in_flight: bool,
+    /// Client ids of failed rows the user deleted, so a late failed echo is
+    /// suppressed instead of resurrecting the bubble.
+    pub failed_tombstones: HashSet<String>,
+    pub mention_picker_open: bool,
+    pub participants_loading: bool,
+    pub participants_chat: Option<String>,
+    pub participants: Vec<ChatParticipant>,
+    pub pending_mentions: Vec<ChatParticipant>,
+    pub pending_mention_all: bool,
     pub last_composer_at: Option<Instant>,
     pub typing_sent_at: Option<Instant>,
     pub poll_form: Option<PollFormState>,
@@ -847,9 +913,6 @@ impl App {
             search: String::new(),
             filter: Filter::All,
             search_focused: false,
-            direct_username: String::new(),
-            direct_busy: false,
-            direct_error: None,
             presence: HashMap::new(),
             sources: default_sources(),
             sources_error: None,
@@ -864,6 +927,7 @@ impl App {
             chat_meta: HashMap::new(),
             mute_busy: None,
             mute_error: None,
+            mute_notice: None,
             labels_input: String::new(),
             starred: HashSet::new(),
             starred_chats: HashSet::new(),
@@ -878,6 +942,14 @@ impl App {
             reaction_picker: None,
             voice_downloads: HashMap::new(),
             transcripts: HashSet::new(),
+            new_chat_query: String::new(),
+            new_chat_response: None,
+            new_chat_loading: false,
+            new_chat_error: None,
+            new_chat_token: 0,
+            new_chat_busy_key: None,
+            new_chat_row_error: None,
+            custom_palette_input: String::new(),
             composer: text_editor::Content::new(),
             reply_to: None,
             editing: None,
@@ -886,6 +958,14 @@ impl App {
             attach_path: String::new(),
             pending_attachment: None,
             uploading: None,
+            send_in_flight: false,
+            failed_tombstones: HashSet::new(),
+            mention_picker_open: false,
+            participants_loading: false,
+            participants_chat: None,
+            participants: Vec::new(),
+            pending_mentions: Vec::new(),
+            pending_mention_all: false,
             last_composer_at: None,
             typing_sent_at: None,
             poll_form: None,
@@ -973,6 +1053,9 @@ impl App {
             Screen::Workspace => {
                 if self.workspace_view == WorkspaceView::Saved {
                     return "Saved · ppipac".to_owned();
+                }
+                if self.workspace_view == WorkspaceView::NewChat {
+                    return "New chat · ppipac".to_owned();
                 }
                 let name = self
                     .selected_chat
@@ -1471,14 +1554,33 @@ impl App {
                         self.whatsapp = whatsapp.clone();
                         let _ = self.cache.set_whatsapp_status(&whatsapp);
                     }
+                    for deleted in &page.deleted_chat_ids {
+                        self.chat_meta.remove(deleted);
+                    }
+                    let selected_deleted = self
+                        .selected_chat
+                        .as_ref()
+                        .is_some_and(|id| page.deleted_chat_ids.contains(id));
                     self.reload_accounts();
                     self.reload_chats();
-                    self.reload_selected_messages();
+                    let select_task = if selected_deleted {
+                        self.selected_chat = None;
+                        self.messages.clear();
+                        if let Some(first) = self.filtered_chats().first() {
+                            let id = first.chat.id.clone();
+                            self.select_chat(id)
+                        } else {
+                            Task::none()
+                        }
+                    } else {
+                        self.reload_selected_messages();
+                        Task::none()
+                    };
                     self.sync_state = SyncState::Live;
                     if page.has_more {
                         if let Some(api) = self.api.clone() {
                             let since = self.cursor.clone();
-                            return Task::perform(
+                            let more = Task::perform(
                                 async move {
                                     api.sync(since.as_deref())
                                         .await
@@ -1486,9 +1588,10 @@ impl App {
                                 },
                                 Message::SyncDone,
                             );
+                            return Task::batch([select_task, more]);
                         }
                     }
-                    Task::none()
+                    select_task
                 }
                 Err(error) => {
                     self.sync_state = SyncState::Offline;
@@ -1565,53 +1668,18 @@ impl App {
                 };
                 Task::none()
             }
-            Message::DirectUsernameChanged(value) => {
-                self.direct_username = value;
-                self.direct_error = None;
-                Task::none()
+            Message::OpenNewChat => self.open_new_chat(),
+            Message::NewChatQueryChanged(value) => self.new_chat_query_changed(value),
+            Message::NewChatDebounced { token } => self.new_chat_debounced(token),
+            Message::NewChatSearchDone { token, result } => {
+                self.new_chat_search_done(token, result)
             }
-            Message::OpenDirect => {
-                let username = self.direct_username.trim().to_owned();
-                let Some(api) = self.api.clone() else {
-                    return Task::none();
-                };
-                if username.is_empty() || self.direct_busy {
-                    return Task::none();
-                }
-                self.direct_busy = true;
-                self.direct_error = None;
-                Task::perform(
-                    async move {
-                        api.open_direct_chat(&username)
-                            .await
-                            .map_err(|error| error.user_message())
-                    },
-                    Message::DirectOpened,
-                )
+            Message::NewChatRetry => self.new_chat_retry(),
+            Message::NewChatActivate { key, contact } => self.new_chat_activate(key, contact),
+            Message::NewChatStartLocal { key, username } => {
+                self.new_chat_start_local(key, username)
             }
-            Message::DirectOpened(result) => {
-                self.direct_busy = false;
-                match result {
-                    Ok(chat) => {
-                        self.direct_username.clear();
-                        self.direct_error = None;
-                        if !self.chats.iter().any(|entry| entry.chat.id == chat.id) {
-                            self.chats.insert(
-                                0,
-                                ChatWithLastMessage {
-                                    chat: chat.clone(),
-                                    last_message: None,
-                                },
-                            );
-                        }
-                        self.select_chat(chat.id)
-                    }
-                    Err(error) => {
-                        self.direct_error = Some(error);
-                        Task::none()
-                    }
-                }
-            }
+            Message::NewChatRowDone { key, result } => self.new_chat_row_done(key, result),
             Message::SetFilter(filter) => {
                 self.filter = filter;
                 Task::none()
@@ -1629,50 +1697,111 @@ impl App {
                 self.typing_task()
             }
             Message::Send => self.send_current(),
-            Message::SendDone { local_id, result } => match result {
-                Ok(message) => {
-                    let _ = sync::reconcile_optimistic(&self.cache, &local_id, &message);
-                    self.reload_selected_messages();
-                    self.reload_chats();
-                    self.typing_sent_at = None;
-                    self.ensure_media()
-                }
-                Err(error) => {
-                    let _ = sync::mark_optimistic_failed(&self.cache, &local_id);
-                    self.reload_selected_messages();
-                    let message =
-                        format!("{error} The message is marked failed; retry from the row.");
-                    self.report_error(message);
-                    Task::none()
-                }
-            },
-            Message::RetrySend(message_id) => {
-                let Some(local) = self.cache.get_message(&message_id).ok().flatten() else {
+            Message::ToggleMentionPicker => {
+                if self.mention_picker_open {
+                    self.mention_picker_open = false;
                     return Task::none();
-                };
+                }
                 let Some(chat_id) = self.selected_chat.clone() else {
                     return Task::none();
                 };
+                if !self.selected_capabilities().mentions {
+                    self.toast("This source does not support mentions.", ToastTone::Info);
+                    return Task::none();
+                }
+                self.mention_picker_open = true;
+                if self.participants_chat.as_deref() == Some(chat_id.as_str())
+                    && !self.participants.is_empty()
+                {
+                    return Task::none();
+                }
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
-                let text = local.text.unwrap_or_default();
-                let reply = local.reply_to.clone();
-                let view_once = local.view_once;
-                let media = local.media.clone();
-                let _ = self.cache.remove_message(&message_id);
-                let _ = self.cache.refresh_chat_last(&chat_id);
-                self.reload_selected_messages();
-
-                self.composer = text_editor::Content::with_text(&text);
-                self.reply_to = reply
-                    .as_ref()
-                    .and_then(|id| self.cache.get_message(id).ok().flatten());
-                self.view_once = view_once;
-                self.pending_attachment = media;
-                let _ = api;
-                self.send_current()
+                self.participants_loading = true;
+                self.participants_chat = Some(chat_id.clone());
+                let call_chat = chat_id.clone();
+                Task::perform(
+                    async move {
+                        api.chat_participants(&call_chat)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::ParticipantsLoaded { chat_id, result },
+                )
             }
+            Message::ParticipantsLoaded { chat_id, result } => {
+                if self.selected_chat.as_deref() == Some(chat_id.as_str()) {
+                    self.participants_loading = false;
+                    match result {
+                        Ok(participants) => self.participants = participants,
+                        Err(error) => self.toast(error, ToastTone::Error),
+                    }
+                }
+                Task::none()
+            }
+            Message::InsertMention { participant } => {
+                let name = participant.display_name();
+                let current = self.composer.text();
+                let next = if current.chars().last().is_none_or(char::is_whitespace) {
+                    format!("{current}@{name} ")
+                } else {
+                    format!("{current} @{name} ")
+                };
+                self.composer = text_editor::Content::with_text(&next);
+                if !self
+                    .pending_mentions
+                    .iter()
+                    .any(|existing| existing.id == participant.id)
+                {
+                    self.pending_mentions.push(participant);
+                }
+                self.mention_picker_open = false;
+                self.last_composer_at = Some(Instant::now());
+                if let Some(chat_id) = self.selected_chat.clone() {
+                    let _ = self.cache.set_draft(&chat_id, &next);
+                }
+                self.typing_task()
+            }
+            Message::InsertMentionAll => {
+                let current = self.composer.text();
+                let next = if current.chars().last().is_none_or(char::is_whitespace) {
+                    format!("{current}@all ")
+                } else {
+                    format!("{current} @all ")
+                };
+                self.composer = text_editor::Content::with_text(&next);
+                self.pending_mention_all = true;
+                self.mention_picker_open = false;
+                self.last_composer_at = Some(Instant::now());
+                if let Some(chat_id) = self.selected_chat.clone() {
+                    let _ = self.cache.set_draft(&chat_id, &next);
+                }
+                self.typing_task()
+            }
+            Message::SendDone { local_id, result } => {
+                self.send_in_flight = false;
+                match result {
+                    Ok(message) => {
+                        let _ = sync::reconcile_optimistic(&self.cache, &local_id, &message);
+                        self.reload_selected_messages();
+                        self.reload_chats();
+                        self.typing_sent_at = None;
+                        self.ensure_media()
+                    }
+                    Err(error) => {
+                        let _ = sync::mark_optimistic_failed(&self.cache, &local_id);
+                        self.reload_selected_messages();
+                        self.reload_chats();
+                        let message =
+                            format!("{error} The message is marked failed; retry from the row.");
+                        self.report_error(message);
+                        Task::none()
+                    }
+                }
+            }
+            Message::RetrySend(message_id) => self.retry_failed(&message_id),
+            Message::DeleteFailed(message_id) => self.delete_failed(&message_id),
             Message::Reply(message_id) => {
                 if let Some(message) =
                     self.cache
@@ -2459,35 +2588,50 @@ impl App {
                     Task::none()
                 }
             },
+            Message::SetNotificationLevel { chat_id, level } => {
+                self.set_notification_level(chat_id, level)
+            }
             Message::ChatMuteDone {
                 chat_id,
-                muted,
+                requested,
+                previous,
                 result,
             } => {
                 if self.mute_busy.as_deref() == Some(chat_id.as_str()) {
                     self.mute_busy = None;
                 }
                 match result {
-                    Ok(chat) => {
+                    Ok(response) => {
                         // The server answer is authoritative: keep the cache,
                         // the list row and the older local mirror in step.
-                        let _ = self.cache.upsert_chat(&chat);
+                        let _ = self.cache.upsert_chat(&response.chat);
                         self.reload_chats();
-                        self.set_local_mute(&chat_id, chat.muted);
+                        self.set_local_mute(&chat_id, response.chat.is_muted_now());
                         self.mute_error = None;
-                        self.toast(
-                            if chat.muted {
-                                "Notifications muted for this chat."
-                            } else {
-                                "Notifications back on for this chat."
-                            },
-                            ToastTone::Success,
-                        );
+                        self.mute_notice = response
+                            .mute_result
+                            .as_ref()
+                            .and_then(|result| result.notice(requested));
+                        let (text, tone) = if let Some(notice) = &self.mute_notice {
+                            (notice.clone(), ToastTone::Info)
+                        } else {
+                            (
+                                format!(
+                                    "Notifications for this chat: {}.",
+                                    response.chat.effective_level().label().to_lowercase()
+                                ),
+                                ToastTone::Success,
+                            )
+                        };
+                        self.toast(text, tone);
                     }
                     Err(error) => {
                         // Optimism did not survive the round trip: put the
                         // previous state back so the header and list agree.
-                        self.set_local_mute(&chat_id, !muted);
+                        let _ = self.cache.upsert_chat(&previous);
+                        self.reload_chats();
+                        self.set_local_mute(&chat_id, previous.is_muted_now());
+                        self.mute_notice = None;
                         if self.selected_chat.as_deref() == Some(chat_id.as_str()) {
                             self.mute_error = Some(error);
                         } else {
@@ -2719,9 +2863,18 @@ impl App {
                     self.poll_error = None;
                 } else if let Some(chat_id) = self.selected_chat.clone() {
                     let caps = self.selected_capabilities();
-                    if caps.polls() {
+                    let chat = self.selected_chat();
+                    let account_backed = chat.and_then(|chat| chat.account_id.as_deref()).is_some();
+                    let native_polls = chat.and_then(|chat| chat.native_polls);
+                    let source = chat.map(|chat| chat.source.as_str()).unwrap_or("local");
+                    if can_create_poll_in_chat(&caps, account_backed, native_polls, source) {
                         self.poll_form = Some(PollFormState::new(&chat_id));
                         self.poll_error = None;
+                    } else if caps.poll_creation_read_only() {
+                        self.toast(
+                            "Polls are read-only here. You can vote in existing polls, but this account cannot create one.",
+                            ToastTone::Info,
+                        );
                     } else {
                         self.toast("This source does not support polls.", ToastTone::Info);
                     }
@@ -3046,12 +3199,55 @@ impl App {
                     },
                 )
             }
+            Message::TogglePaletteEmoji(emoji) => {
+                let mut tokens: Vec<String> = self
+                    .custom_palette_input
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                if let Some(index) = tokens.iter().position(|token| token == &emoji) {
+                    tokens.remove(index);
+                } else if tokens.len() < 6 {
+                    tokens.push(emoji);
+                }
+                self.custom_palette_input = tokens.join(" ");
+                Task::none()
+            }
+            Message::SaveCustomPalette => {
+                let palette = CustomEmojiPalette::from_quick_input(&self.custom_palette_input);
+                self.custom_palette_input = palette.quick.join(" ");
+                let value = serde_json::Value::String(palette.serialize());
+                let task = self.update(Message::SetPreference {
+                    key: "messaging.custom_emoji_palette".to_owned(),
+                    value,
+                });
+                self.toast(
+                    if palette.enabled {
+                        "Custom emoji palette saved."
+                    } else {
+                        "Custom emoji palette cleared."
+                    },
+                    ToastTone::Success,
+                );
+                task
+            }
+            Message::ClearCustomPalette => {
+                self.custom_palette_input.clear();
+                let value = serde_json::Value::String(String::new());
+                let task = self.update(Message::SetPreference {
+                    key: "messaging.custom_emoji_palette".to_owned(),
+                    value,
+                });
+                self.toast("Custom emoji palette cleared.", ToastTone::Success);
+                task
+            }
             Message::PreferencesLoaded(result) => {
                 self.preferences_loading = false;
                 match result {
                     Ok(preferences) => {
                         self.preferences = preferences;
                         self.preferences_error = None;
+                        self.sync_custom_palette_input();
                     }
                     Err(error) => self.preferences_error = Some(error),
                 }
@@ -3067,6 +3263,9 @@ impl App {
                     // any value it clamped come back authoritative.
                     self.preferences = preferences;
                     self.preferences_error = None;
+                    if key == "messaging.custom_emoji_palette" {
+                        self.sync_custom_palette_input();
+                    }
                     Task::none()
                 }
                 Err(error) => {
@@ -3482,6 +3681,34 @@ fn text_mentions(text: &str, username: &str) -> bool {
     false
 }
 
+/// Case-insensitive provider broadcast mention (`@all`, `@everyone`, `@here`,
+/// `@channel`) with a word boundary before and after the token.
+fn text_mentions_broadcast(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    for token in ["all", "everyone", "here", "channel"] {
+        let needle = format!("@{token}");
+        let mut from = 0;
+        while let Some(index) = lower[from..].find(&needle) {
+            let start = from + index;
+            let end = start + needle.len();
+            let before_ok = lower[..start].chars().next_back().is_none_or(|ch| {
+                !(ch.is_alphanumeric()
+                    || ch == '_'
+                    || matches!(ch, '@' | '.' | '+' | '-' | '/' | '\\'))
+            });
+            let after_ok = lower[end..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+            if before_ok && after_ok {
+                return true;
+            }
+            from = end;
+        }
+    }
+    false
+}
+
 /// `notifications.mode`: "all" rings for any new message, "mentions" only for a
 /// mention, "none" never. Unknown values behave like the contract default.
 fn notification_mode_allows(mode: &str, mentioned: bool) -> bool {
@@ -3603,6 +3830,22 @@ impl App {
         self.poll_form = None;
         self.mute_busy = None;
         self.mute_error = None;
+        self.mute_notice = None;
+        self.send_in_flight = false;
+        self.failed_tombstones.clear();
+        self.mention_picker_open = false;
+        self.participants_loading = false;
+        self.participants_chat = None;
+        self.participants.clear();
+        self.pending_mentions.clear();
+        self.pending_mention_all = false;
+        self.new_chat_query.clear();
+        self.new_chat_response = None;
+        self.new_chat_loading = false;
+        self.new_chat_error = None;
+        self.new_chat_busy_key = None;
+        self.new_chat_row_error = None;
+        self.new_chat_token = self.new_chat_token.wrapping_add(1);
         self.account_form = None;
         self.selected_chat = None;
         self.qr = None;
@@ -3825,17 +4068,40 @@ impl App {
             .unwrap_or_else(|| ChatMeta::new(chat_id))
     }
 
-    /// Flip the server-side mute flag. The row changes immediately; a failed
-    /// request is rolled back and explained under the conversation header.
+    /// Flip between Muted and All (used by Ctrl+M and the compact header
+    /// control). Mentions stays untouched unless explicitly chosen.
     fn toggle_chat_mute(&mut self, chat_id: String) -> Task<Message> {
-        if self.mute_busy.as_deref() == Some(chat_id.as_str()) {
-            return Task::none();
-        }
-        let Some(muted) = self
+        let Some(chat) = self
             .chats
             .iter()
             .find(|entry| entry.chat.id == chat_id)
-            .map(|entry| !entry.chat.muted)
+            .map(|entry| entry.chat.clone())
+        else {
+            return Task::none();
+        };
+        let target = if chat.effective_level() == NotificationLevel::None {
+            NotificationLevel::All
+        } else {
+            NotificationLevel::None
+        };
+        self.set_notification_level(chat_id, target)
+    }
+
+    /// Optimistically apply a notification level, PATCH it, then reconcile or
+    /// roll back with an honest bridge-propagation hint.
+    fn set_notification_level(
+        &mut self,
+        chat_id: String,
+        level: NotificationLevel,
+    ) -> Task<Message> {
+        if self.mute_busy.as_deref() == Some(chat_id.as_str()) {
+            return Task::none();
+        }
+        let Some(previous) = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == chat_id)
+            .map(|entry| entry.chat.clone())
         else {
             return Task::none();
         };
@@ -3844,20 +4110,35 @@ impl App {
                 Some("Connect to the server to change notifications for this chat.".to_owned());
             return Task::none();
         };
-        self.set_local_mute(&chat_id, muted);
+        let mut optimistic = previous.clone();
+        optimistic.notification_level = level;
+        optimistic.muted = level == NotificationLevel::None;
+        if level == NotificationLevel::All {
+            optimistic.muted_until = None;
+        }
+        let _ = self.cache.upsert_chat(&optimistic);
+        if let Some(entry) = self.chats.iter_mut().find(|entry| entry.chat.id == chat_id) {
+            entry.chat = optimistic;
+        }
+        self.set_local_mute(&chat_id, level == NotificationLevel::None);
         self.mute_busy = Some(chat_id.clone());
         self.mute_error = None;
+        self.mute_notice = None;
         let call_chat = chat_id.clone();
         Task::perform(
             async move {
-                let patch = ChatUpdateRequest { muted: Some(muted) };
+                let patch = ChatUpdateRequest {
+                    muted: None,
+                    notification_level: Some(level),
+                };
                 api.update_chat(&call_chat, &patch)
                     .await
                     .map_err(|error| error.user_message())
             },
             move |result| Message::ChatMuteDone {
                 chat_id,
-                muted,
+                requested: level,
+                previous,
                 result,
             },
         )
@@ -3875,6 +4156,217 @@ impl App {
             let _ = self.cache.upsert_chat_meta(&meta);
             self.chat_meta.insert(chat_id.to_owned(), meta);
         }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Unified New chat                                                      */
+    /* --------------------------------------------------------------------- */
+
+    fn open_new_chat(&mut self) -> Task<Message> {
+        self.workspace_view = WorkspaceView::NewChat;
+        self.search_focused = false;
+        self.close_drawer();
+        self.new_chat_query.clear();
+        self.new_chat_response = None;
+        self.new_chat_row_error = None;
+        self.new_chat_busy_key = None;
+        self.new_chat_error = None;
+        self.new_chat_token = self.new_chat_token.wrapping_add(1);
+        self.new_chat_search()
+    }
+
+    fn new_chat_query_changed(&mut self, value: String) -> Task<Message> {
+        let capped: String = value.chars().take(256).collect();
+        self.new_chat_query = capped;
+        self.new_chat_row_error = None;
+        self.new_chat_token = self.new_chat_token.wrapping_add(1);
+        let token = self.new_chat_token;
+        self.new_chat_response = None;
+        self.new_chat_error = None;
+        let normalized = normalize_new_chat_query(&self.new_chat_query);
+        if normalized.is_empty() {
+            return self.new_chat_search();
+        }
+        self.new_chat_loading = true;
+        Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(DIRECTORY_DEBOUNCE_MS)).await;
+            },
+            move |()| Message::NewChatDebounced { token },
+        )
+    }
+
+    fn new_chat_debounced(&mut self, token: u64) -> Task<Message> {
+        if token != self.new_chat_token || self.workspace_view != WorkspaceView::NewChat {
+            return Task::none();
+        }
+        self.new_chat_search()
+    }
+
+    fn new_chat_retry(&mut self) -> Task<Message> {
+        self.new_chat_token = self.new_chat_token.wrapping_add(1);
+        self.new_chat_error = None;
+        self.new_chat_row_error = None;
+        self.new_chat_search()
+    }
+
+    fn new_chat_search(&mut self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            self.new_chat_loading = false;
+            self.new_chat_error = Some("Set a server URL first.".to_owned());
+            return Task::none();
+        };
+        let token = self.new_chat_token;
+        let normalized = normalize_new_chat_query(&self.new_chat_query);
+        self.new_chat_loading = true;
+        self.new_chat_error = None;
+        Task::perform(
+            async move {
+                let query = (!normalized.is_empty()).then_some(normalized.as_str());
+                api.directory_search(query, None, None)
+                    .await
+                    .map_err(|error| new_chat_error_message(&error))
+            },
+            move |result| Message::NewChatSearchDone { token, result },
+        )
+    }
+
+    fn new_chat_search_done(
+        &mut self,
+        token: u64,
+        result: Result<DirectorySearchResponse, String>,
+    ) -> Task<Message> {
+        if token != self.new_chat_token {
+            return Task::none();
+        }
+        self.new_chat_loading = false;
+        match result {
+            Ok(response) => {
+                self.new_chat_response = Some(response);
+                self.new_chat_error = None;
+            }
+            Err(error) => {
+                self.new_chat_response = None;
+                self.new_chat_error = Some(error);
+            }
+        }
+        Task::none()
+    }
+
+    fn new_chat_activate(&mut self, key: String, contact: DirectoryContact) -> Task<Message> {
+        match resolve_contact_action(&contact) {
+            "open" => {
+                if let Some(chat_id) = contact.chat_id {
+                    return self.open_chat_from_new_chat(chat_id);
+                }
+                Task::none()
+            }
+            "create" => {
+                if self.new_chat_busy_key.is_some() {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    self.new_chat_row_error =
+                        Some((key, "Connect to the server to start a chat.".to_owned()));
+                    return Task::none();
+                };
+                let Some(payload) = build_direct_start_payload(&contact) else {
+                    self.new_chat_row_error =
+                        Some((key, "This source can't start a new chat.".to_owned()));
+                    return Task::none();
+                };
+                self.new_chat_busy_key = Some(key.clone());
+                self.new_chat_row_error = None;
+                Task::perform(
+                    async move {
+                        api.start_direct_chat(&payload)
+                            .await
+                            .map(|response| response.chat)
+                            .map_err(|error| new_chat_error_message(&error))
+                    },
+                    move |result| Message::NewChatRowDone { key, result },
+                )
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn new_chat_start_local(&mut self, key: String, username: String) -> Task<Message> {
+        if self.new_chat_busy_key.is_some() {
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            self.new_chat_row_error =
+                Some((key, "Connect to the server to start a chat.".to_owned()));
+            return Task::none();
+        };
+        self.new_chat_busy_key = Some(key.clone());
+        self.new_chat_row_error = None;
+        Task::perform(
+            async move {
+                api.open_direct_chat(&username)
+                    .await
+                    .map_err(|error| new_chat_error_message(&error))
+            },
+            move |result| Message::NewChatRowDone { key, result },
+        )
+    }
+
+    fn new_chat_row_done(&mut self, key: String, result: Result<Chat, String>) -> Task<Message> {
+        if self.new_chat_busy_key.as_deref() == Some(key.as_str()) {
+            self.new_chat_busy_key = None;
+        }
+        match result {
+            Ok(chat) => {
+                let _ = self.cache.upsert_chat(&chat);
+                self.reload_chats();
+                self.new_chat_row_error = None;
+                self.open_chat_from_new_chat(chat.id)
+            }
+            Err(error) => {
+                self.new_chat_row_error = Some((key, error));
+                Task::none()
+            }
+        }
+    }
+
+    fn open_chat_from_new_chat(&mut self, chat_id: String) -> Task<Message> {
+        self.workspace_view = WorkspaceView::Conversation;
+        self.new_chat_busy_key = None;
+        let select = self.select_chat(chat_id.clone());
+        let known = self.chats.iter().any(|entry| entry.chat.id == chat_id);
+        if known {
+            select
+        } else {
+            let sync = self.update(Message::ForceSync);
+            Task::batch([select, sync])
+        }
+    }
+
+    fn sync_custom_palette_input(&mut self) {
+        let raw = self
+            .preferences
+            .get("messaging.custom_emoji_palette")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let palette = CustomEmojiPalette::parse(raw);
+        self.custom_palette_input = palette.quick.join(" ");
+    }
+
+    pub fn custom_quick_emojis(&self) -> Vec<String> {
+        let raw = self
+            .preferences
+            .get("messaging.custom_emoji_palette")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        CustomEmojiPalette::parse(raw)
+            .active_quick()
+            .unwrap_or_else(|| {
+                ["👍", "❤️", "😂", "🎉", "👀", "🙏"]
+                    .iter()
+                    .map(|emoji| (*emoji).to_owned())
+                    .collect()
+            })
     }
 
     pub fn account_for(&self, account_id: Option<&str>) -> Option<&BridgeAccount> {
@@ -4352,7 +4844,14 @@ impl App {
         self.poll_form = None;
         self.poll_error = None;
         self.mute_error = None;
+        self.mute_notice = None;
         self.reaction_picker = None;
+        self.mention_picker_open = false;
+        self.participants_loading = false;
+        self.participants_chat = None;
+        self.participants.clear();
+        self.pending_mentions.clear();
+        self.pending_mention_all = false;
         self.composer = self
             .cache
             .draft(&chat_id)
@@ -4475,6 +4974,9 @@ impl App {
         if self.editing.is_some() {
             return self.submit_edit();
         }
+        if self.send_in_flight {
+            return Task::none();
+        }
         let text = self.composer.text().trim().to_owned();
         let attachment = self.pending_attachment.clone();
         if text.is_empty() && attachment.is_none() {
@@ -4506,6 +5008,13 @@ impl App {
             .unwrap_or_else(|| "local".to_owned());
         let account_id = chat.as_ref().and_then(|chat| chat.account_id.clone());
         let thread_id = self.thread_root.clone();
+        let client_id = uuid::Uuid::new_v4().to_string();
+        let mentions: Vec<String> = self
+            .pending_mentions
+            .iter()
+            .map(|participant| participant.id.clone())
+            .collect();
+        let mention_all = self.pending_mention_all;
 
         let mut optimistic = sync::optimistic_message_in(
             &chat_id,
@@ -4516,8 +5025,22 @@ impl App {
             account_id,
             thread_id.clone(),
         );
+        optimistic.client_id = Some(client_id.clone());
         optimistic.kind = kind;
         optimistic.media = attachment.clone();
+        if let Some(metadata) = optimistic.raw_metadata.as_mut() {
+            if let Some(object) = metadata.as_object_mut() {
+                if !mentions.is_empty() {
+                    object.insert(
+                        "pending_mentions".to_owned(),
+                        serde_json::json!(mentions.clone()),
+                    );
+                }
+                if mention_all {
+                    object.insert("mention_all".to_owned(), serde_json::json!(true));
+                }
+            }
+        }
 
         let local_id = optimistic.id.clone();
         let _ = self.cache.upsert_message(&optimistic);
@@ -4538,16 +5061,23 @@ impl App {
         self.attach_open = false;
         self.last_composer_at = None;
         self.typing_sent_at = None;
+        self.mention_picker_open = false;
+        self.pending_mentions.clear();
+        self.pending_mention_all = false;
 
         let input = MessageCreate {
+            client_id: Some(client_id),
             text: if text.is_empty() { None } else { Some(text) },
             media_ids,
             reply_to,
             view_once,
             poll: None,
             thread_id,
+            mentions,
+            mention_all,
         };
         let _ = self.cache.clear_draft(&chat_id);
+        self.send_in_flight = true;
         let stop_typing = {
             let api2 = api.clone();
             let chat = chat_id.clone();
@@ -4564,6 +5094,141 @@ impl App {
             move |result| Message::SendDone { local_id, result },
         );
         Task::batch([send, stop_typing])
+    }
+
+    /// Retry a failed outgoing row in place, reusing its original client id,
+    /// reply/thread, media, view-once flag and mentions. A failed linked
+    /// caption row retries the original media send (the server resumes the
+    /// pair and resends only the caption) because caption client ids are
+    /// reserved server-side.
+    fn retry_failed(&mut self, message_id: &str) -> Task<Message> {
+        if self.send_in_flight {
+            return Task::none();
+        }
+        let Some(local) = self.cache.get_message(message_id).ok().flatten() else {
+            return Task::none();
+        };
+        if !local.is_failed() || !local.is_outgoing() {
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let mut input = MessageCreate {
+            client_id: local.client_id.clone(),
+            text: local.text.clone(),
+            media_ids: local
+                .media
+                .as_ref()
+                .map(|media| vec![media.id.clone()])
+                .unwrap_or_default(),
+            reply_to: local.reply_to.clone(),
+            view_once: local.view_once,
+            poll: None,
+            thread_id: local.thread_id.clone(),
+            mentions: local.pending_mentions(),
+            mention_all: local.pending_mention_all(),
+        };
+        if input.mentions.is_empty() {
+            input.mentions = local
+                .raw_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("mention_jids"))
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        if !input.mention_all {
+            input.mention_all = local
+                .raw_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("mention_all"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        }
+        if local.is_linked_caption() {
+            if let Some(media) = find_media_for_caption(&local, &self.messages).cloned() {
+                let Some(media_id) = media.media.as_ref().map(|media| media.id.clone()) else {
+                    return Task::none();
+                };
+                let client_id = media
+                    .client_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                input.client_id = Some(client_id);
+                input.media_ids = vec![media_id];
+                input.text = local.text.clone();
+                input.reply_to = media.reply_to.clone();
+                input.thread_id = media.thread_id.clone();
+                input.view_once = media.view_once;
+            }
+        }
+        let client_id = input
+            .client_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        input.client_id = Some(client_id.clone());
+        let mut pending = local.clone();
+        pending.status = "pending".to_owned();
+        pending.client_id = Some(client_id);
+        if let Some(metadata) = pending.raw_metadata.as_mut() {
+            if let Some(object) = metadata.as_object_mut() {
+                object.remove("send_error");
+            }
+        }
+        let _ = self.cache.upsert_message(&pending);
+        self.reload_selected_messages();
+        let chat_id = local.chat_id.clone();
+        let local_id = local.id.clone();
+        self.send_in_flight = true;
+        Task::perform(
+            async move {
+                api.send_message(&chat_id, &input)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::SendDone { local_id, result },
+        )
+    }
+
+    /// Delete a failed outgoing row locally; its client id is tombstoned so a
+    /// late failed echo cannot resurrect the bubble. A server-owned failed row
+    /// also gets a best-effort for-me delete.
+    fn delete_failed(&mut self, message_id: &str) -> Task<Message> {
+        let Some(local) = self.cache.get_message(message_id).ok().flatten() else {
+            return Task::none();
+        };
+        if local.direction != "outgoing" || !local.is_failed() {
+            return Task::none();
+        }
+        if let Some(client_id) = local.client_id.clone() {
+            self.failed_tombstones.insert(client_id);
+        }
+        let optimistic = sync::is_optimistic(&local);
+        let _ = self.cache.remove_message(&local.id);
+        let _ = self.cache.refresh_chat_last(&local.chat_id);
+        self.reload_selected_messages();
+        self.reload_chats();
+        if optimistic {
+            Task::none()
+        } else if let Some(api) = self.api.clone() {
+            let owned_id = message_id.to_owned();
+            Task::perform(
+                async move {
+                    let _ = api.delete_message(&owned_id, false).await;
+                },
+                |()| Message::Noop,
+            )
+        } else {
+            Task::none()
+        }
     }
 
     fn submit_edit(&mut self) -> Task<Message> {
@@ -4810,6 +5475,16 @@ impl App {
     }
 
     fn handle_ws_event(&mut self, event: WsEvent) -> Task<Message> {
+        if let WsEvent::MessageNew(message) | WsEvent::MessageUpdated(message) = &event {
+            if message.is_failed()
+                && message
+                    .client_id
+                    .as_deref()
+                    .is_some_and(|id| self.failed_tombstones.contains(id))
+            {
+                return Task::none();
+            }
+        }
         if let Err(error) = sync::apply_ws_event(&self.cache, &event) {
             self.toast(format!("Cache update failed: {error}"), ToastTone::Error);
         }
@@ -4865,12 +5540,36 @@ impl App {
                 if self
                     .chat_meta
                     .get(&chat.id)
-                    .is_some_and(|meta| meta.muted != chat.muted)
+                    .is_some_and(|meta| meta.muted != chat.is_muted_now())
                 {
-                    self.set_local_mute(&chat.id, chat.muted);
+                    self.set_local_mute(&chat.id, chat.is_muted_now());
                 }
                 self.reload_chats();
                 self.reload_selected_messages();
+                Task::none()
+            }
+            WsEvent::ChatDeleted {
+                chat_id,
+                canonical_chat_id,
+            } => {
+                self.chat_meta.remove(&chat_id);
+                let was_selected = self.selected_chat.as_deref() == Some(chat_id.as_str());
+                self.chats.retain(|entry| entry.chat.id != chat_id);
+                if was_selected {
+                    self.selected_chat = None;
+                    self.messages.clear();
+                    if let Some(canonical) = canonical_chat_id.filter(|id| id != &chat_id) {
+                        let open = self.select_chat(canonical);
+                        let sync = self.update(Message::ForceSync);
+                        return Task::batch([open, sync]);
+                    }
+                    self.reload_chats();
+                    if let Some(first) = self.filtered_chats().first() {
+                        let id = first.chat.id.clone();
+                        return self.select_chat(id);
+                    }
+                }
+                self.reload_chats();
                 Task::none()
             }
             WsEvent::Typing {
@@ -4960,20 +5659,43 @@ impl App {
         }
     }
 
-    /// Does the plain text mention the signed-in user? The server rewrites some
-    /// group mentions to ids; this client has no mention tokeniser yet, so it
-    /// matches the readable `@username` form only.
+    /// Does the message mention the signed-in user? Matches stored mention
+    /// refs, the readable `@username` form, and provider broadcast tokens.
     #[must_use]
     pub fn message_mentions_me(&self, message: &WireMessage) -> bool {
-        let (Some(text), Some(user)) = (message.text.as_deref(), self.user.as_ref()) else {
+        let Some(user) = self.user.as_ref() else {
             return false;
         };
-        text_mentions(text, &user.username)
+        let username = user.username.to_lowercase();
+        let id = user.id.to_lowercase();
+        for mention in &message.mentions {
+            let token = mention.token.trim().to_lowercase();
+            let name = mention.name.trim().to_lowercase();
+            if !username.is_empty() && (name == username || token == username) {
+                return true;
+            }
+            if !id.is_empty() && token == id {
+                return true;
+            }
+        }
+        if message
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("mention_all"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        message.text.as_deref().is_some_and(|text| {
+            text_mentions(text, &user.username) || text_mentions_broadcast(text)
+        })
     }
 
     /// The notification sound decision, in one place: own messages never ring,
-    /// the account preference gates it, muted chats stay quiet, and a message
-    /// in the conversation already on screen is not an interruption.
+    /// the account preference gates it, muted chats stay quiet, a mentions-only
+    /// chat rings only for self mentions/@all/DMs, and a message in the
+    /// conversation already on screen is not an interruption.
     fn should_chime(&self, message: &WireMessage) -> bool {
         if message.is_outgoing() || sync::is_optimistic(message) {
             return false;
@@ -4992,22 +5714,31 @@ impl App {
             return false;
         }
         let mentioned = self.message_mentions_me(message);
+        let chat = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == message.chat_id);
+        let direct = chat.is_some_and(|entry| entry.chat.kind == "direct");
+        let mentioned_or_direct = mentioned || direct;
         let mode = self
             .preferences
             .get("notifications.mode")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("all");
-        if !notification_mode_allows(mode, mentioned) {
+        if !notification_mode_allows(mode, mentioned_or_direct) {
             return false;
         }
-        if self.chats.iter().any(|entry| {
-            entry.chat.id == message.chat_id
-                && (entry.chat.muted
-                    || self
-                        .chat_meta
-                        .get(&entry.chat.id)
-                        .is_some_and(|meta| meta.muted))
-        }) {
+        if let Some(chat) = chat {
+            match chat.chat.effective_level() {
+                NotificationLevel::None => return false,
+                NotificationLevel::Mentions if !mentioned_or_direct => return false,
+                NotificationLevel::Mentions | NotificationLevel::All => {}
+            }
+        } else if self
+            .chat_meta
+            .get(&message.chat_id)
+            .is_some_and(|meta| meta.muted)
+        {
             return false;
         }
         !(self.workspace_view == WorkspaceView::Conversation
@@ -5030,6 +5761,8 @@ impl App {
                     let now = Instant::now();
                     self.now = now;
                     animate(&mut self.drawer, 0.0, self.reduce_motion, now);
+                } else if self.workspace_view == WorkspaceView::NewChat {
+                    self.workspace_view = WorkspaceView::Conversation;
                 } else if self.reply_to.is_some() || self.editing.is_some() {
                     self.reply_to = None;
                     self.editing = None;
@@ -5059,6 +5792,7 @@ impl App {
                 {
                     match text.to_lowercase().as_str() {
                         "l" => return self.update(Message::LockNow),
+                        "n" => return self.update(Message::OpenNewChat),
                         "s" if modifiers.shift() => return self.update(Message::OpenSaved),
                         "m" if !modifiers.shift()
                             && self.workspace_view == WorkspaceView::Conversation =>
@@ -5329,10 +6063,12 @@ mod tests {
         WireMessage {
             id: id.to_owned(),
             chat_id: "c1".to_owned(),
+            client_id: None,
             sender_id: "alice".to_owned(),
             direction: "incoming".to_owned(),
             kind: "text".to_owned(),
             text: Some(format!("Saved {id}")),
+            mentions: Vec::new(),
             media: None,
             timestamp: "2026-12-03T12:00:00Z".to_owned(),
             edited_at: None,
@@ -5421,5 +6157,34 @@ mod tests {
         assert!(!notification_mode_allows("none", true));
         // Unknown values follow the contract default ("all").
         assert!(notification_mode_allows("loud", false));
+    }
+
+    #[test]
+    fn broadcast_mentions_need_a_boundary_and_are_case_insensitive() {
+        assert!(text_mentions_broadcast("hey @all please read"));
+        assert!(text_mentions_broadcast("@Everyone"));
+        assert!(text_mentions_broadcast("ping @here!"));
+        assert!(!text_mentions_broadcast("mail me at all@example.com"));
+        assert!(!text_mentions_broadcast("@ally"));
+        assert!(!text_mentions_broadcast("nothing to see"));
+    }
+
+    #[test]
+    fn message_create_serializes_client_id_mentions_and_flags() {
+        let input = MessageCreate {
+            client_id: Some("client-1".to_owned()),
+            text: Some("hi @Anna".to_owned()),
+            media_ids: Vec::new(),
+            reply_to: None,
+            view_once: false,
+            poll: None,
+            thread_id: None,
+            mentions: vec!["p1".to_owned()],
+            mention_all: false,
+        };
+        let value = serde_json::to_value(&input).expect("json");
+        assert_eq!(value["client_id"], "client-1");
+        assert_eq!(value["mentions"], serde_json::json!(["p1"]));
+        assert!(value.get("mention_all").is_none());
     }
 }

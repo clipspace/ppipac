@@ -63,13 +63,23 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
 pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
     let mut report = SyncReport::default();
 
+    let upserted_ids: std::collections::HashSet<&str> =
+        sync.chats.iter().map(|chat| chat.id.as_str()).collect();
     for chat in &sync.chats {
         cache.upsert_chat(chat)?;
         report.chats += 1;
     }
     for message in &sync.messages {
+        if let Some(client_id) = message.client_id.as_deref() {
+            cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
+        }
         cache.upsert_message(message)?;
         report.messages += 1;
+    }
+    for deleted in &sync.deleted_chat_ids {
+        if !upserted_ids.contains(deleted.as_str()) {
+            cache.remove_chat(deleted)?;
+        }
     }
     for contact in &sync.contacts {
         cache.upsert_contact(contact)?;
@@ -94,6 +104,9 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
 pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
     match event {
         WsEvent::MessageNew(message) | WsEvent::MessageUpdated(message) => {
+            if let Some(client_id) = message.client_id.as_deref() {
+                cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
+            }
             cache.upsert_message(message)?;
             Ok(true)
         }
@@ -108,6 +121,10 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
         }
         WsEvent::ChatUpdated(chat) => {
             cache.upsert_chat(chat)?;
+            Ok(true)
+        }
+        WsEvent::ChatDeleted { chat_id, .. } => {
+            cache.remove_chat(chat_id)?;
             Ok(true)
         }
         WsEvent::Receipt {
@@ -176,10 +193,12 @@ pub fn optimistic_message(
     Message {
         id: format!("local-{}", Uuid::new_v4()),
         chat_id: chat_id.to_owned(),
+        client_id: None,
         sender_id: "you".to_owned(),
         direction: "outgoing".to_owned(),
         kind: "text".to_owned(),
         text: Some(text.to_owned()),
+        mentions: Vec::new(),
         media: None,
         timestamp: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         edited_at: None,
@@ -226,6 +245,13 @@ pub fn optimistic_message_in(
 /// Replace an optimistic row with the server's canonical message.
 pub fn reconcile_optimistic(cache: &Cache, local_id: &str, server_message: &Message) -> Result<()> {
     cache.remove_message(local_id)?;
+    if let Some(client_id) = server_message.client_id.as_deref() {
+        cache.remove_optimistic_for_client_id(
+            &server_message.chat_id,
+            client_id,
+            &server_message.id,
+        )?;
+    }
     cache.upsert_message(server_message)?;
     cache.refresh_chat_last(&server_message.chat_id)?;
     Ok(())
@@ -345,6 +371,9 @@ mod tests {
             unread_count: 0,
             archived: false,
             muted: false,
+            notification_level: crate::models::NotificationLevel::All,
+            muted_until: None,
+            native_polls: None,
             source: "whatsapp".to_owned(),
             account_id: None,
             last_message_preview: None,
@@ -356,10 +385,12 @@ mod tests {
         Message {
             id: id.to_owned(),
             chat_id: chat_id.to_owned(),
+            client_id: None,
             sender_id: "alice".to_owned(),
             direction: "incoming".to_owned(),
             kind: "text".to_owned(),
             text: Some(text.to_owned()),
+            mentions: Vec::new(),
             media: None,
             timestamp: timestamp.to_owned(),
             edited_at: None,
@@ -440,6 +471,7 @@ mod tests {
             whatsapp: None,
             cursor: Some("2026-12-02T18:01:00Z".to_owned()),
             has_more: false,
+            deleted_chat_ids: Vec::new(),
         };
         apply_sync(&cache, &sync).expect("sync");
         apply_sync(&cache, &sync).expect("sync again");
@@ -448,6 +480,71 @@ mod tests {
             cache.cursor().expect("cursor").as_deref(),
             Some("2026-12-02T18:01:00Z")
         );
+    }
+
+    #[test]
+    fn sync_removes_deleted_chats_and_their_messages() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("alias")).expect("chat");
+        cache.upsert_chat(&chat("canon")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "alias", "2026-12-02T18:00:00Z", "old"))
+            .expect("message");
+        let mut server = chat("canon");
+        server.title = "Survivor".to_owned();
+        let sync = SyncResponse {
+            chats: vec![server],
+            messages: Vec::new(),
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: Some("cursor-2".to_owned()),
+            has_more: false,
+            // Even if the server repeats an upserted id, upserts win.
+            deleted_chat_ids: vec!["alias".to_owned(), "canon".to_owned()],
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        assert!(cache.get_chat("alias").expect("chat").is_none());
+        assert!(cache
+            .load_all_messages("alias")
+            .expect("messages")
+            .is_empty());
+        let survivor = cache.get_chat("canon").expect("chat").expect("some");
+        assert_eq!(survivor.title, "Survivor");
+    }
+
+    #[test]
+    fn chat_deleted_ws_event_drops_cached_chat() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("alias")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "alias", "2026-12-02T18:00:00Z", "old"))
+            .expect("message");
+        let event = WsEvent::ChatDeleted {
+            chat_id: "alias".to_owned(),
+            canonical_chat_id: Some("canon".to_owned()),
+        };
+        assert!(apply_ws_event(&cache, &event).expect("apply"));
+        assert!(cache.get_chat("alias").expect("chat").is_none());
+        assert!(cache
+            .load_all_messages("alias")
+            .expect("messages")
+            .is_empty());
+    }
+
+    #[test]
+    fn ws_echo_reconciles_optimistic_by_client_id() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut local = optimistic_message("c1", "hello", None, false);
+        local.client_id = Some("client-1".to_owned());
+        cache.upsert_message(&local).expect("local");
+        let mut server = message("m1", "c1", "2026-12-02T18:00:01Z", "hello");
+        server.client_id = Some("client-1".to_owned());
+        apply_ws_event(&cache, &WsEvent::MessageNew(server)).expect("apply");
+        let messages = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "m1");
     }
 
     #[test]
