@@ -2218,6 +2218,22 @@ export const en = {
   "composer.pollUnavailableHint": "You can vote in existing polls, but this account cannot create one.",
   "media.imageConvertFailed": "The image could not be converted to JPEG.",
   "err.voteBridgeDownOther": "The connection to this source is down. Try again in a moment.",
+  "notifications.title": "Notifications",
+  "notifications.levelAll": "All messages",
+  "notifications.levelMentions": "Mentions only",
+  "notifications.levelNone": "No messages",
+  "notifications.levelAllHint": "Every message notifies you",
+  "notifications.levelMentionsHint": "Only mentions, @all and direct messages",
+  "notifications.levelNoneHint": "Silenced — no notifications or sounds",
+  "notifications.hint.mentionsOnlyLocal": "Saved in ppipac only — this platform can't do mentions-only.",
+  "notifications.hint.durationUnsupported": "Saved in ppipac only — this platform doesn't support that mute duration.",
+  "notifications.hint.unsupportedBotApi": "Saved in ppipac only — bot accounts can't change platform notifications.",
+  "notifications.hint.unsupportedApi": "Saved in ppipac only — this platform doesn't allow changing notifications.",
+  "notifications.hint.bridgeError": "Saved in ppipac, but the platform didn't apply it. Try again when the connection is back.",
+  "notifications.hint.platformDiffers": "The platform applied a different setting: {mode}.",
+  "notifications.hint.generic": "Saved in ppipac only — the platform didn't apply this notification level.",
+  "chat.mentions": "Mentions",
+  "details.mentionsSuffix": " · mentions only",
 } as const;
 
 export type TranslationKey = keyof typeof en;

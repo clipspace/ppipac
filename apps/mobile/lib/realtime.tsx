@@ -28,6 +28,7 @@ import { useAuth } from "./auth";
 import { clearAvatarFailures } from "./avatars";
 import { openChat } from "./chat-nav";
 import {
+  accountForChat,
   mergePollUpdate,
   normalizeAccount,
   normalizeChat,
@@ -35,6 +36,11 @@ import {
   normalizePoll,
 } from "./beta";
 import { messageSnippet } from "./format";
+import {
+  effectiveNotificationLevel,
+  shouldNotifyInApp,
+  type SelfMentionIdentity,
+} from "./notification-level";
 import {
   applyDeleted,
   applyMessageToChats,
@@ -71,7 +77,7 @@ import type {
   Poll,
   SyncPhase,
 } from "./types";
-import { patchAccountCache, upsertAccountCache } from "./use-beta";
+import { patchAccountCache, readAccounts, upsertAccountCache } from "./use-beta";
 
 interface TypingState {
   user_id: string;
@@ -279,23 +285,41 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               refetchType: "active",
             });
           }
-          // No foreground notice unless the chat is known to be unmuted: an
-          // unknown chat could be muted, and muted means no missed-message leak.
+          // No foreground notice unless the chat is known to allow it: an
+          // unknown chat could be muted, and muted means no missed-message
+          // leak. `mentions` mirrors the server's push gate (self mention,
+          // @all or a direct chat).
           if (
             message.direction === "incoming" &&
             message.chat_id !== activeChatRef.current &&
             AppState.currentState === "active" &&
-            Boolean(chat && !chat.muted)
+            chat
           ) {
-            notices.push({
-              kind: "set",
-              notice: {
-                chatId: message.chat_id,
-                title: chat?.title ?? translateCurrent("chat.newMessage"),
-                body: messageSnippet(message),
-                at: Date.now(),
-              },
-            });
+            const account = accountForChat(chat, readAccounts());
+            const identity: SelfMentionIdentity = {
+              username: user?.username ?? null,
+              ids: account?.remote_account_id
+                ? [account.remote_account_id]
+                : [],
+              names: account?.display_name ? [account.display_name] : [],
+            };
+            const whatsapp = queryClient.getQueryData<WhatsAppStatus>(
+              queryKeys.whatsapp,
+            );
+            if (whatsapp?.phone_number) {
+              identity.ids = [...(identity.ids ?? []), whatsapp.phone_number];
+            }
+            if (shouldNotifyInApp(chat, message, identity)) {
+              notices.push({
+                kind: "set",
+                notice: {
+                  chatId: message.chat_id,
+                  title: chat.title,
+                  body: messageSnippet(message),
+                  at: Date.now(),
+                },
+              });
+            }
           }
           if (cache || rows) scheduleQueryCacheSave();
           return;
@@ -380,7 +404,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           );
           if (chat?.id) {
             updateChat(chat);
-            if (chat.muted) {
+            // Clear a foreground notice only for a full mute; a mentions-only
+            // chat still keeps an already visible mention notice.
+            if (effectiveNotificationLevel(chat) === "none") {
               notices.push({ kind: "clear", chatId: chat.id });
             }
             scheduleQueryCacheSave();
@@ -752,7 +778,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
       }
     },
-    [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp],
+    [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp, user],
   );
 
   /* -------------------------------------------------------- event batching */

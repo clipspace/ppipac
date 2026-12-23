@@ -15,6 +15,7 @@ import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
+import { effectiveNotificationLevel } from "@/lib/notification-level";
 import { useI18n } from "@/lib/i18n";
 import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides, rowFrame, showsSourceBadge, tickInk, WHATSAPP_GREEN } from "@/lib/variant-style";
@@ -63,9 +64,12 @@ export const ChatRowItem = memo(function ChatRowItem({
 }: ChatRowItemProps) {
   const { t } = useI18n();
   const { chat, last_message } = row;
-  const muted = Boolean(chat.muted);
+  const level = effectiveNotificationLevel(chat);
+  const muted = level === "none";
+  const mentionsOnly = level === "mentions";
   // A muted chat reveals nothing missed: no unread styling, badge, dot, count
-  // or preview text. Its row reads as a quiet "Muted".
+  // or preview text. Its row reads as a quiet "Muted". Mentions-only chats
+  // keep unread/previews and show an honest "Mentions" chip.
   const unread = !muted && chat.unread_count > 0;
   const whatsapp = appearanceMode.id === "whatsapp";
   const unreadPlacement = variant["row.unreadPlacement"];
@@ -124,7 +128,7 @@ export const ChatRowItem = memo(function ChatRowItem({
     accountName ?? null,
     chat.kind === "channel" ? t("chat.channel") : null,
     chat.archived ? t("chat.archived") : null,
-    chat.muted ? t("chat.muted") : null,
+    muted ? t("chat.muted") : mentionsOnly ? t("chat.mentions") : null,
     snoozed && chat.snoozed_until
       ? t("chat.snoozedUntil", { time: formatDueTime(chat.snoozed_until) })
       : null,
@@ -208,6 +212,13 @@ export const ChatRowItem = memo(function ChatRowItem({
               {title}
             </AppText>
             {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
+            {mentionsOnly ? (
+              <View style={styles.mentionsChip}>
+                <AppText variant="micro" style={styles.mentionsChipText}>
+                  {t("chat.mentions")}
+                </AppText>
+              </View>
+            ) : null}
             {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}
             {starred ? <Icon name="star" size={12} color={colors.accent} /> : null}
             {time || dotUnderTime ? (
@@ -418,6 +429,16 @@ const styles = StyleSheet.create({
   previewSender: { fontFamily: fonts.uiSemibold },
   draft: { color: colors.accent },
   label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
+  mentionsChip: {
+    flexShrink: 0,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    backgroundColor: colors.raised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
+  },
+  mentionsChipText: { fontSize: 10, lineHeight: 13, color: colors.muted },
   unreadDot: { backgroundColor: badgeColor, flexShrink: 0 },
   unreadUnderTime: { position: "absolute", right: 0 },
 });

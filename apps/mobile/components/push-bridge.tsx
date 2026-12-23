@@ -51,7 +51,9 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
     if (action === NOTIFICATION_ACTIONS.markRead) {
       await api.markRead(chatId);
     } else if (action === NOTIFICATION_ACTIONS.mute) {
-      const updated = normalizeChat(await api.updateChat(chatId, { muted: true }));
+      const updated = normalizeChat(
+        await api.updateChat(chatId, { notification_level: "none" }),
+      );
       if (updated) {
         queryClient.setQueryData(queryKeys.chat(updated.id), updated);
         queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>

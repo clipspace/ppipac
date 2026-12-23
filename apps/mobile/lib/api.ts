@@ -30,7 +30,9 @@ import type {
   MediaResponse,
   Message,
   MessagePatch,
+  NotificationLevel,
   OkResponse,
+  PatchChatResponse,
   PreferencePatch,
   RegisterRequest,
   ReorderRulesRequest,
@@ -654,13 +656,14 @@ export const api = {
       title?: string;
       archived?: boolean;
       muted?: boolean;
+      notification_level?: NotificationLevel;
       pinned?: boolean;
       labels?: string[];
       draft?: string | null;
     },
-  ): Promise<Chat> =>
+  ): Promise<PatchChatResponse> =>
     guarded(() =>
-      requireClient().patch<Chat>(
+      requireClient().patch<PatchChatResponse>(
         `${API}/chats/${encodeURIComponent(chatId)}`,
         patch,
       ),

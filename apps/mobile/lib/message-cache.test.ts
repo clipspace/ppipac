@@ -159,6 +159,17 @@ describe("applyMessageToChats", () => {
     expect(next[0]!.last_message?.id).toBe("m-new");
   });
 
+  it("keeps unread and previews for mentions-only chats (not a full mute)", () => {
+    const rows = [
+      chatRow({ muted: false, notification_level: "mentions", unread_count: 2 }),
+    ];
+    const incoming = message("m-new", "2026-12-14T09:00:00.000Z");
+    const next = applyMessageToChats(rows, incoming, null);
+    expect(next[0]!.chat.unread_count).toBe(3);
+    expect(next[0]!.chat.last_message_preview).toBe("m-new");
+    expect(next[0]!.last_message?.id).toBe("m-new");
+  });
+
   it("does not bump unread again when the same event is replayed", () => {
     const incoming = message("m-new", "2026-12-14T09:00:00.000Z");
     const once = applyMessageToChats([chatRow()], incoming, null);

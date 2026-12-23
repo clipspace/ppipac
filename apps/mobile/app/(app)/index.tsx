@@ -23,6 +23,7 @@ import { AddAppsLauncher } from "@/components/add-apps";
 import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
 import { GenZPrompt } from "@/components/gen-z-prompt";
+import { NotificationLevelSheet } from "@/components/notification-level-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { TabSwipe } from "@/components/tab-swipe";
@@ -51,6 +52,10 @@ import {
   upsertChatRow,
 } from "@/lib/message-cache";
 import { offlineCopy, offlineEmptyCopy } from "@/lib/offline";
+import {
+  effectiveNotificationLevel,
+  notificationLevelLabelKey,
+} from "@/lib/notification-level";
 import {
   queryClient,
   queryKeys,
@@ -160,6 +165,7 @@ export default function ChatListScreen() {
   const [reloadToken, setReloadToken] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [actionRow, setActionRow] = useState<ChatRow | null>(null);
+  const [levelRow, setLevelRow] = useState<ChatRow | null>(null);
   const [snoozeRow, setSnoozeRow] = useState<ChatRow | null>(null);
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [leaveBusy, setLeaveBusy] = useState(false);
@@ -1034,6 +1040,35 @@ export default function ChatListScreen() {
               </AppText>
             </Pressable>
             <Rule />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const row = actionRow;
+                setActionRow(null);
+                if (row) setLevelRow(row);
+              }}
+              style={styles.actionRow}
+            >
+              <Icon
+                name={
+                  actionRow.chat &&
+                  effectiveNotificationLevel(actionRow.chat) === "none"
+                    ? "bellOff"
+                    : "bell"
+                }
+                size={18}
+                color={colors.ink}
+              />
+              <AppText variant="body">{t("notifications.title")}</AppText>
+              <AppText variant="meta" style={styles.actionValue}>
+                {t(
+                  notificationLevelLabelKey(
+                    effectiveNotificationLevel(actionRow.chat),
+                  ),
+                )}
+              </AppText>
+            </Pressable>
+            <Rule />
             {isSnoozed(actionRow.chat, nowMs) ? (
               <Pressable
                 accessibilityRole="button"
@@ -1118,6 +1153,16 @@ export default function ChatListScreen() {
         ) : null}
         {actionError ? <Notice tone="danger">{actionError}</Notice> : null}
       </Sheet>
+      <NotificationLevelSheet
+        visible={Boolean(levelRow)}
+        chat={
+          levelRow
+            ? (rows?.find((row) => row.chat.id === levelRow.chat.id)?.chat ??
+              levelRow.chat)
+            : null
+        }
+        onClose={() => setLevelRow(null)}
+      />
       <Sheet
         visible={addAppsOpen}
         onClose={() => setAddAppsOpen(false)}
@@ -1261,6 +1306,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     paddingHorizontal: 4,
   },
+  actionValue: { marginLeft: "auto" },
   /** WhatsApp's pencil FAB: 56 dp, 16 dp corners, brand green. */
   waFabWrap: {
     position: "absolute",

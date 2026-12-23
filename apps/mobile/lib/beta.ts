@@ -11,6 +11,7 @@ import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts
 
 import { normalizeCaptchaChallenge } from "./captcha";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
+import { isNotificationLevel } from "./notification-level";
 import {
   ownReactionEmoji,
   reactionEmojiKey,
@@ -1064,11 +1065,23 @@ export function normalizeChat(input: unknown): BetaChat | null {
   if (!input || typeof input !== "object") return null;
   const record = input as Record<string, unknown>;
   if (typeof record.id !== "string" || typeof record.title !== "string") return null;
-  const chat = record as unknown as Chat;
+  // PATCH responses flatten `mute_result` next to the chat fields. Keep every
+  // unknown chat field forward-compatible, but do not let the transport-only
+  // result leak into the cached chat object.
+  const { mute_result: _muteResult, ...fields } = record;
+  const chat = fields as unknown as Chat;
+  // Older servers omit `notification_level`; derive the level from the
+  // effective mute boolean they still send so mentions/mute semantics survive.
+  const notification_level = isNotificationLevel(fields.notification_level)
+    ? fields.notification_level
+    : fields.muted === true
+      ? "none"
+      : "all";
   return {
     ...chat,
     source: normalizeSource(record.source),
     account_id: stringOrNull(record.account_id),
+    notification_level,
   };
 }
 

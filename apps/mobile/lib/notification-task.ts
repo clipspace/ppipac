@@ -200,7 +200,7 @@ export async function runBackgroundNotificationResponse(
           break;
         case "mute":
           try {
-            await api.updateChat(step.chatId, { muted: true });
+            await api.updateChat(step.chatId, { notification_level: "none" });
             await dismissChatNotification(step.chatId);
           } catch {
             // Locked/offline: nothing was changed.

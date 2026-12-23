@@ -5,7 +5,7 @@ import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
-import type { BetaChat, ChatRow } from "@/lib/types";
+import type { BetaChat } from "@/lib/types";
 import {
   accountForChat,
   accountStatusLabel,
@@ -14,7 +14,6 @@ import {
   groupMemberActions,
   groupSelfIds,
   isGroupAdminRole,
-  normalizeChat,
   sourceLabel,
   type ChatGroupState,
   type GroupMemberAction,
@@ -35,9 +34,8 @@ import {
 } from "@/lib/appearance-extras";
 import { pickImages } from "@/lib/media";
 import { api, describeError } from "@/lib/api";
-import { upsertChatRow } from "@/lib/message-cache";
+import { effectiveNotificationLevel } from "@/lib/notification-level";
 import { offlineCopy } from "@/lib/offline";
-import { dismissChatNotification } from "@/lib/push";
 import { useOffline } from "@/lib/use-offline";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -47,6 +45,7 @@ import { ChatAvatar, SenderAvatar } from "./chat-avatar";
 import { ChatMediaTab } from "./chat-media-tab";
 import { Icon, type IconName } from "./ui/icons";
 import { MemberSheet, memberName, memberRoleLabel } from "./member-sheet";
+import { NotificationLevelSheet } from "./notification-level-sheet";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
 import { SettingsRow, SettingsSwitchRow, RowList } from "./ui/settings-row";
@@ -176,9 +175,10 @@ export function DetailsSheet({
   const { prefs, toggleStar, setPin, setLabels } = useChatPrefs();
   const local = chat ? (prefs[chat.id] ?? {}) : {};
   const pinned = Boolean(local.pinned || chat?.pinned);
+  const notificationLevel = chat ? effectiveNotificationLevel(chat) : "all";
   const [labelDraft, setLabelDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<DetailsTab>("members");
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [levelOpen, setLevelOpen] = useState(false);
   /** The member whose contact sheet is open, if any. */
   const [member, setMember] = useState<ChatParticipant | null>(null);
   /** The member whose admin menu is expanded inline, if any. */
@@ -222,7 +222,7 @@ export function DetailsSheet({
   useEffect(() => {
     setLabelDraft(null);
     setTab("members");
-    setActionError(null);
+    setLevelOpen(false);
     setMember(null);
     setMemberMenu(null);
     setNameDraft(null);
@@ -333,33 +333,6 @@ export function DetailsSheet({
       b.name ?? b.phone_number ?? b.id,
     );
   });
-
-  function toggleMute() {
-    if (!chat) return;
-    // The server owns the mute flag; the line appears under the actions, in
-    // this sheet, instead of a silent no-op.
-    if (offline) {
-      setActionError(offlineCopy("mute"));
-      return;
-    }
-    setActionError(null);
-    const nextMuted = !chat.muted;
-    void api
-      .updateChat(chat.id, { muted: nextMuted })
-      .then((raw) => {
-        const updated = normalizeChat(raw);
-        if (updated) {
-          queryClient.setQueryData(queryKeys.chat(updated.id), updated);
-          queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
-            current ? upsertChatRow(current, updated) : current,
-          );
-        }
-        if (nextMuted) void dismissChatNotification(chat.id);
-      })
-      .catch(() => {
-        // The sheet stays usable offline; the next sync corrects the flag.
-      });
-  }
 
   /** Run one admin call, refresh the sheet's members and report failures. */
   async function runGroupAction(
@@ -525,10 +498,16 @@ export function DetailsSheet({
             />
           ) : null}
           <ProfileAction
-            icon="bell"
-            label={chat?.muted ? t("details.unmute") : t("details.mute")}
-            tone={chat?.muted ? colors.accent : colors.text}
-            onPress={toggleMute}
+            icon={notificationLevel === "none" ? "bellOff" : "bell"}
+            label={
+              notificationLevel === "mentions"
+                ? t("chat.mentions")
+                : notificationLevel === "none"
+                  ? t("chat.muted")
+                  : t("notifications.title")
+            }
+            tone={notificationLevel === "all" ? colors.text : colors.accent}
+            onPress={() => setLevelOpen(true)}
           />
           {onExport ? (
             <ProfileAction
@@ -538,12 +517,6 @@ export function DetailsSheet({
             />
           ) : null}
         </View>
-
-        {actionError ? (
-          <View style={styles.actionNotice}>
-            <Notice tone="offline">{actionError}</Notice>
-          </View>
-        ) : null}
 
         <View style={styles.tabs}>
           {tabItems.map(([id, label]) => {
@@ -910,7 +883,11 @@ export function DetailsSheet({
                       { count: chat.unread_count },
                     )
                   : t("details.noUnread")}
-                {chat?.muted ? t("details.mutedSuffix") : ""}
+                {chat && notificationLevel === "none"
+                  ? t("details.mutedSuffix")
+                  : chat && notificationLevel === "mentions"
+                    ? t("details.mentionsSuffix")
+                    : ""}
                 {chat?.archived ? t("details.archivedSuffix") : ""}
               </InfoLine>
               <RowList>
@@ -1050,6 +1027,14 @@ export function DetailsSheet({
         )}
 
         {chat ? (
+          <NotificationLevelSheet
+            visible={levelOpen}
+            chat={chat}
+            onClose={() => setLevelOpen(false)}
+          />
+        ) : null}
+
+        {chat ? (
           <MemberSheet
             chatId={chat.id}
             participant={member}
@@ -1074,7 +1059,6 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   action: { alignItems: "center", gap: 6, width: 74 },
-  actionNotice: { paddingHorizontal: 18, paddingTop: 10 },
   actionCircle: {
     width: 52,
     height: 52,
