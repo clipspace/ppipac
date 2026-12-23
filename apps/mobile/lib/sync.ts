@@ -5,7 +5,7 @@
 
 import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
 
-import { api, isNotFound } from "./api";
+import { api, getSessionGeneration, isNotFound } from "./api";
 import { normalizeAccounts, normalizeChat, normalizeMessage } from "./beta";
 import { pruneMediaCacheOnce } from "./media-cache-gc";
 import {
@@ -15,7 +15,7 @@ import {
   upsertChatRow,
   withoutDeletedChats,
 } from "./message-cache";
-import { queryClient, queryKeys } from "./query";
+import { invalidateChatMedia, queryClient, queryKeys } from "./query";
 import { readSyncCursor, writeSyncCursor } from "./settings";
 import { SYNC_MAX_PAGES, SYNC_MESSAGE_BUDGET } from "./sync-params";
 import type { BetaChat, BetaMessage, BootstrapPayload, ChatRow, SyncPayload } from "./types";
@@ -77,21 +77,45 @@ function mergeDeltaMessages(payload: SyncPayload): void {
   }
 }
 
-let bootstrapInFlight: Promise<BootstrapPayload | null> | null = null;
+interface InFlight<T> {
+  generation: number;
+  promise: Promise<T>;
+}
+
+/**
+ * A result may only touch the query cache while the session that started the
+ * request is still current. Logout/account/server changes bump the generation
+ * and orphan every older promise.
+ */
+function isCurrentSession(generation: number): boolean {
+  return generation === getSessionGeneration();
+}
+
+let bootstrapInFlight: InFlight<BootstrapPayload | null> | null = null;
 
 export function bootstrapAll(): Promise<BootstrapPayload | null> {
-  if (bootstrapInFlight) return bootstrapInFlight;
-  const task = runBootstrap().finally(() => {
-    if (bootstrapInFlight === task) bootstrapInFlight = null;
+  const generation = getSessionGeneration();
+  if (
+    bootstrapInFlight &&
+    bootstrapInFlight.generation === generation
+  ) {
+    return bootstrapInFlight.promise;
+  }
+  const run = {} as InFlight<BootstrapPayload | null>;
+  const task = runBootstrap(generation).finally(() => {
+    if (bootstrapInFlight === run) bootstrapInFlight = null;
   });
-  bootstrapInFlight = task;
+  run.generation = generation;
+  run.promise = task;
+  bootstrapInFlight = run;
   return task;
 }
 
-async function runBootstrap(): Promise<BootstrapPayload | null> {
+async function runBootstrap(generation: number): Promise<BootstrapPayload | null> {
   void pruneMediaCacheOnce().catch(() => undefined);
   try {
     const payload = await api.bootstrap();
+    if (!isCurrentSession(generation)) return null;
     const chats = normalizeChatRows(payload.chats);
     // Only the derived chat rows are stored; the envelope used to be cached
     // under `bootstrap` as well, duplicating the whole inbox on disk.
@@ -104,12 +128,14 @@ async function runBootstrap(): Promise<BootstrapPayload | null> {
   } catch (error) {
     if (!isNotFound(error)) throw error;
   }
+  if (!isCurrentSession(generation)) return null;
 
   // Older servers: two cheap reads instead of the fast endpoint.
   const [chatsResponse, whatsapp] = await Promise.all([
     api.chats(),
     api.whatsappStatus().catch(() => null),
   ]);
+  if (!isCurrentSession(generation)) return null;
   const chats = normalizeChatRows(chatsResponse.chats);
   queryClient.setQueryData(queryKeys.chats, chats);
   setWhatsapp(whatsapp);
@@ -117,19 +143,43 @@ async function runBootstrap(): Promise<BootstrapPayload | null> {
   return null;
 }
 
-let syncInFlight: Promise<boolean> | null = null;
+let syncInFlight: InFlight<boolean> | null = null;
+let syncPending = false;
 
 export function syncDelta(): Promise<boolean> {
-  if (syncInFlight) return syncInFlight;
-  const task = runSyncDelta().finally(() => {
-    if (syncInFlight === task) syncInFlight = null;
+  const generation = getSessionGeneration();
+  if (syncInFlight && syncInFlight.generation === generation) {
+    // A delta is already running for this session. Mark a follow-up so a
+    // message/reconnect event that arrives mid-sync is not dropped.
+    syncPending = true;
+    return syncInFlight.promise;
+  }
+  const run = {} as InFlight<boolean>;
+  const task = runSyncQueue(generation).finally(() => {
+    if (syncInFlight === run) {
+      syncInFlight = null;
+      syncPending = false;
+    }
   });
-  syncInFlight = task;
+  run.generation = generation;
+  run.promise = task;
+  syncInFlight = run;
   return task;
 }
 
-async function runSyncDelta(): Promise<boolean> {
+async function runSyncQueue(generation: number): Promise<boolean> {
+  let applied = false;
+  do {
+    syncPending = false;
+    const result = await runSyncDelta(generation);
+    applied = applied || result;
+  } while (syncPending && isCurrentSession(generation));
+  return applied;
+}
+
+async function runSyncDelta(generation: number): Promise<boolean> {
   const since = await readSyncCursor();
+  if (!isCurrentSession(generation)) return false;
   if (!since) {
     await bootstrapAll();
     return false;
@@ -139,11 +189,14 @@ async function runSyncDelta(): Promise<boolean> {
   let applied = false;
   let received = 0;
   for (let page = 0; page < SYNC_MAX_PAGES; page += 1) {
+    if (!isCurrentSession(generation)) return false;
     let payload: SyncPayload;
     try {
       payload = await api.sync(cursor);
     } catch (error) {
+      if (!isCurrentSession(generation)) return false;
       if (!isNotFound(error)) throw error;
+      if (!isCurrentSession(generation)) return false;
       // The server does not support /sync yet. Revalidate active views.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.chats }),
@@ -155,6 +208,9 @@ async function runSyncDelta(): Promise<boolean> {
       ]);
       return false;
     }
+    // A logout/account switch happened while the request was in flight: the
+    // response belongs to the old session and must never reach the cache.
+    if (!isCurrentSession(generation)) return false;
 
     // Drop tombstones first: a row that also appears in `chats` (server keeps
     // the sets disjoint, but an older server may not) is re-added below.
@@ -166,6 +222,12 @@ async function runSyncDelta(): Promise<boolean> {
     setAccounts(payload.accounts);
     applied = true;
     received += payload.messages?.length ?? 0;
+    if (
+      (payload.messages?.length ?? 0) > 0 ||
+      (payload.deleted_chat_ids?.length ?? 0) > 0
+    ) {
+      invalidateChatMedia();
+    }
 
     if (payload.cursor) {
       cursor = payload.cursor;

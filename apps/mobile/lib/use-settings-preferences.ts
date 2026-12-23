@@ -17,6 +17,7 @@ import {
 } from "@ppipac/contracts";
 
 import { api, isMissingEndpoint } from "./api";
+import { noteAutoSaveSetting } from "./auto-save";
 import { setGenZMode } from "./gen-z";
 import { preferencePatch } from "./preferences";
 import { queryClient, queryKeys } from "./query";
@@ -62,6 +63,10 @@ export function useSettingsPreferences(): SettingsPreferences {
       }
       const previous = current[key];
       const patch: PreferencePatch = preferencePatch(key, value);
+      if (key === "media.save_to_device") {
+        // A toggle is an explicit retry signal after a denied gallery permission.
+        noteAutoSaveSetting(value === true);
+      }
 
       // The switch moves immediately; a failure puts the previous value back.
       queryClient.setQueryData<UserPreferences>(queryKeys.preferences, {

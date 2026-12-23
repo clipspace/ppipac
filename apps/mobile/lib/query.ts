@@ -47,7 +47,20 @@ export const queryKeys = {
   scheduled: ["scheduled"] as const,
   reminders: ["reminders"] as const,
   preferences: ["preferences"] as const,
+  /** Prefix for every Media tab page/filter of one chat. */
+  chatMedia: (chatId: string) => ["chat-media", chatId] as const,
 };
+
+/**
+ * Mark the Media tab stale after a send or a new/deleted message. Active tabs
+ * refetch immediately; closed tabs refetch on their next mount instead of
+ * serving the old 60-second snapshot.
+ */
+export function invalidateChatMedia(chatId?: string): void {
+  void queryClient.invalidateQueries({
+    queryKey: chatId ? queryKeys.chatMedia(chatId) : ["chat-media"],
+  });
+}
 
 export const queryClient = new QueryClient({
   defaultOptions: {

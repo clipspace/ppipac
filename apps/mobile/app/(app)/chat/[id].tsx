@@ -132,6 +132,7 @@ import {
   type OptimisticMediaHint,
 } from "@/lib/optimistic-message";
 import {
+  invalidateChatMedia,
   queryClient,
   queryKeys,
   useCachedData,
@@ -825,10 +826,11 @@ export default function ConversationScreen() {
       });
   }, [auth.status, chatId]);
 
+  const messagesFetching = messagesQuery.isFetching;
   useEffect(() => {
     if (!staleHeadKey) return;
     refreshNewestPage();
-  }, [staleHeadKey, refreshNewestPage]);
+  }, [staleHeadKey, refreshNewestPage, messagesFetching]);
 
   const flatMessages = useMemo(
     () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
@@ -1602,6 +1604,7 @@ export default function ConversationScreen() {
             );
           }
           rememberChatMessage(saved);
+          invalidateChatMedia(chatId);
           return saved;
         })
         .catch((cause: unknown) => {
@@ -1791,6 +1794,7 @@ export default function ConversationScreen() {
       void api
         .sendMessage(chatId, body)
         .then((saved) => {
+          invalidateChatMedia(chatId);
           if (captionTarget) {
             // The server answers with the refreshed media row, not the caption.
             // Fetch the caption by id so a no-op resume (already sent) cannot
@@ -1952,6 +1956,7 @@ export default function ConversationScreen() {
       // The action sheet catches this and shows it beside the delete buttons.
       if (offline) throw new Error(offlineCopy("delete"));
       const saved = await api.deleteMessage(message.id, forEveryone);
+      invalidateChatMedia(chatId);
       if (!forEveryone && message.deleted) {
         // A tombstone deleted for me is hidden, not re-tombstoned: drop it
         // from the log and let the chat row come from the server's update.
@@ -2219,6 +2224,7 @@ export default function ConversationScreen() {
             ),
           );
           rememberChatMessage(saved);
+          invalidateChatMedia(chatId);
         })
         .catch((cause: unknown) => {
           const data = readMessagePages(

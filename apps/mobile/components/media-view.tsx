@@ -29,7 +29,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
 import { afterGesture, closeAction, closeDecision } from "@/lib/close-guard";
-import { shouldSaveIncomingToDevice } from "@/lib/data-saver";
+import {
+  saveIncomingMediaToDevice,
+  shouldPrepareAutoSave,
+} from "@/lib/auto-save";
 import {
   useAutoDownloadAllowed,
   useSaveToDeviceEnabled,
@@ -217,6 +220,7 @@ function ViewerMediaSurface({
   const media = message.media!;
   const isVideo = media.kind === "video";
   const keepViewOnce = usePreferences()["archive.keep_view_once"] !== false;
+  const saveToDevice = useSaveToDeviceEnabled();
 
   const viewOnce = Boolean(message.view_once || media.view_once);
   const alreadyViewed = Boolean(message.viewed_at || media.viewed_at);
@@ -408,6 +412,14 @@ function ViewerMediaSurface({
       },
     })
       .then((uri) => {
+        // A neighbour video downloaded by swiping is received media too:
+        // copy it to the gallery in the background without delaying playback.
+        void saveIncomingMediaToDevice({
+          message,
+          media,
+          uri,
+          enabled: saveToDevice,
+        });
         if (!alive) return;
         // Swapping the loading surface for the player mid-gesture would tear
         // down the gesture detector under the finger; wait for rest instead.
@@ -446,9 +458,39 @@ function ViewerMediaSurface({
     isCurrent,
     isVideo,
     media,
+    message,
     revealArchived,
+    saveToDevice,
     videoUri,
     t,
+  ]);
+
+  // A photo opened in the viewer (including one swiped to from the queue) is
+  // streamed by expo-image, so with save-to-device on we fetch the original
+  // bytes in the background and copy them to the gallery. The viewer opens
+  // immediately; nothing here blocks the render.
+  useEffect(() => {
+    if (isVideo || !isCurrent || !active) return;
+    if (!shouldPrepareAutoSave(saveToDevice, message, media)) return;
+    void downloadMedia(media, { reveal: request.reveal, open: request.open })
+      .then((uri) => {
+        void saveIncomingMediaToDevice({
+          message,
+          media,
+          uri,
+          enabled: saveToDevice,
+        });
+      })
+      .catch(() => undefined);
+  }, [
+    active,
+    isCurrent,
+    isVideo,
+    media,
+    message,
+    request.open,
+    request.reveal,
+    saveToDevice,
   ]);
 
   const poster = viewOnce
@@ -648,10 +690,8 @@ function MediaViewBody({
   const visible = useVideoInViewport(message.id);
   const autoDownloadAllowed = useAutoDownloadAllowed();
   const saveToDevice = useSaveToDeviceEnabled();
-  const autoSaveToDevice = shouldSaveIncomingToDevice(saveToDevice, message);
   const [manualLoad, setManualLoad] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
-  const autoSavedRef = useRef(false);
   const inlineAllowed = manualLoad || (autoDownloadAllowed && visible);
   const posterIsVideo = media?.kind === "video";
   const { width: screenWidth } = useWindowDimensions();
@@ -1278,24 +1318,13 @@ function MediaViewBody({
           if (request.open) void discardMediaDownload(uri);
           return;
         }
-        if (
-          autoSaveToDevice &&
-          Platform.OS !== "web" &&
-          !autoSavedRef.current &&
-          (media!.kind === "image" || media!.kind === "video")
-        ) {
-          autoSavedRef.current = true;
-          try {
-            await savePhotoFile(uri, {
-              dialogTitle: t("media.saveKind", {
-                kind: t(mediaKindKey(media!.kind)).toLowerCase(),
-              }),
-              mimeType: media!.mime_type,
-            });
-          } catch {
-            // An opt-in background copy must not block opening the media.
-          }
-        }
+        // An opt-in background copy must not block opening the media.
+        void saveIncomingMediaToDevice({
+          message,
+          media: media!,
+          uri,
+          enabled: saveToDevice,
+        });
         if (request.open) {
           oneShotUris.current.add(uri);
           oneShotUri = uri;

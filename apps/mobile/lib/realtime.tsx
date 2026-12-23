@@ -53,7 +53,12 @@ import {
   readMessagePages,
   removeMessage,
 } from "./message-cache";
-import { queryClient, queryKeys, scheduleQueryCacheSave } from "./query";
+import {
+  invalidateChatMedia,
+  queryClient,
+  queryKeys,
+  scheduleQueryCacheSave,
+} from "./query";
 import {
   applyNoticeOps,
   coalesceRealtimeEvents,
@@ -250,6 +255,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (!message?.id) return;
           const key = `new:${message.id}`;
           if (seenRef.current.has(key)) return;
+          invalidateChatMedia(message.chat_id);
 
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(message.chat_id)),
@@ -372,6 +378,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             deleted_reason: string | null;
           } | null;
           if (!event?.message_id) return;
+          invalidateChatMedia(event.chat_id);
           // A tombstone hidden for me is removed, not re-tombstoned: it must
           // not come back as "Message deleted" on the next render.
           const hidden = event.deleted_reason === "hidden_locally";

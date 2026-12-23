@@ -14,9 +14,13 @@ import {
   linkPreviewFailureRemaining,
   linkPreviewImageSource,
 } from "@/lib/link-preview-client";
+import { autoDownloadAllowed, shouldAutoLoadLinkPreview } from "@/lib/data-saver";
 import { colors, fonts, radius, rules } from "@/lib/theme";
 import { useI18n } from "@/lib/i18n";
-import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
+import {
+  useAutoDownloadPolicy,
+  useNetworkSnapshot,
+} from "@/lib/use-auto-download";
 
 const CARD_WIDTH = 236;
 const IMAGE_ASPECT_RATIO = 16 / 9;
@@ -37,6 +41,14 @@ function hostLabel(preview: LinkPreview): string {
     return new URL(preview.final_url || preview.url).hostname.replace(/^www\./i, "");
   } catch {
     return preview.url;
+  }
+}
+
+function hostFromUrl(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return rawUrl;
   }
 }
 
@@ -68,7 +80,14 @@ function LinkPreviewCardInner({
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
-  const autoDownload = useAutoDownloadAllowed();
+  const policy = useAutoDownloadPolicy();
+  const network = useNetworkSnapshot();
+  const autoDownload = autoDownloadAllowed(policy, network);
+  const [manualLoad, setManualLoad] = useState(false);
+  const allowFetch = shouldAutoLoadLinkPreview(policy, network, {
+    visible: inViewport,
+    manual: manualLoad,
+  });
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
     getCachedLinkPreview(url),
   );
@@ -77,7 +96,7 @@ function LinkPreviewCardInner({
   const [faviconFailed, setFaviconFailed] = useState(false);
 
   useEffect(() => {
-    if (!inViewport || preview || failed) return;
+    if (!allowFetch || preview || failed) return;
     const controller = new AbortController();
     let mounted = true;
     fetchLinkPreview(url, controller.signal)
@@ -94,7 +113,7 @@ function LinkPreviewCardInner({
       mounted = false;
       controller.abort();
     };
-  }, [inViewport, preview, failed, url]);
+  }, [allowFetch, preview, failed, url]);
 
   // While the failure cooldown runs the card stays hidden; once it expires
   // (and the row is still visible), clear the flag so the preview retries.
@@ -118,16 +137,67 @@ function LinkPreviewCardInner({
   );
   const faviconSource = useMemo(
     () =>
-      faviconFailed || !preview?.favicon_url
+      faviconFailed || !autoDownload || !preview?.favicon_url
         ? null
         : linkPreviewImageSource(preview.favicon_url),
-    [faviconFailed, preview],
+    [autoDownload, faviconFailed, preview],
   );
 
   if (failed) return null;
   const width = Math.max(80, Math.min(CARD_WIDTH, maxWidth));
   if (!preview) {
-    return inViewport ? <PreviewSkeleton width={width} /> : null;
+    if (!inViewport) return null;
+    if (!allowFetch) {
+      // Data saver blocks the metadata request, but the link itself still
+      // renders as a plain URL card; tapping it explicitly asks for the preview.
+      const host = hostFromUrl(url);
+      return (
+        <Pressable
+          onPress={() => setManualLoad(true)}
+          onLongPress={onLongPress}
+          delayLongPress={350}
+          accessibilityRole="link"
+          accessibilityLabel={t("a11y.linkPreviewOpen", { title: url })}
+          accessibilityHint={t("a11y.linkPreviewHint")}
+          style={({ pressed }) => [
+            styles.card,
+            { width },
+            pressed ? styles.pressed : null,
+          ]}
+        >
+          <View style={styles.body}>
+            <View style={styles.siteRow}>
+              <View style={styles.faviconFallback}>
+                <AppText
+                  variant="micro"
+                  color={colors.text}
+                  style={styles.faviconLetter}
+                >
+                  {host.trim().slice(0, 1).toUpperCase() || "•"}
+                </AppText>
+              </View>
+              <AppText
+                variant="micro"
+                color={colors.muted}
+                numberOfLines={1}
+                style={styles.siteName}
+              >
+                {host}
+              </AppText>
+            </View>
+            <AppText
+              variant="body"
+              color={colors.text}
+              numberOfLines={2}
+              style={styles.title}
+            >
+              {url}
+            </AppText>
+          </View>
+        </Pressable>
+      );
+    }
+    return <PreviewSkeleton width={width} />;
   }
 
   const hasMetadata = Boolean(

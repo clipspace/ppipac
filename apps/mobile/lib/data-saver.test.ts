@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   autoDownloadAllowed,
   normalizeAutoDownload,
+  shouldAutoLoadLinkPreview,
   shouldAutoLoadMedia,
   shouldSaveIncomingToDevice,
 } from "./data-saver";
@@ -57,6 +58,41 @@ describe("shouldAutoLoadMedia", () => {
     expect(
       shouldAutoLoadMedia("never", "wifi", { visible: true }),
     ).toBe(false);
+  });
+});
+
+describe("shouldAutoLoadLinkPreview", () => {
+  it("blocks automatic metadata fetches for never and metered wifi policy", () => {
+    expect(
+      shouldAutoLoadLinkPreview("never", "wifi", { visible: true }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadLinkPreview("wifi", "cellular", { visible: true }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadLinkPreview("wifi", "unknown", { visible: true }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadLinkPreview("always", "cellular", { visible: true }),
+    ).toBe(true);
+  });
+
+  it("waits for visibility, but an explicit tap bypasses the policy", () => {
+    expect(
+      shouldAutoLoadLinkPreview("wifi", "wifi", { visible: false }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadLinkPreview("never", "wifi", {
+        visible: true,
+        manual: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoLoadLinkPreview("wifi", "cellular", {
+        visible: false,
+        manual: true,
+      }),
+    ).toBe(true);
   });
 });
 

@@ -51,6 +51,20 @@ export function shouldAutoLoadMedia(
   return autoDownloadAllowed(policy, network);
 }
 
+/**
+ * Whether link-preview metadata (and its favicon/image) may be fetched
+ * automatically on this connection. An explicit tap (`manual`) overrides the
+ * policy, while automatic fetches need both the data-saver gate and a visible
+ * row so scrolling past links does not spend mobile data.
+ */
+export function shouldAutoLoadLinkPreview(
+  policy: AutoDownloadPolicy,
+  network: UpdateNetwork,
+  options: { visible?: boolean; manual?: boolean } = {},
+): boolean {
+  return shouldAutoLoadMedia(policy, network, options);
+}
+
 export interface SaveToDeviceMessageLike {
   direction?: string | null;
   kind?: string | null;

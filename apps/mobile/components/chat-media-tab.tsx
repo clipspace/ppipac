@@ -46,6 +46,7 @@ import {
   formatFullTimestamp,
 } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { queryKeys } from "@/lib/query";
 import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -210,7 +211,7 @@ export function ChatMediaTab({
   const reduced = useReducedMotion() ?? false;
 
   const query = useInfiniteQuery({
-    queryKey: ["chat-media", chatId, filter],
+    queryKey: [...queryKeys.chatMedia(chatId), filter],
     queryFn: ({ pageParam }) =>
       api.chatMedia(chatId, {
         kind: filter,

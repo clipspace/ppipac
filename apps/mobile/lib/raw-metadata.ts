@@ -21,9 +21,14 @@ export const RAW_METADATA_KEYS = [
   "caption_of",
   // failed send detail (lib/send-error.ts)
   "send_error",
+  // failed SMS send detail (server sms_error in raw_metadata)
+  "sms_error",
   // media placeholder copy (lib/beta.ts mediaUnavailableText)
   "media_unavailable_reason",
   "media_unavailable_size",
+  // contract-documented caption/forward metadata, kept for future readers
+  "forwarded_from",
+  "mention_jids",
   // group-wide mention (lib/notification-level.ts)
   "mention_all",
   // call rows (lib/call-message.ts)

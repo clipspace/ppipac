@@ -46,8 +46,12 @@ import {
   getCachedLinkPreview,
   linkPreviewImageSource,
 } from "@/lib/link-preview-client";
+import { autoDownloadAllowed, shouldAutoLoadLinkPreview } from "@/lib/data-saver";
 import { colors, fonts, radius, rules, space } from "@/lib/theme";
-import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
+import {
+  useAutoDownloadPolicy,
+  useNetworkSnapshot,
+} from "@/lib/use-auto-download";
 import { useAccounts } from "@/lib/use-beta";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
 
@@ -285,7 +289,9 @@ export function InstagramReelCard({
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
-  const autoDownload = useAutoDownloadAllowed();
+  const policy = useAutoDownloadPolicy();
+  const network = useNetworkSnapshot();
+  const autoDownload = autoDownloadAllowed(policy, network);
   const screenFocused = useIsFocused();
   const { accounts } = useAccounts();
   const account = useMemo(() => pickInstagramAccount(accounts), [accounts]);
@@ -294,8 +300,13 @@ export function InstagramReelCard({
     getCachedLinkPreview(url),
   );
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [manualPreview, setManualPreview] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
+  const allowPreviewFetch = shouldAutoLoadLinkPreview(policy, network, {
+    visible: inViewport,
+    manual: manualPreview,
+  });
 
   const [phase, setPhase] = useState<"idle" | "loading" | "error" | "ready">(
     "idle",
@@ -309,7 +320,7 @@ export function InstagramReelCard({
   const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!inViewport || preview || previewFailed) return;
+    if (!allowPreviewFetch || preview || previewFailed) return;
     const controller = new AbortController();
     let mounted = true;
     fetchLinkPreview(url, controller.signal)
@@ -325,7 +336,7 @@ export function InstagramReelCard({
       mounted = false;
       controller.abort();
     };
-  }, [inViewport, preview, previewFailed, url]);
+  }, [allowPreviewFetch, preview, previewFailed, url]);
 
   useEffect(
     () => () => {
@@ -382,19 +393,29 @@ export function InstagramReelCard({
 
   const faviconSource = useMemo(
     () =>
-      faviconFailed || !preview?.favicon_url
+      faviconFailed || !autoDownload || !preview?.favicon_url
         ? null
         : linkPreviewImageSource(preview.favicon_url),
-    [faviconFailed, preview],
+    [autoDownload, faviconFailed, preview],
   );
 
   const width = Math.max(80, Math.min(CARD_WIDTH, maxWidth));
+  let basicHost = url;
+  try {
+    basicHost = new URL(url).hostname.replace(/^www\./i, "") || url;
+  } catch {
+    basicHost = url;
+  }
   const siteName = media
     ? `@${media.author}`
-    : (preview?.site_name ?? "Instagram");
+    : (preview?.site_name ?? basicHost);
   const title =
     preview?.title ??
-    (media?.caption.trim() ? media.caption.trim() : siteName);
+    (media?.caption.trim()
+      ? media.caption.trim()
+      : preview
+        ? siteName
+        : url);
   const mediaCaption = media?.caption.trim() ?? "";
   const description =
     mediaCaption && mediaCaption !== title
@@ -432,6 +453,7 @@ export function InstagramReelCard({
 
   const onPosterPress = () => {
     if (phase === "loading") return;
+    if (phase === "idle" || phase === "error") setManualPreview(true);
     if (phase === "error") {
       start();
       return;
@@ -550,6 +572,7 @@ export function InstagramReelCard({
         onPress={() => {
           if (phase === "loading") return;
           if (phase === "idle" || phase === "error") {
+            setManualPreview(true);
             start();
             return;
           }

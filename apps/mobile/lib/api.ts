@@ -126,10 +126,21 @@ const API = "/api/v1";
 let client: ApiClient | null = null;
 let token: string | null = null;
 let baseUrl: string | null = null;
+/**
+ * Bumped whenever the authenticated session changes (token, logout, server).
+ * Async work such as bootstrap/sync captures it and discards results that
+ * belong to an earlier account instead of writing them into the new cache.
+ */
+let sessionGeneration = 0;
 let onUnauthorized: (() => void) | null = null;
 let onLocked: (() => void) | null = null;
 
+export function getSessionGeneration(): number {
+  return sessionGeneration;
+}
+
 export function setApiToken(next: string | null): void {
+  if (next !== token) sessionGeneration += 1;
   token = next;
 }
 
@@ -138,7 +149,9 @@ export function getApiToken(): string | null {
 }
 
 export function setApiBaseUrl(next: string): void {
-  baseUrl = next.replace(/\/+$/, "");
+  const normalized = next.replace(/\/+$/, "");
+  if (normalized !== baseUrl) sessionGeneration += 1;
+  baseUrl = normalized;
   client = new ApiClient({
     baseUrl,
     getToken: () => token,
