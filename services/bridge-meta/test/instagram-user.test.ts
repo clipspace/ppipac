@@ -2766,7 +2766,7 @@ describe("InstagramUserSession", () => {
 
   it("never shows the raw placeholder for unknown item types", async () => {
     events = [];
-    const debug = vi.spyOn(logger, "debug");
+    const warn = vi.spyOn(logger, "warn");
     const client = new FakeInstagram();
     client.pages = [
       [
@@ -2776,6 +2776,9 @@ describe("InstagramUserSession", () => {
             user_id: 7,
             timestamp: "1700000000000000",
             item_type: "brand_new_attachment",
+            text: "private body",
+            secret: "token-value",
+            nested_container: { hidden_value: "nested-secret", kind: "unknown" },
           },
           {
             item_id: "e1",
@@ -2783,6 +2786,13 @@ describe("InstagramUserSession", () => {
             timestamp: "1700000001000000",
             item_type: "expired_placeholder",
             text: "",
+          },
+          {
+            item_id: "u2",
+            user_id: 7,
+            timestamp: "1700000002000000",
+            item_type: "brand_new_attachment",
+            secret: "second-secret",
           },
         ]),
       ],
@@ -2804,14 +2814,276 @@ describe("InstagramUserSession", () => {
         kind: "text",
         text: "This message is no longer available.",
       });
-      expect(debug).toHaveBeenCalledWith(
-        expect.objectContaining({ itemType: "brand_new_attachment" }),
-        "unhandled Instagram item type",
+      expect(messages[2]).toMatchObject({
+        remote_id: "u2",
+        kind: "text",
+        text: "Sent an attachment",
+      });
+      const unknownCalls = warn.mock.calls.filter(
+        ([, message]) => message === "unhandled Instagram item type",
       );
+      expect(unknownCalls).toHaveLength(1);
+      expect(unknownCalls[0]?.[0]).toMatchObject({
+        itemType: "brand_new_attachment",
+        itemKeys: expect.arrayContaining(["text", "secret", "nested_container"]),
+        containerKeys: {
+          nested_container: expect.arrayContaining(["hidden_value", "kind"]),
+        },
+      });
+      const logged = JSON.stringify(unknownCalls);
+      expect(logged).not.toContain("private body");
+      expect(logged).not.toContain("token-value");
+      expect(logged).not.toContain("nested-secret");
+      expect(logged).not.toContain("second-secret");
       await session.stop();
     } finally {
-      debug.mockRestore();
+      warn.mockRestore();
     }
+  });
+
+  it("maps Instagram call events to call messages with call metadata", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          {
+            item_id: "call-1",
+            user_id: 7,
+            timestamp: "1700000000000000",
+            item_type: "video_call_event",
+            video_call_event: {
+              call_id: "CALL-1",
+              video_call_event_type: "video_call_started",
+              is_group_call: false,
+            },
+          },
+          {
+            item_id: "call-2",
+            user_id: 7,
+            timestamp: "1700000001000000",
+            item_type: "video_call_event",
+            call_id: "CALL-2",
+            event: "video_call_missed",
+          },
+          {
+            item_id: "call-3",
+            user_id: 7,
+            timestamp: "1700000002000000",
+            item_type: "video_call_event",
+            video_call_event: {
+              call_id: "CALL-3",
+              status: "video_call_ended",
+              call_type: "video",
+            },
+          },
+          {
+            item_id: "call-4",
+            user_id: 7,
+            timestamp: "1700000003000000",
+            item_type: "audio_call_event",
+            audio_call_event: {
+              call_id: "CALL-4",
+              video_call_event_type: "declined",
+              is_video: false,
+            },
+          },
+          {
+            item_id: "call-5",
+            user_id: 7,
+            timestamp: "1700000004000000",
+            item_type: "video_call",
+            call: { call_id: "CALL-5", state: "ringing", is_group: true },
+          },
+          {
+            item_id: "call-6",
+            user_id: 7,
+            timestamp: "1700000005000000",
+            item_type: "video_call_event",
+            video_call_event: { id: "CALL-6", action: "answered" },
+          },
+          {
+            item_id: "call-7",
+            user_id: 7,
+            timestamp: "1700000006000000",
+            item_type: "video_call_event",
+            video_call_event: { video_call_event_type: "started" },
+          },
+          {
+            item_id: "call-8",
+            user_id: 7,
+            item_type: "video_call_event",
+            video_call_event: {
+              call_id: "CALL-8",
+              video_call_event_type: "ended",
+              timestamp: "1700000007000000",
+            },
+          },
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const payloads = events
+      .filter((event) => event.type === "message")
+      .map(
+        (event) =>
+          event.data as {
+            message: Record<string, unknown>;
+            raw_metadata: Json;
+          },
+      );
+    expect(payloads).toHaveLength(8);
+    expect(payloads.map((payload) => payload.message.text)).not.toContain(
+      "Sent an attachment",
+    );
+    expect(payloads[0]?.message).toMatchObject({
+      remote_id: "call-1",
+      kind: "call",
+      text: null,
+      call: {
+        call_id: "CALL-1",
+        status: "started",
+        is_video: true,
+        is_group: false,
+      },
+    });
+    expect(payloads[0]?.raw_metadata).toMatchObject({
+      platform: "instagram",
+      item_id: "call-1",
+      item_type: "video_call_event",
+      thread_id: "t1",
+      call_id: "CALL-1",
+      status: "started",
+      is_video: true,
+      is_group: false,
+    });
+    expect(payloads.map((payload) => payload.raw_metadata)).toMatchObject([
+      {
+        call_id: "CALL-1",
+        status: "started",
+        is_video: true,
+        is_group: false,
+      },
+      {
+        call_id: "CALL-2",
+        status: "missed",
+        is_video: true,
+        is_group: false,
+      },
+      {
+        call_id: "CALL-3",
+        status: "ended",
+        is_video: true,
+        is_group: false,
+      },
+      {
+        call_id: "CALL-4",
+        status: "declined",
+        is_video: false,
+        is_group: false,
+      },
+      {
+        call_id: "CALL-5",
+        status: "started",
+        is_video: true,
+        is_group: true,
+      },
+      {
+        call_id: "CALL-6",
+        status: "answered",
+        is_video: true,
+        is_group: false,
+      },
+      {
+        call_id: "call-7",
+        status: "started",
+        is_video: true,
+        is_group: false,
+      },
+      {
+        call_id: "CALL-8",
+        status: "ended",
+        is_video: true,
+        is_group: false,
+      },
+    ]);
+    expect(payloads[7]?.message).toMatchObject({
+      remote_id: "call-8",
+      kind: "call",
+      text: null,
+      timestamp: new Date(1700000007000).toISOString(),
+    });
+    await session.stop();
+  });
+
+  it("maps call-like action_log items with call fields to call events", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          {
+            item_id: "log-1",
+            user_id: 7,
+            timestamp: "1700000000000000",
+            item_type: "action_log",
+            action_log: { description: "Video call Started at 23:11" },
+            call_id: "CALL-LOG",
+          },
+          {
+            item_id: "log-2",
+            user_id: 7,
+            timestamp: "1700000001000000",
+            item_type: "action_log",
+            action_log: { description: "Video call Started at 23:11" },
+          },
+          {
+            item_id: "log-3",
+            user_id: 7,
+            timestamp: "1700000002000000",
+            item_type: "action_log",
+            action_log: { description: "You changed the chat theme" },
+            call_id: "CALL-IGNORED",
+          },
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const payloads = events
+      .filter((event) => event.type === "message")
+      .map(
+        (event) =>
+          event.data as {
+            message: Record<string, unknown>;
+            raw_metadata: Json;
+          },
+      );
+    expect(payloads).toHaveLength(3);
+    expect(payloads[0]?.message).toMatchObject({
+      remote_id: "log-1",
+      kind: "call",
+      text: null,
+    });
+    expect(payloads[0]?.raw_metadata).toMatchObject({
+      item_type: "action_log",
+      call_id: "CALL-LOG",
+      status: "started",
+      is_video: true,
+      is_group: false,
+    });
+    expect(payloads[1]?.message).toMatchObject({
+      remote_id: "log-2",
+      kind: "system",
+      text: "Video call Started at 23:11",
+    });
+    expect(payloads[2]?.message).toMatchObject({
+      remote_id: "log-3",
+      kind: "system",
+      text: "You changed the chat theme",
+    });
+    await session.stop();
   });
 
   it("resolves start before the initial inbox sync finishes and emits after release", async () => {

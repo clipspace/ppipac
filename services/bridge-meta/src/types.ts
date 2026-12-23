@@ -303,6 +303,22 @@ export interface MediaRef {
 
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
+/** Normalized lifecycle of a `kind: "call"` bridge message. */
+export type CallMessageStatus =
+  | "started"
+  | "answered"
+  | "ended"
+  | "missed"
+  | "declined";
+
+/** Call fields mirrored in `raw_metadata` and carried on `BridgeMessage.call`. */
+export interface BridgeCallInfo {
+  call_id: string;
+  status: CallMessageStatus;
+  is_video: boolean;
+  is_group: boolean;
+}
+
 export interface MessageChatRef {
   remote_id: string;
   title: string;
@@ -318,8 +334,9 @@ export interface BridgeMessage {
   sender_avatar?: string;
   timestamp: string;
   direction: "incoming" | "outgoing";
-  kind: MediaKind | "text" | "system" | "poll";
-  text?: string;
+  kind: MediaKind | "text" | "system" | "poll" | "call";
+  /** Null for call events and media-only rows. */
+  text?: string | null;
   media?: MediaRef;
   view_once: boolean;
   reply_to_remote_id?: string;
@@ -327,6 +344,8 @@ export interface BridgeMessage {
   historical?: boolean;
   /** Native poll carried by a message event of kind `poll`. */
   poll?: PollState;
+  /** Call details carried by a message event of kind `call`. */
+  call?: BridgeCallInfo;
 }
 
 export interface MessageEventData {

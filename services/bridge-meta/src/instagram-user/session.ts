@@ -44,6 +44,7 @@ import type {
   BridgeEventPayload,
   BridgeEventType,
   BridgeMessage,
+  CallMessageStatus,
   Capabilities,
   ChatKind,
   DeleteRequest,
@@ -342,6 +343,313 @@ function asId(value: unknown): string | null {
   if (typeof value === "string" && value !== "") return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return null;
+}
+
+function asBoolean(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === "1" || value === "true") return true;
+  if (value === 0 || value === "0" || value === "false") return false;
+  return null;
+}
+
+const CALL_ITEM_TYPES = new Set([
+  "video_call_event",
+  "audio_call_event",
+  "call_event",
+  "video_call",
+  "audio_call",
+  "call",
+]);
+
+const CALL_CONTAINER_KEYS = [
+  "video_call_event",
+  "audio_call_event",
+  "call_event",
+  "video_call",
+  "audio_call",
+  "call",
+];
+
+const CALL_ID_KEYS = [
+  "call_id",
+  "call_key",
+  "call_uuid",
+  "callId",
+  "call_pk",
+  "session_id",
+  "id",
+];
+
+const CALL_EVENT_KEYS = [
+  "video_call_event_type",
+  "audio_call_event_type",
+  "call_event_type",
+  "event_type",
+  "event",
+  "event_name",
+  "status",
+  "action",
+  "state",
+  "call_status",
+  "video_call_state",
+  "call_state",
+  "type",
+  "call_type",
+];
+
+const CALL_VIDEO_BOOL_KEYS = ["is_video", "is_video_call", "has_video", "video"];
+const CALL_AUDIO_BOOL_KEYS = ["is_audio", "is_voice", "is_voice_call"];
+const CALL_MEDIA_TYPE_KEYS = [
+  "call_type",
+  "call_media_type",
+  "media_type",
+  "type",
+  "kind",
+  "video_call_type",
+];
+const CALL_GROUP_BOOL_KEYS = [
+  "is_group_call",
+  "is_group_video_call",
+  "is_group_audio_call",
+  "is_group",
+  "group_call",
+  "group",
+];
+const CALL_FIELD_KEYS = [
+  "call_id",
+  "call_key",
+  "call_event_type",
+  "video_call_event_type",
+  "audio_call_event_type",
+  "call_type",
+  "is_group_call",
+  "is_video_call",
+];
+const UNKNOWN_SHAPE_LOG_INTERVAL_MS = 60_000;
+const UNKNOWN_SHAPE_LOG_MAX_KEYS = 128;
+
+function isInstagramCallItemType(type: string): boolean {
+  const normalized = type.trim().toLowerCase();
+  if (normalized === "") return false;
+  if (CALL_ITEM_TYPES.has(normalized)) return true;
+  if (
+    normalized.includes("video_call") ||
+    normalized.includes("audio_call") ||
+    normalized.includes("voice_call")
+  ) {
+    return true;
+  }
+  return normalized.endsWith("_call_event");
+}
+
+/** Collect nested call containers first, then the item itself. */
+function collectInstagramCallContainers(item: Json): Json[] {
+  const result: Json[] = [];
+  const visit = (record: Json, depth: number): void => {
+    if (result.includes(record) || result.length >= 8) return;
+    if (depth < 2) {
+      for (const key of CALL_CONTAINER_KEYS) {
+        const value = record[key];
+        const direct = asRecord(value);
+        if (direct !== null) visit(direct, depth + 1);
+        for (const entry of asArray(value).slice(0, 2)) {
+          const nested = asRecord(entry);
+          if (nested !== null) visit(nested, depth + 1);
+        }
+      }
+    }
+    if (!result.includes(record)) result.push(record);
+  };
+  visit(item, 0);
+  return result;
+}
+
+function instagramCallTimestamp(item: Json): unknown {
+  for (const key of [
+    "timestamp",
+    "taken_at",
+    "created_at",
+    "started_at",
+    "ended_at",
+  ]) {
+    for (const container of collectInstagramCallContainers(item)) {
+      const value = container[key];
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+        return value;
+      }
+      if (typeof value === "string" && value.trim() !== "") return value;
+    }
+  }
+  return null;
+}
+
+function hasInstagramCallFields(item: Json): boolean {
+  if (
+    CALL_CONTAINER_KEYS.some(
+      (key) => item[key] !== undefined && item[key] !== null,
+    )
+  ) {
+    return true;
+  }
+  return CALL_FIELD_KEYS.some(
+    (key) => item[key] !== undefined && item[key] !== null,
+  );
+}
+
+function normalizeInstagramCallEvent(value: string): CallMessageStatus | null {
+  const token = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (token === "") return null;
+  if (/(miss|timeout|no_?answer|unanswered)/.test(token)) return "missed";
+  if (/(declin|reject)/.test(token)) return "declined";
+  if (
+    /(end|hang|finish|terminat|disconnect|cancel|complete)/.test(token)
+  ) {
+    return "ended";
+  }
+  if (/(start|begin|ring|initiat|request|creat)/.test(token)) return "started";
+  if (/(answer|accept|connect|join)/.test(token)) return "answered";
+  return null;
+}
+
+function callStatusFromActionLogDescription(
+  description: string,
+): CallMessageStatus | null {
+  if (!/\bcall\b/i.test(description)) return null;
+  return normalizeInstagramCallEvent(description);
+}
+
+interface ParsedInstagramCall {
+  callId: string | null;
+  status: CallMessageStatus;
+  statusRecognized: boolean;
+  isVideo: boolean;
+  isGroup: boolean;
+}
+
+function parseInstagramCallItem(
+  item: Json,
+  type: string,
+  threadIsGroup: boolean,
+): ParsedInstagramCall {
+  const containers = collectInstagramCallContainers(item);
+
+  let callId: string | null = null;
+  for (const key of CALL_ID_KEYS) {
+    for (const container of containers) {
+      const id = asId(container[key]);
+      if (id !== null) {
+        callId = id;
+        break;
+      }
+    }
+    if (callId !== null) break;
+  }
+
+  let status: CallMessageStatus | null = null;
+  for (const key of CALL_EVENT_KEYS) {
+    for (const container of containers) {
+      const value = asString(container[key]);
+      if (value === null) continue;
+      const normalized = normalizeInstagramCallEvent(value);
+      if (normalized !== null) {
+        status = normalized;
+        break;
+      }
+    }
+    if (status !== null) break;
+  }
+
+  let isVideo: boolean | null = null;
+  for (const container of containers) {
+    for (const key of CALL_VIDEO_BOOL_KEYS) {
+      const value = asBoolean(container[key]);
+      if (value !== null) {
+        isVideo = value;
+        break;
+      }
+    }
+    if (isVideo !== null) break;
+    for (const key of CALL_AUDIO_BOOL_KEYS) {
+      if (asBoolean(container[key]) === true) {
+        isVideo = false;
+        break;
+      }
+    }
+    if (isVideo !== null) break;
+    for (const key of CALL_MEDIA_TYPE_KEYS) {
+      const value = asString(container[key])?.toLowerCase() ?? null;
+      if (value === null) continue;
+      if (value.includes("audio") || value.includes("voice")) {
+        isVideo = false;
+        break;
+      }
+      if (value.includes("video")) {
+        isVideo = true;
+        break;
+      }
+    }
+    if (isVideo !== null) break;
+  }
+  if (isVideo === null) {
+    const lowerType = type.toLowerCase();
+    if (lowerType.includes("audio") || lowerType.includes("voice")) {
+      isVideo = false;
+    } else {
+      isVideo = lowerType.includes("video");
+    }
+  }
+
+  let isGroup: boolean | null = null;
+  for (const container of containers) {
+    for (const key of CALL_GROUP_BOOL_KEYS) {
+      const value = asBoolean(container[key]);
+      if (value !== null) {
+        isGroup = value;
+        break;
+      }
+    }
+    if (isGroup !== null) break;
+    for (const key of ["call_type", "type", "kind", "call_scope"]) {
+      const value = asString(container[key])?.toLowerCase() ?? null;
+      if (value !== null && value.includes("group")) {
+        isGroup = true;
+        break;
+      }
+    }
+    if (isGroup !== null) break;
+  }
+  if (isGroup === null) isGroup = threadIsGroup;
+
+  return {
+    callId,
+    status: status ?? "started",
+    statusRecognized: status !== null,
+    isVideo,
+    isGroup,
+  };
+}
+
+/** Sanitized key names only, never values, for diagnosing unknown shapes. */
+function unknownInstagramItemKeys(item: Json): {
+  itemKeys: string[];
+  containerKeys: Record<string, string[]>;
+} {
+  const itemKeys = Object.keys(item).sort().slice(0, 48);
+  const containerKeys: Record<string, string[]> = {};
+  let containers = 0;
+  for (const key of itemKeys) {
+    if (containers >= 12) break;
+    const value = item[key];
+    let record = asRecord(value);
+    if (record === null) {
+      const first = asRecord(asArray(value)[0]);
+      if (first !== null) record = first;
+    }
+    if (record === null) continue;
+    containerKeys[key] = Object.keys(record).sort().slice(0, 32);
+    containers += 1;
+  }
+  return { itemKeys, containerKeys };
 }
 
 /** Media type without parameters such as `; charset=...` or `; codecs=...`. */
@@ -720,6 +1028,8 @@ export class InstagramUserSession implements MetaSession {
   >();
   private profileRefreshPromise: Promise<void> | null = null;
   private lastProfileRefreshAt = 0;
+  private readonly unknownItemLogAt = new Map<string, number>();
+  private readonly callShapeLogAt = new Map<string, number>();
   private readonly stateStore: InstagramStateStore;
   private stateLoaded = false;
   private stateInitialized = false;
@@ -2430,7 +2740,12 @@ export class InstagramUserSession implements MetaSession {
     this.trimOutgoing();
 
     const type = asString(item["item_type"]) ?? "unknown";
-    const timestamp = isoFromIgTimestamp(item["timestamp"]);
+    const timestamp = isoFromIgTimestamp(
+      item["timestamp"] ??
+        (isInstagramCallItemType(type) || type === "action_log"
+          ? instagramCallTimestamp(item)
+          : null),
+    );
     const senderId = asId(item["user_id"]) ?? thread.id;
     const fromMe = senderId === this.selfId;
     const senderName = fromMe
@@ -2506,6 +2821,19 @@ export class InstagramUserSession implements MetaSession {
         },
         "unrecognized Instagram poll payload",
       );
+    }
+
+    if (isInstagramCallItemType(type)) {
+      this.emitInstagramCall(
+        thread,
+        item,
+        itemId,
+        type,
+        base,
+        metadata,
+        timestamp,
+      );
+      return;
     }
 
     if (type === "text") {
@@ -2640,6 +2968,32 @@ export class InstagramUserSession implements MetaSession {
     }
     if (type === "action_log") {
       const description = asString(asRecord(item["action_log"])?.["description"]);
+      if (description !== null) {
+        const callStatus = callStatusFromActionLogDescription(description);
+        if (callStatus !== null && hasInstagramCallFields(item)) {
+          const isVideoOverride = /\bvideo\b/i.test(description)
+            ? true
+            : /\b(audio|voice)\b/i.test(description)
+              ? false
+              : undefined;
+          this.emitInstagramCall(
+            thread,
+            item,
+            itemId,
+            type,
+            base,
+            metadata,
+            timestamp,
+            {
+              statusOverride: callStatus,
+              ...(isVideoOverride === undefined
+                ? {}
+                : { isVideoOverride }),
+            },
+          );
+          return;
+        }
+      }
       this.emitMessage(
         thread,
         { ...base, remote_id: itemId, kind: "system", text: description ?? "Chat updated." },
@@ -2695,10 +3049,16 @@ export class InstagramUserSession implements MetaSession {
       this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
-    this.logger.debug(
-      { accountId: this.accountId, itemType: type },
-      "unhandled Instagram item type",
-    );
+    if (this.shouldLogShape(this.unknownItemLogAt, type)) {
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          itemType: type,
+          ...unknownInstagramItemKeys(item),
+        },
+        "unhandled Instagram item type",
+      );
+    }
     this.emitMessage(
       thread,
       {
@@ -2935,6 +3295,78 @@ export class InstagramUserSession implements MetaSession {
         timestamp,
       );
     }
+  }
+
+  private shouldLogShape(map: Map<string, number>, key: string): boolean {
+    const at = Date.now();
+    const last = map.get(key);
+    if (last !== undefined && at - last < UNKNOWN_SHAPE_LOG_INTERVAL_MS) {
+      return false;
+    }
+    if (map.size >= UNKNOWN_SHAPE_LOG_MAX_KEYS && !map.has(key)) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(key, at);
+    return true;
+  }
+
+  private emitInstagramCall(
+    thread: ThreadInfo,
+    item: Json,
+    itemId: string,
+    type: string,
+    base: Omit<BridgeMessage, "remote_id" | "kind">,
+    metadata: Json,
+    timestamp: string,
+    options: {
+      statusOverride?: CallMessageStatus;
+      isVideoOverride?: boolean;
+    } = {},
+  ): void {
+    const parsed = parseInstagramCallItem(item, type, thread.kind === "group");
+    const status = options.statusOverride ?? parsed.status;
+    if (
+      options.statusOverride === undefined &&
+      !parsed.statusRecognized &&
+      this.shouldLogShape(this.callShapeLogAt, type)
+    ) {
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          itemType: type,
+          ...unknownInstagramItemKeys(item),
+        },
+        "unrecognized Instagram call event; defaulted to started",
+      );
+    }
+    const isVideo = options.isVideoOverride ?? parsed.isVideo;
+    const callId = parsed.callId ?? itemId;
+    const callInfo = {
+      call_id: callId,
+      status,
+      is_video: isVideo,
+      is_group: parsed.isGroup,
+    };
+    this.emitMessage(
+      thread,
+      {
+        ...base,
+        remote_id: itemId,
+        kind: "call",
+        text: null,
+        call: callInfo,
+      },
+      {
+        ...metadata,
+        call_id: callId,
+        status,
+        is_video: isVideo,
+        is_group: parsed.isGroup,
+      },
+      timestamp,
+    );
+    this.emitItemReactions(thread, item, itemId, timestamp);
   }
 
   private emitMessage(

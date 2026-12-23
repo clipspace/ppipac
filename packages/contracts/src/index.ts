@@ -1125,6 +1125,18 @@ export type MessageKind =
   | "voice"
   | "call";
 
+/**
+ * Lifecycle of a `kind: "call"` message's `raw_metadata.status`.
+ * WhatsApp emits `missed`/`declined`/`answered`; Instagram emits `started`
+ * and `ended` for its video-call log events alongside the shared states.
+ */
+export type CallMessageStatus =
+  | "started"
+  | "answered"
+  | "ended"
+  | "missed"
+  | "declined";
+
 export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
 
 export type DeliveryStatus =
@@ -1251,6 +1263,20 @@ export interface MessageRawMetadata {
   mention_jids?: string[];
   /** Whether the caption send mentioned every group member. */
   mention_all?: boolean;
+  /** Call identifier for `kind: "call"` messages (WhatsApp and Instagram). */
+  call_id?: string;
+  /**
+   * Call lifecycle state for `kind: "call"` messages. Instagram emits
+   * `started`/`ended` log events; both bridges can report `missed`,
+   * `declined` and `answered`.
+   */
+  status?: CallMessageStatus | (string & {});
+  /** True for a video call, false for an audio/voice call. */
+  is_video?: boolean;
+  /** True when the call happened in a group thread. */
+  is_group?: boolean;
+  /** E.164 caller number when the bridge knows it (WhatsApp). */
+  caller_phone_number?: string;
 }
 
 export interface Message {

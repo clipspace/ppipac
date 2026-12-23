@@ -5421,6 +5421,11 @@ components:
             Instagram post links, mention metadata, call status, transcripts,
             ephemeral/view-once flags, media-unavailable details) is kept and
             `null` is returned when none remain (the key is never omitted).
+            `kind: "call"` rows carry `call_id`, `status` (`started`,
+            `answered`, `ended`, `missed`, `declined`), `is_video`, `is_group`
+            and optionally `caller_phone_number`; Instagram video-call log
+            events use `started`/`ended`, while WhatsApp uses the terminal
+            `missed`/`declined`/`answered` states.
 
     MentionRef:
       type: object
