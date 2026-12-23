@@ -11,6 +11,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as Sharing from "expo-sharing";
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
+import { saveFileToGallery } from "./auto-save";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import type { Capabilities, ChatSource, UploadAsset } from "./types";
@@ -776,44 +777,33 @@ export async function playMediaFile(
   return outcome === "shared" ? "sheet" : "browser";
 }
 
-export type SaveOutcome = "gallery" | "sheet" | "opened";
+export type SaveOutcome = "gallery" | "sheet" | "opened" | "denied";
 
 /**
  * Save a downloaded photo where the user will find it again.
  *
- * On a phone the destination is the gallery on both platforms:
- * `expo-media-library` is a dependency of this app (it powers the gallery
- * picker), and the import is lazy so a build that predates the native module
- * falls back to the share sheet instead of failing at startup. The request is
- * write-only: exporting a photo never asks ppipac to read the camera roll.
+ * On a phone the destination is the gallery on both platforms through the
+ * shared `expo-media-library` permission helper (requested once, denial
+ * remembered until the setting/retry signal resets it). A build that predates
+ * the native module falls back to the share sheet instead of failing at
+ * startup. The request is write-only: exporting a photo never asks ppipac to
+ * read the camera roll.
  *
  * The web has no gallery write; it keeps the browser/share path.
  *
  * Only `"gallery"` means the photo is in the gallery. `"sheet"` means the sheet
- * was shown and the user chose a destination (or dismissed it); callers must
- * not report a save for it.
+ * was shown and the user chose a destination (or dismissed it); `"opened"`
+ * means the browser opened the file; `"denied"` means gallery permission was
+ * refused. Callers must not report a save for any non-gallery outcome.
  */
 export async function savePhotoFile(
   uri: string,
   options: { dialogTitle: string; mimeType?: string },
 ): Promise<SaveOutcome> {
   if (Platform.OS !== "web") {
-    let MediaLibrary: typeof import("expo-media-library") | null = null;
-    try {
-      MediaLibrary = await import("expo-media-library");
-    } catch {
-      MediaLibrary = null;
-    }
-    if (MediaLibrary) {
-      const permission = await MediaLibrary.requestPermissionsAsync(true);
-      if (!permission.granted) {
-        throw new Error(
-          "Saving to the gallery needs photo access. Allow Photos for ppipac in the system settings.",
-        );
-      }
-      await MediaLibrary.Asset.create(uri);
-      return "gallery";
-    }
+    const outcome = await saveFileToGallery(uri);
+    if (outcome === "saved") return "gallery";
+    if (outcome === "denied") return "denied";
   }
   const outcome = await shareFile(uri, options);
   return outcome === "shared" ? "sheet" : "opened";

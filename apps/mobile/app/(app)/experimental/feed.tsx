@@ -10,7 +10,10 @@ import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
-import { instagramFeatureGate } from "@/lib/experimental-instagram";
+import {
+  instagramAccountSupportsLikes,
+  instagramFeatureGate,
+} from "@/lib/experimental-instagram";
 import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
@@ -117,6 +120,10 @@ export default function ExperimentalFeedScreen() {
           <View style={styles.body}>
             <ExperimentalFeedView
               accountId={hasInstagram ? (gate.account?.id ?? null) : null}
+              accountCanLike={
+                hasInstagram &&
+                instagramAccountSupportsLikes(gate.account)
+              }
               platforms={platforms}
             />
           </View>

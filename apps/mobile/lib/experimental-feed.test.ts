@@ -119,6 +119,19 @@ describe("experimental feed normalizers", () => {
     expect(post.likeCount).toBe(40);
     expect(post.isReel).toBe(true);
 
+    const withMediaId = feedPostFromInstagramReel(
+      reelItem({
+        id: "reel-bob-1700000100-0",
+        media_id: "3996242083173720380_7",
+      }),
+    );
+    expect(withMediaId.id).toBe("reel-bob-1700000100-0");
+    expect(withMediaId.sourceRef).toBe("3996242083173720380_7");
+    expect(feedPostKey(withMediaId)).toBe(
+      "instagram:3996242083173720380_7",
+    );
+    expect(feedPostKey(withMediaId)).not.toContain("reel-");
+
     const withShortcode = feedPostFromInstagramReel(
       reelItem({
         id: "3996242083173720380_7",

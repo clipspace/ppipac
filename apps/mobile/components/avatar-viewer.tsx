@@ -339,6 +339,10 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
               kind: translateCurrent("picker.photo"),
             }),
           );
+        } else if (outcome === "denied") {
+          setExportError(
+            translateCurrent("experimental.actions.savePermissionDenied"),
+          );
         }
       } else {
         await shareFile(uri, {

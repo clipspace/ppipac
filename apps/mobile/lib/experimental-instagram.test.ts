@@ -10,6 +10,7 @@ import {
   INSTAGRAM_RATE_LIMITED,
   INSTAGRAM_REELS_UNAVAILABLE,
   INSTAGRAM_SESSION_EXPIRED,
+  instagramAccountSupportsLikes,
   instagramFeatureGate,
   instagramFeedError,
   INSTAGRAM_PERSONAL_SESSION_REQUIRED,
@@ -58,6 +59,40 @@ function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
     ...overrides,
   };
 }
+
+describe("Instagram account like capability pre-detection", () => {
+  it("allows personal user sessions and hides Graph/bot likes up front", () => {
+    expect(instagramAccountSupportsLikes(null)).toBe(false);
+    expect(instagramAccountSupportsLikes(account())).toBe(true);
+    expect(instagramAccountSupportsLikes(account({ mode: "user" }))).toBe(true);
+    expect(instagramAccountSupportsLikes(account({ mode: "bot" }))).toBe(false);
+    expect(
+      instagramAccountSupportsLikes(
+        account({
+          status: "disconnected",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      instagramAccountSupportsLikes({
+        ...account(),
+        source: "facebook",
+      }),
+    ).toBe(false);
+    expect(
+      instagramAccountSupportsLikes(
+        account({
+          capabilities: {
+            ...account().capabilities,
+            local_polls: true,
+            replies: true,
+            typing: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+});
 
 describe("Instagram feed normalization", () => {
   it("normalizes a photo page and drops malformed entries", () => {

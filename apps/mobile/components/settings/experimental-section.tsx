@@ -17,7 +17,7 @@ import {
 } from "@/lib/device-prefs";
 import { instagramFeatureGate } from "@/lib/experimental-instagram";
 import { clearFeedCache } from "@/lib/feed-cache";
-import { clearFeedMediaCache } from "@/lib/feed-media-store";
+import { resetGalleryPermission } from "@/lib/auto-save";
 import { useI18n } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { colors, fonts, radius, space } from "@/lib/theme";
@@ -149,9 +149,9 @@ export function ExperimentalSection() {
   ];
 
   const clearCache = async () => {
-    const cacheOk = await clearFeedCache();
-    const mediaOk = await clearFeedMediaCache();
-    setCacheStatus(cacheOk && mediaOk ? "done" : "failed");
+    // `clearFeedCache` already runs the registered media-cache clear hook.
+    const ok = await clearFeedCache();
+    setCacheStatus(ok ? "done" : "failed");
   };
 
   const wantsInstagramAccount = enabled && hasInstagram;
@@ -186,7 +186,10 @@ export function ExperimentalSection() {
           label={t("settings.experimental.feedToggle")}
           hint={t("settings.experimental.feedToggleHint")}
           value={enabled}
-          onValueChange={(next) => void setDevicePref("experimentalFeed", next)}
+          onValueChange={(next) => {
+            resetGalleryPermission();
+            void setDevicePref("experimentalFeed", next);
+          }}
         />
       </View>
 
@@ -301,9 +304,10 @@ export function ExperimentalSection() {
         <Segmented
           options={downloadOptions}
           value={device.experimentalFeedDownloadPolicy}
-          onChange={(next) =>
-            void setDevicePref("experimentalFeedDownloadPolicy", next)
-          }
+          onChange={(next) => {
+            resetGalleryPermission();
+            void setDevicePref("experimentalFeedDownloadPolicy", next);
+          }}
           label={t("settings.experimental.downloadPolicy")}
         />
         <AppText variant="micro" color={colors.moss}>

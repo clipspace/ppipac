@@ -20,7 +20,8 @@ export const FEED_MEDIA_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const FEED_MEDIA_CACHE_CONCURRENCY = 2;
 /** Carousels save at most this many items in one explicit "Save to phone". */
 export const FEED_SAVE_MAX_ITEMS = 10;
-export const FEED_MEDIA_INDEX_KEY = "feed.mediaIndex.v1";
+export const FEED_MEDIA_INDEX_KEY = "feed.mediaIndex.v2";
+export const FEED_MEDIA_INDEX_KEY_LEGACY = "feed.mediaIndex.v1";
 export const FEED_MEDIA_DIR = "ppipac-feed/";
 
 export type FeedMediaCacheKind = "photo" | "video";
@@ -58,14 +59,27 @@ export function shouldCacheFeedMedia(options: {
   return feedDownloadAllowed(options.policy, options.network);
 }
 
-/** FNV-1a 32-bit hex; stable, dependency-free cache key component. */
-export function fnv1a32(input: string): string {
-  let hash = 0x811c9dc5;
+function fnv1a32Seeded(input: string, seed: number): string {
+  let hash = seed >>> 0;
   for (let index = 0; index < input.length; index += 1) {
     hash ^= input.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** FNV-1a 32-bit hex; kept for stable helper compatibility. */
+export function fnv1a32(input: string): string {
+  return fnv1a32Seeded(input, 0x811c9dc5);
+}
+
+/**
+ * Two independent FNV-1a 32-bit passes combined into 64 bits of hex. Avoids
+ * BigInt so it runs identically on Hermes and Node while making accidental
+ * feed media cache key collisions negligible.
+ */
+export function fnv1a64(input: string): string {
+  return `${fnv1a32Seeded(input, 0x811c9dc5)}${fnv1a32Seeded(input, 0x9e3779b9)}`;
 }
 
 const EXTENSION_PATTERN = /^[a-z0-9]{1,8}$/;
@@ -83,11 +97,41 @@ const KNOWN_EXTENSIONS = new Set([
   "mkv",
 ]);
 
-/** File extension inferred from the URL path, falling back by media kind. */
+const MIME_TO_EXTENSION: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/pjpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "video/x-m4v": "m4v",
+  "video/x-matroska": "mkv",
+};
+
+/** Normalize a Content-Type / MIME value; only image/* and video/* pass. */
+export function normalizeFeedMediaMimeType(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const base = value.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!base) return null;
+  if (base === "image/jpg" || base === "image/pjpeg") return "image/jpeg";
+  return /^(image|video)\/[a-z0-9.+-]+$/.test(base) ? base : null;
+}
+
+/** File extension from a response MIME when known, else the URL, else kind. */
 export function feedMediaFileExtension(
   uri: string,
   kind: FeedMediaCacheKind = "photo",
+  mimeType?: string | null,
 ): string {
+  const normalizedMime = normalizeFeedMediaMimeType(mimeType);
+  if (normalizedMime) {
+    const byMime = MIME_TO_EXTENSION[normalizedMime];
+    if (byMime) return byMime;
+  }
   let path = uri;
   try {
     path = new URL(uri).pathname;
@@ -103,25 +147,32 @@ export function feedMediaFileExtension(
   return kind === "video" ? "mp4" : "jpg";
 }
 
-/** Cache key for a remote media URL. */
-export function feedMediaCacheKey(uri: string): string {
+/** Cache key for a remote media URL and kind. */
+export function feedMediaCacheKey(
+  uri: string,
+  kind: FeedMediaCacheKind = "photo",
+): string {
   const trimmed = uri.trim();
-  return `${fnv1a32(trimmed)}-${trimmed.length}`;
+  return `${kind}-${fnv1a64(trimmed)}-${trimmed.length}`;
 }
 
 /** Deterministic file name inside the feed media cache directory. */
 export function feedMediaCacheFileName(
   uri: string,
   kind: FeedMediaCacheKind = "photo",
+  mimeType?: string | null,
 ): string {
   const trimmed = uri.trim();
-  return `feed-${fnv1a32(trimmed)}-${trimmed.length}.${feedMediaFileExtension(trimmed, kind)}`;
+  return `feed-${feedMediaCacheKey(trimmed, kind)}.${feedMediaFileExtension(trimmed, kind, mimeType)}`;
 }
 
 export function feedMediaMimeType(
   kind: FeedMediaCacheKind,
   uri: string,
+  mimeType?: string | null,
 ): string {
+  const normalizedMime = normalizeFeedMediaMimeType(mimeType);
+  if (normalizedMime) return normalizedMime;
   const extension = feedMediaFileExtension(uri, kind);
   switch (extension) {
     case "png":
@@ -154,6 +205,8 @@ export interface FeedMediaCacheEntry {
   /** Local cached file URI in the app cache directory. */
   fileUri: string;
   kind: FeedMediaCacheKind;
+  /** Normalized Content-Type from the download response, when known. */
+  mimeType?: string;
   sizeBytes: number;
   lastAccessMs: number;
 }
@@ -197,7 +250,17 @@ export function parseFeedMediaIndex(
     if (!key || !url || !fileUri || !kind || sizeBytes === null || lastAccessMs === null) {
       continue;
     }
-    index[key] = { key, url, fileUri, kind, sizeBytes, lastAccessMs };
+    const entry: FeedMediaCacheEntry = {
+      key,
+      url,
+      fileUri,
+      kind,
+      sizeBytes,
+      lastAccessMs,
+    };
+    const mimeType = normalizeFeedMediaMimeType(record.mimeType);
+    if (mimeType) entry.mimeType = mimeType;
+    index[key] = entry;
   }
   return index;
 }
@@ -325,6 +388,8 @@ export interface FeedSaveSummary {
   status: "saved" | "partial" | "shared" | "denied" | "failed";
   savedCount: number;
   sharedCount: number;
+  sheetCount: number;
+  openedCount: number;
   deniedCount: number;
   failedCount: number;
   total: number;
@@ -334,18 +399,29 @@ export function summarizeFeedSaveOutcomes(
   outcomes: readonly FeedSaveItemOutcome[],
 ): FeedSaveSummary {
   const savedCount = outcomes.filter((entry) => entry === "gallery").length;
-  const sharedCount = outcomes.filter(
-    (entry) => entry === "sheet" || entry === "opened",
-  ).length;
+  const sheetCount = outcomes.filter((entry) => entry === "sheet").length;
+  const openedCount = outcomes.filter((entry) => entry === "opened").length;
+  const sharedCount = sheetCount + openedCount;
   const deniedCount = outcomes.filter((entry) => entry === "denied").length;
   const failedCount = outcomes.filter((entry) => entry === "failed").length;
   const total = outcomes.length;
+  // Failures and permission denials are never masked by a partial save or a
+  // share-sheet fallback.
   let status: FeedSaveSummary["status"];
-  if (total === 0) status = "failed";
-  else if (savedCount === total) status = "saved";
-  else if (savedCount > 0) status = "partial";
+  if (total === 0 || failedCount > 0) status = "failed";
   else if (deniedCount > 0) status = "denied";
+  else if (savedCount > 0 && savedCount < total) status = "partial";
   else if (sharedCount > 0) status = "shared";
+  else if (savedCount === total) status = "saved";
   else status = "failed";
-  return { status, savedCount, sharedCount, deniedCount, failedCount, total };
+  return {
+    status,
+    savedCount,
+    sharedCount,
+    sheetCount,
+    openedCount,
+    deniedCount,
+    failedCount,
+    total,
+  };
 }

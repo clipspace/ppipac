@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { FeedPost } from "./experimental-feed";
 import {
   FEED_CACHE_STORAGE_KEY,
+  FEED_HIDDEN_KEY,
   FEED_IMPRESSIONS_KEY,
   FEED_LIKES_KEY,
   FEED_SEEN_KEY,
   FEED_CACHE_TTL_MS,
   clearFeedCache,
   feedCacheKey,
+  feedHiddenStorageKey,
   getFeedCacheGeneration,
   isFeedCacheFresh,
   mergeFeedKeys,
@@ -16,12 +18,14 @@ import {
   putFeedCacheEntry,
   readFeedCacheEntry,
   readFeedFeedbackState,
+  readFeedHidden,
   readFeedLikes,
   registerFeedCacheClearHook,
   selectFeedCacheEntry,
   subscribeFeedCacheCleared,
   writeFeedCacheEntry,
   writeFeedFeedbackState,
+  writeFeedHidden,
   writeFeedLikes,
   type FeedCacheEntry,
   type FeedCacheStore,
@@ -289,6 +293,44 @@ describe("feed cache TTL and pure helpers", () => {
     expect(await readFeedLikes(store)).toEqual({});
     expect(
       await writeFeedLikes(map, store, { generation }),
+    ).toBe(false);
+  });
+
+  it("persists account/platform-scoped hidden keys, bounds them and clears them", async () => {
+    const store = memoryStore();
+    const keys = [
+      feedHiddenStorageKey("acc-1", "instagram:p1"),
+      feedHiddenStorageKey("acc-1", "tiktok:9001"),
+      feedHiddenStorageKey("acc-2", "instagram:p2"),
+    ];
+    expect(keys[0]).toBe("acc-1:instagram:p1");
+    expect(feedHiddenStorageKey(null, "instagram:p1")).toBe(
+      "none:instagram:p1",
+    );
+    expect(await writeFeedHidden(keys, store)).toBe(true);
+    expect(store.data.has(FEED_HIDDEN_KEY)).toBe(true);
+    expect(await readFeedHidden(store)).toEqual(keys);
+
+    const capped = await writeFeedHidden(
+      Array.from({ length: 5 }, (_, index) => `acc-1:instagram:p${index}`),
+      store,
+    );
+    expect(capped).toBe(true);
+    const readBack = await readFeedHidden(store);
+    expect(readBack.length).toBeLessThanOrEqual(1000);
+    expect(readBack.at(-1)).toBe("acc-1:instagram:p4");
+
+    // Default scope combines account and platform through the post key.
+    expect(feedHiddenStorageKey("acc-1", "tiktok:9001")).toBe(
+      "acc-1:tiktok:9001",
+    );
+
+    const generation = getFeedCacheGeneration();
+    await clearFeedCache(store);
+    expect(store.data.has(FEED_HIDDEN_KEY)).toBe(false);
+    expect(await readFeedHidden(store)).toEqual([]);
+    expect(
+      await writeFeedHidden(keys, store, { generation }),
     ).toBe(false);
   });
 

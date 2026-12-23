@@ -365,6 +365,30 @@ export function isPersonalInstagramAccount(account: BridgeAccount): boolean {
   return true;
 }
 
+/**
+ * Whether an account can like Instagram media. Likes and saves need the
+ * personal user session; a Graph/bot account is rejected with 501. Prefer the
+ * server's `mode` tag, then fall back to the bot-shaped capability set so the
+ * like affordance is hidden up front instead of after a failed request.
+ */
+export function instagramAccountSupportsLikes(
+  account: BridgeAccount | null | undefined,
+): boolean {
+  if (!account || !isLinkedInstagramAccount(account)) return false;
+  if (account.source !== "instagram") return false;
+  if (account.mode === "user") return true;
+  if (account.mode === "bot") return false;
+  const capabilities = account.capabilities as
+    | BridgeAccount["capabilities"]
+    | null
+    | undefined;
+  if (!capabilities || typeof capabilities !== "object") return true;
+  // Graph/bot accounts advertise local polls, replies and typing together;
+  // user sessions do not advertise local polls and never advertise typing.
+  if (capabilities.local_polls && capabilities.typing) return false;
+  return true;
+}
+
 /** Prefer a connected personal Instagram account, otherwise the first one. */
 export function pickInstagramAccount(
   accounts: readonly BridgeAccount[],

@@ -504,5 +504,6 @@ export function feedLikeMediaId(
   post: Pick<FeedPost, "id" | "sourceRef">,
 ): string | null {
   const value = (post.sourceRef ?? post.id ?? "").trim();
-  return value === "" ? null : value;
+  if (value === "" || /^reel-/.test(value)) return null;
+  return value;
 }

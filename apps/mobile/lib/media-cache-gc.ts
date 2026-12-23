@@ -12,6 +12,7 @@ import {
   selectMediaCacheDeletions,
   type MediaCacheEntry,
 } from "./media-cache";
+import { pruneFeedMediaCache } from "./feed-media-store";
 
 const MEDIA_CACHE_DIR = "ppipac-media/";
 const ONE_SHOT_CACHE_DIR = "ppipac-once/";
@@ -72,5 +73,8 @@ export async function pruneMediaCacheOnce(): Promise<number> {
     maxBytes: 32 * 1024 * 1024,
     maxFiles: 20,
   });
-  return media + once;
+  // Feed media has its own LRU index, pinned-key protection and temp/orphan
+  // cleanup; run it alongside the generic folders on boot.
+  const feed = await pruneFeedMediaCache().catch(() => 0);
+  return media + once + feed;
 }

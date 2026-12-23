@@ -19,6 +19,12 @@ import {
   type FeedMediaCacheEntry,
 } from "./feed-media-cache";
 
+const feedMediaFileNameWithMime = (
+  uri: string,
+  kind: "photo" | "video",
+  mimeType: string,
+) => feedMediaCacheFileName(uri, kind, mimeType);
+
 function media(
   id: string,
   kind: FeedPostMedia["kind"],
@@ -126,10 +132,13 @@ describe("feed media cache naming", () => {
       feedMediaCacheKey("https://cdn.example/b.jpg"),
     );
     expect(feedMediaCacheFileName(url, "photo")).toMatch(
-      /^feed-[0-9a-f]{8}-\d+\.jpg$/,
+      /^feed-photo-[0-9a-f]{16}-\d+\.jpg$/,
     );
     expect(feedMediaCacheFileName("https://cdn.example/v.mp4", "video")).toMatch(
-      /\.mp4$/,
+      /^feed-video-[0-9a-f]{16}-\d+\.mp4$/,
+    );
+    expect(feedMediaCacheKey(url, "photo")).not.toBe(
+      feedMediaCacheKey(url, "video"),
     );
     expect(feedMediaMimeType("video", "https://cdn.example/v.mp4")).toBe(
       "video/mp4",
@@ -137,6 +146,33 @@ describe("feed media cache naming", () => {
     expect(feedMediaMimeType("photo", "https://cdn.example/p.webp")).toBe(
       "image/webp",
     );
+  });
+
+  it("uses response MIME over the URL path for extension and MIME", () => {
+    expect(
+      feedMediaFileExtension(
+        "https://cdn.example/image.jpeg?token=1",
+        "photo",
+        "image/png; charset=binary",
+      ),
+    ).toBe("png");
+    expect(
+      feedMediaFileNameWithMime(
+        "https://cdn.example/video",
+        "video",
+        "video/quicktime",
+      ),
+    ).toMatch(/\.mov$/);
+    expect(
+      feedMediaMimeType(
+        "photo",
+        "https://cdn.example/no-ext",
+        "image/webp",
+      ),
+    ).toBe("image/webp");
+    expect(
+      feedMediaFileExtension("https://cdn.example/no-ext", "photo", "text/html"),
+    ).toBe("jpg");
   });
 });
 
@@ -253,10 +289,30 @@ describe("feed save target selection", () => {
     expect(summarizeFeedSaveOutcomes(["gallery", "gallery"]).status).toBe(
       "saved",
     );
-    const partial = summarizeFeedSaveOutcomes(["gallery", "failed"]);
-    expect(partial.status).toBe("partial");
-    expect(partial.savedCount).toBe(1);
+    const denials = summarizeFeedSaveOutcomes([
+      "gallery",
+      "denied",
+      "sheet",
+    ]);
+    expect(denials.status).toBe("denied");
+    expect(denials.savedCount).toBe(1);
+    expect(denials.deniedCount).toBe(1);
+
+    const failures = summarizeFeedSaveOutcomes(["sheet", "failed"]);
+    expect(failures.status).toBe("failed");
+    expect(failures.sheetCount).toBe(1);
+    expect(failures.failedCount).toBe(1);
+
+    const mixed = summarizeFeedSaveOutcomes(["gallery", "sheet"]);
+    expect(mixed.status).toBe("partial");
+    expect(mixed.savedCount).toBe(1);
+    expect(mixed.sharedCount).toBe(1);
+    expect(summarizeFeedSaveOutcomes(["gallery", "failed"]).status).toBe(
+      "failed",
+    );
     expect(summarizeFeedSaveOutcomes(["sheet"]).status).toBe("shared");
+    expect(summarizeFeedSaveOutcomes(["sheet"]).sheetCount).toBe(1);
+    expect(summarizeFeedSaveOutcomes(["opened"]).openedCount).toBe(1);
     expect(summarizeFeedSaveOutcomes(["denied", "denied"]).status).toBe(
       "denied",
     );

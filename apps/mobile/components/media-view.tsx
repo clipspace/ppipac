@@ -1499,6 +1499,8 @@ function MediaViewBody({
         if (outcome === "gallery") setNotice(t("media.savedToPhotos"));
         else if (outcome === "opened")
           setNotice(t("media.openedInNewTab", { kind }));
+        else if (outcome === "denied")
+          setExportError(t("experimental.actions.savePermissionDenied"));
       } else {
         await shareFile(uri, {
           dialogTitle: t("media.shareKind", { kind }),

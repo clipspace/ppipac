@@ -103,10 +103,15 @@ import {
 } from "@/lib/experimental-instagram";
 import {
   getFeedCacheGeneration,
+  feedHiddenStorageKey,
+  FEED_HIDDEN_LIMIT,
+  mergeFeedKeys,
   readFeedFeedbackState,
+  readFeedHidden,
   readFeedLikes,
   subscribeFeedCacheCleared,
   writeFeedFeedbackState,
+  writeFeedHidden,
   writeFeedLikes,
 } from "@/lib/feed-cache";
 import {
@@ -120,12 +125,15 @@ import {
   resolveFeedSwipe,
 } from "@/lib/feed-gestures";
 import {
+  getCachedFeedMedia,
   pinFeedMedia,
   prefetchFeedPostMedia,
   saveFeedPostMedia,
+  setFeedMediaDownloadContext,
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
-import { shouldCacheFeedMedia } from "@/lib/feed-media-cache";
+import { feedDownloadAllowed } from "@/lib/feed-media-cache";
+import { resetGalleryPermission } from "@/lib/auto-save";
 import { tiktokUrlSetKey } from "@/lib/tiktok-feed";
 import {
   createFeedSessionSeed,
@@ -279,16 +287,17 @@ function MediaArtwork({
 }) {
   const reducedMotion = useReducedMotion();
   const isVideo = media.kind === "video";
+  const policyAllowsLoad = feedDownloadAllowed(downloadPolicy, network);
   const autoCache =
-    visible &&
-    shouldCacheFeedMedia({
-      policy: downloadPolicy,
-      network,
-      kind: "photo",
-      visible,
-    });
+    visible && policyAllowsLoad && Boolean(media.url);
   const localUri = useFeedMediaUri(media.url, "photo", { autoCache });
-  const posterUri = localUri ?? media.url;
+  const [manualLoad, setManualLoad] = useState(false);
+  useEffect(() => {
+    setManualLoad(false);
+  }, [media.id, media.url]);
+  const canLoadRemote = Boolean(media.url);
+  const posterUri =
+    localUri ?? (canLoadRemote && (policyAllowsLoad || manualLoad) ? media.url : null);
   const duration = isVideo ? formatDuration(media.durationMs) : "";
 
   if (!posterUri) {
@@ -305,6 +314,21 @@ function MediaArtwork({
               {duration}
             </AppText>
           </View>
+        ) : null}
+        {canLoadRemote && !policyAllowsLoad && !manualLoad ? (
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={(event) => {
+              event.stopPropagation?.();
+              setManualLoad(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={translateCurrent("media.open")}
+          >
+            <View style={styles.mediaManualLoad}>
+              <Icon name="download" size={18} color={colors.ink} />
+            </View>
+          </Pressable>
         ) : null}
       </View>
     );
@@ -360,15 +384,14 @@ function SingleMedia({
   likeEnabled: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onOpenActions: (post: FeedPost) => void;
-  onLike: (post: FeedPost, desired: boolean) => void;
+  onLike: (post: FeedPost, desired: boolean) => boolean;
 }) {
   const aspect = feedMediaAspect(media);
   const press = useFeedMediaPress({
     onOpen: () => onOpenMedia(post, media),
     onLike: likeEnabled
       ? () => {
-          tapMedium();
-          onLike(post, true);
+          if (onLike(post, true)) tapMedium();
         }
       : undefined,
     onLongPress: () => {
@@ -422,7 +445,7 @@ function MediaCarousel({
   likeEnabled: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onOpenActions: (post: FeedPost) => void;
-  onLike: (post: FeedPost, desired: boolean) => void;
+  onLike: (post: FeedPost, desired: boolean) => boolean;
 }) {
   const key = feedPostKey(post);
   const [page, setPage] = useRecyclingState(0, [key]);
@@ -436,8 +459,7 @@ function MediaCarousel({
     },
     onLike: likeEnabled
       ? () => {
-          tapMedium();
-          onLike(post, true);
+          if (onLike(post, true)) tapMedium();
         }
       : undefined,
     onLongPress: () => {
@@ -482,35 +504,44 @@ function MediaCarousel({
         scrollEventThrottle={16}
         style={StyleSheet.absoluteFill}
       >
-        {media.map((entry, index) => (
-          <Pressable
-            key={entry.id}
-            onPress={press.onPress}
-            onPressIn={press.onPressIn}
-            onLongPress={press.onLongPress}
-            delayLongPress={350}
-            accessibilityRole="button"
-            accessibilityLabel={mediaAccessibilityLabel(
-              post,
-              entry,
-              index,
-              count,
-            )}
-            accessibilityHint={translateCurrent("a11y.opensFullScreen")}
-            style={({ pressed }) => [
-              styles.mediaFrame,
-              { width: cardWidth, height: frameHeight },
-              pressed ? styles.mediaPressed : null,
-            ]}
-          >
-            <MediaArtwork
-              media={entry}
-              downloadPolicy={downloadPolicy}
-              network={network}
-              visible={visible}
-            />
-          </Pressable>
-        ))}
+        {media.map((entry, index) => {
+          // Only mount the active slide and its immediate neighbors so a
+          // carousel never eagerly loads every remote poster/video poster.
+          const mounted = Math.abs(index - safePage) <= 1;
+          return (
+            <Pressable
+              key={entry.id}
+              onPress={press.onPress}
+              onPressIn={press.onPressIn}
+              onLongPress={press.onLongPress}
+              delayLongPress={350}
+              accessibilityRole="button"
+              accessibilityLabel={mediaAccessibilityLabel(
+                post,
+                entry,
+                index,
+                count,
+              )}
+              accessibilityHint={translateCurrent("a11y.opensFullScreen")}
+              style={({ pressed }) => [
+                styles.mediaFrame,
+                { width: cardWidth, height: frameHeight },
+                pressed ? styles.mediaPressed : null,
+              ]}
+            >
+              {mounted ? (
+                <MediaArtwork
+                  media={entry}
+                  downloadPolicy={downloadPolicy}
+                  network={network}
+                  visible={visible && index === safePage}
+                />
+              ) : (
+                <View style={[StyleSheet.absoluteFill, styles.mediaFallback]} />
+              )}
+            </Pressable>
+          );
+        })}
       </ScrollView>
 
       <View style={styles.carouselCount} pointerEvents="none">
@@ -564,7 +595,7 @@ function FeedPostCard({
   likeSupported: boolean;
   saving: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
-  onLike: (post: FeedPost, desired: boolean) => void;
+  onLike: (post: FeedPost, desired: boolean) => boolean;
   onOpenActions: (post: FeedPost) => void;
   onSend: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
@@ -605,8 +636,8 @@ function FeedPostCard({
     });
     const releases: Array<() => void> = [];
     for (const media of post.media) {
-      if (media.url) releases.push(pinFeedMedia(media.url));
-      if (media.videoUrl) releases.push(pinFeedMedia(media.videoUrl));
+      if (media.url) releases.push(pinFeedMedia(media.url, "photo"));
+      if (media.videoUrl) releases.push(pinFeedMedia(media.videoUrl, "video"));
     }
     return () => {
       for (const release of releases) release();
@@ -614,22 +645,38 @@ function FeedPostCard({
   }, [downloadPolicy, network, post, visible]);
 
   const heartScale = useSharedValue(1);
+  const likePulseRef = useRef(false);
+  const previousLikedRef = useRef(liked);
   useEffect(() => {
-    if (!liked) return;
-    heartScale.value = reducedMotion
-      ? 1
-      : withSequence(
-          withTiming(1.26, { duration: motion.duration.press }),
-          withSpring(1, motion.spring.press),
-        );
+    const wasLiked = previousLikedRef.current;
+    previousLikedRef.current = liked;
+    const pulse = likePulseRef.current;
+    likePulseRef.current = false;
+    if (reducedMotion) {
+      heartScale.value = 1;
+      return;
+    }
+    if (!pulse || !liked || wasLiked) return;
+    heartScale.value = withSequence(
+      withTiming(1.26, { duration: motion.duration.press }),
+      withSpring(1, motion.spring.press),
+    );
   }, [heartScale, liked, reducedMotion]);
   const heartStyle = useAnimatedStyle(() => ({
     transform: [{ scale: heartScale.value }],
   }));
 
+  const triggerLike = useCallback(
+    (targetPost: FeedPost, desired: boolean): boolean => {
+      const applied = onLike(targetPost, desired);
+      if (applied && desired) likePulseRef.current = true;
+      return applied;
+    },
+    [onLike],
+  );
   const swipedAtRef = useRef(0);
-  const callbacksRef = useRef({ post, onLike, onSkip, canLike });
-  callbacksRef.current = { post, onLike, onSkip, canLike };
+  const callbacksRef = useRef({ post, onLike: triggerLike, onSkip, canLike });
+  callbacksRef.current = { post, onLike: triggerLike, onSkip, canLike };
   const translateX = useSharedValue(0);
   const likeIndicator = useSharedValue(0);
   const skipIndicator = useSharedValue(0);
@@ -638,8 +685,7 @@ function FeedPostCard({
     swipedAtRef.current = Date.now();
     const current = callbacksRef.current;
     if (!current.canLike) return;
-    tapMedium();
-    current.onLike(current.post, true);
+    if (current.onLike(current.post, true)) tapMedium();
   }, []);
   const handleSwipeSkip = useCallback(() => {
     swipedAtRef.current = Date.now();
@@ -655,16 +701,17 @@ function FeedPostCard({
         .failOffsetY([-FEED_SWIPE_FAIL_Y, FEED_SWIPE_FAIL_Y])
         .onUpdate((event) => {
           "worklet";
+          const motionEnabled = !reducedMotion;
           translateX.value =
-            reducedMotion || (!canLike && event.translationX > 0)
+            !motionEnabled || (!canLike && event.translationX > 0)
               ? 0
               : event.translationX;
           likeIndicator.value =
-            canLike && event.translationX > 0
+            motionEnabled && canLike && event.translationX > 0
               ? feedSwipeStrength(event.translationX, FEED_SWIPE_LIKE_DISTANCE)
               : 0;
           skipIndicator.value =
-            event.translationX < 0
+            motionEnabled && event.translationX < 0
               ? feedSwipeStrength(event.translationX, FEED_SWIPE_SKIP_DISTANCE)
               : 0;
         })
@@ -676,13 +723,19 @@ function FeedPostCard({
             velocityX: event.velocityX,
             velocityY: event.velocityY,
           });
-          translateX.value = reducedMotion ? 0 : withSpring(0, motion.spring.snap);
-          likeIndicator.value = withTiming(0, {
-            duration: motion.duration.quick,
-          });
-          skipIndicator.value = withTiming(0, {
-            duration: motion.duration.quick,
-          });
+          if (reducedMotion) {
+            translateX.value = 0;
+            likeIndicator.value = 0;
+            skipIndicator.value = 0;
+          } else {
+            translateX.value = withSpring(0, motion.spring.snap);
+            likeIndicator.value = withTiming(0, {
+              duration: motion.duration.quick,
+            });
+            skipIndicator.value = withTiming(0, {
+              duration: motion.duration.quick,
+            });
+          }
           if (intent === "like") {
             if (canLike) runOnJS(handleSwipeLike)();
           } else if (intent === "skip") {
@@ -692,15 +745,19 @@ function FeedPostCard({
         .onFinalize((_event, accepted) => {
           "worklet";
           if (!accepted) {
-            translateX.value = reducedMotion
-              ? 0
-              : withSpring(0, motion.spring.snap);
-            likeIndicator.value = withTiming(0, {
-              duration: motion.duration.quick,
-            });
-            skipIndicator.value = withTiming(0, {
-              duration: motion.duration.quick,
-            });
+            if (reducedMotion) {
+              translateX.value = 0;
+              likeIndicator.value = 0;
+              skipIndicator.value = 0;
+            } else {
+              translateX.value = withSpring(0, motion.spring.snap);
+              likeIndicator.value = withTiming(0, {
+                duration: motion.duration.quick,
+              });
+              skipIndicator.value = withTiming(0, {
+                duration: motion.duration.quick,
+              });
+            }
           }
         }),
     [
@@ -739,9 +796,8 @@ function FeedPostCard({
   }, [onOpenActions, post]);
   const handleLikePress = useCallback(() => {
     if (!likeSupported) return;
-    tapLight();
-    onLike(post, !liked);
-  }, [likeSupported, liked, onLike, post]);
+    if (triggerLike(post, !liked)) tapLight();
+  }, [likeSupported, liked, post, triggerLike]);
   const handleSendPress = useCallback(() => {
     tapLight();
     onSend(post);
@@ -844,7 +900,7 @@ function FeedPostCard({
               likeEnabled={canLike}
               onOpenMedia={safeOpenMedia}
               onOpenActions={onOpenActions}
-              onLike={onLike}
+              onLike={triggerLike}
             />
           ) : (
             <SingleMedia
@@ -857,7 +913,7 @@ function FeedPostCard({
               likeEnabled={canLike}
               onOpenMedia={safeOpenMedia}
               onOpenActions={onOpenActions}
-              onLike={onLike}
+              onLike={triggerLike}
             />
           )
         ) : null}
@@ -1007,17 +1063,62 @@ function FeedViewer({
   const animationType = reducedMotion ? ("none" as const) : ("fade" as const);
   const post = viewer?.post ?? null;
   const media = viewer?.media ?? null;
-  // Viewer media only reads an already cached copy; background downloads run
-  // from visible cards so playback never swaps its URI mid-stream.
-  const posterLocal = useFeedMediaUri(media?.url ?? null, "photo");
+  const viewerKey =
+    post && media ? `${feedPostKey(post)}:${media.id}` : "";
+  const mediaUrl = media?.url ?? null;
   const rawVideoUri =
     media && media.kind === "video" && media.videoUrl
       ? media.videoUrl
       : null;
-  const videoLocal = useFeedMediaUri(rawVideoUri, "video");
-  const posterUri = posterLocal ?? media?.url ?? null;
+  const [resolved, setResolved] = useState<{
+    key: string;
+    poster: string | null;
+    video: string | null;
+  } | null>(null);
+
+  // Resolve cached copies before mounting the video/photo so an offline open
+  // starts on the local file and never swaps the URI mid-playback.
+  useEffect(() => {
+    if (!viewerKey) {
+      setResolved(null);
+      return;
+    }
+    let cancelled = false;
+    setResolved(null);
+    void Promise.all([
+      mediaUrl ? getCachedFeedMedia(mediaUrl, "photo") : Promise.resolve(null),
+      rawVideoUri
+        ? getCachedFeedMedia(rawVideoUri, "video")
+        : Promise.resolve(null),
+    ])
+      .then(([poster, video]) => {
+        if (!cancelled) setResolved({ key: viewerKey, poster, video });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolved({ key: viewerKey, poster: null, video: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaUrl, rawVideoUri, viewerKey]);
+
+  useEffect(() => {
+    if (!viewerKey) return;
+    const releases: Array<() => void> = [];
+    if (mediaUrl) releases.push(pinFeedMedia(mediaUrl, "photo"));
+    if (rawVideoUri) releases.push(pinFeedMedia(rawVideoUri, "video"));
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [mediaUrl, rawVideoUri, viewerKey]);
+
+  const resolvedReady =
+    resolved && resolved.key === viewerKey ? resolved : null;
+  const posterUri = resolvedReady ? (resolvedReady.poster ?? mediaUrl) : null;
   const poster = posterUri ? { uri: posterUri } : null;
-  const videoUri = videoLocal ?? rawVideoUri;
+  const videoUri = resolvedReady ? (resolvedReady.video ?? rawVideoUri) : null;
   const label =
     post && media
       ? mediaAccessibilityLabel(post, media, 0, 1)
@@ -1034,7 +1135,23 @@ function FeedViewer({
     >
       <GestureHandlerRootView style={styles.viewerRoot}>
         {post && media ? (
-          videoUri ? (
+          !resolvedReady ? (
+            <>
+              <View style={styles.viewerUnavailable}>
+                <ActivityIndicator size="small" color={colors.text} />
+                <AppText variant="meta" color={colors.text}>
+                  {t("media.loading")}
+                </AppText>
+              </View>
+              <IconButton
+                icon="close"
+                label={t("common.close")}
+                color={colors.text}
+                onPress={onClose}
+                style={[styles.viewerClose, { top: insets.top + space.xs }]}
+              />
+            </>
+          ) : videoUri ? (
             <>
               <FullscreenVideo
                 id={`${feedPostKey(post)}:${media.id}`}
@@ -1120,9 +1237,12 @@ function FeedViewer({
 export function ExperimentalFeedView({
   accountId,
   platforms,
+  accountCanLike,
 }: {
   accountId: string | null;
   platforms: FeedPlatform[];
+  /** Account capabilities/source allow likes (personal IG user session). */
+  accountCanLike?: boolean;
 }) {
   const router = useRouter();
   const isFocused = useIsFocused();
@@ -1134,6 +1254,7 @@ export function ExperimentalFeedView({
   const platformKey = platforms.join(",");
   const hasInstagramPlatform = platforms.includes("instagram");
   const hasTikTokPlatform = platforms.includes("tiktok");
+  const likesAccountSupported = accountCanLike ?? Boolean(accountId);
 
   const [instagramKind, setInstagramKind] =
     useState<InstagramFeedKind>("feed");
@@ -1169,6 +1290,10 @@ export function ExperimentalFeedView({
   const tiktokEmpty = hasTikTokPlatform && tiktokUrls.length === 0;
   const network = useNetworkSnapshot();
 
+  useEffect(() => {
+    setFeedMediaDownloadContext(downloadPolicy, network);
+  }, [downloadPolicy, network]);
+
   const seedRef = useRef(createFeedSessionSeed());
   const sourcesRef = useRef<FeedSource[]>([]);
   const poolByPlatformRef = useRef(new Map<FeedPlatform, FeedPost[]>());
@@ -1178,6 +1303,8 @@ export function ExperimentalFeedView({
   const seenRef = useRef<Set<string>>(new Set());
   const impressionsRef = useRef<Set<string>>(new Set());
   const hiddenKeysRef = useRef<Set<string>>(new Set());
+  const hiddenStoreRef = useRef<string[]>([]);
+  const hiddenLoadedRef = useRef(false);
   const feedbackLoadedRef = useRef(false);
   const feedbackDirtyRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1195,8 +1322,8 @@ export function ExperimentalFeedView({
   const savingRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSendRef = useRef<FeedPost | null>(null);
-  const applyLikeRef = useRef<(post: FeedPost, desired: boolean) => void>(
-    () => {},
+  const applyLikeRef = useRef<(post: FeedPost, desired: boolean) => boolean>(
+    () => false,
   );
   const sendLikeRef = useRef<
     (
@@ -1295,6 +1422,28 @@ export function ExperimentalFeedView({
       feedbackLoadedRef.current = true;
     }
   }, []);
+
+  const loadHiddenOnce = useCallback(async () => {
+    const generation = getFeedCacheGeneration();
+    if (!hiddenLoadedRef.current) {
+      try {
+        const loaded = await readFeedHidden();
+        if (getFeedCacheGeneration() !== generation) return;
+        hiddenStoreRef.current = loaded;
+      } catch {
+        // Missing/corrupt hidden history just starts empty.
+      }
+      if (getFeedCacheGeneration() === generation) {
+        hiddenLoadedRef.current = true;
+      }
+    }
+    const prefix = `${accountId ?? "none"}:`;
+    const scoped = new Set<string>();
+    for (const stored of hiddenStoreRef.current) {
+      if (stored.startsWith(prefix)) scoped.add(stored.slice(prefix.length));
+    }
+    hiddenKeysRef.current = scoped;
+  }, [accountId]);
 
   const clearToastTimer = useCallback(() => {
     if (toastTimerRef.current) {
@@ -1498,16 +1647,17 @@ export function ExperimentalFeedView({
   );
 
   const applyLike = useCallback(
-    (post: FeedPost, desired: boolean) => {
+    (post: FeedPost, desired: boolean): boolean => {
       if (
         !accountId ||
         post.platform !== "instagram" ||
+        !likesAccountSupported ||
         likeUnsupportedRef.current
       ) {
-        return;
+        return false;
       }
       const mediaId = feedLikeMediaId(post);
-      if (!mediaId) return;
+      if (!mediaId) return false;
       const key = likeStorageKey(post);
       const current = effectiveLikeState(post.likeCount, likesRef.current[key]);
       let state = likeRequestsRef.current.get(key);
@@ -1519,7 +1669,7 @@ export function ExperimentalFeedView({
         likeRequestsRef.current.set(key, state);
       }
       const step = beginLikeRequest(state, desired);
-      if (!step.changed) return;
+      if (!step.changed) return false;
       likeRequestsRef.current.set(key, step.state);
       if (step.state.liked !== current.liked) {
         const intent = applyLikeIntent(
@@ -1539,8 +1689,9 @@ export function ExperimentalFeedView({
           likeGenerationRef.current,
         );
       }
+      return true;
     },
-    [accountId, likeStorageKey, setLikeOverride],
+    [accountId, likeStorageKey, likesAccountSupported, setLikeOverride],
   );
   sendLikeRef.current = sendLike;
   applyLikeRef.current = applyLike;
@@ -1629,7 +1780,10 @@ export function ExperimentalFeedView({
       setUnavailableMessage(null);
 
       const activeSources = sourcesRef.current;
-      const feedbackPromise = loadFeedbackOnce();
+      const feedbackPromise = Promise.all([
+        loadFeedbackOnce(),
+        loadHiddenOnce(),
+      ]);
       const results = await Promise.all(
         activeSources.map(async (source) => {
           if (!source.available) {
@@ -1733,7 +1887,7 @@ export function ExperimentalFeedView({
         });
       }
     },
-    [accountId, beginRequest, loadFeedbackOnce, publish, publishRefreshed],
+    [accountId, beginRequest, loadFeedbackOnce, loadHiddenOnce, publish, publishRefreshed],
   );
 
   const loadMore = useCallback(async () => {
@@ -1828,6 +1982,8 @@ export function ExperimentalFeedView({
       seenRef.current = new Set();
       impressionsRef.current = new Set();
       hiddenKeysRef.current = new Set();
+      hiddenStoreRef.current = [];
+      hiddenLoadedRef.current = false;
       feedbackDirtyRef.current = false;
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -2049,8 +2205,14 @@ export function ExperimentalFeedView({
             });
           } else if (summary.status === "shared") {
             tapLight();
+            const openedOnly =
+              summary.openedCount > 0 && summary.sheetCount === 0;
             showToast({
-              message: t("experimental.actions.saveShared"),
+              message: openedOnly
+                ? t("media.openedInNewTab", {
+                    kind: t("media.kind.media"),
+                  })
+                : t("experimental.actions.saveShared"),
               tone: "ok",
             });
           } else if (summary.status === "denied") {
@@ -2061,6 +2223,7 @@ export function ExperimentalFeedView({
                 tone: "error",
                 actionLabel: t("experimental.actions.openSettings"),
                 onAction: () => {
+                  resetGalleryPermission();
                   void Linking.openSettings().catch(() => {});
                 },
               },
@@ -2122,6 +2285,18 @@ export function ExperimentalFeedView({
       setActionsPost(null);
       const key = feedPostKey(post);
       hiddenKeysRef.current.add(key);
+      const storedKey = feedHiddenStorageKey(accountId, key);
+      if (storedKey) {
+        hiddenStoreRef.current = mergeFeedKeys(
+          hiddenStoreRef.current,
+          [storedKey],
+          FEED_HIDDEN_LIMIT,
+        );
+        const generation = getFeedCacheGeneration();
+        void writeFeedHidden(hiddenStoreRef.current, undefined, {
+          generation,
+        }).catch(() => {});
+      }
       impressionsRef.current.add(key);
       scheduleFeedbackSave();
       publish(modeRef.current, false);
@@ -2130,7 +2305,7 @@ export function ExperimentalFeedView({
         tone: "plain",
       });
     },
-    [publish, scheduleFeedbackSave, showToast, t],
+    [accountId, publish, scheduleFeedbackSave, showToast, t],
   );
 
   const skipPost = useCallback(
@@ -2200,8 +2375,10 @@ export function ExperimentalFeedView({
           likeOverride={likes[likeStorageKey(item)]}
           likeSupported={
             Boolean(accountId) &&
+            likesAccountSupported &&
             item.platform === "instagram" &&
-            !likeUnsupported
+            !likeUnsupported &&
+            feedLikeMediaId(item) !== null
           }
           saving={savingKeys.has(key)}
           onOpenMedia={openMedia}
@@ -2223,6 +2400,7 @@ export function ExperimentalFeedView({
       likeStorageKey,
       likeUnsupported,
       likes,
+      likesAccountSupported,
       network,
       openActions,
       openMedia,
@@ -2365,12 +2543,14 @@ export function ExperimentalFeedView({
       ).liked
     : false;
   const actionSaving = actionPostKey ? savingKeys.has(actionPostKey) : false;
-  const actionLikeSupported = Boolean(accountId) && !likeUnsupported;
+  const actionLikeSupported =
+    Boolean(accountId) && likesAccountSupported && !likeUnsupported;
   const postActions: PostActionItem[] = [];
   if (actionPost) {
     if (
       actionLikeSupported &&
-      actionPost.platform === "instagram"
+      actionPost.platform === "instagram" &&
+      feedLikeMediaId(actionPost) !== null
     ) {
       postActions.push({
         key: "like",
@@ -2726,6 +2906,17 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.raised,
+    gap: space.sm,
+  },
+  mediaManualLoad: {
+    alignItems: "center",
+    justifyContent: "center",
+    width: 44,
+    height: 44,
+    borderRadius: radius.pill,
+    backgroundColor: colors.paper,
+    borderWidth: rules.line,
+    borderColor: colors.rule,
   },
   playOverlay: {
     position: "absolute",

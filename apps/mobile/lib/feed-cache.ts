@@ -24,10 +24,25 @@ export const FEED_CACHE_TTL_MS = 15 * 60 * 1000;
 export const FEED_CACHE_STORAGE_KEY = "ppipac.feedCache.v1";
 export const FEED_SEEN_KEY = "feed.seen.v1";
 export const FEED_IMPRESSIONS_KEY = "feed.impressions.v1";
+export const FEED_HIDDEN_KEY = "feed.hidden.v1";
 export { FEED_LIKES_KEY };
 export const FEED_CACHE_MAX_ENTRIES = 24;
 export const FEED_SEEN_LIMIT = 2000;
 export const FEED_IMPRESSIONS_LIMIT = 2000;
+export const FEED_HIDDEN_LIMIT = 1000;
+
+/** Account- and platform-scoped storage key for a hidden ("not interested") post. */
+export function feedHiddenStorageKey(
+  accountId: string | null | undefined,
+  postKey: string,
+): string {
+  const cleanPost = typeof postKey === "string" ? postKey.trim() : "";
+  if (!cleanPost) return "";
+  const scope = typeof accountId === "string" && accountId.trim() !== ""
+    ? accountId.trim()
+    : "none";
+  return `${scope}:${cleanPost}`;
+}
 
 export interface FeedCacheEntry {
   key: string;
@@ -319,7 +334,10 @@ export function mergeFeedKeys(
   return result.length > cap ? result.slice(result.length - cap) : result;
 }
 
-function parseKeyList(raw: string | null | undefined): string[] {
+function parseKeyList(
+  raw: string | null | undefined,
+  limit: number = FEED_SEEN_LIMIT,
+): string[] {
   if (!raw) return [];
   let parsed: unknown;
   try {
@@ -331,7 +349,7 @@ function parseKeyList(raw: string | null | undefined): string[] {
   return mergeFeedKeys(
     [],
     parsed.filter((entry): entry is string => typeof entry === "string"),
-    FEED_SEEN_LIMIT,
+    limit,
   );
 }
 
@@ -386,6 +404,45 @@ export async function writeFeedFeedbackState(
   });
 }
 
+export async function readFeedHidden(
+  store?: FeedCacheStore,
+): Promise<string[]> {
+  const resolved = await resolveStore(store);
+  const raw = await resolved.getItem(FEED_HIDDEN_KEY).catch(() => null);
+  return parseKeyList(raw, FEED_HIDDEN_LIMIT);
+}
+
+export async function writeFeedHidden(
+  keys: readonly string[],
+  store?: FeedCacheStore,
+  options: { generation?: number } = {},
+): Promise<boolean> {
+  if (
+    options.generation !== undefined &&
+    !isFeedCacheGenerationCurrent(options.generation)
+  ) {
+    return false;
+  }
+  const resolved = await resolveStore(store);
+  return enqueueFeedCacheWrite(async () => {
+    if (
+      options.generation !== undefined &&
+      !isFeedCacheGenerationCurrent(options.generation)
+    ) {
+      return false;
+    }
+    try {
+      await resolved.setItem(
+        FEED_HIDDEN_KEY,
+        JSON.stringify(mergeFeedKeys([], keys, FEED_HIDDEN_LIMIT)),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export async function readFeedLikes(
   store?: FeedCacheStore,
 ): Promise<FeedLikeMap> {
@@ -422,7 +479,7 @@ export async function writeFeedLikes(
   });
 }
 
-/** Clear cached posts plus seen, impression and like history from this device. */
+/** Clear cached posts plus seen, impression, hidden and like history from this device. */
 export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
   feedCacheGeneration += 1;
   for (const listener of [...feedCacheClearListeners]) {
@@ -439,6 +496,7 @@ export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
       FEED_CACHE_STORAGE_KEY,
       FEED_SEEN_KEY,
       FEED_IMPRESSIONS_KEY,
+      FEED_HIDDEN_KEY,
       FEED_LIKES_KEY,
     ]) {
       try {

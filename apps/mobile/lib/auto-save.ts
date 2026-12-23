@@ -16,10 +16,17 @@ import {
   type SaveToDeviceMessageLike,
 } from "./data-saver";
 
+export interface GalleryPermissionResult {
+  granted?: boolean;
+  status?: string;
+  canAskAgain?: boolean;
+  accessPrivileges?: string;
+}
+
 interface MediaLibraryModule {
   requestPermissionsAsync: (
     writeOnly?: boolean,
-  ) => Promise<{ granted?: boolean }>;
+  ) => Promise<GalleryPermissionResult | null | undefined>;
   Asset: {
     create: (uri: string) => Promise<unknown>;
   };
@@ -63,15 +70,38 @@ export function resetAutoSaveState(): void {
 }
 
 /**
+ * Forget a remembered gallery-permission denial so the next explicit save can
+ * ask again (the deferred "settings toggle" retry signal).
+ */
+export function resetGalleryPermission(): void {
+  permissionState = "unknown";
+  permissionRequest = null;
+}
+
+/**
  * Toggling `media.save_to_device` is the explicit retry signal: forget a
  * remembered permission denial so the next download can ask again.
  */
 export function noteAutoSaveSetting(enabled: boolean): void {
   if (lastSettingEnabled !== null && lastSettingEnabled !== enabled) {
-    permissionState = "unknown";
-    permissionRequest = null;
+    resetGalleryPermission();
   }
   lastSettingEnabled = enabled;
+}
+
+/**
+ * Inspect expo-media-library's structured permission response instead of
+ * matching English error text. Limited iOS photo access can still add assets.
+ */
+export function isGalleryPermissionGranted(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const record = result as Record<string, unknown>;
+  if (record.granted === true) return true;
+  if (record.status === "granted") return true;
+  if (record.accessPrivileges === "limited" || record.accessPrivileges === "all") {
+    return true;
+  }
+  return false;
 }
 
 export function autoSaveMediaKey(
@@ -84,6 +114,51 @@ export function autoSaveMediaKey(
 
 export function isAutoSavePermissionDenied(): boolean {
   return permissionState === "denied";
+}
+
+/** Shared memoized gallery write permission used by auto-save and explicit saves. */
+export async function ensureGalleryPermission(): Promise<boolean> {
+  if (permissionState === "granted") return true;
+  if (permissionState === "denied") return false;
+  if (permissionRequest) return permissionRequest;
+  const request = (async () => {
+    const library = await loadMediaLibrary();
+    if (!library) {
+      return false;
+    }
+    const permission = await library.requestPermissionsAsync(true);
+    const granted = isGalleryPermissionGranted(permission);
+    permissionState = granted ? "granted" : "denied";
+    return granted;
+  })()
+    .catch(() => {
+      permissionState = "denied";
+      return false;
+    })
+    .finally(() => {
+      if (permissionRequest === request) permissionRequest = null;
+    });
+  permissionRequest = request;
+  return request;
+}
+
+export type GallerySaveOutcome = "saved" | "denied" | "unavailable";
+
+/**
+ * Write one file to the gallery with the shared memoized permission. Returns
+ * "unavailable" when this build has no expo-media-library module so callers
+ * can fall back to the share sheet; a real write failure still throws.
+ */
+export async function saveFileToGallery(
+  uri: string,
+): Promise<GallerySaveOutcome> {
+  if (Platform.OS === "web") return "unavailable";
+  const library = await loadMediaLibrary();
+  if (!library) return "unavailable";
+  const granted = await ensureGalleryPermission();
+  if (!granted) return "denied";
+  await library.Asset.create(uri);
+  return "saved";
 }
 
 /**
@@ -103,32 +178,6 @@ export function shouldPrepareAutoSave(
   if (!key) return false;
   if (savedKeys.has(key) || inFlight.has(key)) return false;
   return permissionState !== "denied";
-}
-
-async function ensureGalleryPermission(): Promise<boolean> {
-  if (permissionState === "granted") return true;
-  if (permissionState === "denied") return false;
-  if (permissionRequest) return permissionRequest;
-  const request = (async () => {
-    const library = await loadMediaLibrary();
-    if (!library) {
-      permissionState = "denied";
-      return false;
-    }
-    const permission = await library.requestPermissionsAsync(true);
-    const granted = permission?.granted === true;
-    permissionState = granted ? "granted" : "denied";
-    return granted;
-  })()
-    .catch(() => {
-      permissionState = "denied";
-      return false;
-    })
-    .finally(() => {
-      if (permissionRequest === request) permissionRequest = null;
-    });
-  permissionRequest = request;
-  return request;
 }
 
 export interface SaveIncomingMediaOptions {
@@ -159,12 +208,8 @@ export function saveIncomingMediaToDevice(
 
   const task = (async () => {
     try {
-      const granted = await ensureGalleryPermission();
-      if (!granted) return;
-      const library = await loadMediaLibrary();
-      if (!library) return;
-      await library.Asset.create(uri);
-      savedKeys.add(key);
+      const outcome = await saveFileToGallery(uri);
+      if (outcome === "saved") savedKeys.add(key);
     } catch {
       // An opt-in background copy must never surface as a playback error.
     } finally {

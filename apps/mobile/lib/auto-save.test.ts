@@ -21,9 +21,13 @@ vi.mock("expo-media-library", () => ({
 
 import {
   autoSaveMediaKey,
+  ensureGalleryPermission,
   isAutoSavePermissionDenied,
+  isGalleryPermissionGranted,
   noteAutoSaveSetting,
   resetAutoSaveState,
+  resetGalleryPermission,
+  saveFileToGallery,
   saveIncomingMediaToDevice,
   shouldPrepareAutoSave,
 } from "./auto-save";
@@ -79,6 +83,45 @@ describe("shouldPrepareAutoSave", () => {
     expect(
       shouldPrepareAutoSave(true, incomingPhoto, incomingPhoto.media),
     ).toBe(false);
+  });
+});
+
+describe("shared gallery permission and explicit save", () => {
+  it("reads structured media-library permission fields", () => {
+    expect(isGalleryPermissionGranted({ granted: true })).toBe(true);
+    expect(isGalleryPermissionGranted({ granted: false })).toBe(false);
+    expect(isGalleryPermissionGranted({ status: "granted" })).toBe(true);
+    expect(
+      isGalleryPermissionGranted({ accessPrivileges: "limited" }),
+    ).toBe(true);
+    expect(isGalleryPermissionGranted({ status: "denied" })).toBe(false);
+    expect(isGalleryPermissionGranted(null)).toBe(false);
+  });
+
+  it("asks once, remembers denial and retries after a reset", async () => {
+    mocks.requestPermissionsAsync.mockResolvedValue({
+      granted: false,
+      status: "denied",
+      canAskAgain: false,
+    });
+    expect(await ensureGalleryPermission()).toBe(false);
+    expect(await ensureGalleryPermission()).toBe(false);
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(1);
+
+    resetGalleryPermission();
+    mocks.requestPermissionsAsync.mockResolvedValue({
+      granted: true,
+      status: "granted",
+    });
+    expect(await saveFileToGallery("file:///cache/p.jpg")).toBe("saved");
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(2);
+    expect(mocks.create).toHaveBeenCalledWith("file:///cache/p.jpg");
+  });
+
+  it("returns unavailable without touching permission when the module is absent", async () => {
+    mocks.os = "web";
+    expect(await saveFileToGallery("file:///cache/p.jpg")).toBe("unavailable");
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
   });
 });
 

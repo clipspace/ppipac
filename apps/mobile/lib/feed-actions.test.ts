@@ -365,5 +365,8 @@ describe("feed permalinks and send payloads", () => {
     expect(
       feedLikeMediaId({ id: "pk-1", sourceRef: undefined }),
     ).toBe("pk-1");
+    expect(
+      feedLikeMediaId({ id: "reel-ada-1700-0", sourceRef: undefined }),
+    ).toBeNull();
   });
 });

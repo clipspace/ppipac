@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
 import { ChatRowItem } from "@/components/chat-row";
@@ -53,12 +53,14 @@ export function SendToChatSheet({
   const { prefs } = useChatPrefs();
   const [query, setQuery] = useState("");
   const [busyChatId, setBusyChatId] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const cleanText = typeof text === "string" ? text.trim() : "";
 
   useEffect(() => {
     if (!visible) return;
+    busyRef.current = false;
     setQuery("");
     setError(null);
     setBusyChatId(null);
@@ -86,7 +88,7 @@ export function SendToChatSheet({
     busyRow?.chat.title?.trim() || busyRow?.chat.id || t("experimental.actions.sendTitle");
 
   const handleClose = useCallback(() => {
-    if (busyChatId) return;
+    if (busyRef.current || busyChatId) return;
     setQuery("");
     setError(null);
     onClose();
@@ -94,7 +96,8 @@ export function SendToChatSheet({
 
   const pick = useCallback(
     async (chatId: string) => {
-      if (busyChatId || !cleanText) return;
+      if (busyRef.current || busyChatId || !cleanText) return;
+      busyRef.current = true;
       setBusyChatId(chatId);
       setError(null);
       try {
@@ -106,10 +109,12 @@ export function SendToChatSheet({
         invalidateChatMedia(chatId);
         const row = (rows ?? []).find((entry) => entry.chat.id === chatId);
         const title = row?.chat.title?.trim() || null;
+        busyRef.current = false;
         setBusyChatId(null);
         onSent?.(title);
         onClose();
       } catch (cause) {
+        busyRef.current = false;
         setError(
           cause instanceof Error && cause.message.trim()
             ? cause.message
@@ -173,6 +178,7 @@ export function SendToChatSheet({
     <Sheet
       visible={visible}
       onClose={handleClose}
+      closeInPlace={busyChatId !== null}
       header={header}
       maxHeightRatio={0.84}
     >

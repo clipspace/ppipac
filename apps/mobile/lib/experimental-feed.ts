@@ -225,6 +225,8 @@ export function feedPostFromInstagramFeedItem(
 }
 
 export function feedPostFromInstagramReel(item: InstagramReelItem): FeedPost {
+  const mediaId =
+    typeof item.media_id === "string" ? item.media_id.trim() : "";
   const post: FeedPost = {
     id: item.id,
     platform: "instagram",
@@ -248,7 +250,9 @@ export function feedPostFromInstagramReel(item: InstagramReelItem): FeedPost {
     ],
     likeCount: item.like_count,
     viewCount: item.play_count,
-    sourceRef: item.id,
+    // Like/save APIs need the real media pk; the normalized item id may be a
+    // synthetic `reel-…` placeholder when the bridge omitted the id.
+    sourceRef: mediaId || item.id,
     isReel: true,
   };
   if (item.taken_at) post.takenAt = item.taken_at;
