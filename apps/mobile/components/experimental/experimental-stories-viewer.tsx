@@ -48,8 +48,10 @@ import {
   storyItemDurationMs,
   storyNextPosition,
   storyOpenUrl,
+  storyProgress,
   storyPreviousPosition,
   storyRelativeTime,
+  storyRemainingMs,
   storySwipeShouldClose,
   storyTapAction,
   type StoriesSeenMap,
@@ -304,7 +306,7 @@ export function ExperimentalStoriesViewer({
   const [holding, setHolding] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
   const [muted, setMuted] = useState(true);
-  const [imageLoaded, setImageLoaded] = useState(false);
+  const [loadedImageKey, setLoadedImageKey] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<StoryMediaError | null>(null);
   const progress = useSharedValue(0);
   const dragY = useSharedValue(0);
@@ -313,6 +315,9 @@ export function ExperimentalStoriesViewer({
   const viewedRef = useRef<Set<string>>(new Set());
   const swipeAtRef = useRef(0);
   const pressStartRef = useRef(0);
+  const imageElapsedRef = useRef(0);
+  const imageStartedAtRef = useRef<number | null>(null);
+  const autoDoneKeyRef = useRef("");
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -334,6 +339,9 @@ export function ExperimentalStoriesViewer({
     visible && currentUser && currentItem
       ? `${position.userIndex}:${currentItem.id}`
       : "";
+  const itemKeyRef = useRef(itemKey);
+  itemKeyRef.current = itemKey;
+  const imageReady = Boolean(itemKey) && loadedImageKey === itemKey;
 
   useEffect(() => {
     progressItemCount.value = Math.max(1, items.length);
@@ -362,12 +370,15 @@ export function ExperimentalStoriesViewer({
     progress.value = 0;
     dragY.value = 0;
     viewedRef.current = new Set();
+    imageElapsedRef.current = 0;
+    imageStartedAtRef.current = null;
+    autoDoneKeyRef.current = "";
     setPosition({ userIndex: safeUserIndex, itemIndex: safeItem });
     setHolding(false);
     setUserPaused(false);
     setMuted(true);
     setMediaError(null);
-    setImageLoaded(false);
+    setLoadedImageKey(null);
     // Only react to a fresh open, not to seen/tray refreshes while open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, openKey]);
@@ -377,7 +388,10 @@ export function ExperimentalStoriesViewer({
     if (!visible || !itemKey) return;
     cancelAnimation(progress);
     progress.value = 0;
-    setImageLoaded(false);
+    imageElapsedRef.current = 0;
+    imageStartedAtRef.current = null;
+    autoDoneKeyRef.current = "";
+    setLoadedImageKey(null);
     setMediaError(null);
     setUserPaused(false);
     setHolding(false);
@@ -425,12 +439,20 @@ export function ExperimentalStoriesViewer({
 
   const finishRef = useRef(handleNext);
   finishRef.current = handleNext;
-  const finishFromUi = useCallback(() => {
+  /**
+   * Auto-advance (image timer, video end, error skip) is tied to the item key
+   * that scheduled it so a tap in the same frame can never advance twice.
+   */
+  const completeItem = useCallback((key: string) => {
+    if (!key || itemKeyRef.current !== key) return;
+    if (autoDoneKeyRef.current === key) return;
+    autoDoneKeyRef.current = key;
     finishRef.current();
   }, []);
 
   const paused = holding || userPaused || !appActive || mediaError !== null;
   const itemDuration = storyItemDurationMs(currentItem);
+  const isImageItem = currentItem?.media_type === "image";
 
   // No video player in this build: show an honest message and move on.
   useEffect(() => {
@@ -438,37 +460,54 @@ export function ExperimentalStoriesViewer({
     if (!videoModule) setMediaError("noPlayer");
   }, [currentItem, visible]);
 
-  // Image auto-advance: 5 s, pausing/resuming from the shared progress value.
+  // Image auto-advance: 5 s from image load, paused/resumed by accumulating
+  // elapsed time in JS refs (the animated progress lives on the UI thread).
   useEffect(() => {
     if (!visible || !itemKey || !currentUser || !currentItem) return;
-    if (currentItem.media_type !== "image") {
+    if (!isImageItem) {
       cancelAnimation(progress);
       return;
     }
-    if (paused) {
+    if (!imageReady || paused) {
       cancelAnimation(progress);
       return;
     }
-    const current = Math.min(1, Math.max(0, progress.value));
-    const remaining = Math.max(0, Math.round(itemDuration * (1 - current)));
+    if (imageStartedAtRef.current === null) {
+      imageStartedAtRef.current = Date.now();
+    }
+    const elapsed =
+      imageElapsedRef.current +
+      Math.max(0, Date.now() - imageStartedAtRef.current);
+    const remaining = storyRemainingMs(elapsed, itemDuration);
     if (remaining <= 0) {
-      finishRef.current();
+      completeItem(itemKey);
       return;
     }
+    // Sync the bar to the JS-side elapsed clock before resuming the tween.
+    progress.value = storyProgress(elapsed, itemDuration);
     progress.value = withTiming(
       1,
-      { duration: remaining, easing: Easing.linear },
+      { duration: Math.round(remaining), easing: Easing.linear },
       (finished) => {
-        if (finished) runOnJS(finishFromUi)();
+        if (finished) runOnJS(completeItem)(itemKey);
       },
     );
     return () => {
+      if (imageStartedAtRef.current !== null) {
+        imageElapsedRef.current += Math.max(
+          0,
+          Date.now() - imageStartedAtRef.current,
+        );
+        imageStartedAtRef.current = null;
+      }
       cancelAnimation(progress);
     };
   }, [
+    completeItem,
     currentItem,
     currentUser,
-    finishFromUi,
+    imageReady,
+    isImageItem,
     itemDuration,
     itemKey,
     paused,
@@ -479,11 +518,12 @@ export function ExperimentalStoriesViewer({
   // Errors stay visible briefly, then skip to the next item (or close).
   useEffect(() => {
     if (!visible || !mediaError || !itemKey) return;
+    const scheduledKey = itemKey;
     const timer = setTimeout(() => {
-      finishRef.current();
+      completeItem(scheduledKey);
     }, 2000);
     return () => clearTimeout(timer);
-  }, [itemKey, mediaError, visible]);
+  }, [completeItem, itemKey, mediaError, visible]);
 
   const activeImageUrl =
     currentItem?.media_type === "image" ? currentItem.url : null;
@@ -728,12 +768,12 @@ export function ExperimentalStoriesViewer({
                   style={StyleSheet.absoluteFill}
                   contentFit="contain"
                   transition={120}
-                  onLoad={() => setImageLoaded(true)}
+                  onLoad={() => setLoadedImageKey(itemKey)}
                   onError={() => setMediaError("image")}
                   accessibilityIgnoresInvertColors
                   accessibilityLabel={mediaLabel}
                 />
-                {!imageLoaded && !mediaError ? (
+                {!imageReady && !mediaError ? (
                   <View style={styles.center} pointerEvents="none">
                     <ActivityIndicator size="large" color={STORY_INK} />
                   </View>
@@ -754,7 +794,7 @@ export function ExperimentalStoriesViewer({
                 paused={holding || userPaused || mediaError !== null}
                 muted={muted}
                 progress={progress}
-                onEnded={handleNext}
+                onEnded={() => completeItem(itemKey)}
                 onError={() => setMediaError("video")}
               />
             ) : (

@@ -1693,7 +1693,7 @@ export function ExperimentalFeedView({
           ) {
             return;
           }
-          if (cached.entry) {
+          if (cached.entry && cached.entry.tray.length > 0) {
             storiesTrayRef.current = cached.entry.tray;
             setStoriesTray(cached.entry.tray);
             setStoriesLoading(false);
