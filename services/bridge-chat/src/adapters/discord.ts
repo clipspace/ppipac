@@ -362,6 +362,7 @@ export class DiscordSession extends BaseChatSession {
   private readonly channels = new Map<string, DiscordChannelInfo>();
   private readonly dmChannels = new Map<string, DiscordDmPeer>();
   private readonly dmByUser = new Map<string, string>();
+  private readonly existingDmChannelIds = new Set<string>();
   private dmChannelsFetchedAt = 0;
   private ws: WebSocket | null = null;
   private abort: AbortController | null = null;
@@ -735,6 +736,12 @@ export class DiscordSession extends BaseChatSession {
     });
     // Type 1 is a 1:1 DM channel; cache the recipient so directory search and
     // direct-chat resolution can map user id <-> channel id without extra calls.
+    if (type === 1) {
+      // Track every DM channel id we have seen so an idempotent POST can be
+      // reported as an existing chat instead of a newly created one, even when
+      // the channel payload lacked recipients.
+      this.existingDmChannelIds.add(id);
+    }
     if (type === 1 && recipientRecords.length > 0) {
       const user = recipientRecords[0] ?? null;
       const userId = firstNonNull(str(user, "id"), num(user, "id"));
@@ -1053,6 +1060,9 @@ export class DiscordSession extends BaseChatSession {
     if (channelId === null) {
       throw new UpstreamError("discord", 200, "missing_channel_id");
     }
+    // POST /users/@me/channels is idempotent: if the returned channel id was
+    // already known from the DM listing/cache, it predates this call.
+    const existed = this.existingDmChannelIds.has(channelId);
     this.cacheChannel(record);
     const peer = this.dmChannels.get(channelId);
     return {
@@ -1062,7 +1072,7 @@ export class DiscordSession extends BaseChatSession {
         username: peer?.username ?? pendingUsername,
         avatar_url: peer?.avatarUrl ?? pendingAvatar,
       }),
-      created: true,
+      created: !existed,
     };
   }
 

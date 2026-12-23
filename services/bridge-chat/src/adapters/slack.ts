@@ -1215,11 +1215,11 @@ export class SlackSession extends BaseChatSession {
     }
     const contacts: DirectoryContact[] = [];
     for (const user of byId.values()) {
-      if (contacts.length >= limit) break;
       if (!this.slackUserMatches(user, query)) continue;
       contacts.push(this.slackContact(user, imMap.get(user.id)));
     }
-    // Existing DM peers first so the UI shows chats that already exist.
+    // Existing DM peers first so the UI shows chats that already exist, before
+    // truncating to the requested limit.
     contacts.sort((left, right) =>
       Number(right.existing_chat === true) - Number(left.existing_chat === true),
     );

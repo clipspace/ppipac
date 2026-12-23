@@ -7,6 +7,7 @@ import { MatrixSession } from "../src/adapters/matrix.js";
 import { SlackSession } from "../src/adapters/slack.js";
 import { TelegramSession } from "../src/adapters/telegram.js";
 import {
+  GramJsUserClient,
   TelegramUserSession,
   type TelegramUserClient,
   type TelegramUserClientFactory,
@@ -605,6 +606,40 @@ describe("Discord directory and direct chats", () => {
     expect(calls.some((call) => call.method === "POST")).toBe(false);
   });
 
+  it("reports an idempotent POST returning an already-known DM channel as created:false", async () => {
+    const calls = stubFetch((url, _init, method) => {
+      if (url.endsWith("/users/@me/channels") && method === "GET") {
+        // DM channel id known from the listing, but without recipients so the
+        // early cache lookup by user id cannot resolve it.
+        return { json: [{ id: "dm-existing", type: 1 }] };
+      }
+      if (url.endsWith("/users/@me/channels") && method === "POST") {
+        return { status: 200, json: discordDmChannel("dm-existing", alice) };
+      }
+      return undefined;
+    });
+    const session = new DiscordSession(
+      contextFor("discord", { bot_token: "discord-bot-secret" }),
+    );
+    const result = await session.resolveDirectChat({ user_id: "2001" });
+    expect(result).toEqual({
+      chat: {
+        remote_id: "dm-existing",
+        title: "Alice",
+        username: "alice",
+        avatar_url: "https://cdn.discordapp.com/avatars/2001/abc123.png?size=128",
+      },
+      created: false,
+    });
+    const again = await session.resolveDirectChat({ user_id: "2001" });
+    expect(again.created).toBe(false);
+    expect(
+      calls.filter(
+        (call) => call.method === "POST" && call.url.endsWith("/users/@me/channels"),
+      ),
+    ).toHaveLength(1);
+  });
+
   it("maps Discord 429 to rate_limited without leaking tokens", async () => {
     stubFetch((url, _init, method) => {
       if (url.endsWith("/users/@me/channels") && method === "GET") return { json: [] };
@@ -723,6 +758,83 @@ describe("Slack directory and direct chats", () => {
     expect(limited.contacts).toHaveLength(1);
     expect(limited.contacts[0]?.remote_id).toBe("D1");
     expect((await session.searchDirectory({ q: "zzz", limit: 10 })).contacts).toEqual([]);
+  });
+
+  it("prioritizes existing DM peers beyond the first user page and result limit", async () => {
+    stubFetch((url, init) => {
+      if (url.endsWith("/users.list")) {
+        const body = JSON.parse(String(init.body ?? "{}")) as { cursor?: string };
+        if (body.cursor === "page2") {
+          return {
+            json: {
+              ok: true,
+              members: [
+                {
+                  id: "U9",
+                  name: "zoe",
+                  is_bot: false,
+                  deleted: false,
+                  profile: { display_name: "Zoe" },
+                },
+              ],
+              response_metadata: {},
+            },
+          };
+        }
+        return {
+          json: {
+            ok: true,
+            members: [
+              {
+                id: "U8",
+                name: "aaron",
+                is_bot: false,
+                deleted: false,
+                profile: { display_name: "Aaron" },
+              },
+            ],
+            response_metadata: { next_cursor: "page2" },
+          },
+        };
+      }
+      if (url.endsWith("/conversations.list")) {
+        return {
+          json: {
+            ok: true,
+            channels: [
+              { id: "D9", user: "U9", is_im: true },
+              { id: "D10", user: "U10", is_im: true },
+            ],
+            response_metadata: {},
+          },
+        };
+      }
+      return undefined;
+    });
+    const session = new SlackSession(
+      contextFor("slack", { bot_token: "xoxb-secret", app_token: "xapp-secret" }),
+    );
+    const limited = await session.searchDirectory({ q: "o", limit: 1 });
+    expect(limited.contacts).toEqual([
+      {
+        remote_id: "D9",
+        user_id: "U9",
+        title: "Zoe",
+        username: "zoe",
+        existing_chat: true,
+      },
+    ]);
+    // A DM peer merged from conversations.list but missing from users.list is
+    // still matched by its fallback id and sorted ahead of non-DM users.
+    const fallback = await session.searchDirectory({ q: "u10", limit: 1 });
+    expect(fallback.contacts).toEqual([
+      {
+        remote_id: "D10",
+        user_id: "U10",
+        title: "U10",
+        existing_chat: true,
+      },
+    ]);
   });
 
   it("empty query returns only existing IM peers", async () => {
@@ -1101,6 +1213,63 @@ describe("Matrix directory and direct chats", () => {
     void calls;
   });
 
+  it("skips invalid MXIDs in directory results and rejects invalid direct inputs", async () => {
+    const calls = stubFetch((url) => {
+      if (url.endsWith("/user_directory/search")) {
+        return {
+          json: {
+            results: [
+              { user_id: "alice", display_name: "Spoof Plain" },
+              { user_id: "@bob", display_name: "No Colon" },
+              { user_id: "@:example.org", display_name: "No Localpart" },
+              { user_id: "@valid:example.org", display_name: "Valid" },
+            ],
+            limited: false,
+          },
+        };
+      }
+      return { status: 404, json: { errcode: "M_NOT_FOUND" } };
+    });
+    const session = await seededMatrixSession();
+    const result = await session.searchDirectory({ q: "valid", limit: 10 });
+    expect(result.contacts).toEqual([
+      {
+        user_id: "@valid:example.org",
+        title: "Valid",
+        username: "@valid:example.org",
+      },
+    ]);
+    expect(
+      calls.some((call) => call.url.includes("/profile/alice") || call.url.includes("/profile/@bob")),
+    ).toBe(false);
+
+    const directCalls = stubFetch((url) => {
+      if (url.endsWith("/user_directory/search")) {
+        return {
+          json: {
+            results: [{ user_id: "alice", display_name: "Spoof Plain" }],
+            limited: false,
+          },
+        };
+      }
+      if (url.includes("/profile/")) return { json: { displayname: "Spoof" } };
+      if (url.endsWith("/createRoom")) return { json: { room_id: "!bad:example.org" } };
+      return { status: 404, json: { errcode: "M_NOT_FOUND" } };
+    });
+    const directSession = await seededMatrixSession();
+    await expect(
+      directSession.resolveDirectChat({ user_id: "alice" }),
+    ).rejects.toMatchObject({ code: "not_found", statusCode: 404 });
+    await expect(
+      directSession.resolveDirectChat({ username: "ali" }),
+    ).rejects.toMatchObject({ code: "not_found", statusCode: 404 });
+    expect(
+      directCalls.some(
+        (call) => call.url.includes("/profile/") || call.url.endsWith("/createRoom"),
+      ),
+    ).toBe(false);
+  });
+
   it("rejects phone lookup", async () => {
     stubFetch(() => ({ status: 404, json: { errcode: "M_NOT_FOUND" } }));
     const session = await seededMatrixSession();
@@ -1301,6 +1470,96 @@ describe("Telegram user directory and direct chats", () => {
     await expect(
       session.searchDirectory({ q: "bob", limit: 5 }),
     ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
+    await session.stop();
+  });
+
+  it("classifies Telegram RPC lookup errors without masking auth failures as not_found", async () => {
+    const rpcError = (code: string): Error =>
+      Object.assign(new Error(code), { errorMessage: code });
+    const gramClient = (overrides: {
+      invoke?: () => Promise<unknown>;
+      getEntity?: () => Promise<unknown>;
+    }): GramJsUserClient => {
+      const client = new GramJsUserClient({ apiId: 123456, apiHash: "hash", session: "" });
+      const inner = (client as unknown as {
+        client: {
+          invoke: () => Promise<unknown>;
+          getEntity: () => Promise<unknown>;
+        };
+      }).client;
+      if (overrides.invoke !== undefined) inner.invoke = overrides.invoke;
+      if (overrides.getEntity !== undefined) inner.getEntity = overrides.getEntity;
+      return client;
+    };
+
+    for (const code of [
+      "USERNAME_NOT_OCCUPIED",
+      "USERNAME_INVALID",
+      "PHONE_NOT_OCCUPIED",
+      "PHONE_INVALID",
+      "USER_ID_INVALID",
+      "PEER_ID_INVALID",
+    ]) {
+      const client = gramClient({
+        invoke: async () => {
+          throw rpcError(code);
+        },
+      });
+      expect(await client.resolveDirectoryUser({ username: "missing" })).toBeNull();
+    }
+    const entityClient = gramClient({
+      getEntity: async () => {
+        throw new Error("Could not find the input entity for 999");
+      },
+    });
+    expect(await entityClient.resolveDirectoryUser({ id: "999" })).toBeNull();
+
+    for (const code of [
+      "AUTH_KEY_UNREGISTERED",
+      "AUTH_KEY_INVALID",
+      "USER_DEACTIVATED",
+      "USER_DEACTIVATED_BAN",
+      "SESSION_REVOKED",
+      "USER_BANNED_IN_CHANNEL",
+      "CHAT_WRITE_FORBIDDEN",
+      "USER_PRIVACY_RESTRICTED",
+    ]) {
+      const client = gramClient({
+        invoke: async () => {
+          throw rpcError(code);
+        },
+      });
+      await expect(
+        client.resolveDirectoryUser({ username: "alice" }),
+      ).rejects.toMatchObject({ statusCode: 502, upstreamCode: code });
+    }
+    const limited = gramClient({
+      invoke: async () => {
+        throw rpcError("FLOOD_WAIT_5");
+      },
+    });
+    await expect(
+      limited.resolveDirectoryUser({ username: "alice" }),
+    ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
+
+    const authClient = gramClient({
+      invoke: async () => {
+        throw rpcError("AUTH_KEY_UNREGISTERED");
+      },
+    });
+    authClient.connect = async () => {};
+    authClient.disconnect = async () => {};
+    authClient.getMe = async () => ({ id: "4242", displayName: "Me" });
+    authClient.getDialogs = async () => [];
+    authClient.addHandlers = () => {};
+    const session = new TelegramUserSession(
+      contextFor("telegram", telegramUserCredentials()),
+      { clientFactory: () => authClient },
+    );
+    await session.start();
+    await expect(
+      session.resolveDirectChat({ username: "alice" }),
+    ).rejects.toMatchObject({ statusCode: 502 });
     await session.stop();
   });
 

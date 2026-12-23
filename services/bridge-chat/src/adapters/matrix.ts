@@ -45,6 +45,17 @@ const POLL_START = "org.matrix.msc3381.poll.start";
 const POLL_RESPONSE = "org.matrix.msc3381.poll.response";
 const POLL_END = "org.matrix.msc3381.poll.end";
 
+/** Matrix user ids look like `@localpart:server` (server may include a port). */
+function isMatrixUserId(value: string): boolean {
+  if (!value.startsWith("@")) return false;
+  if (/\s/.test(value)) return false;
+  const colon = value.indexOf(":");
+  if (colon <= 1) return false;
+  const server = value.slice(colon + 1);
+  if (server === "" || server.startsWith(":")) return false;
+  return true;
+}
+
 export interface MatrixMediaDescriptor {
   mxcUrl: string;
   kind: MediaKind;
@@ -570,7 +581,7 @@ export class MatrixSession extends BaseChatSession {
       const content = asRecord(accountEvent?.["content"]);
       if (content === null) continue;
       for (const [userId, rawRooms] of Object.entries(content)) {
-        if (!userId.startsWith("@")) continue;
+        if (!isMatrixUserId(userId)) continue;
         for (const roomId of asArray(rawRooms)) {
           if (typeof roomId === "string" && roomId.startsWith("!")) {
             this.recordDirectRoom(userId, roomId);
@@ -594,7 +605,7 @@ export class MatrixSession extends BaseChatSession {
           const userId = str(stateEvent, "state_key");
           if (
             userId !== null &&
-            userId.startsWith("@") &&
+            isMatrixUserId(userId) &&
             userId !== this.ownUserId &&
             str(stateEvent, "content", "membership") === "join" &&
             bool(stateEvent, "content", "is_direct") === true
@@ -897,7 +908,7 @@ export class MatrixSession extends BaseChatSession {
       const record = asRecord(content);
       if (record === null) return;
       for (const [userId, rawRooms] of Object.entries(record)) {
-        if (!userId.startsWith("@")) continue;
+        if (!isMatrixUserId(userId)) continue;
         for (const roomId of asArray(rawRooms)) {
           if (typeof roomId === "string" && roomId.startsWith("!")) {
             this.recordDirectRoom(userId, roomId);
@@ -949,7 +960,7 @@ export class MatrixSession extends BaseChatSession {
     if (query === "") {
       const contacts: DirectoryContact[] = [];
       const entries = [...this.directRoomByUser.keys()]
-        .filter((userId) => userId !== this.ownUserId)
+        .filter((userId) => userId !== this.ownUserId && isMatrixUserId(userId))
         .slice(0, limit);
       const profiles = await Promise.all(entries.map((userId) => this.profileFor(userId)));
       for (const [index, userId] of entries.entries()) {
@@ -961,7 +972,7 @@ export class MatrixSession extends BaseChatSession {
     const contacts: DirectoryContact[] = [];
     const seen = new Set<string>();
     const existingMatches = [...this.directRoomByUser.keys()].filter((userId) => {
-      if (userId === this.ownUserId) return false;
+      if (userId === this.ownUserId || !isMatrixUserId(userId)) return false;
       const title = this.userNames.get(userId) ?? "";
       return (
         title.toLowerCase().includes(query.toLowerCase()) ||
@@ -1011,7 +1022,14 @@ export class MatrixSession extends BaseChatSession {
         if (contacts.length >= limit) break;
         const item = asRecord(raw);
         const userId = str(item, "user_id");
-        if (userId === null || userId === this.ownUserId || seen.has(userId)) continue;
+        if (
+          userId === null ||
+          !isMatrixUserId(userId) ||
+          userId === this.ownUserId ||
+          seen.has(userId)
+        ) {
+          continue;
+        }
         seen.add(userId);
         const displayName = str(item, "display_name");
         if (displayName !== null && displayName !== "") {
@@ -1024,7 +1042,7 @@ export class MatrixSession extends BaseChatSession {
       const lowered = query.toLowerCase();
       for (const [userId, name] of this.userNames) {
         if (contacts.length >= limit) break;
-        if (userId === this.ownUserId || seen.has(userId)) continue;
+        if (userId === this.ownUserId || seen.has(userId) || !isMatrixUserId(userId)) continue;
         if (!name.toLowerCase().includes(lowered) && !userId.toLowerCase().includes(lowered)) {
           continue;
         }
@@ -1036,10 +1054,8 @@ export class MatrixSession extends BaseChatSession {
   }
 
   private async resolveMatrixUserId(request: DirectChatRequest): Promise<string | null> {
-    const isMatrixUserId = (value: string): boolean =>
-      value.startsWith("@") && value.includes(":");
-    if (request.user_id !== undefined && isMatrixUserId(request.user_id)) {
-      return request.user_id;
+    if (request.user_id !== undefined) {
+      return isMatrixUserId(request.user_id) ? request.user_id : null;
     }
     const remote = request.remote_id ?? "";
     if (isMatrixUserId(remote)) return remote;
@@ -1056,7 +1072,7 @@ export class MatrixSession extends BaseChatSession {
         );
         for (const item of asArray(asRecord(response)?.["results"])) {
           const userId = str(item, "user_id");
-          if (userId === null) continue;
+          if (userId === null || !isMatrixUserId(userId)) continue;
           const localpart = userId.slice(1).split(":")[0] ?? "";
           if (
             userId.toLowerCase() === searchTerm.toLowerCase() ||
@@ -1075,7 +1091,6 @@ export class MatrixSession extends BaseChatSession {
       }
       return null;
     }
-    if (request.user_id !== undefined) return request.user_id;
     return null;
   }
 

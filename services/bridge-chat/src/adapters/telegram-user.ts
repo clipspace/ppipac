@@ -525,7 +525,17 @@ export class TelegramLoginFailure extends Error {
   }
 }
 
-class GramJsUserClient implements TelegramUserClient {
+const TELEGRAM_NOT_FOUND_RPC_CODES = new Set([
+  "USERNAME_NOT_OCCUPIED",
+  "USERNAME_INVALID",
+  "PHONE_NOT_OCCUPIED",
+  "PHONE_INVALID",
+  "USER_ID_INVALID",
+  "PEER_ID_INVALID",
+  "USER_NOT_FOUND",
+]);
+
+export class GramJsUserClient implements TelegramUserClient {
   private readonly client: TelegramClient;
   private readonly reactionCache = new Map<string, Set<string>>();
 
@@ -993,11 +1003,16 @@ class GramJsUserClient implements TelegramUserClient {
       const message =
         asString(asRecord(error)?.["errorMessage"]) ??
         (error instanceof Error ? error.message : "");
-      // Unknown user/phone RPC errors are a normal "not found", not a bridge
-      // failure. Other failures propagate as upstream errors.
+      // Only genuine unknown-user / entity-not-found RPC errors are a normal
+      // "not found". Auth, deactivated, banned, privacy, and other RPC failures
+      // must surface as upstream errors rather than 404.
+      const code = /^([A-Z][A-Z0-9_]+)/.exec(message.trim())?.[1] ?? null;
+      if (code !== null) {
+        if (TELEGRAM_NOT_FOUND_RPC_CODES.has(code)) return null;
+        throw new UpstreamError("telegram", null, code);
+      }
       const lowered = message.toLowerCase();
       if (
-        /^[A-Z][A-Z0-9_]+/.test(message) ||
         lowered.includes("could not find") ||
         lowered.includes("cannot find") ||
         lowered.includes("no user has")
