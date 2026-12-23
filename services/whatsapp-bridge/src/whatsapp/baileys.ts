@@ -4799,11 +4799,52 @@ class BaileysSession implements WhatsAppSession {
 
   private quotedMessage(jid: string, id: string): WAMessage {
     const cached = this.messageCache.get(id);
-    if (cached !== undefined) return cached;
-    return {
-      key: { remoteJid: jid, fromMe: false, id },
-      message: { conversation: "" },
-    };
+    if (cached === undefined) {
+      return {
+        key: { remoteJid: jid, fromMe: false, id },
+        message: { conversation: "" },
+      };
+    }
+    const normalized = normalizeMessageContent(cached.message);
+    const contentType =
+      normalized === undefined || normalized === null
+        ? undefined
+        : getContentType(normalized);
+    // A cached entry can be a content-less WhatsApp stub (unavailable
+    // view-once placeholder, stub with `message: undefined`/null/empty
+    // wrapper). Handing that to Baileys crashes `generateWAMessageFromContent`
+    // synchronously at `getContentType(normalizeMessageContent(quoted.message))`
+    // before anything hits the network. Keep the original key and quote a safe
+    // synthetic conversation instead.
+    const hasUsableContent =
+      normalized !== undefined &&
+      normalized !== null &&
+      contentType !== undefined &&
+      (normalized as Record<string, unknown>)[contentType] !== undefined &&
+      (normalized as Record<string, unknown>)[contentType] !== null;
+    if (!hasUsableContent) {
+      const viewOnce =
+        cached.key.isViewOnce === true ||
+        detectViewOnce(cached.message) ||
+        isUnavailableViewOnceStub(cached);
+      const key: WAMessageKey = {
+        ...cached.key,
+        remoteJid:
+          cached.key.remoteJid === undefined || cached.key.remoteJid === null
+            ? jid
+            : cached.key.remoteJid,
+        fromMe: cached.key.fromMe ?? false,
+        id:
+          cached.key.id === undefined || cached.key.id === null
+            ? id
+            : cached.key.id,
+      };
+      return {
+        key,
+        message: { conversation: viewOnce ? "View-once photo" : "" },
+      };
+    }
+    return cached;
   }
 
   private requireSocket(): WASocket {

@@ -1,3 +1,8 @@
+import {
+  generateWAMessageFromContent,
+  getContentType,
+  normalizeMessageContent,
+} from "baileys";
 import { describe, expect, it, vi } from "vitest";
 
 import type { BridgeEventPayload } from "../src/types.js";
@@ -316,6 +321,217 @@ describe("unavailable view-once stubs", () => {
       expect(event.data.raw_metadata?.["media_unavailable_reason"]).toBe(
         "history_skipped",
       );
+    } finally {
+      await session.stop();
+    }
+  });
+});
+
+describe("replying to cached content-less stubs", () => {
+  it("quotes an unavailable view-once stub with a synthetic conversation", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings);
+    try {
+      const handler = state.handlers.get("messages.upsert");
+      if (handler === undefined) throw new Error("messages.upsert not wired");
+      const participant = "420792266256@lid";
+      const participantAlt = "420792266256@s.whatsapp.net";
+      handler({
+        type: "notify",
+        messages: [
+          {
+            key: {
+              remoteJid: GROUP_JID,
+              fromMe: false,
+              id: VIEW_ONCE_ID,
+              participant,
+              participantAlt,
+              isViewOnce: true,
+            },
+            messageTimestamp: 1_800_000_123,
+            pushName: "Alice",
+          },
+        ],
+      });
+      await waitFor(() => messageEvents(events).length === 1);
+
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      await session.send({
+        remote_id: GROUP_JID,
+        text: "dík",
+        reply_to_remote_id: VIEW_ONCE_ID,
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      const call = socket.sendMessage.mock.calls.at(-1);
+      expect(call?.[0]).toBe(GROUP_JID);
+      const options = call?.[2] as
+        | { quoted?: { key: Record<string, unknown>; message: Record<string, unknown> } }
+        | undefined;
+      expect(options?.quoted?.key).toMatchObject({
+        remoteJid: GROUP_JID,
+        id: VIEW_ONCE_ID,
+        fromMe: false,
+        participant,
+        participantAlt,
+      });
+      expect(options?.quoted?.message).toEqual({
+        conversation: "View-once photo",
+      });
+      const normalized = normalizeMessageContent(options?.quoted?.message);
+      expect(getContentType(normalized)).toBe("conversation");
+      if (options?.quoted === undefined) throw new Error("missing quoted");
+      // This is the exact Baileys call that used to throw synchronously.
+      const built = generateWAMessageFromContent(
+        GROUP_JID,
+        { conversation: "dík" },
+        {
+          quoted: options.quoted as never,
+          userJid: SENDER_JID,
+        },
+      );
+      expect(
+        built.message.extendedTextMessage?.contextInfo?.quotedMessage,
+      ).toEqual({ conversation: "View-once photo" });
+      expect(
+        built.message.extendedTextMessage?.contextInfo?.stanzaId,
+      ).toBe(VIEW_ONCE_ID);
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("quotes cached entries with missing/null/empty messages safely", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings);
+    try {
+      const handler = state.handlers.get("messages.upsert");
+      if (handler === undefined) throw new Error("messages.upsert not wired");
+      handler({
+        type: "notify",
+        messages: [
+          {
+            key: { remoteJid: DIRECT_JID, fromMe: false, id: "MISSING-MSG" },
+            messageTimestamp: 1_800_000_200,
+          },
+          {
+            key: { remoteJid: DIRECT_JID, fromMe: false, id: "NULL-MSG" },
+            message: null,
+            messageTimestamp: 1_800_000_201,
+          },
+          {
+            key: { remoteJid: GROUP_JID, fromMe: false, id: "EMPTY-MSG", participant: SENDER_JID },
+            message: {},
+            messageTimestamp: 1_800_000_202,
+          },
+        ],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      for (const [remoteId, id, chat] of [
+        ["MISSING-MSG", "MISSING-MSG", DIRECT_JID],
+        ["NULL-MSG", "NULL-MSG", DIRECT_JID],
+        ["EMPTY-MSG", "EMPTY-MSG", GROUP_JID],
+      ] as const) {
+        await session.send({
+          remote_id: chat,
+          text: "reply",
+          reply_to_remote_id: id,
+          view_once: false,
+          media: null,
+          poll: null,
+        });
+        const call = socket.sendMessage.mock.calls.at(-1);
+        const options = call?.[2] as
+          | { quoted?: { key: Record<string, unknown>; message: Record<string, unknown> } }
+          | undefined;
+        expect(options?.quoted?.key).toMatchObject({
+          remoteJid: chat,
+          id: remoteId,
+          fromMe: false,
+        });
+        expect(options?.quoted?.message).toEqual({ conversation: "" });
+        expect(
+          getContentType(normalizeMessageContent(options?.quoted?.message)),
+        ).toBe("conversation");
+      }
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("leaves a normal cached quoted message unchanged", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings);
+    try {
+      const handler = state.handlers.get("messages.upsert");
+      if (handler === undefined) throw new Error("messages.upsert not wired");
+      handler({
+        type: "notify",
+        messages: [
+          {
+            key: { remoteJid: DIRECT_JID, fromMe: false, id: "NORMAL-MSG" },
+            messageTimestamp: 1_800_000_300,
+            pushName: "Bob",
+            message: { conversation: "ahoj" },
+          },
+        ],
+      });
+      await waitFor(() => messageEvents(events).length === 1);
+
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: "nazdar",
+        reply_to_remote_id: "NORMAL-MSG",
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      const options = socket.sendMessage.mock.calls.at(-1)?.[2] as
+        | { quoted?: { key: Record<string, unknown>; message: Record<string, unknown> } }
+        | undefined;
+      expect(options?.quoted?.key).toMatchObject({
+        remoteJid: DIRECT_JID,
+        id: "NORMAL-MSG",
+        fromMe: false,
+      });
+      expect(options?.quoted?.message).toEqual({ conversation: "ahoj" });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("falls back safely when the quoted message is not cached", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: "reply",
+        reply_to_remote_id: "NOT-CACHED",
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      const options = socket.sendMessage.mock.calls.at(-1)?.[2] as
+        | { quoted?: { key: Record<string, unknown>; message: Record<string, unknown> } }
+        | undefined;
+      expect(options?.quoted).toEqual({
+        key: { remoteJid: DIRECT_JID, fromMe: false, id: "NOT-CACHED" },
+        message: { conversation: "" },
+      });
     } finally {
       await session.stop();
     }
