@@ -463,30 +463,52 @@ export function parseMuteRequest(body: unknown): MuteRequest {
   const record = requireRecord(body);
   const chatId = requireString(record, "chat_id", 512);
   const rawMode = record["mode"];
-  let mode: MuteMode;
+  let mode: MuteMode | undefined;
   if (rawMode !== undefined && rawMode !== null) {
     if (rawMode !== "all" && rawMode !== "mentions" && rawMode !== "none") {
       throw new BadRequestError("mode must be one of: all, mentions, none");
     }
     mode = rawMode;
+  }
+  const rawMuted = record["muted"];
+  if (rawMuted !== undefined && typeof rawMuted !== "boolean") {
+    throw new BadRequestError("muted must be a boolean");
+  }
+  let muted: boolean;
+  if (mode === "all") {
+    muted = false;
+  } else if (mode === "none") {
+    muted = true;
+  } else if (mode === "mentions") {
+    muted = typeof rawMuted === "boolean" ? rawMuted : true;
   } else {
     // Legacy bridge shape from the Rust server: {chat_id, muted, seconds?}.
-    const muted = requireBoolean(record, "muted");
-    mode = muted ? "none" : "all";
+    if (typeof rawMuted !== "boolean") {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = rawMuted;
   }
-  const request: MuteRequest = { chat_id: chatId, mode };
+  const effectiveMode: MuteMode = mode ?? (muted ? "none" : "all");
   const rawSeconds = record["seconds"];
-  if (rawSeconds !== undefined && rawSeconds !== null) {
+  let seconds: number | undefined;
+  if (rawSeconds !== undefined) {
     if (
       typeof rawSeconds !== "number" ||
       !Number.isSafeInteger(rawSeconds) ||
-      rawSeconds < 0
+      rawSeconds < 1
     ) {
-      throw new BadRequestError("seconds must be a non-negative integer");
+      throw new BadRequestError("seconds must be a positive integer");
     }
-    request.seconds = rawSeconds;
+    seconds = rawSeconds;
   }
-  return request;
+  if (!muted && seconds !== undefined) {
+    throw new BadRequestError("seconds is only valid when muting");
+  }
+  return {
+    chat_id: chatId,
+    mode: effectiveMode,
+    ...(seconds === undefined ? {} : { seconds }),
+  };
 }
 
 export function parsePollCloseRequest(body: unknown): PollCloseRequest {

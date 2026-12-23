@@ -37,7 +37,7 @@ server over loopback HTTP and is never exposed to browsers.
 | GET | `/sessions/:userId/profile-picture?remote_id=…` | Profile picture URL, or `null` |
 | POST | `/sessions/:userId/typing` | Send compose/paused presence |
 | POST | `/sessions/:userId/chats/mute` | Mute/unmute a chat (`mode: all\|mentions\|none`; mentions unsupported) |
-| POST | `/accounts/:accountId/chats/mute` | Account-scoped alias (keyed by session id until WhatsApp accounts have their own start route) |
+| POST | `/accounts/:accountId/chats/mute` | Account-scoped alias: exact session key, or the sole active session when unique (404 when none or ambiguous) |
 | POST | `/sessions/:userId/logout` | Unlink, delete server credentials |
 
 `POST /sessions/:userId/send` accepts the existing
@@ -61,10 +61,10 @@ Poll sends return the normal `{remote_message_id, timestamp}` plus a canonical
 `poll` with stable option ids (`opt-1`, `opt-2`, …) and zeroed `totals`. Media
 additions accept `voice_note` (push-to-talk) and `duration_ms` for audio.
 
-This bridge implements the legacy user-level protocol only
-(`/sessions/:userId/*`); the server's account-scoped
-`/accounts/:accountId/*` protocol is served by the chat/meta bridges, because
-WhatsApp sessions are still paired per user.
+This bridge implements the legacy user-level protocol (`/sessions/:userId/*`)
+plus the account-scoped `/accounts/:accountId/chats/mute` alias above; the rest
+of the server's account-scoped `/accounts/:accountId/*` protocol is served by
+the chat/meta bridges, because WhatsApp sessions are still paired per user.
 
 Errors use `{ "error": { "code": "…", "message": "…" } }`; JSON bodies are
 limited to 2 MiB. Errors include `unsupported_capability` (409) for actions

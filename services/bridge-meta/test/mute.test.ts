@@ -45,6 +45,9 @@ describe("mute request parsing", () => {
       mode: "none",
     });
     expect(
+      parseMuteRequest({ chat_id: "t1", muted: false, mode: "none", seconds: 60 }),
+    ).toEqual({ chat_id: "t1", muted: true, mode: "none", seconds: 60 });
+    expect(
       parseMuteRequest({ chat_id: "t1", muted: true, mode: "mentions" }),
     ).toEqual({ chat_id: "t1", muted: true, mode: "mentions" });
   });
@@ -54,11 +57,22 @@ describe("mute request parsing", () => {
       {},
       { chat_id: "t1" },
       { chat_id: "t1", muted: "yes" },
+      { chat_id: "t1", muted: null },
+      { chat_id: "t1", mode: "none", muted: "yes" },
+      { chat_id: "t1", mode: "all", muted: 1 },
       { chat_id: "t1", muted: true, mode: "some" },
       { chat_id: "t1", muted: true, seconds: 0 },
+      { chat_id: "t1", muted: true, seconds: 0.4 },
+      { chat_id: "t1", muted: true, seconds: 1.5 },
+      { chat_id: "t1", muted: true, seconds: -5 },
+      { chat_id: "t1", muted: true, seconds: Number.NaN },
+      { chat_id: "t1", muted: true, seconds: Number.POSITIVE_INFINITY },
       { chat_id: "t1", muted: true, seconds: "60" },
+      { chat_id: "t1", muted: true, seconds: null },
       { chat_id: "t1", muted: false, seconds: 60 },
       { chat_id: "t1", mode: "all", seconds: 60 },
+      { chat_id: "t1", muted: true, mode: "all", seconds: 60 },
+      { chat_id: "t1", mode: "mentions", muted: false, seconds: 60 },
     ];
     for (const body of bad) {
       expect(() => parseMuteRequest(body), JSON.stringify(body)).toThrow();

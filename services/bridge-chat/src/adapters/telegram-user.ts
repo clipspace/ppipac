@@ -177,7 +177,7 @@ export interface TelegramUserClient {
   deleteMessages(chatId: string, messageIds: string[]): Promise<void>;
   markRead(chatId: string, messageIds: string[]): Promise<void>;
   setTyping(chatId: string, isTyping: boolean): Promise<void>;
-  setMute(chatId: string, muted: boolean): Promise<void>;
+  setMute(chatId: string, muted: boolean, seconds?: number): Promise<void>;
   setReaction(
     chatId: string,
     messageId: string,
@@ -436,11 +436,32 @@ export function normalizeTelegramUserMessage(
 /** Telegram's `muteUntil` sentinel for "indefinitely" (max signed int32). */
 export const TELEGRAM_MUTE_FOREVER = 2_147_483_647;
 
-export function telegramMuteSettings(muted: boolean): Api.InputPeerNotifySettings {
-  return new Api.InputPeerNotifySettings({
-    muteUntil: muted ? TELEGRAM_MUTE_FOREVER : 0,
-    showPreviews: false,
-  });
+/**
+ * Build Telegram's notify settings for a chat. Bounded mutes set `muteUntil`
+ * to the absolute Unix timestamp in seconds (`now + seconds`), while a missing
+ * duration keeps the indefinite sentinel. Unmuting always clears it.
+ */
+export function telegramMuteSettings(
+  muted: boolean,
+  seconds?: number,
+  nowSeconds: number = Math.floor(Date.now() / 1_000),
+): Api.InputPeerNotifySettings {
+  let muteUntil = 0;
+  if (muted) {
+    if (seconds === undefined) {
+      muteUntil = TELEGRAM_MUTE_FOREVER;
+    } else {
+      if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+        throw new BadRequestError("seconds must be a positive integer");
+      }
+      const until = nowSeconds + seconds;
+      if (!Number.isSafeInteger(until) || until > TELEGRAM_MUTE_FOREVER) {
+        throw new BadRequestError("mute expiry is out of range");
+      }
+      muteUntil = until;
+    }
+  }
+  return new Api.InputPeerNotifySettings({ muteUntil, showPreviews: false });
 }
 
 function isTypingAction(action: unknown): boolean {
@@ -777,13 +798,16 @@ class GramJsUserClient implements TelegramUserClient {
     );
   }
 
-  async setMute(chatId: string, muted: boolean): Promise<void> {
+  async setMute(chatId: string, muted: boolean, seconds?: number): Promise<void> {
+    // Build settings before the upstream catch below so validation errors stay
+    // client errors instead of being reported as provider failures.
+    const settings = telegramMuteSettings(muted, seconds);
     try {
       const peer = await this.client.getInputEntity(chatId);
       await this.client.invoke(
         new Api.account.UpdateNotifySettings({
           peer: new Api.InputNotifyPeer({ peer }),
-          settings: telegramMuteSettings(muted),
+          settings,
         }),
       );
     } catch (error) {
@@ -1157,7 +1181,13 @@ export class TelegramUserSession extends BaseChatSession {
       // Telegram has no mentions-only notification level per chat.
       return { applied: false, reason: "mentions_only_unsupported" };
     }
-    await client.setMute(request.chat_id, request.mode === "none");
+    if (request.mode === "none") {
+      // Telegram accepts an absolute muteUntil timestamp, so bounded mutes are
+      // applied as a real duration; unmute ignores any duration.
+      await client.setMute(request.chat_id, true, request.seconds);
+    } else {
+      await client.setMute(request.chat_id, false);
+    }
     return { applied: true, platform_mode: request.mode };
   }
 

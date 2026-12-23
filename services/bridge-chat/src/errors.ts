@@ -60,11 +60,15 @@ export class InternalError extends BridgeError {
  * text.
  */
 export class UpstreamError extends BridgeUnavailableError {
+  /** HTTP status returned by the provider, or null for a network failure. */
+  readonly status: number | null;
+
   constructor(provider: string, status: number | null, code?: string | null) {
     const suffix = code === undefined || code === null || code === "" ? "" : ` (${code})`;
     const where = status === null ? "network error" : `HTTP ${status}`;
     super(`${provider} API error: ${where}${suffix}`, 502);
     this.name = "UpstreamError";
+    this.status = status;
   }
 }
 

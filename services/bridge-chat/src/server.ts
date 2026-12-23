@@ -272,9 +272,21 @@ export function buildServer(
 
   app.post<{ Params: AccountParams }>(
     "/accounts/:accountId/chats/mute",
-    async (request) => {
+    async (request, reply) => {
       const accountId = requireUuid(request.params.accountId, "accountId");
-      return manager.mute(accountId, parseMuteRequest(request.body));
+      const body = parseMuteRequest(request.body);
+      const result = await manager.mute(accountId, body);
+      request.log.info(
+        {
+          accountId,
+          mode: body.mode,
+          seconds: body.seconds ?? null,
+          applied: result.applied,
+          reason: result.reason ?? null,
+        },
+        "chat mute",
+      );
+      await reply.send({ status: "ok", ...result });
     },
   );
 

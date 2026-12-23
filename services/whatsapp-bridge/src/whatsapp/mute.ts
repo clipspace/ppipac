@@ -33,8 +33,8 @@ export function muteEndTimestamp(
 ): number | null {
   if (!muted) return null;
   const duration = seconds ?? INDEFINITE_MUTE_SECONDS;
-  if (!Number.isFinite(duration) || duration <= 0) {
-    throw new BadRequestError("seconds must be a positive number");
+  if (!Number.isSafeInteger(duration) || duration < 1) {
+    throw new BadRequestError("seconds must be a positive integer");
   }
   const end = nowMs + Math.round(duration * 1000);
   if (end > Number.MAX_SAFE_INTEGER) {

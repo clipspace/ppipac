@@ -265,13 +265,36 @@ export class SessionManager {
 
   /**
    * Account-scoped alias for the shared `/accounts/:accountId/chats/mute`
-   * route. This bridge keys legacy sessions by user id, so an account-scoped
-   * session is addressed by its own key; unknown account ids fail closed
-   * rather than guessing another user's session.
+   * route. WhatsApp sessions are started through `/sessions/:userId/start`
+   * (keyed by server user id), while account-owned chats are addressed by the
+   * bridge account id. Resolve an exact session key first; otherwise a
+   * single-account deployment with exactly one active session is unambiguous
+   * and serves that session. Zero or several active sessions fail closed with
+   * a 404 instead of guessing another identity's session.
    */
   async muteAccount(accountId: string, request: MuteRequest): Promise<MuteResult> {
-    return this.requireActive(accountId, "WhatsApp account session is not active")
-      .session.mute(request);
+    return this.resolveAccountEntry(accountId).session.mute(request);
+  }
+
+  private resolveAccountEntry(accountId: string): SessionEntry {
+    const direct = this.sessions.get(accountId);
+    if (direct !== undefined) {
+      if (!direct.running) {
+        throw new NotFoundError("WhatsApp account session is not active");
+      }
+      return direct;
+    }
+    const active = [...this.sessions.values()].filter((entry) => entry.running);
+    const only = active[0];
+    if (active.length === 1 && only !== undefined) {
+      return only;
+    }
+    if (active.length === 0) {
+      throw new NotFoundError("WhatsApp account session is not active");
+    }
+    throw new NotFoundError(
+      "WhatsApp account session is ambiguous: multiple sessions are active",
+    );
   }
 
   async groupMetadata(

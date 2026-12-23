@@ -1099,6 +1099,11 @@ export class MatrixSession extends BaseChatSession {
       `${MATRIX_CLIENT_PREFIX}/pushrules/global/room/` +
       encodeURIComponent(request.chat_id);
     if (request.mode === "none") {
+      // Matrix push rules have no expiry field, so a bounded mute cannot be
+      // represented; report it instead of silently muting indefinitely.
+      if (request.seconds !== undefined) {
+        return { applied: false, reason: "duration_unsupported" };
+      }
       await this.api.call("PUT", path, { actions: ["dont_notify"] });
       return { applied: true, platform_mode: "none" };
     }
@@ -1106,7 +1111,7 @@ export class MatrixSession extends BaseChatSession {
     try {
       await this.api.call("DELETE", path);
     } catch (error) {
-      if (!(error instanceof UpstreamError) || !error.message.includes("HTTP 404")) {
+      if (!(error instanceof UpstreamError) || error.status !== 404) {
         throw error;
       }
     }

@@ -343,48 +343,33 @@ export function parseMuteRequest(body: unknown): MuteRequest {
   const record = requireRecord(body);
   const mode = parseMuteMode(record["mode"]);
   const rawMuted = record["muted"];
+  if (rawMuted !== undefined && typeof rawMuted !== "boolean") {
+    throw new BadRequestError("muted must be a boolean");
+  }
   let muted: boolean;
   if (mode === "all") {
-    if (
-      rawMuted !== undefined &&
-      rawMuted !== null &&
-      typeof rawMuted !== "boolean"
-    ) {
-      throw new BadRequestError("muted must be a boolean");
-    }
     muted = false;
   } else if (mode === "none") {
-    if (
-      rawMuted !== undefined &&
-      rawMuted !== null &&
-      typeof rawMuted !== "boolean"
-    ) {
-      throw new BadRequestError("muted must be a boolean");
-    }
     muted = true;
   } else if (mode === "mentions") {
-    if (
-      rawMuted !== undefined &&
-      rawMuted !== null &&
-      typeof rawMuted !== "boolean"
-    ) {
-      throw new BadRequestError("muted must be a boolean");
-    }
     muted = typeof rawMuted === "boolean" ? rawMuted : true;
   } else {
-    muted = requireBoolean(record, "muted");
+    if (typeof rawMuted !== "boolean") {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = rawMuted;
   }
   const rawSeconds = record["seconds"];
   let seconds: number | undefined;
-  if (rawSeconds !== undefined && rawSeconds !== null) {
+  if (rawSeconds !== undefined) {
     if (
       typeof rawSeconds !== "number" ||
-      !Number.isFinite(rawSeconds) ||
-      rawSeconds <= 0
+      !Number.isSafeInteger(rawSeconds) ||
+      rawSeconds < 1
     ) {
-      throw new BadRequestError("seconds must be a positive number");
+      throw new BadRequestError("seconds must be a positive integer");
     }
-    seconds = Math.round(rawSeconds);
+    seconds = rawSeconds;
   }
   if (!muted && seconds !== undefined) {
     throw new BadRequestError("seconds is only valid when muting");

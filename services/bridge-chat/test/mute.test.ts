@@ -92,8 +92,12 @@ class FakeTelegramMuteClient implements TelegramUserClient {
   async deleteMessages(): Promise<void> {}
   async markRead(): Promise<void> {}
   async setTyping(): Promise<void> {}
-  async setMute(chatId: string, muted: boolean): Promise<void> {
-    this.calls.push(`setMute:${chatId}:${String(muted)}`);
+  async setMute(chatId: string, muted: boolean, seconds?: number): Promise<void> {
+    this.calls.push(
+      seconds === undefined
+        ? `setMute:${chatId}:${String(muted)}`
+        : `setMute:${chatId}:${String(muted)}:${seconds}`,
+    );
     if (this.muteError !== null) throw this.muteError;
   }
   async setReaction(): Promise<void> {}
@@ -165,40 +169,78 @@ describe("parseMuteRequest", () => {
       mode: "none",
       seconds: 3600,
     });
+    // mentions defaults to muted=true, so a duration is accepted and later
+    // declined without mutation by adapters that lack mentions-only support.
+    expect(
+      parseMuteRequest({ chat_id: "c1", mode: "mentions", seconds: 3600 }),
+    ).toEqual({ chat_id: "c1", mode: "mentions", seconds: 3600 });
   });
 
-  it("tolerates the legacy muted/seconds shape", () => {
+  it("tolerates the legacy muted/seconds shape and lets mode win", () => {
     expect(parseMuteRequest({ chat_id: "c1", muted: true })).toEqual({
       chat_id: "c1",
       mode: "none",
     });
-    expect(parseMuteRequest({ chat_id: "c1", muted: false, seconds: 0 })).toEqual({
+    expect(parseMuteRequest({ chat_id: "c1", muted: false })).toEqual({
       chat_id: "c1",
       mode: "all",
-      seconds: 0,
     });
+    expect(
+      parseMuteRequest({ chat_id: "c1", muted: true, seconds: 600 }),
+    ).toEqual({ chat_id: "c1", mode: "none", seconds: 600 });
+    expect(
+      parseMuteRequest({ chat_id: "c1", muted: false, mode: "none", seconds: 60 }),
+    ).toEqual({ chat_id: "c1", mode: "none", seconds: 60 });
+    expect(
+      parseMuteRequest({ chat_id: "c1", muted: true, mode: "all" }),
+    ).toEqual({ chat_id: "c1", mode: "all" });
   });
 
-  it("rejects invalid modes, bodies, and durations", () => {
+  it("rejects invalid modes, bodies, muted values, and durations", () => {
+    const bad: unknown[] = [
+      { chat_id: "c1" },
+      { chat_id: "", mode: "none" },
+      { chat_id: "c1", mode: "loud" },
+      { chat_id: "c1", mode: "none", muted: "yes" },
+      { chat_id: "c1", mode: "none", muted: null },
+      { chat_id: "c1", muted: "yes" },
+      { chat_id: "c1", mode: "none", seconds: 0 },
+      { chat_id: "c1", mode: "none", seconds: -1 },
+      { chat_id: "c1", mode: "none", seconds: 1.5 },
+      { chat_id: "c1", mode: "none", seconds: Number.NaN },
+      { chat_id: "c1", mode: "none", seconds: Number.POSITIVE_INFINITY },
+      { chat_id: "c1", mode: "none", seconds: "3600" },
+      { chat_id: "c1", mode: "none", seconds: null },
+      { chat_id: "c1", mode: "all", seconds: 3600 },
+      { chat_id: "c1", muted: false, seconds: 3600 },
+      { chat_id: "c1", muted: false, mode: "mentions", seconds: 3600 },
+      null,
+    ];
+    for (const body of bad) {
+      expect(() => parseMuteRequest(body), JSON.stringify(body)).toThrow();
+    }
     expect(() => parseMuteRequest({ chat_id: "c1" })).toThrow(/muted/);
     expect(() => parseMuteRequest({ chat_id: "", mode: "none" })).toThrow(/chat_id/);
     expect(() => parseMuteRequest({ chat_id: "c1", mode: "loud" })).toThrow(/mode/);
     expect(() =>
-      parseMuteRequest({ chat_id: "c1", mode: "none", seconds: -1 }),
-    ).toThrow(/seconds/);
-    expect(() =>
-      parseMuteRequest({ chat_id: "c1", mode: "none", seconds: 1.5 }),
+      parseMuteRequest({ chat_id: "c1", mode: "none", seconds: 0 }),
     ).toThrow(/seconds/);
     expect(() => parseMuteRequest(null)).toThrow(/JSON object/);
   });
 });
 
 describe("telegram user mute", () => {
-  it("builds notify settings for indefinite mute and unmute", () => {
+  it("builds notify settings for indefinite mute, bounded mute, and unmute", () => {
     const muted = telegramMuteSettings(true);
     const unmuted = telegramMuteSettings(false);
     expect(muted.muteUntil).toBe(2_147_483_647);
     expect(unmuted.muteUntil).toBe(0);
+    expect(telegramMuteSettings(true, 3_600, 1_000_000).muteUntil).toBe(1_003_600);
+    expect(telegramMuteSettings(false, 3_600, 1_000_000).muteUntil).toBe(0);
+    expect(() => telegramMuteSettings(true, 0, 1_000_000)).toThrow(/seconds/);
+    expect(() => telegramMuteSettings(true, 2_147_483_647, 1_000_000)).toThrow(
+      /out of range/,
+    );
   });
 
   it("applies mute/unmute via the client and declines mentions-only", async () => {
@@ -217,14 +259,28 @@ describe("telegram user mute", () => {
     try {
       const muted = await session.mute({ chat_id: "1234", mode: "none" });
       expect(muted).toEqual({ applied: true, platform_mode: "none" });
+      const bounded = await session.mute({
+        chat_id: "1234",
+        mode: "none",
+        seconds: 3_600,
+      });
+      expect(bounded).toEqual({ applied: true, platform_mode: "none" });
       const unmuted = await session.mute({ chat_id: "1234", mode: "all" });
       expect(unmuted).toEqual({ applied: true, platform_mode: "all" });
-      const mentions = await session.mute({ chat_id: "1234", mode: "mentions" });
+      const mentions = await session.mute({
+        chat_id: "1234",
+        mode: "mentions",
+        seconds: 600,
+      });
       expect(mentions).toEqual({
         applied: false,
         reason: "mentions_only_unsupported",
       });
-      expect(client.calls).toEqual(["setMute:1234:true", "setMute:1234:false"]);
+      expect(client.calls).toEqual([
+        "setMute:1234:true",
+        "setMute:1234:true:3600",
+        "setMute:1234:false",
+      ]);
     } finally {
       await session.stop();
     }
@@ -326,12 +382,35 @@ describe("matrix mute", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("declines bounded mutes without mutating the room", async () => {
+    const calls = stubFetch(() => ({}));
+    const session = new MatrixSession(matrixContext());
+    const result = await session.mute({
+      chat_id: "!room:example.org",
+      mode: "none",
+      seconds: 3600,
+    });
+    expect(result).toEqual({
+      applied: false,
+      reason: "duration_unsupported",
+    });
+    expect(calls).toHaveLength(0);
+  });
+
   it("propagates homeserver failures", async () => {
     stubFetch(() => ({ status: 500, json: { errcode: "M_UNKNOWN" } }));
     const session = new MatrixSession(matrixContext());
     await expect(
       session.mute({ chat_id: "!room:example.org", mode: "none" }),
     ).rejects.toThrow(/matrix API error/);
+  });
+
+  it("propagates non-404 failures while unmuting", async () => {
+    stubFetch(() => ({ status: 500, json: { errcode: "M_UNKNOWN" } }));
+    const session = new MatrixSession(matrixContext());
+    await expect(
+      session.mute({ chat_id: "!room:example.org", mode: "all" }),
+    ).rejects.toThrow(/HTTP 500/);
   });
 });
 
@@ -420,7 +499,11 @@ describe("mute HTTP route", () => {
         mode,
       });
       expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ applied: true, platform_mode: mode });
+      expect(response.json()).toEqual({
+        status: "ok",
+        applied: true,
+        platform_mode: mode,
+      });
     }
     const legacyMuted = await callMute(ACCOUNT_ID, {
       chat_id: "mock-telegram-chat",
@@ -428,14 +511,22 @@ describe("mute HTTP route", () => {
       seconds: 600,
     });
     expect(legacyMuted.statusCode).toBe(200);
-    expect(legacyMuted.json()).toEqual({ applied: true, platform_mode: "none" });
+    expect(legacyMuted.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "none",
+    });
 
     const legacyUnmuted = await callMute(ACCOUNT_ID, {
       chat_id: "mock-telegram-chat",
       muted: false,
     });
     expect(legacyUnmuted.statusCode).toBe(200);
-    expect(legacyUnmuted.json()).toEqual({ applied: true, platform_mode: "all" });
+    expect(legacyUnmuted.json()).toEqual({
+      status: "ok",
+      applied: true,
+      platform_mode: "all",
+    });
   });
 
   it("rejects malformed requests and unknown accounts", async () => {
@@ -445,6 +536,19 @@ describe("mute HTTP route", () => {
     });
     expect(badMode.statusCode).toBe(400);
     expect(badMode.json().error.code).toBe("bad_request");
+
+    for (const payload of [
+      { chat_id: "c1", mode: "none", muted: "yes" },
+      { chat_id: "c1", mode: "none", seconds: 0 },
+      { chat_id: "c1", mode: "none", seconds: 0.4 },
+      { chat_id: "c1", mode: "none", seconds: -5 },
+      { chat_id: "c1", mode: "all", seconds: 600 },
+      { chat_id: "c1", muted: false, seconds: 600 },
+    ]) {
+      const response = await callMute(ACCOUNT_ID, payload);
+      expect(response.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(response.json().error.code).toBe("bad_request");
+    }
 
     const missingChat = await callMute(ACCOUNT_ID, { mode: "all" });
     expect(missingChat.statusCode).toBe(400);
@@ -518,6 +622,7 @@ describe("mute HTTP route", () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({
+        status: "ok",
         applied: false,
         reason: "custom_fallback",
       });
