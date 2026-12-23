@@ -106,24 +106,63 @@ export class UpstreamError extends BridgeUnavailableError {
   }
 }
 
+function isFloodWaitText(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    /FLOOD(?:_[A-Z0-9_]+)?/.test(value)
+  );
+}
+
+function isFloodWaitShape(error: unknown): boolean {
+  if (typeof error === "string") return isFloodWaitText(error);
+  if (error === null || typeof error !== "object") return false;
+  const record = error as {
+    code?: unknown;
+    seconds?: unknown;
+    errorMessage?: unknown;
+    message?: unknown;
+    name?: unknown;
+    className?: unknown;
+    constructor?: { name?: unknown };
+  };
+  if (record.code === 420 || record.code === "420") return true;
+  const names = [record.name, record.className, record.constructor?.name];
+  if (
+    names.some(
+      (name) =>
+        typeof name === "string" &&
+        /Flood.*(?:Error|Wait)|SlowModeWait|MsgWait/.test(name),
+    )
+  ) {
+    return true;
+  }
+  if (isFloodWaitText(record.errorMessage) || isFloodWaitText(record.message)) {
+    return true;
+  }
+  const seconds = record.seconds;
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+    return [record.errorMessage, record.message, ...names].some(
+      (value) =>
+        typeof value === "string" &&
+        /flood|rate.?limit|wait of \d+ seconds/i.test(value),
+    );
+  }
+  return false;
+}
+
 /**
  * Translate provider rate-limit responses to the structured bridge error.
  * Returns normally for non-rate-limit errors so callers can handle them.
  */
 export function isRateLimitedError(error: unknown): boolean {
-  if (!(error instanceof BridgeError)) {
-    const message =
-      (error as { errorMessage?: unknown } | null)?.errorMessage ??
-      (error instanceof Error ? error.message : "");
-    return typeof message === "string" && /FLOOD_WAIT|FLOOD_PREMIUM_WAIT/.test(message);
-  }
+  if (!(error instanceof BridgeError)) return isFloodWaitShape(error);
   if (error instanceof RateLimitedError) return true;
   if (error instanceof UpstreamError) {
     return (
       error.status === 429 ||
       error.upstreamCode === "M_LIMIT_EXCEEDED" ||
       error.upstreamCode === "ratelimited" ||
-      error.upstreamCode === "FLOOD_WAIT"
+      isFloodWaitText(error.upstreamCode)
     );
   }
   return false;

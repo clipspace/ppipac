@@ -417,6 +417,7 @@ export class MatrixSession extends BaseChatSession {
   /** Direct room lookup from `m.direct` account data and is_direct member state. */
   private readonly directRoomByUser = new Map<string, string>();
   private readonly directUserByRoom = new Map<string, string>();
+  private readonly directResolves = new Map<string, Promise<DirectChatResult>>();
   private readonly polls = new Map<string, Poll>();
   private readonly reactionEvents = new Map<
     string,
@@ -590,7 +591,22 @@ export class MatrixSession extends BaseChatSession {
       }
     }
 
-    const joined = asRecord(asRecord(asRecord(sync)?.["rooms"])?.["join"]);
+    const syncRooms = asRecord(asRecord(sync)?.["rooms"]);
+    const invites = asRecord(syncRooms?.["invite"]);
+    if (invites !== null) {
+      for (const [roomId, rawInvite] of Object.entries(invites)) {
+        const invite = asRecord(rawInvite);
+        if (invite === null) continue;
+        for (const rawState of asArray(asRecord(invite["invite_state"])?.["events"])) {
+          const stateEvent = asRecord(rawState);
+          if (str(stateEvent, "type") === "m.room.member") {
+            this.handleDirectMemberEvent(roomId, stateEvent);
+          }
+        }
+      }
+    }
+
+    const joined = asRecord(syncRooms?.["join"]);
     if (joined === null) return;
     for (const [roomId, rawRoom] of Object.entries(joined)) {
       const room = asRecord(rawRoom);
@@ -602,16 +618,7 @@ export class MatrixSession extends BaseChatSession {
           const name = str(stateEvent, "content", "name");
           if (name !== null) this.roomNames.set(roomId, name);
         } else if (stateType === "m.room.member") {
-          const userId = str(stateEvent, "state_key");
-          if (
-            userId !== null &&
-            isMatrixUserId(userId) &&
-            userId !== this.ownUserId &&
-            str(stateEvent, "content", "membership") === "join" &&
-            bool(stateEvent, "content", "is_direct") === true
-          ) {
-            this.recordDirectRoom(userId, roomId);
-          }
+          this.handleDirectMemberEvent(roomId, stateEvent);
         }
       }
       for (const rawEvent of asArray(asRecord(room["timeline"])?.["events"])) {
@@ -623,10 +630,40 @@ export class MatrixSession extends BaseChatSession {
     }
   }
 
+  /**
+   * Learn direct-room peers from `is_direct` member state. Works for joined
+   * memberships, pending invites of the peer (we invited them), and pending
+   * invites of us (they invited us); `m.room.join_rules` alone is not a
+   * directness signal because any private room can be invite-only.
+   */
+  private handleDirectMemberEvent(
+    roomId: string,
+    stateEvent: Record<string, unknown> | null,
+  ): void {
+    if (stateEvent === null) return;
+    if (bool(stateEvent, "content", "is_direct") !== true) return;
+    const membership = str(stateEvent, "content", "membership");
+    if (membership !== "join" && membership !== "invite") return;
+    const stateKey = str(stateEvent, "state_key");
+    if (stateKey === null || !isMatrixUserId(stateKey)) return;
+    if (stateKey !== this.ownUserId) {
+      this.recordDirectRoom(stateKey, roomId);
+      return;
+    }
+    const sender = str(stateEvent, "sender");
+    if (sender !== null && sender !== this.ownUserId && isMatrixUserId(sender)) {
+      this.recordDirectRoom(sender, roomId);
+    }
+  }
+
   private async handleTimelineEvent(roomId: string, raw: unknown): Promise<void> {
     const event = asRecord(raw);
     if (event === null) return;
     const type = str(event, "type");
+    if (type === "m.room.member") {
+      this.handleDirectMemberEvent(roomId, event);
+      return;
+    }
     if (type === "m.room.message") {
       await this.handleMessage(roomId, event);
       return;
@@ -917,6 +954,18 @@ export class MatrixSession extends BaseChatSession {
       }
     } catch (error) {
       rethrowIfRateLimited(error, "matrix");
+      // M_NOT_FOUND means the account has no m.direct account data yet
+      // (fresh account); any other fetch failure must not fall through to
+      // createRoom because that could duplicate an existing DM.
+      if (
+        error instanceof UpstreamError &&
+        error.status === 404 &&
+        (error.upstreamCode === "M_NOT_FOUND" || error.upstreamCode === "M_UNRECOGNIZED")
+      ) {
+        return;
+      }
+      if (error instanceof UpstreamError) throw error;
+      throw new UpstreamError("matrix", null);
     }
   }
 
@@ -991,30 +1040,34 @@ export class MatrixSession extends BaseChatSession {
     }
 
     let results: unknown[] | null = null;
-    try {
-      const response = await this.api.call<unknown>(
-        "POST",
-        `${MATRIX_CLIENT_PREFIX}/user_directory/search`,
-        { search_term: query, limit: Math.max(1, limit - contacts.length) },
-        AbortSignal.timeout(8_000),
-      );
-      results = asArray(asRecord(response)?.["results"]);
-    } catch (error) {
-      rethrowIfRateLimited(error, "matrix");
-      // User directory may be disabled by the homeserver; fall back to local
-      // direct-chat peers and cached profile names.
-      if (error instanceof UpstreamError) {
-        this.context.logger.debug(
-          {
-            accountId: this.context.accountId,
-            source: "matrix",
-            code: error.upstreamCode,
-          },
-          "matrix user directory unavailable; falling back to local results",
+    if (contacts.length < limit) {
+      try {
+        const response = await this.api.call<unknown>(
+          "POST",
+          `${MATRIX_CLIENT_PREFIX}/user_directory/search`,
+          { search_term: query, limit: Math.max(1, limit - contacts.length) },
+          AbortSignal.timeout(8_000),
         );
-      } else {
-        throw error;
+        results = asArray(asRecord(response)?.["results"]);
+      } catch (error) {
+        rethrowIfRateLimited(error, "matrix");
+        // User directory may be disabled by the homeserver; fall back to local
+        // direct-chat peers and cached profile names.
+        if (error instanceof UpstreamError) {
+          this.context.logger.debug(
+            {
+              accountId: this.context.accountId,
+              source: "matrix",
+              code: error.upstreamCode,
+            },
+            "matrix user directory unavailable; falling back to local results",
+          );
+        } else {
+          throw error;
+        }
       }
+    } else {
+      return { contacts };
     }
 
     if (results !== null) {
@@ -1142,6 +1195,36 @@ export class MatrixSession extends BaseChatSession {
       throw new NotFoundError("matrix user not found");
     }
 
+    const inFlight = this.directResolves.get(userId);
+    if (inFlight !== undefined) {
+      const result = await inFlight;
+      return {
+        chat: makeDirectChatInfo({
+          remote_id: result.chat.remote_id,
+          title: result.chat.title,
+          username: result.chat.username,
+          phone: result.chat.phone,
+          avatar_url: result.chat.avatar_url,
+        }),
+        created: false,
+      };
+    }
+
+    const pending = this.resolveDirectChatForUser(userId, request);
+    this.directResolves.set(userId, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.directResolves.get(userId) === pending) {
+        this.directResolves.delete(userId);
+      }
+    }
+  }
+
+  private async resolveDirectChatForUser(
+    userId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
     const profile = await this.profileFor(userId);
     const titleFallback = profile.displayName ?? request.title ?? userId;
     if (!this.directRoomByUser.has(userId)) {

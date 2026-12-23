@@ -13,7 +13,16 @@ import { Raw } from "telegram/events/index.js";
 import { NewMessage } from "telegram/events/index.js";
 import { StringSession } from "telegram/sessions/index.js";
 
-import { BadRequestError, NotFoundError, UnsupportedError, UpstreamError, UnsupportedCapabilityError, rethrowIfRateLimited } from "../errors.js";
+import {
+  BadRequestError,
+  BridgeError,
+  InvalidRequestError,
+  NotFoundError,
+  UnsupportedError,
+  UpstreamError,
+  UnsupportedCapabilityError,
+  rethrowIfRateLimited,
+} from "../errors.js";
 import { pollUuid } from "../polls.js";
 import type {
   BridgeMessage,
@@ -538,6 +547,7 @@ const TELEGRAM_NOT_FOUND_RPC_CODES = new Set([
 export class GramJsUserClient implements TelegramUserClient {
   private readonly client: TelegramClient;
   private readonly reactionCache = new Map<string, Set<string>>();
+  private ownUserId: string | null = null;
 
   constructor(options: TelegramUserClientOptions) {
     this.client = new TelegramClient(
@@ -570,6 +580,7 @@ export class GramJsUserClient implements TelegramUserClient {
   async getMe(): Promise<{ id: string; displayName: string | null }> {
     const me = await this.client.getMe();
     const id = idString(asRecord(me)?.["id"]) ?? "unknown";
+    if (id !== "unknown") this.ownUserId = id;
     return {
       id,
       displayName:
@@ -914,7 +925,14 @@ export class GramJsUserClient implements TelegramUserClient {
     if (user === null) return null;
     const id = idString(user["id"]);
     if (id === null) return null;
-    if (bool(user, "bot") === true || bool(user, "deleted") === true) return null;
+    if (
+      bool(user, "bot") === true ||
+      bool(user, "deleted") === true ||
+      bool(user, "self") === true ||
+      (this.ownUserId !== null && id === this.ownUserId)
+    ) {
+      return null;
+    }
     const username = str(user, "username");
     const phone = str(user, "phone");
     return {
@@ -930,6 +948,13 @@ export class GramJsUserClient implements TelegramUserClient {
     if (record === null) return null;
     const peer = asRecord(record["peer"]);
     const peerUserId = idString(peer?.["userId"]);
+    if (
+      peerUserId !== null &&
+      this.ownUserId !== null &&
+      peerUserId === this.ownUserId
+    ) {
+      throw new InvalidRequestError("cannot resolve a direct chat with yourself");
+    }
     const users = asArray(record["users"])
       .map((user) => this.lookupFromUser(user))
       .filter((user): user is TelegramUserLookup => user !== null);
@@ -991,15 +1016,27 @@ export class GramJsUserClient implements TelegramUserClient {
       if (input.id !== undefined) {
         const id = input.id.trim();
         if (id === "" || !/^-?\d+$/.test(id)) return null;
+        if (this.ownUserId !== null && id === this.ownUserId) {
+          throw new InvalidRequestError("cannot resolve a direct chat with yourself");
+        }
         const entity = await this.client.getEntity(id);
+        const record = asRecord(entity);
+        const klass = asString(record?.["className"]);
+        if (klass !== null && klass !== "User") return null;
+        if (
+          bool(record, "bot") === true ||
+          bool(record, "deleted") === true ||
+          bool(record, "self") === true
+        ) {
+          return null;
+        }
         const found = this.lookupFromUser(entity);
         if (found !== null) return found;
-        const klass = asString(asRecord(entity)?.["className"]);
-        if (klass !== null && klass !== "User") return null;
         return { id, title: entityTitle(entity) ?? id };
       }
     } catch (error) {
       rethrowIfRateLimited(error, "telegram");
+      if (error instanceof BridgeError) throw error;
       const message =
         asString(asRecord(error)?.["errorMessage"]) ??
         (error instanceof Error ? error.message : "");
@@ -1461,7 +1498,7 @@ export class TelegramUserSession extends BaseChatSession {
       const dialogs = [...this.cachedDialogs.values()].reverse();
       for (const dialog of dialogs) {
         if (contacts.length >= limit) break;
-        if (dialog.bot === true) continue;
+        if (dialog.bot === true || dialog.id === this.remoteAccountId) continue;
         if (seen.has(dialog.id)) continue;
         seen.add(dialog.id);
         contacts.push(this.cachedDialogContact(dialog));
@@ -1471,7 +1508,13 @@ export class TelegramUserSession extends BaseChatSession {
 
     for (const dialog of this.cachedDialogs.values()) {
       if (contacts.length >= limit) break;
-      if (dialog.bot === true || !this.dialogMatches(dialog, query)) continue;
+      if (
+        dialog.bot === true ||
+        dialog.id === this.remoteAccountId ||
+        !this.dialogMatches(dialog, query)
+      ) {
+        continue;
+      }
       seen.add(dialog.id);
       contacts.push(this.cachedDialogContact(dialog));
     }
@@ -1537,13 +1580,22 @@ export class TelegramUserSession extends BaseChatSession {
       if (Object.keys(input).length > 0) {
         try {
           const lookup = await client.resolveDirectoryUser(input);
-          if (lookup !== null) return { lookup, cached: this.cachedDialogs.get(lookup.id) ?? cached };
+          if (lookup !== null) {
+            if (lookup.bot === true) {
+              throw new InvalidRequestError(
+                "telegram bot accounts cannot be resolved as direct chats",
+              );
+            }
+            if (lookup.id === this.remoteAccountId) {
+              throw new InvalidRequestError("cannot resolve a direct chat with yourself");
+            }
+            return { lookup, cached: this.cachedDialogs.get(lookup.id) ?? cached };
+          }
           if (cached !== null) return { lookup: null, cached };
           throw new NotFoundError("telegram user not found");
         } catch (error) {
           rethrowIfRateLimited(error, "telegram");
-          if (error instanceof NotFoundError) throw error;
-          if (error instanceof UpstreamError) throw error;
+          if (error instanceof BridgeError) throw error;
           throw new UpstreamError("telegram", null);
         }
       }
@@ -1569,6 +1621,14 @@ export class TelegramUserSession extends BaseChatSession {
     const { lookup, cached } = await this.resolveTelegramLookup(client, request);
     const userId = lookup?.id ?? cached?.id ?? null;
     if (userId === null) throw new NotFoundError("telegram user not found");
+    if (userId === this.remoteAccountId) {
+      throw new InvalidRequestError("cannot resolve a direct chat with yourself");
+    }
+    if (lookup?.bot === true || cached?.bot === true) {
+      throw new InvalidRequestError(
+        "telegram bot accounts cannot be resolved as direct chats",
+      );
+    }
     const existing =
       this.cachedDialogs.get(userId) ?? (cached?.id === userId ? cached : null);
     const title = existing?.title ?? lookup?.title ?? request.title ?? userId;

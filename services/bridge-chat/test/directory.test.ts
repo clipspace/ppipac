@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { FloodWaitError } from "telegram/errors";
+
 import type { AdapterContext } from "../src/adapters/base.js";
 import { BaseChatSession } from "../src/adapters/base.js";
 import { DiscordSession } from "../src/adapters/discord.js";
@@ -19,6 +21,7 @@ import {
   RateLimitedError,
   UnsupportedError,
   UnsupportedSourceError,
+  isRateLimitedError,
 } from "../src/errors.js";
 import type { LoggerLike } from "../src/events.js";
 import { buildServer } from "../src/server.js";
@@ -69,7 +72,11 @@ interface CapturedCall {
 type FetchResult = { status?: number; json?: unknown; headers?: Record<string, string> };
 
 function stubFetch(
-  route: (url: string, init: RequestInit, method: string) => FetchResult | undefined,
+  route: (
+    url: string,
+    init: RequestInit,
+    method: string,
+  ) => FetchResult | undefined | Promise<FetchResult | undefined>,
 ): CapturedCall[] {
   const calls: CapturedCall[] = [];
   vi.stubGlobal(
@@ -86,7 +93,7 @@ function stubFetch(
         }
       }
       calls.push({ url, method, body });
-      const result = route(url, init, method) ?? {
+      const result = (await route(url, init, method)) ?? {
         status: 404,
         json: { error: "not_found" },
       };
@@ -1800,7 +1807,7 @@ describe("Matrix directory and direct chats", () => {
   }
 
   it("searches the user directory and attaches existing DM room ids", async () => {
-    stubFetch((url, init) => {
+    const calls = stubFetch((url, init) => {
       if (url.includes("/_matrix/client/v3/profile/")) {
         return { json: { displayname: "Alice Matrix" } };
       }
@@ -1835,8 +1842,14 @@ describe("Matrix directory and direct chats", () => {
         username: "@bob:example.org",
       },
     ]);
+    const directoryCallsBefore = calls.filter((call) =>
+      call.url.endsWith("/user_directory/search"),
+    ).length;
     const limited = await session.searchDirectory({ q: "ali", limit: 1 });
     expect(limited.contacts).toHaveLength(1);
+    expect(
+      calls.filter((call) => call.url.endsWith("/user_directory/search")).length,
+    ).toBe(directoryCallsBefore);
   });
 
   it("empty query returns m.direct peers and survives a disabled user directory", async () => {
@@ -2046,6 +2059,135 @@ describe("Matrix directory and direct chats", () => {
         (call) => call.url.includes("/profile/") || call.url.endsWith("/createRoom"),
       ),
     ).toBe(false);
+  });
+
+  it("honors is_direct member state for invite-only rooms and pending sync invites", async () => {
+    const calls = stubFetch((url) => {
+      if (url.includes("/profile/")) return { json: { displayname: "Peer" } };
+      if (url.endsWith("/createRoom")) return { json: { room_id: "!new:example.org" } };
+      return { status: 404, json: { errcode: "M_NOT_FOUND" } };
+    });
+    const session = await seededMatrixSession();
+    (session as unknown as { ownUserId: string }).ownUserId = "@me:example.org";
+    await session.handleSync({
+      rooms: {
+        invite: {
+          "!invited-dm:example.org": {
+            invite_state: {
+              events: [
+                {
+                  type: "m.room.join_rules",
+                  content: { join_rule: "invite" },
+                },
+                {
+                  type: "m.room.member",
+                  state_key: "@me:example.org",
+                  sender: "@inviter:example.org",
+                  content: { membership: "invite", is_direct: true },
+                },
+              ],
+            },
+          },
+          "!private-room:example.org": {
+            invite_state: {
+              events: [
+                { type: "m.room.join_rules", content: { join_rule: "invite" } },
+                {
+                  type: "m.room.member",
+                  state_key: "@me:example.org",
+                  sender: "@stranger:example.org",
+                  content: { membership: "invite" },
+                },
+              ],
+            },
+          },
+        },
+        join: {
+          "!pending-peer:example.org": {
+            state: {
+              events: [
+                { type: "m.room.join_rules", content: { join_rule: "invite" } },
+                {
+                  type: "m.room.member",
+                  state_key: "@peer:example.org",
+                  sender: "@me:example.org",
+                  content: { membership: "invite", is_direct: true },
+                },
+              ],
+            },
+            timeline: { events: [] },
+            ephemeral: { events: [] },
+          },
+        },
+      },
+    });
+
+    const directory = await session.searchDirectory({ q: "", limit: 10 });
+    expect(directory.contacts.map((contact) => contact.user_id)).toEqual([
+      "@alice:example.org",
+      "@inviter:example.org",
+      "@peer:example.org",
+    ]);
+
+    const inviter = await session.resolveDirectChat({ user_id: "@inviter:example.org" });
+    expect(inviter.chat.remote_id).toBe("!invited-dm:example.org");
+    expect(inviter.created).toBe(false);
+    const peer = await session.resolveDirectChat({ user_id: "@peer:example.org" });
+    expect(peer.chat.remote_id).toBe("!pending-peer:example.org");
+    expect(peer.created).toBe(false);
+    expect(calls.some((call) => call.url.endsWith("/createRoom"))).toBe(false);
+    const stranger = await session.resolveDirectChat({ user_id: "@stranger:example.org" });
+    expect(stranger.chat.remote_id).toBe("!new:example.org");
+    expect(stranger.created).toBe(true);
+  });
+
+  it("coalesces concurrent direct-chat resolves into one createRoom call", async () => {
+    let createCalls = 0;
+    const calls = stubFetch(async (url) => {
+      if (url.includes("/profile/")) return { json: { displayname: "Race Person" } };
+      if (url.includes("/account_data/m.direct")) {
+        return { status: 404, json: { errcode: "M_NOT_FOUND" } };
+      }
+      if (url.endsWith("/createRoom")) {
+        createCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { json: { room_id: "!race:example.org" } };
+      }
+      return { status: 404, json: { errcode: "M_NOT_FOUND" } };
+    });
+    const session = await seededMatrixSession();
+    (session as unknown as { ownUserId: string }).ownUserId = "@me:example.org";
+    const [first, second] = await Promise.all([
+      session.resolveDirectChat({ user_id: "@race:example.org" }),
+      session.resolveDirectChat({ user_id: "@race:example.org" }),
+    ]);
+    expect(first.chat.remote_id).toBe("!race:example.org");
+    expect(second.chat.remote_id).toBe("!race:example.org");
+    expect(first.created).toBe(true);
+    expect(second.created).toBe(false);
+    expect(createCalls).toBe(1);
+    expect(calls.filter((call) => call.url.endsWith("/createRoom"))).toHaveLength(1);
+  });
+
+  it("fails closed when the m.direct refresh fails instead of creating a duplicate", async () => {
+    let createCalls = 0;
+    stubFetch((url) => {
+      if (url.includes("/profile/")) return { json: { displayname: "Person" } };
+      if (url.includes("/account_data/m.direct")) {
+        return { status: 500, json: { errcode: "M_UNKNOWN" } };
+      }
+      if (url.endsWith("/createRoom")) {
+        createCalls += 1;
+        return { json: { room_id: "!dup:example.org" } };
+      }
+      return { status: 404, json: { errcode: "M_NOT_FOUND" } };
+    });
+    const session = await seededMatrixSession();
+    (session as unknown as { ownUserId: string }).ownUserId = "@me:example.org";
+    await expect(
+      session.resolveDirectChat({ user_id: "@fresh:example.org" }),
+    ).rejects.toMatchObject({ code: "bridge_unavailable", statusCode: 502 });
+    expect(createCalls).toBe(0);
   });
 
   it("rejects phone lookup", async () => {
@@ -2338,6 +2480,162 @@ describe("Telegram user directory and direct chats", () => {
     await expect(
       session.resolveDirectChat({ username: "alice" }),
     ).rejects.toMatchObject({ statusCode: 502 });
+    await session.stop();
+  });
+
+  it("filters self, bots and deleted users in GramJS lookups and rejects self/bot resolves", async () => {
+    const gramClient = (overrides: {
+      invoke?: (request: unknown) => Promise<unknown>;
+      getEntity?: (id: unknown) => Promise<unknown>;
+    }): GramJsUserClient => {
+      const client = new GramJsUserClient({ apiId: 123456, apiHash: "hash", session: "" });
+      const inner = (client as unknown as {
+        client: {
+          getMe: () => Promise<unknown>;
+          invoke: (request: unknown) => Promise<unknown>;
+          getEntity: (id: unknown) => Promise<unknown>;
+        };
+      }).client;
+      inner.getMe = async () => ({ id: 4242, firstName: "Me" });
+      if (overrides.invoke !== undefined) inner.invoke = overrides.invoke;
+      if (overrides.getEntity !== undefined) inner.getEntity = overrides.getEntity;
+      return client;
+    };
+
+    const searchClient = gramClient({
+      invoke: async (request) => {
+        const className = (request as { className?: string }).className;
+        if (className !== "contacts.Search") return {};
+        return {
+          users: [
+            { id: 4242, firstName: "Me", self: true },
+            { id: 7777, firstName: "Bot", bot: true },
+            { id: 8888, firstName: "Deleted", deleted: true },
+            { id: 5678, firstName: "Bob", username: "bob" },
+          ],
+        };
+      },
+    });
+    await searchClient.getMe();
+    const found = await searchClient.searchDirectory("bob", 10);
+    expect(found.map((user) => user.id)).toEqual(["5678"]);
+
+    const botResolved = gramClient({
+      invoke: async () => ({
+        peer: { userId: 7777 },
+        users: [{ id: 7777, firstName: "Bot", bot: true }],
+      }),
+    });
+    await botResolved.getMe();
+    expect(await botResolved.resolveDirectoryUser({ username: "somebot" })).toBeNull();
+
+    const deletedResolved = gramClient({
+      invoke: async () => ({
+        peer: { userId: 8888 },
+        users: [{ id: 8888, firstName: "Gone", deleted: true }],
+      }),
+    });
+    await deletedResolved.getMe();
+    expect(await deletedResolved.resolveDirectoryUser({ username: "gone" })).toBeNull();
+
+    const selfByName = gramClient({
+      invoke: async () => ({
+        peer: { userId: 4242 },
+        users: [{ id: 4242, firstName: "Me" }],
+      }),
+    });
+    await selfByName.getMe();
+    await expect(
+      selfByName.resolveDirectoryUser({ username: "me" }),
+    ).rejects.toMatchObject({ code: "invalid_request", statusCode: 400 });
+
+    const selfById = gramClient({
+      getEntity: async () => {
+        throw new Error("getEntity must not be called for self");
+      },
+    });
+    await selfById.getMe();
+    await expect(
+      selfById.resolveDirectoryUser({ id: "4242" }),
+    ).rejects.toMatchObject({ code: "invalid_request", statusCode: 400 });
+
+    const botEntity = gramClient({
+      getEntity: async () => ({
+        id: 7777,
+        className: "User",
+        firstName: "Bot",
+        bot: true,
+      }),
+    });
+    expect(await botEntity.resolveDirectoryUser({ id: "7777" })).toBeNull();
+    const deletedEntity = gramClient({
+      getEntity: async () => ({
+        id: 8888,
+        className: "User",
+        firstName: "Gone",
+        deleted: true,
+      }),
+    });
+    expect(await deletedEntity.resolveDirectoryUser({ id: "8888" })).toBeNull();
+  });
+
+  it("rejects bot and self targets from directory lookups in the session", async () => {
+    const client = new DirectoryTelegramUserClient();
+    client.searchResult = [
+      { id: "4242", title: "Me" },
+      { id: "7777", title: "Bot", bot: true },
+      { id: "5678", title: "Bob" },
+    ];
+    const session = telegramUserSession(client);
+    await session.start();
+    const searched = await session.searchDirectory({ q: "nobody", limit: 10 });
+    expect(searched.contacts.map((contact) => contact.user_id)).toEqual(["5678"]);
+
+    client.resolveResult = { id: "7777", title: "Bot", bot: true };
+    await expect(
+      session.resolveDirectChat({ username: "somebot" }),
+    ).rejects.toMatchObject({ code: "invalid_request", statusCode: 400 });
+    client.resolveResult = { id: "4242", title: "Me" };
+    await expect(
+      session.resolveDirectChat({ user_id: "4242" }),
+    ).rejects.toMatchObject({ code: "invalid_request", statusCode: 400 });
+    await session.stop();
+  });
+
+  it("maps real GramJS FloodWaitError shapes to rate_limited", async () => {
+    const flood = new FloodWaitError({ capture: 17 });
+    expect(flood.code).toBe(420);
+    expect(isRateLimitedError(flood)).toBe(true);
+    expect(isRateLimitedError({ errorMessage: "FLOOD", seconds: 30, code: 420 })).toBe(true);
+    expect(isRateLimitedError({ errorMessage: "FLOOD", seconds: 30 })).toBe(true);
+    expect(
+      isRateLimitedError({
+        name: "FloodWaitError",
+        seconds: 30,
+        message: "A wait of 30 seconds is required",
+      }),
+    ).toBe(true);
+    expect(isRateLimitedError({ message: "FLOOD_WAIT_12" })).toBe(true);
+    expect(isRateLimitedError(new Error("flood"))).toBe(false);
+
+    const client = new GramJsUserClient({ apiId: 123456, apiHash: "hash", session: "" });
+    const inner = (client as unknown as {
+      client: { invoke: (request: unknown) => Promise<unknown> };
+    }).client;
+    inner.invoke = async () => {
+      throw new FloodWaitError({ capture: 7 });
+    };
+    await expect(
+      client.resolveDirectoryUser({ username: "alice" }),
+    ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
+
+    const sessionClient = new DirectoryTelegramUserClient();
+    sessionClient.searchError = new FloodWaitError({ capture: 5 });
+    const session = telegramUserSession(sessionClient);
+    await session.start();
+    await expect(
+      session.searchDirectory({ q: "bob", limit: 5 }),
+    ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
     await session.stop();
   });
 

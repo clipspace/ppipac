@@ -258,16 +258,20 @@ Sources differ as follows:
   when no verified chat exists; `remote_id` is the channel id. Username lookup
   also accepts an email via `users.lookupByEmail`. Phone lookup is unsupported.
 - **Matrix**: directory search calls `POST /user_directory/search` (with local
-  `m.direct`/profile fallback if disabled) and attaches an existing room from
-  `m.direct` or `is_direct` member state. Direct chat returns an existing room
-  or calls `POST /createRoom {is_direct:true, invite:[userId],
-  preset:"trusted_private_chat"}`; `remote_id` is always the room id. Phone
-  lookup is unsupported.
+  `m.direct`/profile fallback if disabled, and no extra directory request when
+  `m.direct` matches already fill `limit`) and attaches an existing room from
+  `m.direct` or `is_direct` member state in joined rooms and sync invites
+  (`m.room.join_rules` invite-only alone is not treated as direct). Direct chat
+  returns an existing room (coalescing concurrent resolves per user) or
+  refreshes `m.direct` and calls `POST /createRoom {is_direct:true,
+  invite:[userId], preset:"trusted_private_chat"}`; `remote_id` is always the
+  room id. Phone lookup is unsupported.
 - **Telegram user (MTProto)**: directory search merges cached direct dialogs
-  with `contacts.Search`; bots/groups are skipped and phone/username are
-  returned only when known. Direct chat resolves a cached dialog or resolves a
-  username/phone/user id via GramJS without sending a message; `remote_id` is
-  the numeric user id accepted by `/send`.
+  with `contacts.Search`; bots/deleted accounts/self are skipped and
+  phone/username are returned only when known. Direct chat resolves a cached
+  dialog or resolves a username/phone/user id via GramJS without sending a
+  message (bots and self are rejected; GramJS `FloodWaitError` maps to
+  `rate_limited`); `remote_id` is the numeric user id accepted by `/send`.
 - **Telegram bot**: the Bot API cannot list users or create private chats.
   Directory search returns direct chats observed in updates since the session
   started; direct chat succeeds only for such a known chat id (or matching
