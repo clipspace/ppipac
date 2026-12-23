@@ -1090,6 +1090,7 @@ The `/internal/agent/*` routes use the separate `AGENT_TOKEN` (never a bridge
 token) and are reachable only from loopback when the listener binds beyond
 loopback. `notify` posts a DM from clip pal with push notification; `typing`
 broadcasts a `typing` WebSocket event to the target's assistant DM and ignores a
+locked or missing target chat.
 
 Instagram user-session credentials carry a server-managed monotonic
 `credentials_version`, incremented on every interactive login and persisted
@@ -1101,7 +1102,6 @@ refetches via `GET` after a stale answer. A locked vault returns `423`; the
 bridge keeps the serialized rotated state in a 0600 pending file under its state
 directory and replays it on the next start unless a higher generation supersedes
 it.
-locked or missing target chat.
 
 `creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server
 encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`

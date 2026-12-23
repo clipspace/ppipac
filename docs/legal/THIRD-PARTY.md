@@ -27,7 +27,7 @@ Lockfile fingerprints (first 12 hex characters of SHA-256):
 | Lockfile | SHA-256 (first 12) |
 | --- | --- |
 | `Cargo.lock` | `81505a023ada` |
-| `apps/desktop/Cargo.lock` | `6c00d74e8118` |
+| `apps/desktop/Cargo.lock` | `d689410bf0dc` |
 | `package-lock.json` | `da4bab72b9a2` |
 | `services/bridge-chat/package-lock.json` | `cbd1ef528dfb` |
 | `services/bridge-meta/package-lock.json` | `5fbc6ecf6d49` |
@@ -830,9 +830,9 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `ppipac-core-ffi` | 0.1.3 | FSL-1.1-Apache-2.0 |
-| `ppipac-desktop-app` | 0.1.3 | FSL-1.1-Apache-2.0 |
-| `ppipac-desktop-core` | 0.1.3 | FSL-1.1-Apache-2.0 |
+| `ppipac-core-ffi` | 0.1.4 | FSL-1.1-Apache-2.0 |
+| `ppipac-desktop-app` | 0.1.4 | FSL-1.1-Apache-2.0 |
+| `ppipac-desktop-core` | 0.1.4 | FSL-1.1-Apache-2.0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `presser` | 0.3.1 | MIT OR Apache-2.0 |
 | `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 |

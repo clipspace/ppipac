@@ -27,7 +27,7 @@ source actually supports. Provider credentials and, for Meta, App Review are
 still required for live accounts.
 
 See [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) for the per-client matrix
-(mobile/web/desktop), deferred web/desktop parity items and mobile-only
+(mobile/web/desktop), remaining web/desktop parity gaps and mobile-only
 rationale.
 
 ## What works today
@@ -79,12 +79,16 @@ rationale.
 - **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
   optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
   settings, profile photos with initials fallback, poll voters, SMS text-only
-  source, YORD default look with full appearance settings, and honest
+  source, per-chat notification levels, unified New chat, mentions/`@all`,
+  custom emoji palette, send retry/delete with safe errors and caption
+  grouping, YORD default look with full appearance settings, and honest
   lock/bridge status.
-- **Desktop client** (pure Rust, iced 0.14, 0.1.3): native window, no Tauri, no
+- **Desktop client** (pure Rust, iced 0.14, 0.1.4): native window, no Tauri, no
   webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
   bootstrap/delta sync, QR pairing, YORD default appearance, SMS text-only
-  source support, and motion via `iced::Animation`.
+  source support, per-chat notification levels, unified New chat, mentions/
+  `@all`, custom emoji palette, send retry/delete with safe errors, caption
+  pairing and Instagram poll voting, and motion via `iced::Animation`.
 - **Mobile client** (Expo SDK 58 / React Native, primary surface): Expo Go,
   FlashList, Reanimated, SecureStore, SQLite-backed query cache, swipe-to-reply,
   sheets, media, QR pairing, per-chat notification levels, unified New chat,
@@ -107,10 +111,13 @@ rationale.
   returns `410`, and an explicit owner reveal makes it available again.
 - **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
 
-Still needs: a new APK + OTA for the Dec 21–23 native modules (SMS, camera,
-notification inline reply, image manipulator) and device verification,
-provider credentials/App Review for live chat and Meta accounts, web/desktop
-parity for recent mobile-first chat features ([TODO.md](TODO.md),
+Still needs: live deploy of the Instagram session-persistence fix + web parity
+(then unlock the vault with the PIN and re-login Instagram once), device
+verification of the Dec 21–23 native modules (SMS, camera, notification inline
+reply, image manipulator) on 0.7.0, provider credentials/App Review for live
+chat and Meta accounts, remaining web/desktop parity gaps (desktop avatars/
+Instagram carousel/partial Seen by/sync params; web partial Seen by/sync
+params/Instagram carousel — [TODO.md](TODO.md),
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)), true zero-knowledge E2E,
 release signing/EAS for mobile, and desktop visual QA on a real display.
 Native polls are only available where the provider exposes them; elsewhere
@@ -380,8 +387,8 @@ protocol is separate and never exposed to clients — see
 
 - Real Baileys pairing and media transfer have not been exercised against a
   phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its core is tested, but it was not launched on a
-  display here.
+- The desktop GUI compiles and its core/app/ffi tests pass (core 153, app 26,
+  ffi 22 in 0.1.4), but it was not launched on a display here.
 - The mobile APK is signed with the Android debug certificate, not a release
   key, and there is no IPA build. Expo Go and the web export are also verified.
 - Video/audio use the system player; account deletion is not offered; message
@@ -390,14 +397,19 @@ protocol is separate and never exposed to clients — see
   server now serves size variants and `ETag`/Range conditional responses, but
   web/desktop do not opt into compact sync/size variants yet and PNG
   icon/splash assets still use the old palette.
-- The Android APK is still signed with the debug certificate; release bump
-  `3f91812` prepares 0.7.0 / versionCode 58 for the Dec 21–23 native modules,
-  but APK/OTA publication is pending and public `latest.json` still serves
-  0.6.28 / 57; Resend mail (domain verification) is currently failing; iOS has
-  no build pipeline.
-- Web/desktop do not yet mirror mobile per-chat notification levels, unified
-  New chat, `@all` picker, Instagram caption grouping/send-error/carousel and
-  custom emoji palette UI — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
+- The Android APK is still signed with the debug certificate; release 0.7.0 /
+  versionCode 58 (commit `3f91812`) is published as
+  `ppipac-mobile-0.7.0-beta.apk` with public `latest.json` serving 0.7.0 / 58
+  and OTA runtime 0.7.0 republished as
+  `d0b7388c-328e-58a7-a76d-064c99e17124` (search/avatar smoothness; republish
+  carrying `4c257db` pending). Resend mail (domain verification) is currently
+  failing; iOS has no build pipeline.
+- Remaining web/desktop parity gaps: desktop lacks avatars, the inline
+  Instagram carousel viewer, partial group Seen-by names and data-saver sync
+  params; web lacks partial Seen-by names, data-saver/sync params and the IG
+  carousel. Experimental feed/TikTok chats, camera, native SMS gateway and
+  inline notification reply stay mobile-only — see
+  [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 - This is encryption at rest, not E2E. The server can read while unlocked.
 - `npm audit` reports transitive advisories in the Expo/Metro toolchain; review
   before exposing the app beyond a trusted network.

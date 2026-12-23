@@ -6,6 +6,66 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Final parity, desktop 0.1.4 and IG session persistence batch (`7570c3c..0655ecb`, 2026-12-23)
+
+Branch `beta` at `0655ecb` + docs; 11 commits after the Dec 21–23 stack deploy
+docs (`738eb8e`). Per-client status and remaining gaps are in
+[CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **Stack deploy for the IG fix and
+web parity is still pending**; last live deploy remains 2026-12-23 08:03 CET
+from `a2a4670` + docs with the vault locked awaiting the user PIN.
+
+- **Mobile search/avatar smoothness (`a313403`, `4c257db`).** Stale-while-refresh
+  New chat results, stable keys/memo rows, `InitialsAvatar` under photo, `?s=`
+  avatar variants, stale label gating, variant failure keys and token-keyed
+  avatar headers. OTA runtime 0.7.0 was republished as
+  `d0b7388c-328e-58a7-a76d-064c99e17124` including `a313403` (superseding
+  `247a3299-c2ee-5091-a087-edd72bc744d2`); republish carrying `4c257db` is
+  pending/verify. APK remains 0.7.0 / versionCode 58.
+- **Web parity (`7570c3c`, `c131c43`, `fcaf88e`).** Mute levels
+  (picker/API/hints/sound gating/indicators), unified New chat (directory/start,
+  SMS, ppipac), send resilience (`client_id` latch, retry/delete, `send_error`,
+  reconcile, `deleted_chat_ids`/WS), poll capability gating + Instagram voting,
+  media+caption grouping and thread pairing/per-half retry, mentions
+  picker/`@all` + global mentions mode gating, custom emoji palette + quick
+  emojis + settings editor, and i18n for 68 keys × 19 locales. Not deployed to
+  live web yet; ships with the IG fix.
+- **Desktop parity (`bf5c65b`, `e802068`) + release 0.1.4 (`71a0032`).**
+  `deleted_chat_ids`/`chat.deleted` cleanup + canonical follow, send
+  `client_id`/latch/reconcile + Retry/Delete + `send_error`, mute levels
+  (picker/PATCH/legacy `muted`/hints/chime gating/`snoozed_until`/indicators),
+  unified New chat (directory/start, `thread_id`, strict E.164, error copy),
+  poll gating/caption pairing/per-half retry, mentions picker/`@all` +
+  self-mention parity + boundaries, custom emoji palette + settings editor +
+  reaction `/react` route fix, prefs startup fetch. Tests: core 153 + app 26 +
+  ffi 22. 0.1.4 published: tag `desktop-v0.1.4`, GitHub release with 5 platform
+  assets (linux x86_64/aarch64, macOS arm64/x86_64, windows x86_64 + `.sha256`).
+  Tailscale host `jachym-desktop` was offline so host update is pending:
+  `ppipac-desktop --self-update` when online. Remaining desktop gaps: avatars,
+  IG carousel viewer, group partial Seen by, sync params.
+- **Instagram session persistence (`e9ae751`, `32f0032`, `0655ecb`, deploy
+  pending).** Rotated cookie/session state persisted via new internal
+  bridge→server credentials endpoint (`GET`/`PUT`, monotonic
+  `credentials_version`, compare-and-swap + vault lock handling), pending 0600
+  local file for locked-vault stop flush, `IGT:2` header rebuild, authenticated
+  inbox validation, 401 `login_required` vs 403/429/checkpoint/transient retry
+  classification with sanitized logs, unlock resume skips permanent errors
+  (`last_error_code` migration), manager guard version semantics, checkpoint
+  recovery and login validation header sync. After deploy the user must
+  re-login Instagram once (Fix); session should then survive restarts.
+- **Docs.** TODO/DONE/CLIENT-PARITY updated for parity, 0.1.4, OTA republish,
+  IG session fix and pending deploy; README refreshed; `docs/API.md` credential
+  endpoint paragraph placement fixed; `docs/legal/THIRD-PARTY.md` desktop
+  entries bumped to 0.1.4 with desktop lockfile fingerprint.
+
+**Honest limits / pending after this batch:** live deploy of IG session fix +
+web parity is pending; vault unlock and one-time IG re-login (Fix) required
+after deploy; desktop host update pending (offline); OTA republish for
+`4c257db` pending/verify; desktop avatars/IG carousel/partial Seen by/sync
+params and web partial Seen by/sync params/IG carousel remain; mobile-only
+feeds/camera/native SMS/inline reply stay mobile-only; Resend mail still 550;
+PNG icon/splash assets still old palette; release APK still debug-signed;
+device-only QA remains in TODO.md.
+
 ### Dec 21–23 batch: mute levels, New chat, Instagram fixes, SMS, YORD default, camera, data saver, experimental feed (`511376d..a2a4670`, 2026-12-23)
 
 108 commits after OTA `96326b8b` / `749e761`; branch `beta` at `a2a4670`.
@@ -113,8 +173,9 @@ need a manual APK install (old runtime cannot OTA onto 0.7.0).
   (`docs/CLIENT-PARITY.md`) added for this batch; parity research docs marked
   with current status.
 
-**Honest limits / deferred after this batch:** web and desktop do not yet
-mirror mobile mute levels, New chat, `@all` picker, Instagram caption grouping,
+**Honest limits / deferred after this batch (web/desktop parity list superseded
+by the Dec 23 final parity batch above):** web and desktop did not yet mirror
+mobile mute levels, New chat, `@all` picker, Instagram caption grouping,
 safe send-error copy, post carousel viewer, custom emoji palette UI or partial
 group Seen-by (see CLIENT-PARITY §3); custom camera, notification inline reply,
 SMS gateway pairing/import and experimental feed/TikTok are mobile-only by
