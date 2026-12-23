@@ -6,7 +6,7 @@ import { ExperimentalFeedView } from "@/components/experimental/experimental-fee
 import { InstagramErrorBoundary } from "@/components/experimental/instagram-error-boundary";
 import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
-import { Button, IconButton } from "@/components/ui/button";
+import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
@@ -37,6 +37,9 @@ export default function ExperimentalFeedScreen() {
       pathname: "/(app)/settings/[section]",
       params: { section: "experimental" },
     });
+
+  const openTikTokChats = () =>
+    router.push("/(app)/experimental/tiktok-chats");
 
   let blocked: ReactNode = null;
   if (!enabled) {
@@ -76,7 +79,12 @@ export default function ExperimentalFeedScreen() {
     blocked = (
       <EmptyState
         title={t("experimental.mixed.platformTiktok")}
-        body={t("experimental.mixed.tiktokSoon")}
+        body={t("experimental.mixed.tiktokWebInboxHint")}
+        action={
+          <Button icon="chat" onPress={openTikTokChats}>
+            {t("experimental.feedScreen.openTiktokChats")}
+          </Button>
+        }
       />
     );
   }
@@ -94,6 +102,15 @@ export default function ExperimentalFeedScreen() {
             {t("experimental.feedScreen.lede")}
           </AppText>
         </View>
+        {enabled ? (
+          <TextButton
+            onPress={openTikTokChats}
+            style={styles.headerAction}
+            accessibilityLabel={t("settings.experimental.openTiktokChats")}
+          >
+            {t("experimental.feedScreen.openTiktokChats")}
+          </TextButton>
+        ) : null}
       </View>
       <Rule />
 
@@ -129,7 +146,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     minHeight: 54,
   },
-  headerCopy: { gap: 1 },
+  headerCopy: { gap: 1, flex: 1 },
+  headerAction: { flexShrink: 0 },
   body: { flex: 1 },
   blocked: { flex: 1, paddingHorizontal: 4 },
 });

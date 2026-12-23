@@ -170,6 +170,11 @@ export function ExperimentalSection() {
             onPress={() => router.push("/(app)/experimental/feed")}
           />
           <SettingsRow
+            label={t("settings.experimental.openTiktokChats")}
+            subtitle={t("settings.experimental.tiktokChatsHint")}
+            onPress={() => router.push("/(app)/experimental/tiktok-chats")}
+          />
+          <SettingsRow
             label={t("settings.experimental.clearFeedCache")}
             subtitle={
               cacheStatus === "done"

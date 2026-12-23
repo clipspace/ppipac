@@ -84,6 +84,7 @@ export default function WorkspaceLayout() {
           <Stack.Screen name="settings" />
           <Stack.Screen name="experimental/instagram" />
           <Stack.Screen name="experimental/feed" />
+          <Stack.Screen name="experimental/tiktok-chats" />
           <Stack.Screen name="accounts" />
           <Stack.Screen name="sms-setup" />
           <Stack.Screen name="sms-new" />
