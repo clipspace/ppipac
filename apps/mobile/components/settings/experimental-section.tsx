@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 
 import { AppText } from "@/components/ui/app-text";
@@ -11,13 +11,22 @@ import {
   SettingsRow,
   SettingsSwitchRow,
 } from "@/components/ui/settings-row";
-import { FEED_DOWNLOAD_POLICIES } from "@/lib/device-prefs";
+import {
+  FEED_DOWNLOAD_POLICIES,
+  normalizeExperimentalFeedPlatforms,
+} from "@/lib/device-prefs";
 import { instagramFeatureGate } from "@/lib/experimental-instagram";
 import { clearFeedCache } from "@/lib/feed-cache";
 import { clearFeedMediaCache } from "@/lib/feed-media-store";
 import { useI18n } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
-import { colors, radius, space } from "@/lib/theme";
+import { colors, fonts, radius, space } from "@/lib/theme";
+import {
+  TIKTOK_FEED_MAX_URLS,
+  addTikTokUrl,
+  removeTikTokUrl,
+  type TikTokUrlAddStatus,
+} from "@/lib/tiktok-feed";
 import { useAccounts } from "@/lib/use-beta";
 
 export function ExperimentalSection() {
@@ -28,28 +37,45 @@ export function ExperimentalSection() {
   const enabled = device.experimentalFeed;
   const legacyEnabled = device.experimentalInstagramFeed;
   const platforms = device.experimentalFeedPlatforms;
+  const tiktokUrls = device.experimentalTikTokUrls;
   const gateway = instagramFeatureGate(enabled, accounts);
   const gate = instagramFeatureGate(legacyEnabled, accounts);
   const hasInstagram = platforms.includes("instagram");
-  const feedReady = enabled && hasInstagram && gateway.enabled;
+  const hasTiktok = platforms.includes("tiktok");
+  const feedReady =
+    enabled && ((hasInstagram && gateway.enabled) || hasTiktok);
   const [cacheStatus, setCacheStatus] = useState<"done" | "failed" | null>(
+    null,
+  );
+  const [urlDraft, setUrlDraft] = useState("");
+  const [urlFeedback, setUrlFeedback] = useState<TikTokUrlAddStatus | null>(
     null,
   );
 
   const feedOpenCopy = !enabled
     ? t("settings.experimental.feedToggleOffCopy")
-    : !hasInstagram
-      ? t("settings.experimental.feedUnavailableCopy")
-      : gateway.reason === "no-account"
-        ? t("settings.experimental.feedNoAccountCopy")
-        : gateway.reason === "personal-session-required"
-          ? t("settings.experimental.personalSessionRequired")
-          : gateway.account?.status === "error"
-            ? t("settings.experimental.reconnectCopy")
-            : gateway.account
-              ? t("settings.experimental.connectedAs", {
-                  name: gateway.account.display_name,
-                })
+    : hasInstagram &&
+        !hasTiktok &&
+        gateway.reason === "no-account"
+      ? t("settings.experimental.feedNoAccountCopy")
+      : hasInstagram &&
+          !hasTiktok &&
+          gateway.reason === "personal-session-required"
+        ? t("settings.experimental.personalSessionRequired")
+        : hasInstagram &&
+            !hasTiktok &&
+            gateway.account?.status === "error"
+          ? t("settings.experimental.reconnectCopy")
+          : hasInstagram && gateway.account
+            ? t("settings.experimental.connectedAs", {
+                name: gateway.account.display_name,
+              })
+            : hasTiktok
+              ? tiktokUrls.length === 0
+                ? t("settings.experimental.tiktokUrlsEmpty")
+                : t("settings.experimental.tiktokFeedReadyCopy", {
+                    count: tiktokUrls.length,
+                  })
               : undefined;
 
   const openCopy =
@@ -67,15 +93,51 @@ export function ExperimentalSection() {
                 })
               : undefined;
 
-  const toggleInstagramPlatform = () => {
-    const next = hasInstagram
-      ? platforms.filter((platform) => platform !== "instagram")
-      : ["instagram" as const, ...platforms];
+  const togglePlatform = (platform: "instagram" | "tiktok") => {
+    const next = platforms.includes(platform)
+      ? platforms.filter((entry) => entry !== platform)
+      : [...platforms, platform];
+    if (next.length === 0) return;
     void setDevicePref(
       "experimentalFeedPlatforms",
-      next.length > 0 ? next : ["instagram"],
+      normalizeExperimentalFeedPlatforms(next),
     );
   };
+
+  const addUrl = () => {
+    const result = addTikTokUrl(tiktokUrls, urlDraft);
+    if (result.status === "added") {
+      setUrlDraft("");
+      setUrlFeedback(null);
+      void setDevicePref("experimentalTikTokUrls", result.urls);
+      return;
+    }
+    setUrlFeedback(result.status);
+  };
+
+  const removeUrl = (url: string) => {
+    setUrlFeedback(null);
+    void setDevicePref(
+      "experimentalTikTokUrls",
+      removeTikTokUrl(tiktokUrls, url),
+    );
+  };
+
+  const clearUrls = () => {
+    setUrlFeedback(null);
+    void setDevicePref("experimentalTikTokUrls", []);
+  };
+
+  const urlFeedbackText =
+    urlFeedback === "invalid"
+      ? t("settings.experimental.tiktokUrlInvalid")
+      : urlFeedback === "duplicate"
+        ? t("settings.experimental.tiktokUrlDuplicate")
+        : urlFeedback === "limit"
+          ? t("settings.experimental.tiktokUrlLimit", {
+              max: TIKTOK_FEED_MAX_URLS,
+            })
+          : null;
 
   const downloadOptions: Array<{
     value: (typeof FEED_DOWNLOAD_POLICIES)[number];
@@ -92,21 +154,24 @@ export function ExperimentalSection() {
     setCacheStatus(cacheOk && mediaOk ? "done" : "failed");
   };
 
+  const wantsInstagramAccount = enabled && hasInstagram;
   const showAccountNotice =
-    (enabled &&
+    (wantsInstagramAccount &&
       (gateway.reason === "no-account" ||
         gateway.reason === "personal-session-required")) ||
     (legacyEnabled &&
       (gate.reason === "no-account" ||
         gate.reason === "personal-session-required"));
   const noticeReason =
-    enabled &&
+    wantsInstagramAccount &&
     (gateway.reason === "no-account" ||
       gateway.reason === "personal-session-required")
       ? gateway.reason
       : gate.reason;
   const showErrorNotice =
-    (enabled && gateway.enabled && gateway.account?.status === "error") ||
+    (wantsInstagramAccount &&
+      gateway.enabled &&
+      gateway.account?.status === "error") ||
     (legacyEnabled && gate.enabled && gate.account?.status === "error");
 
   return (
@@ -133,17 +198,100 @@ export function ExperimentalSection() {
           <PlatformChip
             label={t("settings.experimental.platformInstagram")}
             selected={hasInstagram}
-            onPress={toggleInstagramPlatform}
+            onPress={() => togglePlatform("instagram")}
           />
           <PlatformChip
             label={t("settings.experimental.platformTiktok")}
-            selected={platforms.includes("tiktok")}
-            disabled
+            selected={hasTiktok}
+            onPress={() => togglePlatform("tiktok")}
           />
         </View>
         <AppText variant="micro" color={colors.moss}>
           {t("settings.experimental.platformsHint")}
         </AppText>
+
+        {hasTiktok ? (
+          <View style={styles.urlsGroup}>
+            <View style={styles.urlsHeader}>
+              <AppText variant="label">
+                {t("settings.experimental.tiktokUrls")}
+              </AppText>
+              <AppText variant="micro" color={colors.moss}>
+                {`${tiktokUrls.length}/${TIKTOK_FEED_MAX_URLS}`}
+              </AppText>
+            </View>
+            <AppText variant="micro" color={colors.moss}>
+              {t("settings.experimental.tiktokUrlsHint")}
+            </AppText>
+            <View style={styles.urlEntryRow}>
+              <TextInput
+                value={urlDraft}
+                onChangeText={(text) => {
+                  setUrlDraft(text);
+                  if (urlFeedback) setUrlFeedback(null);
+                }}
+                onSubmitEditing={addUrl}
+                placeholder={t("settings.experimental.tiktokUrlPlaceholder")}
+                placeholderTextColor={colors.moss}
+                selectionColor={colors.signal}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                returnKeyType="done"
+                accessibilityLabel={t("settings.experimental.tiktokUrls")}
+                style={[
+                  styles.urlInput,
+                  urlFeedback ? styles.urlInputError : null,
+                ]}
+              />
+              <TextButton onPress={addUrl}>
+                {t("settings.experimental.tiktokUrlAdd")}
+              </TextButton>
+            </View>
+            {urlFeedbackText ? (
+              <AppText
+                variant="micro"
+                color={colors.danger}
+                accessibilityLiveRegion="polite"
+              >
+                {urlFeedbackText}
+              </AppText>
+            ) : null}
+            {tiktokUrls.length === 0 ? (
+              <AppText variant="micro" color={colors.moss}>
+                {t("settings.experimental.tiktokUrlsEmpty")}
+              </AppText>
+            ) : (
+              <View style={styles.urlList}>
+                {tiktokUrls.map((url) => (
+                  <View key={url} style={styles.urlRow}>
+                    <AppText
+                      variant="micro"
+                      color={colors.ink}
+                      numberOfLines={1}
+                      style={styles.urlText}
+                    >
+                      {url}
+                    </AppText>
+                    <TextButton
+                      onPress={() => removeUrl(url)}
+                      color={colors.muted}
+                      accessibilityLabel={`${t("settings.experimental.tiktokUrlRemove")} ${url}`}
+                    >
+                      {t("settings.experimental.tiktokUrlRemove")}
+                    </TextButton>
+                  </View>
+                ))}
+                <TextButton
+                  onPress={clearUrls}
+                  color={colors.muted}
+                >
+                  {t("settings.experimental.tiktokUrlClear")}
+                </TextButton>
+              </View>
+            )}
+          </View>
+        ) : null}
       </View>
 
       <View style={styles.group}>
@@ -308,4 +456,34 @@ const styles = StyleSheet.create({
   },
   chipDisabled: { opacity: 0.45 },
   chipPressed: { opacity: 0.75 },
+  urlsGroup: { gap: 8, paddingTop: 4 },
+  urlsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  urlEntryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  urlInput: {
+    flex: 1,
+    minHeight: 40,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.edge,
+    paddingVertical: 8,
+    fontFamily: fonts.ui,
+    color: colors.ink,
+  },
+  urlInputError: { borderBottomColor: colors.danger },
+  urlList: { gap: 4 },
+  urlRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: 32,
+  },
+  urlText: { flex: 1 },
 });

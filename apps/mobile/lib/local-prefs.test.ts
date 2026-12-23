@@ -120,6 +120,7 @@ describe("device preferences", () => {
       experimentalInstagramFeed: false,
       experimentalFeed: false,
       experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
     });
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
@@ -129,6 +130,7 @@ describe("device preferences", () => {
       experimentalInstagramFeed: false,
       experimentalFeed: false,
       experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
     });
   });
@@ -139,16 +141,23 @@ describe("device preferences", () => {
     await setDevicePref("experimentalFeed", true);
     await setDevicePref("experimentalFeedPlatforms", ["instagram", "tiktok"]);
     await setDevicePref("experimentalFeedDownloadPolicy", "always");
+    await setDevicePref("experimentalTikTokUrls", [
+      "https://www.tiktok.com/@alice/video/42",
+    ]);
 
     expect(getDevicePrefs().experimentalFeed).toBe(true);
     expect(getDevicePrefs().experimentalFeedPlatforms).toEqual([
       "instagram",
       "tiktok",
     ]);
+    expect(getDevicePrefs().experimentalTikTokUrls).toEqual([
+      "https://www.tiktok.com/@alice/video/42",
+    ]);
     expect(getDevicePrefs().experimentalFeedDownloadPolicy).toBe("always");
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
       experimentalFeed: true,
       experimentalFeedPlatforms: ["instagram", "tiktok"],
+      experimentalTikTokUrls: ["https://www.tiktok.com/@alice/video/42"],
       experimentalFeedDownloadPolicy: "always",
     });
   });
@@ -191,6 +200,7 @@ describe("device preferences", () => {
       experimentalInstagramFeed: false,
       experimentalFeed: false,
       experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
     });
   });
@@ -208,6 +218,7 @@ describe("device preferences", () => {
       experimentalInstagramFeed: false,
       experimentalFeed: false,
       experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
     });
   });

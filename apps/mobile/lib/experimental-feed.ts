@@ -23,6 +23,8 @@ export interface FeedAuthor {
   username: string;
   displayName: string;
   avatarUrl: string | null;
+  /** Public profile URL when the source supplies one (TikTok oEmbed). */
+  url?: string;
 }
 
 export type FeedPostMediaKind = "photo" | "video";
@@ -60,6 +62,11 @@ export interface FeedPost {
 export interface FeedPage {
   items: FeedPost[];
   nextCursor: string | null;
+  /**
+   * Number of source items that failed to resolve on this page (TikTok
+   * oEmbed partial failures). Never persisted to the cache.
+   */
+  errors?: number;
 }
 
 /** Dedupe key shared by the mix algorithm, seen history and cache. */
@@ -134,7 +141,7 @@ function normalizeAuthor(value: unknown): FeedAuthor {
     optionalText(record.displayName) ??
     optionalText(record.full_name) ??
     username;
-  return {
+  const author: FeedAuthor = {
     id:
       cleanString(record.id) ||
       cleanString(record.pk) ||
@@ -146,6 +153,9 @@ function normalizeAuthor(value: unknown): FeedAuthor {
       httpUrl(record.avatar_url) ??
       httpUrl(record.profile_pic_url),
   };
+  const url = httpUrl(record.url);
+  if (url !== null) author.url = url;
+  return author;
 }
 
 function normalizeFeedMedia(
@@ -285,7 +295,9 @@ export function normalizeStoredFeedPost(
     seenMedia.add(unique);
     media.push({ ...normalized, id: unique });
   });
-  if (media.length === 0) return null;
+  // TikTok oEmbed can lack a poster, so a text/link-only TikTok post is
+  // valid; every other platform needs at least one media item.
+  if (media.length === 0 && platform !== "tiktok") return null;
   const sourceRef = optionalText(record.sourceRef);
   const id = cleanString(record.id) || sourceRef || `${platform}-${index}`;
   const post: FeedPost = {

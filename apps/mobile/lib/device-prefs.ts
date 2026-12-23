@@ -8,6 +8,7 @@
  */
 
 import type { FeedPlatform } from "./experimental-feed";
+import { normalizeTikTokUrlList } from "./tiktok-feed";
 
 /** How much haptic feedback a direct interaction gives. */
 export type HapticStrength = "off" | "light" | "medium" | "strong";
@@ -38,6 +39,11 @@ export interface DevicePrefs {
   experimentalFeed: boolean;
   /** Platforms chosen for the mixed feed. At least one is always kept. */
   experimentalFeedPlatforms: FeedPlatform[];
+  /**
+   * Curated device-local TikTok video URLs for the mixed feed (bounds: 50
+   * normalized unique links). Full TikTok discovery arrives later.
+   */
+  experimentalTikTokUrls: string[];
   /** Intended download policy for feed media; enforced in a later phase. */
   experimentalFeedDownloadPolicy: FeedDownloadPolicy;
 }
@@ -74,6 +80,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   experimentalInstagramFeed: false,
   experimentalFeed: false,
   experimentalFeedPlatforms: ["instagram"],
+  experimentalTikTokUrls: [],
   experimentalFeedDownloadPolicy: "wifi",
 };
 
@@ -121,6 +128,11 @@ export function normalizeExperimentalFeedPlatforms(
   return ordered.length > 0 ? ordered : ["instagram"];
 }
 
+/** Curated TikTok URLs: valid TikTok video links, unique, capped at 50. */
+export function normalizeExperimentalTikTokUrls(value: unknown): string[] {
+  return normalizeTikTokUrlList(value);
+}
+
 export function normalizeFeedDownloadPolicy(
   value: unknown,
 ): FeedDownloadPolicy {
@@ -140,6 +152,9 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
       experimentalFeedPlatforms: [
         ...DEFAULT_DEVICE_PREFS.experimentalFeedPlatforms,
       ],
+      experimentalTikTokUrls: [
+        ...DEFAULT_DEVICE_PREFS.experimentalTikTokUrls,
+      ],
     };
   }
   const record = value as Record<string, unknown>;
@@ -153,6 +168,9 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
     experimentalFeed: normalizeExperimentalFeed(record.experimentalFeed),
     experimentalFeedPlatforms: normalizeExperimentalFeedPlatforms(
       record.experimentalFeedPlatforms,
+    ),
+    experimentalTikTokUrls: normalizeExperimentalTikTokUrls(
+      record.experimentalTikTokUrls,
     ),
     experimentalFeedDownloadPolicy: normalizeFeedDownloadPolicy(
       record.experimentalFeedDownloadPolicy,

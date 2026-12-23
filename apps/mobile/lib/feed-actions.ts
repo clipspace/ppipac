@@ -6,7 +6,7 @@
  * gesture-adjacent decisions can be unit tested in Node.
  */
 
-import type { FeedPost } from "./experimental-feed";
+import type { FeedPlatform, FeedPost } from "./experimental-feed";
 import type { TranslationKey } from "./i18n/locales";
 
 export const FEED_LIKES_KEY = "feed.likes.v1";
@@ -339,6 +339,46 @@ export function classifyFeedActionError(error: unknown): FeedActionErrorKind {
     return "offline";
   }
   return "unknown";
+}
+
+export interface FeedPostActionCapabilities {
+  /** Like/unlike is Instagram-only; TikTok oEmbed has no like API. */
+  like: boolean;
+  /** Explicit save-to-phone is Instagram-only (TikTok oEmbed is poster-only). */
+  save: boolean;
+  /** Open the public permalink in the platform/app/browser. */
+  open: boolean;
+}
+
+export function feedPlatformActionCapabilities(
+  platform: FeedPlatform,
+): FeedPostActionCapabilities {
+  if (platform === "instagram") {
+    return { like: true, save: true, open: true };
+  }
+  return { like: false, save: false, open: true };
+}
+
+export function feedPostActionCapabilities(
+  post: Pick<FeedPost, "platform">,
+): FeedPostActionCapabilities {
+  return feedPlatformActionCapabilities(post.platform);
+}
+
+export function feedOpenActionLabelKey(
+  platform: FeedPlatform,
+): "experimental.actions.openInstagram" | "experimental.actions.openTiktok" {
+  return platform === "tiktok"
+    ? "experimental.actions.openTiktok"
+    : "experimental.actions.openInstagram";
+}
+
+export function feedOpenFailedKey(
+  platform: FeedPlatform,
+): "experimental.actions.openFailed" | "experimental.actions.openFailedTiktok" {
+  return platform === "tiktok"
+    ? "experimental.actions.openFailedTiktok"
+    : "experimental.actions.openFailed";
 }
 
 export function feedActionErrorKey(kind: FeedActionErrorKind): TranslationKey {

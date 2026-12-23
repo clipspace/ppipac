@@ -10,6 +10,7 @@ import {
   normalizeExperimentalFeed,
   normalizeExperimentalFeedPlatforms,
   normalizeExperimentalInstagramFeed,
+  normalizeExperimentalTikTokUrls,
   normalizeFeedDownloadPolicy,
   normalizeHapticStrength,
   normalizePinchZoom,
@@ -40,6 +41,7 @@ describe("device preference values", () => {
       experimentalInstagramFeed: false,
       experimentalFeed: false,
       experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
     });
     expect(mergeDevicePrefs({ haptics: "off", appIcon: "mono" })).toEqual({
@@ -49,6 +51,7 @@ describe("device preference values", () => {
       experimentalInstagramFeed: false,
       experimentalFeed: false,
       experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
     });
   });
@@ -58,7 +61,20 @@ describe("device preference values", () => {
     expect(DEFAULT_DEVICE_PREFS.experimentalFeedPlatforms).toEqual([
       "instagram",
     ]);
+    expect(DEFAULT_DEVICE_PREFS.experimentalTikTokUrls).toEqual([]);
     expect(DEFAULT_DEVICE_PREFS.experimentalFeedDownloadPolicy).toBe("wifi");
+    expect(normalizeExperimentalTikTokUrls(undefined)).toEqual([]);
+    expect(
+      normalizeExperimentalTikTokUrls([
+        " https://www.tiktok.com/@alice/video/42/ ",
+        "https://www.tiktok.com/@alice/video/42",
+        "https://evil.example/@alice/video/1",
+        "https://vm.tiktok.com/ZM8abc123/",
+      ]),
+    ).toEqual([
+      "https://www.tiktok.com/@alice/video/42",
+      "https://vm.tiktok.com/ZM8abc123",
+    ]);
     expect(normalizeExperimentalFeed(true)).toBe(true);
     expect(normalizeExperimentalFeed("true")).toBe(false);
     expect(normalizeExperimentalFeedPlatforms(["tiktok", "instagram", "x"])).toEqual([
@@ -85,6 +101,22 @@ describe("device preference values", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalFeedDownloadPolicy: "off",
     });
+  });
+
+  it("normalizes and bounds curated TikTok URLs", () => {
+    const many = Array.from(
+      { length: 60 },
+      (_, index) =>
+        `https://www.tiktok.com/@user/video/${1000000000000 + index}`,
+    );
+    const normalized = normalizeExperimentalTikTokUrls(many);
+    expect(normalized).toHaveLength(50);
+    expect(normalized[0]).toBe("https://www.tiktok.com/@user/video/1000000000000");
+    expect(mergeDevicePrefs({ experimentalTikTokUrls: many }).experimentalTikTokUrls).toHaveLength(50);
+    expect(
+      mergeDevicePrefs({ experimentalTikTokUrls: "not-an-array" })
+        .experimentalTikTokUrls,
+    ).toEqual([]);
   });
 
   it("keeps pinch on unless it was explicitly turned off", () => {

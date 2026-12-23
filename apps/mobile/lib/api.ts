@@ -95,6 +95,10 @@ import {
   type InlineInstagramMedia,
 } from "./instagram-reel-link";
 import { mergePreferences } from "./preferences";
+import {
+  normalizeTikTokOEmbedResponse,
+  tiktokOEmbedErrorCode,
+} from "./tiktok-feed";
 import type {
   AccountCreate,
   AccountLoginResult,
@@ -126,6 +130,7 @@ import type {
   SmsStatus,
   SourcesResponse,
   SyncPayload,
+  TikTokOEmbedResponse,
   UploadAsset,
 } from "./types";
 
@@ -1795,6 +1800,56 @@ export const api = {
       mediaId: resolvedId,
       liked: resolvedLiked,
     };
+  },
+
+  /* -------------------------------------------------------------- TikTok feed */
+
+  /**
+   * Resolve one curated public TikTok video URL through the server-side oEmbed
+   * proxy. The server validates the host/path allowlist, caches results for
+   * 15 minutes and maps upstream failures to 400/404/429/502. Errors are
+   * normalized to stable contract codes; auth/session handling stays in
+   * `guarded`.
+   */
+  tiktokOembed: async (
+    url: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<TikTokOEmbedResponse> => {
+    const clean = typeof url === "string" ? url.trim() : "";
+    if (!clean) {
+      throw new ApiError(
+        400,
+        "invalid_request",
+        translateCurrent("experimental.actions.errorFailed"),
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = await guarded(() =>
+        requireClient().get<unknown>(`${API}/tiktok/oembed`, {
+          query: { url: clean },
+          retries: 0,
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      );
+    } catch (cause) {
+      if (isApiError(cause)) {
+        const code = tiktokOEmbedErrorCode(cause.status, cause.code);
+        if (code !== cause.code) {
+          throw new ApiError(cause.status, code, cause.message, cause.body);
+        }
+      }
+      throw cause;
+    }
+    const response = normalizeTikTokOEmbedResponse(raw);
+    if (!response) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        translateCurrent("experimental.actions.errorFailed"),
+      );
+    }
+    return response;
   },
 
   /* ----------------------------------------------------------- bootstrap/sync */

@@ -2,9 +2,12 @@
  * Source adapters for the experimental multi-platform feed.
  *
  * Instagram reuses the existing read-only feed/reels endpoints and the pure
- * normalizer in `experimental-feed.ts`. TikTok is a deliberate stub until its
- * source phase: it reports unavailable and yields an empty page. The first
- * page goes through the JSON cache (15 min fresh, stale-while-revalidate).
+ * normalizer in `experimental-feed.ts`. TikTok resolves the device-local list
+ * of curated video links through the server's oEmbed proxy (bounded
+ * concurrency, per-link timeout/error swallowed with a partial error count).
+ * The first page goes through the JSON cache (15 min fresh,
+ * stale-while-revalidate), keyed by platform/account/source scope; TikTok's
+ * scope includes the curated URL set so changing links invalidates it.
  */
 
 import {
@@ -15,29 +18,48 @@ import {
   type FeedCacheStore,
 } from "./feed-cache";
 import {
+  feedPostKey,
   feedPostsFromInstagramPage,
   feedPostsFromInstagramReelsPage,
   type FeedPage,
   type FeedPlatform,
+  type FeedPost,
 } from "./experimental-feed";
 import type { TranslationKey } from "./i18n/locales";
-import type { InstagramFeedPage, InstagramReelsPage } from "./types";
+import {
+  feedPostFromTikTokOEmbed,
+  normalizeTikTokUrlList,
+  tiktokFeedCacheScope,
+} from "./tiktok-feed";
+import type {
+  InstagramFeedPage,
+  InstagramReelsPage,
+  TikTokOEmbedResponse,
+} from "./types";
 
 export type InstagramFeedKind = "feed" | "reels";
 
-export const TIKTOK_COMING_SOON =
-  "TikTok feed is coming soon — Instagram works today.";
-export const TIKTOK_COMING_SOON_KEY =
-  "experimental.mixed.tiktokSoon" as const;
+/** At most this many oEmbed lookups run at once (keeps the server polite). */
+export const TIKTOK_OEMBED_CONCURRENCY = 2;
+/** Per-link timeout; a slow link fails alone instead of blocking the page. */
+export const TIKTOK_OEMBED_TIMEOUT_MS = 8_000;
 
 export interface FeedSource {
   platform: FeedPlatform;
-  /** False when this source is not implemented yet. */
+  /** False when this source cannot currently load (for example no account). */
   available: boolean;
   /** Localized key for the unavailable state; preferred by the UI. */
   unavailableMessageKey?: TranslationKey;
   /** Honest sentence for the unavailable state, when any. */
   unavailableMessage?: string;
+  /** Localized hint when the source is available but has nothing configured. */
+  emptyMessageKey?: TranslationKey;
+  emptyMessage?: string;
+  /**
+   * Extra cache scope (for example the curated TikTok URL set). Combined into
+   * the feed cache key so changing the list invalidates cached posts.
+   */
+  cacheScope?: string;
   kind: InstagramFeedKind;
   fetchPage(cursor: string | null, signal?: AbortSignal): Promise<FeedPage>;
 }
@@ -109,16 +131,144 @@ export function createInstagramFeedSource(options: {
   };
 }
 
-/** P3 will fill this in; until then selecting it is an honest no-op. */
-export function createTikTokFeedSource(): FeedSource {
+export type TikTokOEmbedFetcher = (
+  url: string,
+  options?: { signal?: AbortSignal },
+) => Promise<TikTokOEmbedResponse>;
+
+async function defaultTikTokOEmbed(
+  url: string,
+  options?: { signal?: AbortSignal },
+): Promise<TikTokOEmbedResponse> {
+  const { api } = await import("./api");
+  return api.tiktokOembed(url, options);
+}
+
+async function fetchTikTokPost(
+  url: string,
+  fetchOEmbed: TikTokOEmbedFetcher,
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<FeedPost | null> {
+  if (parentSignal?.aborted) return null;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const onAbort = () => controller.abort();
+  if (parentSignal) {
+    parentSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+  try {
+    const response = await fetchOEmbed(url, { signal: controller.signal });
+    return feedPostFromTikTokOEmbed(response, url);
+  } catch {
+    // Individual link failures are swallowed and counted by the caller.
+    return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * Resolve a curated TikTok URL list with bounded concurrency. Order follows
+ * the curated list; individual failures are swallowed and returned as a
+ * partial error count. Duplicate resolved posts are collapsed by feed key.
+ */
+export async function fetchTikTokFeedPosts(options: {
+  urls: readonly string[];
+  fetchOEmbed: TikTokOEmbedFetcher;
+  signal?: AbortSignal;
+  concurrency?: number;
+  timeoutMs?: number;
+}): Promise<{ items: FeedPost[]; errors: number }> {
+  const urls = normalizeTikTokUrlList(options.urls);
+  const concurrency =
+    Number.isFinite(options.concurrency) && (options.concurrency ?? 0) > 0
+      ? Math.floor(options.concurrency as number)
+      : TIKTOK_OEMBED_CONCURRENCY;
+  const timeoutMs =
+    options.timeoutMs ?? TIKTOK_OEMBED_TIMEOUT_MS;
+  if (options.signal?.aborted || urls.length === 0) {
+    return { items: [], errors: 0 };
+  }
+  const results: Array<FeedPost | null> = new Array(urls.length).fill(null);
+  let nextIndex = 0;
+  let errors = 0;
+
+  const worker = async () => {
+    for (;;) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= urls.length) return;
+      const url = urls[index];
+      if (!url) continue;
+      const post = await fetchTikTokPost(
+        url,
+        options.fetchOEmbed,
+        options.signal,
+        timeoutMs,
+      );
+      results[index] = post;
+      if (!post) errors += 1;
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, urls.length) }, () => worker()),
+  );
+
+  const items: FeedPost[] = [];
+  const seen = new Set<string>();
+  for (const post of results) {
+    if (!post) continue;
+    const key = feedPostKey(post);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(post);
+  }
+  return { items, errors };
+}
+
+export function createTikTokFeedSource(options: {
+  urls?: readonly string[];
+  fetchOEmbed?: TikTokOEmbedFetcher;
+  concurrency?: number;
+  timeoutMs?: number;
+} = {}): FeedSource {
+  const urls = normalizeTikTokUrlList(options.urls ?? []);
+  const fetchOEmbed = options.fetchOEmbed ?? defaultTikTokOEmbed;
+  const concurrency = options.concurrency ?? TIKTOK_OEMBED_CONCURRENCY;
+  const timeoutMs = options.timeoutMs ?? TIKTOK_OEMBED_TIMEOUT_MS;
+  const cacheScope = tiktokFeedCacheScope(urls);
+  const empty = urls.length === 0;
   return {
     platform: "tiktok",
-    available: false,
-    unavailableMessageKey: TIKTOK_COMING_SOON_KEY,
-    unavailableMessage: TIKTOK_COMING_SOON,
+    available: true,
+    emptyMessageKey: empty ? "experimental.mixed.tiktokEmptyBody" : undefined,
+    emptyMessage: empty
+      ? "Add curated TikTok video links in Settings → Experimental to see them here."
+      : undefined,
+    cacheScope,
     kind: "feed",
-    async fetchPage() {
-      return { items: [], nextCursor: null };
+    async fetchPage(cursor, signal) {
+      if (cursor !== null) return { items: [], nextCursor: null };
+      if (empty || signal?.aborted) return { items: [], nextCursor: null };
+      const result = await fetchTikTokFeedPosts({
+        urls,
+        fetchOEmbed,
+        signal,
+        concurrency,
+        timeoutMs,
+      });
+      const page: FeedPage = {
+        items: result.items,
+        nextCursor: null,
+      };
+      if (result.errors > 0) page.errors = result.errors;
+      return page;
     },
   };
 }
@@ -130,9 +280,20 @@ export function createFeedSourceForPlatform(
     kind?: InstagramFeedKind;
     fetchFeed?: InstagramFeedFetcher;
     fetchReels?: InstagramReelsFetcher;
+    tiktokUrls?: readonly string[];
+    fetchTikTokOEmbed?: TikTokOEmbedFetcher;
+    tiktokConcurrency?: number;
+    tiktokTimeoutMs?: number;
   },
 ): FeedSource {
-  if (platform === "tiktok") return createTikTokFeedSource();
+  if (platform === "tiktok") {
+    return createTikTokFeedSource({
+      urls: options.tiktokUrls,
+      fetchOEmbed: options.fetchTikTokOEmbed,
+      concurrency: options.tiktokConcurrency,
+      timeoutMs: options.tiktokTimeoutMs,
+    });
+  }
   return createInstagramFeedSource({
     accountId: options.accountId ?? "",
     kind: options.kind ?? "feed",
@@ -180,7 +341,10 @@ export async function loadFeedPageWithCache(options: {
     const page = await source.fetchPage(null, signal);
     return { page, origin: "network" };
   }
-  const key = feedCacheKey(source.platform, accountId ?? "none", kind);
+  const cacheAccount = source.cacheScope
+    ? `${accountId ?? "none"}:${source.cacheScope}`
+    : accountId ?? "none";
+  const key = feedCacheKey(source.platform, cacheAccount, kind);
   const resolveNow = () =>
     options.clock ? options.clock() : options.nowMs ?? Date.now();
   const nowMs = options.nowMs ?? resolveNow();

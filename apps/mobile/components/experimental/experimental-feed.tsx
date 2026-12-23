@@ -1,12 +1,13 @@
 /**
- * Experimental mixed feed view: Instagram (first real source) and the TikTok
- * stub share one FlashList, one cache path and one mixing algorithm.
+ * Experimental mixed feed view: Instagram and curated TikTok links share one
+ * FlashList, one cache path and one mixing algorithm.
  *
- * Actions: like/unlike with optimistic updates and local overrides, send the
- * post link to a chat, save media to the phone, open in Instagram and hide a
- * post. Gestures: swipe right likes, swipe left advances to the next card,
- * double-tap media likes, long-press opens the post action sheet. Every
- * action is also an always-visible accessibility button on the card.
+ * Actions: like/unlike with optimistic updates and local overrides (Instagram
+ * only; TikTok has no like API), send the post link to a chat, save media to
+ * the phone (Instagram only; TikTok oEmbed is poster-only), open in the
+ * platform and hide a post. Gestures: swipe right likes on Instagram, swipe
+ * left advances to the next card, double-tap media likes on Instagram,
+ * long-press opens the post action sheet.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -66,7 +67,10 @@ import {
   effectiveLikeState,
   feedActionErrorKey,
   feedLikeMediaId,
+  feedOpenActionLabelKey,
+  feedOpenFailedKey,
   feedPermalink,
+  feedPlatformActionCapabilities,
   feedSendText,
   isRetryableFeedActionError,
   putFeedLikeOverride,
@@ -122,6 +126,7 @@ import {
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
 import { shouldCacheFeedMedia } from "@/lib/feed-media-cache";
+import { tiktokUrlSetKey } from "@/lib/tiktok-feed";
 import {
   createFeedSessionSeed,
   mergeRefreshedMix,
@@ -174,7 +179,7 @@ function useFeedMediaPress({
   onLongPress,
 }: {
   onOpen: () => void;
-  onLike: () => void;
+  onLike?: () => void;
   onLongPress: () => void;
 }): {
   onPress: () => void;
@@ -206,12 +211,18 @@ function useFeedMediaPress({
       detectorRef.current.reset();
       return;
     }
-    if (detectorRef.current.register(Date.now())) {
+    const onLike = callbacksRef.current.onLike;
+    if (onLike && detectorRef.current.register(Date.now())) {
       cancelPending();
-      callbacksRef.current.onLike();
+      onLike();
       return;
     }
     cancelPending();
+    if (!onLike) {
+      // Double-tap likes are not available (TikTok): open immediately.
+      callbacksRef.current.onOpen();
+      return;
+    }
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       callbacksRef.current.onOpen();
@@ -335,6 +346,7 @@ function SingleMedia({
   visible,
   downloadPolicy,
   network,
+  likeEnabled,
   onOpenMedia,
   onOpenActions,
   onLike,
@@ -345,6 +357,7 @@ function SingleMedia({
   visible: boolean;
   downloadPolicy: FeedDownloadPolicy;
   network: UpdateNetwork;
+  likeEnabled: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onOpenActions: (post: FeedPost) => void;
   onLike: (post: FeedPost, desired: boolean) => void;
@@ -352,10 +365,12 @@ function SingleMedia({
   const aspect = feedMediaAspect(media);
   const press = useFeedMediaPress({
     onOpen: () => onOpenMedia(post, media),
-    onLike: () => {
-      tapMedium();
-      onLike(post, true);
-    },
+    onLike: likeEnabled
+      ? () => {
+          tapMedium();
+          onLike(post, true);
+        }
+      : undefined,
     onLongPress: () => {
       tapMedium();
       onOpenActions(post);
@@ -393,6 +408,7 @@ function MediaCarousel({
   visible,
   downloadPolicy,
   network,
+  likeEnabled,
   onOpenMedia,
   onOpenActions,
   onLike,
@@ -403,6 +419,7 @@ function MediaCarousel({
   visible: boolean;
   downloadPolicy: FeedDownloadPolicy;
   network: UpdateNetwork;
+  likeEnabled: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onOpenActions: (post: FeedPost) => void;
   onLike: (post: FeedPost, desired: boolean) => void;
@@ -417,10 +434,12 @@ function MediaCarousel({
       const current = activeMediaRef.current;
       if (current) onOpenMedia(post, current);
     },
-    onLike: () => {
-      tapMedium();
-      onLike(post, true);
-    },
+    onLike: likeEnabled
+      ? () => {
+          tapMedium();
+          onLike(post, true);
+        }
+      : undefined,
     onLongPress: () => {
       tapMedium();
       onOpenActions(post);
@@ -565,6 +584,9 @@ function FeedPostCard({
   const authorName = post.author.displayName || post.author.username;
   const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = post.media[0];
+  const capabilities = feedPlatformActionCapabilities(post.platform);
+  const canLike = likeSupported && capabilities.like;
+  const canSave = capabilities.save;
   const likeView = effectiveLikeState(post.likeCount, likeOverride);
   const liked = likeView.liked;
   const likes = compactInstagramCount(likeView.likeCount);
@@ -606,16 +628,17 @@ function FeedPostCard({
   }));
 
   const swipedAtRef = useRef(0);
-  const callbacksRef = useRef({ post, onLike, onSkip });
-  callbacksRef.current = { post, onLike, onSkip };
+  const callbacksRef = useRef({ post, onLike, onSkip, canLike });
+  callbacksRef.current = { post, onLike, onSkip, canLike };
   const translateX = useSharedValue(0);
   const likeIndicator = useSharedValue(0);
   const skipIndicator = useSharedValue(0);
   const swipeEnabled = post.media.length <= 1;
   const handleSwipeLike = useCallback(() => {
     swipedAtRef.current = Date.now();
-    tapMedium();
     const current = callbacksRef.current;
+    if (!current.canLike) return;
+    tapMedium();
     current.onLike(current.post, true);
   }, []);
   const handleSwipeSkip = useCallback(() => {
@@ -632,9 +655,12 @@ function FeedPostCard({
         .failOffsetY([-FEED_SWIPE_FAIL_Y, FEED_SWIPE_FAIL_Y])
         .onUpdate((event) => {
           "worklet";
-          translateX.value = reducedMotion ? 0 : event.translationX;
+          translateX.value =
+            reducedMotion || (!canLike && event.translationX > 0)
+              ? 0
+              : event.translationX;
           likeIndicator.value =
-            event.translationX > 0
+            canLike && event.translationX > 0
               ? feedSwipeStrength(event.translationX, FEED_SWIPE_LIKE_DISTANCE)
               : 0;
           skipIndicator.value =
@@ -657,8 +683,11 @@ function FeedPostCard({
           skipIndicator.value = withTiming(0, {
             duration: motion.duration.quick,
           });
-          if (intent === "like") runOnJS(handleSwipeLike)();
-          else if (intent === "skip") runOnJS(handleSwipeSkip)();
+          if (intent === "like") {
+            if (canLike) runOnJS(handleSwipeLike)();
+          } else if (intent === "skip") {
+            runOnJS(handleSwipeSkip)();
+          }
         })
         .onFinalize((_event, accepted) => {
           "worklet";
@@ -675,6 +704,7 @@ function FeedPostCard({
           }
         }),
     [
+      canLike,
       handleSwipeLike,
       handleSwipeSkip,
       likeIndicator,
@@ -811,6 +841,7 @@ function FeedPostCard({
               visible={visible}
               downloadPolicy={downloadPolicy}
               network={network}
+              likeEnabled={canLike}
               onOpenMedia={safeOpenMedia}
               onOpenActions={onOpenActions}
               onLike={onLike}
@@ -823,6 +854,7 @@ function FeedPostCard({
               visible={visible}
               downloadPolicy={downloadPolicy}
               network={network}
+              likeEnabled={canLike}
               onOpenMedia={safeOpenMedia}
               onOpenActions={onOpenActions}
               onLike={onLike}
@@ -855,7 +887,7 @@ function FeedPostCard({
           ) : null}
 
           <View style={styles.actionsRow}>
-            {likeSupported ? (
+            {canLike ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t(
@@ -886,14 +918,14 @@ function FeedPostCard({
                   {likes}
                 </AppText>
               </Pressable>
-            ) : (
+            ) : post.platform === "instagram" ? (
               <View style={styles.actionButton}>
                 <Icon name="heart" size={20} color={colors.muted} />
                 <AppText variant="meta" color={colors.muted}>
                   {likes}
                 </AppText>
               </View>
-            )}
+            ) : null}
 
             <Pressable
               accessibilityRole="button"
@@ -910,29 +942,31 @@ function FeedPostCard({
               </AppText>
             </Pressable>
 
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("experimental.actions.save")}
-              accessibilityState={{ disabled: saving, busy: saving }}
-              disabled={saving}
-              onPress={handleSavePress}
-              style={({ pressed }) => [
-                styles.actionButton,
-                pressed ? styles.actionPressed : null,
-                saving ? styles.actionBusy : null,
-              ]}
-            >
-              {saving ? (
-                <ActivityIndicator size="small" color={colors.muted} />
-              ) : (
-                <Icon name="download" size={18} color={colors.muted} />
-              )}
-              <AppText variant="meta" color={colors.muted}>
-                {saving
-                  ? t("experimental.actions.saving")
-                  : t("experimental.actions.save")}
-              </AppText>
-            </Pressable>
+            {canSave ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("experimental.actions.save")}
+                accessibilityState={{ disabled: saving, busy: saving }}
+                disabled={saving}
+                onPress={handleSavePress}
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  pressed ? styles.actionPressed : null,
+                  saving ? styles.actionBusy : null,
+                ]}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color={colors.muted} />
+                ) : (
+                  <Icon name="download" size={18} color={colors.muted} />
+                )}
+                <AppText variant="meta" color={colors.muted}>
+                  {saving
+                    ? t("experimental.actions.saving")
+                    : t("experimental.actions.save")}
+                </AppText>
+              </Pressable>
+            ) : null}
 
             <Pressable
               accessibilityRole="button"
@@ -1099,6 +1133,7 @@ export function ExperimentalFeedView({
   const reducedMotion = useReducedMotion();
   const platformKey = platforms.join(",");
   const hasInstagramPlatform = platforms.includes("instagram");
+  const hasTikTokPlatform = platforms.includes("tiktok");
 
   const [instagramKind, setInstagramKind] =
     useState<InstagramFeedKind>("feed");
@@ -1129,6 +1164,9 @@ export function ExperimentalFeedView({
   const [toast, setToast] = useState<FeedToast | null>(null);
   const devicePrefs = useDevicePrefs();
   const downloadPolicy = devicePrefs.experimentalFeedDownloadPolicy;
+  const tiktokUrls = devicePrefs.experimentalTikTokUrls;
+  const tiktokUrlsKey = tiktokUrlSetKey(tiktokUrls);
+  const tiktokEmpty = hasTikTokPlatform && tiktokUrls.length === 0;
   const network = useNetworkSnapshot();
 
   const seedRef = useRef(createFeedSessionSeed());
@@ -1182,10 +1220,11 @@ export function ExperimentalFeedView({
         createFeedSourceForPlatform(platform, {
           accountId,
           kind: instagramKind,
+          tiktokUrls,
         }),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [platformKey, accountId, instagramKind],
+    [platformKey, accountId, instagramKind, tiktokUrlsKey],
   );
   sourcesRef.current = sources;
 
@@ -1631,6 +1670,7 @@ export function ExperimentalFeedView({
         promise: Promise<{ items: FeedPost[]; nextCursor: string | null } | null>;
       }> = [];
       let firstFailure: string | null = null;
+      let partialErrors = 0;
 
       for (const done of results) {
         if ("unavailable" in done) {
@@ -1644,6 +1684,9 @@ export function ExperimentalFeedView({
         const result = done.result;
         if (!result) continue;
         const current = poolByPlatformRef.current.get(done.source.platform);
+        if (result.page.errors && result.page.errors > 0) {
+          partialErrors += result.page.errors;
+        }
         const pagePosts = result.page.items;
         // On a pull-to-refresh, replace the first page but keep older
         // scrollback posts; initial load resets from the cached/network page.
@@ -1660,6 +1703,13 @@ export function ExperimentalFeedView({
         }
       }
 
+      if (partialErrors > 0) {
+        messages.push(
+          translateCurrent("experimental.mixed.tiktokPartialErrors", {
+            count: partialErrors,
+          }),
+        );
+      }
       setUnavailableMessage(messages.length > 0 ? messages.join(" ") : null);
       if (firstFailure) setError(firstFailure);
       publish(modeRef.current, false);
@@ -1768,10 +1818,10 @@ export function ExperimentalFeedView({
       requestRef.current += 1;
       abortRef.current?.abort();
     };
-    // Load once per account/platform/kind set; `loadFirst` changes with mode,
-    // so mode switches are handled separately below.
+    // Load once per account/platform/kind/curated-URL set; `loadFirst`
+    // changes with mode, so mode switches are handled separately below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, platformKey, instagramKind]);
+  }, [accountId, platformKey, instagramKind, tiktokUrlsKey]);
 
   useEffect(() => {
     return subscribeFeedCacheCleared(() => {
@@ -2044,7 +2094,7 @@ export function ExperimentalFeedView({
     [showToast, t],
   );
 
-  const handleOpenInstagram = useCallback(
+  const handleOpenPost = useCallback(
     (post: FeedPost) => {
       setActionsPost(null);
       const url = feedPermalink(post);
@@ -2059,7 +2109,7 @@ export function ExperimentalFeedView({
       void Linking.openURL(url).catch(() => {
         warn();
         showToast({
-          message: t("experimental.actions.openFailed"),
+          message: t(feedOpenFailedKey(post.platform)),
           tone: "error",
         });
       });
@@ -2269,19 +2319,34 @@ export function ExperimentalFeedView({
       >
         <EmptyState
           title={
-            unavailableMessage
-              ? t("experimental.mixed.noPostsTitle")
+            tiktokEmpty && !unavailableMessage
+              ? t("experimental.mixed.tiktokEmptyTitle")
               : t("experimental.mixed.noPostsTitle")
           }
           body={
-            unavailableMessage
-              ? unavailableMessage
-              : t("experimental.mixed.noPostsBody")
+            unavailableMessage && tiktokEmpty
+              ? `${unavailableMessage} ${t("experimental.mixed.tiktokEmptyBody")}`
+              : unavailableMessage
+                ? unavailableMessage
+                : tiktokEmpty
+                  ? t("experimental.mixed.tiktokEmptyBody")
+                  : t("experimental.mixed.noPostsBody")
           }
           action={
             hasMore ? (
               <TextButton onPress={() => void loadMore()}>
                 {t("experimental.loadMore")}
+              </TextButton>
+            ) : tiktokEmpty ? (
+              <TextButton
+                onPress={() =>
+                  router.push({
+                    pathname: "/(app)/settings/[section]",
+                    params: { section: "experimental" },
+                  })
+                }
+              >
+                {t("experimental.openSettings")}
               </TextButton>
             ) : undefined
           }
@@ -2326,21 +2391,25 @@ export function ExperimentalFeedView({
         label: t("experimental.actions.send"),
         onPress: () => handleSendPost(actionPost),
       },
-      {
-        key: "save",
-        icon: "download",
-        label: actionSaving
-          ? t("experimental.actions.saving")
-          : t("experimental.actions.save"),
-        busy: actionSaving,
-        onPress: () => handleSavePost(actionPost),
-      },
+      ...(feedPlatformActionCapabilities(actionPost.platform).save
+        ? [
+            {
+              key: "save",
+              icon: "download" as const,
+              label: actionSaving
+                ? t("experimental.actions.saving")
+                : t("experimental.actions.save"),
+              busy: actionSaving,
+              onPress: () => handleSavePost(actionPost),
+            },
+          ]
+        : []),
       {
         key: "open",
         icon: "link",
-        label: t("experimental.actions.openInstagram"),
+        label: t(feedOpenActionLabelKey(actionPost.platform)),
         disabled: !feedPermalink(actionPost),
-        onPress: () => handleOpenInstagram(actionPost),
+        onPress: () => handleOpenPost(actionPost),
       },
       {
         key: "hide",

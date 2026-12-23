@@ -608,3 +608,22 @@ export interface InstagramMediaLikeResult {
   mediaId: string;
   liked: boolean;
 }
+
+/* ------------------------------------------------------------- TikTok feed */
+
+/**
+ * Response of `GET /api/v1/tiktok/oembed?url=...`.
+ * Optional fields are omitted by the server when TikTok does not supply them.
+ */
+export interface TikTokOEmbedResponse {
+  status: "ok";
+  /** Normalized validated TikTok video URL (query kept, fragment stripped). */
+  url: string;
+  title: string;
+  author_name?: string;
+  author_url?: string;
+  thumbnail_url?: string;
+  width?: number;
+  height?: number;
+  html?: string;
+}

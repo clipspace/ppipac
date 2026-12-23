@@ -10,7 +10,11 @@ import {
   effectiveLikeState,
   feedActionErrorKey,
   feedLikeMediaId,
+  feedOpenActionLabelKey,
+  feedOpenFailedKey,
   feedPermalink,
+  feedPlatformActionCapabilities,
+  feedPostActionCapabilities,
   feedSendRequest,
   feedSendText,
   instagramShortcodeFromMediaId,
@@ -317,6 +321,43 @@ describe("feed permalinks and send payloads", () => {
         post({ platform: "tiktok", shortcode: undefined }),
       ),
     ).toBeNull();
+  });
+
+  it("gates actions per platform: likes and save are Instagram-only", () => {
+    expect(feedPlatformActionCapabilities("instagram")).toEqual({
+      like: true,
+      save: true,
+      open: true,
+    });
+    expect(feedPlatformActionCapabilities("tiktok")).toEqual({
+      like: false,
+      save: false,
+      open: true,
+    });
+    expect(feedPostActionCapabilities(post())).toEqual({
+      like: true,
+      save: true,
+      open: true,
+    });
+    expect(
+      feedPostActionCapabilities(post({ platform: "tiktok" })),
+    ).toEqual({
+      like: false,
+      save: false,
+      open: true,
+    });
+    expect(feedOpenActionLabelKey("instagram")).toBe(
+      "experimental.actions.openInstagram",
+    );
+    expect(feedOpenActionLabelKey("tiktok")).toBe(
+      "experimental.actions.openTiktok",
+    );
+    expect(feedOpenFailedKey("instagram")).toBe(
+      "experimental.actions.openFailed",
+    );
+    expect(feedOpenFailedKey("tiktok")).toBe(
+      "experimental.actions.openFailedTiktok",
+    );
   });
 
   it("uses sourceRef or id as the media action identifier", () => {

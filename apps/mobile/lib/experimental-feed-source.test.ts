@@ -1,19 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  TIKTOK_COMING_SOON,
-  TIKTOK_COMING_SOON_KEY,
+  TIKTOK_OEMBED_CONCURRENCY,
   createInstagramFeedSource,
   createTikTokFeedSource,
   loadFeedPageWithCache,
 } from "./experimental-feed-source";
 import {
   FEED_CACHE_TTL_MS,
+  clearFeedCache,
   feedCacheKey,
   readFeedCacheEntry,
   type FeedCacheStore,
 } from "./feed-cache";
-import type { InstagramFeedPage } from "./types";
+import type { InstagramFeedPage, TikTokOEmbedResponse } from "./types";
 
 function memoryStore(): FeedCacheStore {
   const data = new Map<string, string>();
@@ -105,16 +105,244 @@ describe("experimental feed source adapters", () => {
     expect(reelPage.items[0]?.viewCount).toBe(9);
   });
 
-  it("keeps TikTok as an honest empty stub with a localized unavailable key", async () => {
-    const source = createTikTokFeedSource();
+  it("keeps an empty curated TikTok list as an honest empty state", async () => {
+    let calls = 0;
+    const source = createTikTokFeedSource({
+      urls: [],
+      fetchOEmbed: async () => {
+        calls += 1;
+        throw new Error("must not fetch");
+      },
+    });
     expect(source.platform).toBe("tiktok");
-    expect(source.available).toBe(false);
-    expect(source.unavailableMessageKey).toBe(TIKTOK_COMING_SOON_KEY);
-    expect(source.unavailableMessage).toBe(TIKTOK_COMING_SOON);
+    expect(source.available).toBe(true);
+    expect(source.emptyMessageKey).toBe("experimental.mixed.tiktokEmptyBody");
+    expect(source.unavailableMessageKey).toBeUndefined();
     expect(await source.fetchPage(null)).toEqual({
       items: [],
       nextCursor: null,
     });
+    expect(calls).toBe(0);
+  });
+
+  it("resolves curated TikTok URLs with bounded concurrency and dedupes", async () => {
+    const urls = [
+      "https://www.tiktok.com/@alice/video/1000000000001/",
+      "https://www.tiktok.com/@alice/video/1000000000001",
+      "not a url",
+      "https://evil.example/@alice/video/1",
+      "https://vm.tiktok.com/ZM8abc123/",
+      "https://www.tiktok.com/@bob/video/1000000000002?is_from=1",
+    ];
+    let active = 0;
+    let maxActive = 0;
+    const calls: string[] = [];
+    const source = createTikTokFeedSource({
+      urls,
+      concurrency: TIKTOK_OEMBED_CONCURRENCY,
+      fetchOEmbed: async (url) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        calls.push(url);
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        const id = url.includes("ZM8abc123")
+          ? "1000000000001"
+          : url.includes("bob")
+            ? "1000000000002"
+            : "1000000000001";
+        const author = url.includes("bob") ? "bob" : "alice";
+        const canonicalUrl = url.includes("ZM8abc123")
+          ? "https://www.tiktok.com/@alice/video/1000000000001"
+          : url;
+        const response: TikTokOEmbedResponse = {
+          status: "ok",
+          url: canonicalUrl,
+          title: `title ${id}`,
+          author_name: author === "bob" ? "Bob" : "Alice",
+          author_url: `https://www.tiktok.com/@${author}`,
+          thumbnail_url: `https://p16.tiktokcdn.example/${id}.jpg`,
+          width: 720,
+          height: 1280,
+        };
+        return response;
+      },
+    });
+    expect(source.available).toBe(true);
+    expect(source.cacheScope).toContain("curated");
+    const page = await source.fetchPage(null);
+    expect(page.nextCursor).toBeNull();
+    expect(page.errors).toBeUndefined();
+    expect(calls).toHaveLength(3);
+    expect(maxActive).toBeLessThanOrEqual(TIKTOK_OEMBED_CONCURRENCY);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(page.items.map((post) => post.id)).toEqual([
+      "tiktok:1000000000001",
+      "tiktok:1000000000002",
+    ]);
+    const first = page.items[0]!;
+    expect(first.platform).toBe("tiktok");
+    expect(first.author).toEqual({
+      id: "alice",
+      username: "alice",
+      displayName: "Alice",
+      avatarUrl: null,
+      url: "https://www.tiktok.com/@alice",
+    });
+    expect(first.caption).toBe("title 1000000000001");
+    expect(first.media).toEqual([
+      {
+        id: "1000000000001-poster",
+        kind: "photo",
+        url: "https://p16.tiktokcdn.example/1000000000001.jpg",
+        videoUrl: null,
+        width: 720,
+        height: 1280,
+        durationMs: null,
+      },
+    ]);
+    expect(first.permalink).toBe(
+      "https://www.tiktok.com/@alice/video/1000000000001",
+    );
+    expect(first.sourceRef).toBe("1000000000001");
+    expect(first.likeCount).toBeUndefined();
+  });
+
+  it("swallows individual TikTok failures and reports a partial error count", async () => {
+    const urls = [
+      "https://www.tiktok.com/@a/video/1001",
+      "https://www.tiktok.com/@b/video/1002",
+      "https://www.tiktok.com/@c/video/1003",
+    ];
+    const source = createTikTokFeedSource({
+      urls,
+      fetchOEmbed: async (url, options) => {
+        if (url.includes("/1002")) throw new Error("bridge_unavailable");
+        if (url.includes("/1003")) {
+          // Missing/insecure poster still yields a text/link post.
+          return {
+            status: "ok",
+            url,
+            title: "no poster",
+            author_name: "Carol",
+            thumbnail_url: "http://insecure.example/p.jpg",
+          };
+        }
+        return {
+          status: "ok",
+          url,
+          title: "ok",
+          author_name: "Ada",
+          thumbnail_url: "https://cdn.example/a.jpg",
+        };
+      },
+    });
+    const page = await source.fetchPage(null);
+    expect(page.errors).toBe(1);
+    expect(page.items.map((post) => post.id)).toEqual([
+      "tiktok:1001",
+      "tiktok:1003",
+    ]);
+    expect(page.items[1]?.media).toEqual([]);
+    expect(page.items[1]?.author.username).toBe("c");
+    expect(page.items[1]?.author.displayName).toBe("Carol");
+  });
+
+  it("times out one slow TikTok link without failing the page", async () => {
+    const source = createTikTokFeedSource({
+      urls: [
+        "https://www.tiktok.com/@a/video/2001",
+        "https://www.tiktok.com/@b/video/2002",
+      ],
+      timeoutMs: 15,
+      fetchOEmbed: (url, options) => {
+        if (url.includes("/2002")) {
+          return new Promise<TikTokOEmbedResponse>((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () =>
+              reject(new Error("aborted")),
+            );
+          });
+        }
+        return Promise.resolve({
+          status: "ok",
+          url,
+          title: "fast",
+          thumbnail_url: "https://cdn.example/2001.jpg",
+        });
+      },
+    });
+    const page = await source.fetchPage(null);
+    expect(page.errors).toBe(1);
+    expect(page.items.map((post) => post.id)).toEqual(["tiktok:2001"]);
+  });
+
+  it("caches curated TikTok posts and invalidates when the URL list changes", async () => {
+    const store = memoryStore();
+    const now = 20_000_000;
+    let calls = 0;
+    const fetchOEmbed = async (url: string): Promise<TikTokOEmbedResponse> => {
+      calls += 1;
+      return {
+        status: "ok",
+        url,
+        title: `post ${calls}`,
+        thumbnail_url: "https://cdn.example/p.jpg",
+      };
+    };
+    const urlA = "https://www.tiktok.com/@a/video/3001";
+    const urlB = "https://www.tiktok.com/@b/video/3002";
+    const sourceA = createTikTokFeedSource({ urls: [urlA], fetchOEmbed });
+    const first = await loadFeedPageWithCache({
+      source: sourceA,
+      accountId: "acc-1",
+      nowMs: now,
+      store,
+    });
+    expect(first.origin).toBe("network");
+    expect(calls).toBe(1);
+    expect(first.page.items[0]?.id).toBe("tiktok:3001");
+
+    const second = await loadFeedPageWithCache({
+      source: createTikTokFeedSource({ urls: [urlA], fetchOEmbed }),
+      accountId: "acc-1",
+      nowMs: now + 1000,
+      store,
+    });
+    expect(second.origin).toBe("cache-fresh");
+    expect(calls).toBe(1);
+    const scopeA = createTikTokFeedSource({ urls: [urlA] }).cacheScope ?? "";
+    expect(
+      (
+        await readFeedCacheEntry(
+          feedCacheKey("tiktok", `acc-1:${scopeA}`, "feed"),
+          {
+            store,
+            nowMs: now + 1000,
+          },
+        )
+      ).entry?.items[0]?.id,
+    ).toBe("tiktok:3001");
+
+    const sourceB = createTikTokFeedSource({ urls: [urlB], fetchOEmbed });
+    const changed = await loadFeedPageWithCache({
+      source: sourceB,
+      accountId: "acc-1",
+      nowMs: now + 2000,
+      store,
+    });
+    expect(changed.origin).toBe("network");
+    expect(calls).toBe(2);
+    expect(changed.page.items[0]?.id).toBe("tiktok:3002");
+
+    await clearFeedCache(store);
+    const afterClear = await loadFeedPageWithCache({
+      source: createTikTokFeedSource({ urls: [urlB], fetchOEmbed }),
+      accountId: "acc-1",
+      nowMs: now + 3000,
+      store,
+    });
+    expect(afterClear.origin).toBe("network");
+    expect(calls).toBe(3);
   });
 
   it("serves a fresh cache hit without calling the network", async () => {

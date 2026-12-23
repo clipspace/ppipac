@@ -24,6 +24,7 @@ export default function ExperimentalFeedScreen() {
   const enabled = device.experimentalFeed;
   const platforms = device.experimentalFeedPlatforms;
   const hasInstagram = platforms.includes("instagram");
+  const hasTiktok = platforms.includes("tiktok");
   const gate = instagramFeatureGate(enabled && hasInstagram, accounts);
   const platformKey = platforms.join(",");
 
@@ -54,7 +55,7 @@ export default function ExperimentalFeedScreen() {
         }
       />
     );
-  } else if (hasInstagram && !gate.enabled) {
+  } else if (hasInstagram && !gate.enabled && !hasTiktok) {
     const needsAccount = gate.reason === "no-account";
     blocked = (
       <EmptyState
@@ -71,18 +72,6 @@ export default function ExperimentalFeedScreen() {
         action={
           <Button onPress={() => router.push("/(app)/accounts")}>
             {t("experimental.openAccounts")}
-          </Button>
-        }
-      />
-    );
-  } else if (!hasInstagram) {
-    blocked = (
-      <EmptyState
-        title={t("experimental.mixed.platformTiktok")}
-        body={t("experimental.mixed.tiktokWebInboxHint")}
-        action={
-          <Button icon="chat" onPress={openTikTokChats}>
-            {t("experimental.feedScreen.openTiktokChats")}
           </Button>
         }
       />
@@ -127,7 +116,7 @@ export default function ExperimentalFeedScreen() {
         ) : (
           <View style={styles.body}>
             <ExperimentalFeedView
-              accountId={gate.account?.id ?? null}
+              accountId={hasInstagram ? (gate.account?.id ?? null) : null}
               platforms={platforms}
             />
           </View>
