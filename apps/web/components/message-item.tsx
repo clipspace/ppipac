@@ -26,14 +26,20 @@ import {
   TrashIcon,
 } from "@/components/ui/icons";
 import type { Capabilities, ChatSource } from "@/lib/beta";
-import { messagePoll, messageThreadId } from "@/lib/beta";
+import { messagePoll, messageThreadId, type BetaMessage } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { formatFullTimestamp, formatTime, linkify, messageSnippet, splitMentions } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
+import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
+import { canRetryMessage } from "@/lib/send-resilience";
+import { sendErrorTranslationKey } from "@/lib/send-error";
 import { usePreferences } from "@/lib/use-preferences";
 
 interface MessageItemProps {
   message: Message;
+  /** Linked caption half of a split media+caption send, when present. */
+  captionMessage?: BetaMessage | null;
   chatTitle: string;
   senderLabel: string;
   replyMessage: Message | null;
@@ -41,6 +47,7 @@ interface MessageItemProps {
   capabilities: Capabilities;
   source: ChatSource;
   currentUserId: string;
+  accountBacked?: boolean;
   threadReplies?: number;
   onReply: (message: Message) => void;
   onEdit: (message: Message) => void;
@@ -68,6 +75,7 @@ const STATUS_COPY = {
 
 export function MessageItem({
   message,
+  captionMessage = null,
   chatTitle,
   senderLabel,
   replyMessage,
@@ -75,6 +83,7 @@ export function MessageItem({
   capabilities,
   source,
   currentUserId,
+  accountBacked = false,
   threadReplies = 0,
   onReply,
   onEdit,
@@ -91,6 +100,7 @@ export function MessageItem({
   highlighted = false,
 }: MessageItemProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -136,15 +146,34 @@ export function MessageItem({
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const failed = message.status === "failed";
+  const caption = captionMessage;
+  const captionFailed = caption?.status === "failed";
+  const captionPending = caption?.status === "pending";
+  const failedDetailKey = sendErrorTranslationKey(message);
+  const captionDetailKey = caption
+    ? sendErrorTranslationKey(caption)
+    : null;
+  const displayText = caption ? caption.text : message.text;
+  const captionRetryable = Boolean(
+    caption &&
+      caption.status === "failed" &&
+      caption.direction === "outgoing" &&
+      captionRetryTarget(caption, message as BetaMessage),
+  );
   const poll = messagePoll(message);
   const threadId = messageThreadId(message);
   const canEdit =
     capabilities.edits &&
     outgoing &&
     !message.deleted &&
-    Boolean(message.text) &&
-    message.kind === "text";
-  const canDelete = capabilities.deletes && !message.deleted;
+    Boolean(displayText) &&
+    message.kind === "text" &&
+    !caption;
+  const canDelete =
+    !message.deleted &&
+    (capabilities.deletes ||
+      isOptimisticId(message.id) ||
+      (outgoing && message.status === "failed"));
   const canReply = capabilities.replies && !message.deleted;
   // Thread actions require a real network thread id; do not offer thread
   // creation on arbitrary messages (bridges do not support it).
@@ -152,9 +181,9 @@ export function MessageItem({
     capabilities.threads && !message.deleted && Boolean(threadId);
 
   async function copyText() {
-    if (!message.text) return;
+    if (!displayText) return;
     try {
-      await navigator.clipboard.writeText(message.text);
+      await navigator.clipboard.writeText(displayText);
       pushToast({ message: "Message copied.", tone: "success" });
     } catch {
       pushToast({ message: "The browser did not allow copying.", tone: "error" });
@@ -263,6 +292,7 @@ export function MessageItem({
               source={source}
               capabilities={capabilities}
               currentUserId={currentUserId}
+              accountBacked={accountBacked}
               canClose={outgoing}
               disabled={message.status === "pending"}
               onVote={(optionIds) => onVotePoll(message, optionIds)}
@@ -276,9 +306,9 @@ export function MessageItem({
             </p>
           ) : null}
 
-          {message.text ? (
+          {displayText ? (
             <div className="message-body">
-              {linkify(message.text).map((part, index) =>
+              {linkify(displayText).map((part, index) =>
                 part.type === "link" ? (
                   <a
                     key={`${part.value}-${index}`}
@@ -404,7 +434,7 @@ export function MessageItem({
           )
         ) : null}
 
-        {failed && isOptimisticId(message.id) ? (
+        {failed && canRetryMessage(message) ? (
           <button
             type="button"
             onClick={() => onRetry(message)}
@@ -413,6 +443,31 @@ export function MessageItem({
             <RetryIcon className="h-3 w-3" />
             Retry
           </button>
+        ) : null}
+
+        {captionPending ? (
+          <span className="inline-flex items-center gap-1 text-moss">
+            Caption {STATUS_COPY.pending.toLowerCase()}
+          </span>
+        ) : null}
+
+        {captionFailed ? (
+          <>
+            <span className="inline-flex items-center gap-1 text-danger">
+              <AlertIcon className="h-3 w-3" />
+              Caption {STATUS_COPY.failed.toLowerCase()}
+            </span>
+            {captionRetryable ? (
+              <button
+                type="button"
+                onClick={() => caption && onRetry(caption)}
+                className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+              >
+                <RetryIcon className="h-3 w-3" />
+                Retry caption
+              </button>
+            ) : null}
+          </>
         ) : null}
 
         {threadReplies > 0 && onOpenThread && threadId ? (
@@ -524,7 +579,7 @@ export function MessageItem({
                     />
                   </div>
                 ) : null}
-                {message.text ? (
+                {displayText ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -568,9 +623,19 @@ export function MessageItem({
         </div>
       </div>
 
-      {error && !deleteOpen ? (
+      {error ? (
         <p role="alert" className="mt-1 text-2xs text-danger">
           {error}
+        </p>
+      ) : null}
+      {failed ? (
+        <p className="mt-0.5 text-2xs leading-5 text-danger">
+          {t(failedDetailKey ?? "message.sendError.generic")}
+        </p>
+      ) : null}
+      {captionFailed ? (
+        <p className="mt-0.5 text-2xs leading-5 text-danger">
+          {t(captionDetailKey ?? "message.sendError.generic")}
         </p>
       ) : null}
 
@@ -605,7 +670,7 @@ export function MessageItem({
             </span>
           </button>
 
-          {outgoing ? (
+          {outgoing && capabilities.deletes ? (
             <button
               type="button"
               onClick={() => void handleDelete(true)}

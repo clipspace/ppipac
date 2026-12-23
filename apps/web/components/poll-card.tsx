@@ -32,6 +32,7 @@ interface PollCardProps {
   source: ChatSource;
   capabilities: Capabilities;
   currentUserId: string;
+  accountBacked?: boolean;
   canClose: boolean;
   disabled?: boolean;
   onVote: (optionIds: string[]) => Promise<void>;
@@ -43,6 +44,7 @@ export function PollCard({
   source,
   capabilities,
   currentUserId,
+  accountBacked = false,
   canClose,
   disabled = false,
   onVote,
@@ -82,6 +84,7 @@ export function PollCard({
     now,
     voted: alreadyVoted,
     disabled,
+    accountBacked,
   });
   const sourceLabel = SOURCE_LABELS[source];
   const displayState = pollVoteDisplayState(poll, {
@@ -111,7 +114,7 @@ export function PollCard({
     if (poll.closed) return t("poll.hintClosed");
     if (expired) return t("poll.hintExpired");
     if (poll.native) {
-      return supportsNativePollVoting(source)
+      return supportsNativePollVoting(source, capabilities, accountBacked)
         ? t("poll.hintNative", { source: sourceLabel })
         : t("poll.hintNativeReadOnly", { source: sourceLabel });
     }

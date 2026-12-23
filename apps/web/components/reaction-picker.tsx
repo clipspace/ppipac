@@ -2,10 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { parseCustomEmojiPalette, customPickerEmojis } from "@/lib/custom-emoji-palette";
+import { usePreferences } from "@/lib/use-preferences";
 import { useToast } from "@/components/ui/toast";
 import { SmileIcon } from "@/components/ui/icons";
 
-const EMOJIS = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏"];
+const DEFAULT_EMOJIS = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏"];
 
 interface ReactionPickerProps {
   disabled?: boolean;
@@ -16,6 +18,12 @@ export function ReactionPicker({ disabled = false, onReact }: ReactionPickerProp
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const { pushToast } = useToast();
+  const preferences = usePreferences();
+  const palette = parseCustomEmojiPalette(
+    preferences["messaging.custom_emoji_palette"],
+  );
+  const custom = customPickerEmojis(palette);
+  const emojis = custom.length > 0 ? custom.slice(0, 14) : DEFAULT_EMOJIS;
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -70,9 +78,9 @@ export function ReactionPicker({ disabled = false, onReact }: ReactionPickerProp
         <div
           role="menu"
           aria-label="Choose a reaction"
-          className="absolute right-0 top-full z-20 mt-1 flex gap-0.5 border border-edge bg-paper-raised p-1"
+          className="absolute right-0 top-full z-20 mt-1 flex max-w-[min(22rem,80vw)] flex-wrap gap-0.5 border border-edge bg-paper-raised p-1"
         >
-          {EMOJIS.map((emoji) => (
+          {emojis.map((emoji) => (
             <button
               key={emoji}
               type="button"

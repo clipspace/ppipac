@@ -21,6 +21,12 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { api, isApiError } from "@/lib/api";
+import {
+  normalizeCustomEmojiPalette,
+  parseCustomEmojiPalette,
+  parseEmojiListInput,
+  serializeCustomEmojiPalette,
+} from "@/lib/custom-emoji-palette";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   AUTO_LOCK_MAX_MINUTES,
@@ -39,6 +45,88 @@ const INCOGNITO_NOTE_ID = "pref-incognito-note";
 
 function controlId(key: PreferenceKey): string {
   return `pref-${key.replace(/\./g, "-")}`;
+}
+
+function CustomEmojiPaletteControl({
+  value,
+  disabled,
+  onSave,
+}: {
+  value: unknown;
+  disabled: boolean;
+  onSave: (wire: string) => void;
+}) {
+  const { t } = useI18n();
+  const palette = parseCustomEmojiPalette(value);
+  const [enabled, setEnabled] = useState(palette.enabled);
+  const [quick, setQuick] = useState(palette.quick.join(" "));
+  const [emojis, setEmojis] = useState(palette.emojis.join(" "));
+
+  useEffect(() => {
+    const next = parseCustomEmojiPalette(value);
+    setEnabled(next.enabled);
+    setQuick(next.quick.join(" "));
+    setEmojis(next.emojis.join(" "));
+  }, [value]);
+
+  function save() {
+    const normalized = normalizeCustomEmojiPalette({
+      enabled,
+      quick: parseEmojiListInput(quick),
+      emojis: parseEmojiListInput(emojis),
+    });
+    onSave(serializeCustomEmojiPalette(normalized));
+  }
+
+  return (
+    <div className="mt-2 space-y-2">
+      <label className="flex items-center gap-2 text-xs text-ink">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={disabled}
+          onChange={(event) => setEnabled(event.target.checked)}
+          className="h-4 w-4 accent-ink"
+        />
+        {t("prefs.customEmoji.enabled")}
+      </label>
+      <div>
+        <label className="block text-2xs font-medium text-moss">
+          {t("prefs.customEmoji.quick")}
+          <input
+            value={quick}
+            disabled={disabled}
+            onChange={(event) => setQuick(event.target.value)}
+            className="mt-1 block w-full rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink focus-visible:border-signal focus-visible:outline-none"
+            placeholder="👍 ❤️ 😂"
+          />
+        </label>
+      </div>
+      <div>
+        <label className="block text-2xs font-medium text-moss">
+          {t("prefs.customEmoji.emojis")}
+          <input
+            value={emojis}
+            disabled={disabled}
+            onChange={(event) => setEmojis(event.target.value)}
+            className="mt-1 block w-full rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink focus-visible:border-signal focus-visible:outline-none"
+            placeholder="🔥 🎉"
+          />
+        </label>
+      </div>
+      <p className="text-2xs leading-5 text-moss">
+        {t("prefs.customEmoji.inputHint")}
+      </p>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={disabled}
+        onClick={save}
+      >
+        {t("prefs.customEmoji.save")}
+      </Button>
+    </div>
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -191,8 +279,39 @@ export function PreferencesPanel() {
 
           <div className="mt-1 divide-y divide-rule">
             {group.keys.map((key) => {
-              // String preferences without enum options (such as JSON-text
-              // preferences) have no generic control here, so skip them.
+              if (key === "messaging.custom_emoji_palette") {
+                const labelId = `${controlId(key)}-label`;
+                const hintId = `${controlId(key)}-hint`;
+                const hint = hintFor(key);
+                const busy = saving.includes(key);
+                const locked = busy || isPreferencePending(key);
+                return (
+                  <div key={key} className="py-3">
+                    <p id={labelId} className="text-sm font-medium text-ink">
+                      {t(`prefs.${key}` as TranslationKey)}
+                    </p>
+                    {hint ? (
+                      <p id={hintId} className="mt-0.5 text-xs leading-5 text-moss">
+                        {hint}
+                      </p>
+                    ) : null}
+                    <CustomEmojiPaletteControl
+                      value={values[key]}
+                      disabled={locked}
+                      onSave={(wire) =>
+                        void commit("messaging.custom_emoji_palette", wire)
+                      }
+                    />
+                    {errors[key] ? (
+                      <p role="alert" className="mt-1 text-xs leading-5 text-danger">
+                        {errors[key]}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              }
+              // Other string preferences without enum options have no generic
+              // control here, so skip them.
               if (
                 typeof PREFERENCE_DEFAULTS[key] === "string" &&
                 !(key in PREFERENCE_ENUM_OPTIONS)

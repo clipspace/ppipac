@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Chat, Message } from "@ppipac/contracts";
+import type { Chat, ChatParticipant, Message } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
 import { Composer, type ComposerSendInput } from "@/components/composer";
@@ -22,7 +22,11 @@ import {
 } from "@/lib/format";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
-import { isApiError } from "@/lib/api";
+import { isApiError, api } from "@/lib/api";
+import {
+  groupedMediaForDisplay,
+  pairMediaCaptions,
+} from "@/lib/media-group";
 import type {
   BridgeAccount,
   Capabilities,
@@ -131,6 +135,7 @@ export function Conversation({
   const [editing, setEditing] = useState<Message | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [participants, setParticipants] = useState<ChatParticipant[]>([]);
 
   useEffect(() => {
     setReplyTo(null);
@@ -138,6 +143,36 @@ export function Conversation({
     setSearchOpen(false);
     setQuery("");
   }, [chatId]);
+
+  useEffect(() => {
+    let active = true;
+    setParticipants([]);
+    if (
+      !chatId ||
+      !capabilities.mentions ||
+      !chat ||
+      !(
+        chat.kind === "group" ||
+        chat.kind === "channel" ||
+        (chat.kind === "direct" && source === "local")
+      )
+    ) {
+      return;
+    }
+    api
+      .listChatParticipants(chatId)
+      .then((list) => {
+        if (active) setParticipants(list);
+      })
+      .catch(() => {
+        // Mentions still work by typing @name; suggestions are optional.
+      });
+    return () => {
+      active = false;
+    };
+  }, [chatId, capabilities.mentions, chat, source]);
+
+  const mediaPairs = useMemo(() => pairMediaCaptions(messages), [messages]);
 
   const days = useMemo(() => groupMessages(messages), [messages]);
   const messageById = useMemo(() => {
@@ -461,14 +496,18 @@ export function Conversation({
                   </div>
 
                   {day.groups.map((group) => {
+                    const groupMessages = group.messages.filter(
+                      (message) => !mediaPairs.hiddenCaptionIds.has(message.id),
+                    );
+                    if (groupMessages.length === 0) return null;
                     const outgoing = group.direction === "outgoing";
-                    const lastIndex = group.messages.length - 1;
+                    const lastIndex = groupMessages.length - 1;
                     const firstMessage =
-                      group.messages[0] ?? group.messages[lastIndex]!;
+                      groupMessages[0] ?? groupMessages[lastIndex]!;
                     const sender = senderName(firstMessage, chat);
                     const emojiOnlyGroup =
-                      group.messages.length > 0 &&
-                      group.messages.every((message) =>
+                      groupMessages.length > 0 &&
+                      groupMessages.every((message) =>
                         isPlainEmojiOnlyMessage(message),
                       );
                     const showSenderAvatar =
@@ -503,42 +542,56 @@ export function Conversation({
                           </time>
                         </div>
                         <ul className="space-y-0.5">
-                          {group.messages.map((message, index) => (
-                            <MessageItem
-                              key={message.id}
-                              message={message}
-                              chatTitle={chat.title}
-                              senderLabel={senderName(message, chat)}
-                              replyMessage={
-                                message.reply_to
-                                  ? messageById.get(message.reply_to) ?? null
-                                  : null
-                              }
-                              showDelivery={
-                                outgoing && (index === lastIndex || message.status === "failed")
-                              }
-                              capabilities={capabilities}
-                              source={source}
-                              currentUserId={currentUserId}
-                              threadReplies={threadCounts[messageThreadId(message) ?? ""] ?? 0}
-                              onReply={setReplyTo}
-                              onEdit={(target) => {
-                                setEditing(target);
-                                setReplyTo(null);
-                              }}
-                              onDelete={onDelete}
-                              onReveal={onReveal}
-                              onRetry={onRetryMessage}
-                              onUpdated={onUpdated}
-                              onReact={onReact}
-                              onStar={onStar}
-                              onRemind={onRemind}
-                              onVotePoll={onVotePoll}
-                              onClosePoll={onClosePoll}
-                              onOpenThread={onOpenThread}
-                              highlighted={highlightMessageId === message.id}
-                            />
-                          ))}
+                          {groupMessages.map((message, index) => {
+                            const caption =
+                              mediaPairs.pairs.get(message.id)?.caption ?? null;
+                            const displayMessage = caption
+                              ? groupedMediaForDisplay(message, caption)
+                              : message;
+                            return (
+                              <MessageItem
+                                key={message.id}
+                                message={displayMessage}
+                                captionMessage={caption}
+                                chatTitle={chat.title}
+                                senderLabel={senderName(message, chat)}
+                                replyMessage={
+                                  message.reply_to
+                                    ? messageById.get(message.reply_to) ?? null
+                                    : null
+                                }
+                                showDelivery={
+                                  outgoing &&
+                                  (index === lastIndex ||
+                                    displayMessage.status === "failed" ||
+                                    caption?.status === "failed")
+                                }
+                                capabilities={capabilities}
+                                source={source}
+                                currentUserId={currentUserId}
+                                accountBacked={Boolean(account?.id)}
+                                threadReplies={
+                                  threadCounts[messageThreadId(message) ?? ""] ?? 0
+                                }
+                                onReply={setReplyTo}
+                                onEdit={(target) => {
+                                  setEditing(target);
+                                  setReplyTo(null);
+                                }}
+                                onDelete={onDelete}
+                                onReveal={onReveal}
+                                onRetry={onRetryMessage}
+                                onUpdated={onUpdated}
+                                onReact={onReact}
+                                onStar={onStar}
+                                onRemind={onRemind}
+                                onVotePoll={onVotePoll}
+                                onClosePoll={onClosePoll}
+                                onOpenThread={onOpenThread}
+                                highlighted={highlightMessageId === message.id}
+                              />
+                            );
+                          })}
                         </ul>
                       </div>
                     );
@@ -556,6 +609,9 @@ export function Conversation({
         chatTitle={chat.title}
         capabilities={capabilities}
         source={source}
+        nativePolls={chat.native_polls ?? null}
+        participants={participants}
+        mentionAll={source === "whatsapp" && chat.kind === "group"}
         replyTo={replyTo}
         editing={editing}
         draftKey={chat.id}

@@ -62,7 +62,9 @@ const ALL: Capabilities = {
   edits: true,
   deletes: true,
   native_polls: true,
+  native_poll_create: true,
   local_polls: true,
+  media_captions: true,
   read_receipts: true,
   typing: true,
   presence: true,
@@ -71,6 +73,11 @@ const ALL: Capabilities = {
   mentions: true,
   private_reply: true,
 };
+
+const OPTIONAL_CAPABILITY_KEYS = [
+  "native_poll_create",
+  "media_captions",
+] as const;
 
 function capabilities(
   overrides: Partial<Capabilities> = {},
@@ -90,6 +97,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
   discord: capabilities({ private_reply: false }),
   slack: capabilities({
     native_polls: false,
+    native_poll_create: false,
     stickers: false,
     typing: false,
     private_reply: false,
@@ -99,6 +107,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     threads: false,
     edits: false,
     native_polls: false,
+    native_poll_create: false,
     presence: false,
     stickers: false,
     private_reply: false,
@@ -107,6 +116,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     threads: false,
     edits: false,
     native_polls: false,
+    native_poll_create: false,
     presence: false,
     stickers: false,
     private_reply: false,
@@ -158,9 +168,13 @@ export const LOCAL_DIRECT_CAPABILITIES: Capabilities = {
 };
 
 export function emptyCapabilities(): Capabilities {
-  return Object.fromEntries(
-    CAPABILITY_KEYS.map((key) => [key, false]),
-  ) as unknown as Capabilities;
+  return {
+    ...(Object.fromEntries(
+      CAPABILITY_KEYS.map((key) => [key, false]),
+    ) as unknown as Capabilities),
+    native_poll_create: false,
+    media_captions: false,
+  };
 }
 
 function mergeCapabilities(
@@ -170,6 +184,10 @@ function mergeCapabilities(
   if (!override) return { ...base };
   const next = { ...base };
   for (const key of CAPABILITY_KEYS) {
+    const value = override[key];
+    if (typeof value === "boolean") next[key] = value;
+  }
+  for (const key of OPTIONAL_CAPABILITY_KEYS) {
     const value = override[key];
     if (typeof value === "boolean") next[key] = value;
   }
@@ -217,14 +235,49 @@ export function supportsPolls(capabilities: Capabilities): boolean {
 }
 
 /**
- * Whether a native poll can be voted from this device. This mirrors the
- * server's `Source::supports_bot_voting`: only WhatsApp's linked device *is*
- * the account owner's own client, so its ballot is a real vote from them.
- * Telegram, Discord, Matrix and the Meta sources own native polls too, but
- * they are bots with no vote endpoint, so their polls stay read-only here.
+ * Whether a native poll can be voted from this device. Mirrors the server's
+ * vote gate: WhatsApp's linked device is the account owner's own client, and
+ * an account-backed Instagram user session with `native_polls` can cast the
+ * ballot through its bridge. Other bot sources stay read-only here.
  */
-export function supportsNativePollVoting(source: ChatSource | null): boolean {
+export function supportsNativePollVoting(
+  source: ChatSource | null | undefined,
+  capabilities?: Capabilities | null,
+  accountBacked: boolean = false,
+): boolean {
+  if (source === "whatsapp") return true;
+  return (
+    source === "instagram" &&
+    capabilities?.native_polls === true &&
+    accountBacked
+  );
+}
+
+/** Whether the composer may create a poll on this chat. */
+export function canCreatePollInChat(
+  capabilities: Capabilities | null | undefined,
+  nativePolls: boolean | null | undefined,
+  source?: ChatSource | null,
+): boolean {
+  if (!capabilities) return false;
+  if (capabilities.local_polls) return true;
+  if (!capabilities.native_polls || capabilities.native_poll_create === false) {
+    return false;
+  }
+  if (nativePolls === false) return false;
+  if (nativePolls === true) return true;
   return source === "whatsapp";
+}
+
+/** True when the source can only read/vote in existing native polls. */
+export function pollCreationReadOnly(
+  capabilities: Capabilities | null | undefined,
+): boolean {
+  return Boolean(
+    capabilities?.native_polls &&
+      capabilities.native_poll_create === false &&
+      !capabilities.local_polls,
+  );
 }
 
 export function capabilityLimitations(capabilities: Capabilities): string[] {

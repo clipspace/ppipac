@@ -515,4 +515,95 @@ export const cs: Record<TranslationKey, string> = {
   "pollComposer.localNote":
     "ppipac uchová anketu na vašem serveru a pošle do konverzace čitelný souhrn.",
   "pollComposer.createFailed": "Anketu se nepodařilo vytvořit.",
+
+  "notifications.title": "Oznámení",
+  "notifications.levelAll": "Všechny zprávy",
+  "notifications.levelMentions": "Jen zmínky",
+  "notifications.levelNone": "Žádné zprávy",
+  "notifications.levelAllHint": "Upozorní vás každá zpráva",
+  "notifications.levelMentionsHint": "Jen zmínky, @all a přímé zprávy",
+  "notifications.levelNoneHint": "Ztlumeno — žádná oznámení ani zvuky",
+  "notifications.hint.mentionsOnlyLocal":
+    "Uloženo jen v ppipacu — tato platforma neumí jen zmínky.",
+  "notifications.hint.durationUnsupported":
+    "Uloženo jen v ppipacu — tato platforma nepodporuje takové trvání ztlumení.",
+  "notifications.hint.unsupportedBotApi":
+    "Uloženo jen v ppipacu — boti nemohou měnit oznámení platformy.",
+  "notifications.hint.unsupportedApi":
+    "Uloženo jen v ppipacu — tato platforma neumožňuje měnit oznámení.",
+  "notifications.hint.bridgeError":
+    "Uloženo v ppipacu, ale platforma to nepoužila. Zkuste to znovu, až bude připojení zpět.",
+  "notifications.hint.platformDiffers":
+    "Platforma použila jiné nastavení: {mode}.",
+  "notifications.hint.generic":
+    "Uloženo jen v ppipacu — platforma tuto úroveň oznámení nepoužila.",
+
+  "newChat.title": "Nová konverzace",
+  "newChat.placeholder": "Hledejte lidi nebo napište číslo",
+  "newChat.recent": "Nedávné konverzace",
+  "newChat.resultsFor": "Výsledky pro „{query}“",
+  "newChat.quickActions": "Začít jinak",
+  "newChat.smsQuickAction": "Nová SMS podle čísla",
+  "newChat.ppipacQuickAction": "Nová konverzace ppipac",
+  "newChat.ppipacRowTitle": "Nová konverzace ppipac s @{username}",
+  "newChat.ppipacRowSubtitle": "Místnost na tomto serveru",
+  "newChat.smsRowTitle": "Nová SMS na {phone}",
+  "newChat.smsRowSubtitle": "Napsat tomuto číslu",
+  "newChat.searching": "Hledám…",
+  "newChat.noResultsTitle": "Nikdo nenalezen",
+  "newChat.noResultsBody":
+    "Ničemu „{query}“ neodpovídá ve vašich připojených účtech.",
+  "newChat.emptyTitle": "Zatím žádné nedávné konverzace",
+  "newChat.emptyBody":
+    "Pro začátek konverzace hledejte jméno, @uživatele nebo telefonní číslo.",
+  "newChat.partial":
+    "Některé účty se nepodařilo prohledat. Výsledky mohou být neúplné.",
+  "newChat.actionOpen": "Otevřít",
+  "newChat.actionCreate": "Nová konverzace",
+  "newChat.actionUnavailable": "Nedostupné",
+  "newChat.existingOnly": "Na zdroji {source} lze otevřít jen existující konverzace.",
+  "newChat.errOffline": "Jste offline. Zkuste to znovu, až budete připojeni.",
+  "newChat.errInvalid":
+    "Tento požadavek není platný. Zkontrolujte kontakt a zkuste to znovu.",
+  "newChat.errUnsupportedSource": "Tento zdroj nemůže začít novou konverzaci.",
+  "newChat.errRateLimited":
+    "Příliš mnoho pokusů. Chvíli počkejte a zkuste to znovu.",
+  "newChat.errNotFound": "Tento kontakt jsme nenašli.",
+  "newChat.errAccountNotFound": "Tento účet už není připojený.",
+  "newChat.errAccountRequired": "Vyberte, který účet použít pro tento zdroj.",
+  "newChat.errBridgeUnavailable": "Tento zdroj teď není dostupný.",
+  "newChat.errUnauthorized": "Vaše relace skončila. Přihlaste se znovu.",
+  "newChat.errLocked": "Trezor je zamčený. Pro zahájení konverzace ho odemkněte.",
+  "newChat.errForbidden": "Nemáte oprávnění tuto konverzaci zahájit.",
+  "newChat.errConflict": "Kontakt se změnil. Obnovte a zkuste to znovu.",
+  "newChat.errGeneric": "Konverzaci se nepodařilo zahájit. Zkuste to znovu.",
+
+  "chat.mentionsOnly": "Jen zmínky",
+
+  "message.sendError.format":
+    "Tento zdroj vyžaduje fotku JPEG nebo video MP4.",
+  "message.sendError.upload": "Přílohu se nepodařilo nahrát.",
+  "message.sendError.tooLarge": "Soubor je pro odeslání příliš velký.",
+  "message.sendError.unsupported": "Tento zdroj to nepodporuje.",
+  "message.sendError.bridgeDown": "Připojení k tomuto zdroji je přerušené.",
+  "message.sendError.rateLimited":
+    "Příliš mnoho pokusů. Chvíli počkejte a zkuste to znovu.",
+  "message.sendError.session": "Tento účet se musí znovu připojit.",
+  "message.sendError.network":
+    "Žádné připojení. Zkuste to znovu, až budete online.",
+  "message.sendError.generic": "Zprávu se nepodařilo odeslat.",
+
+  "composer.pollsReadOnly":
+    "Vytváření anket není na tomto zdroji dostupné; existující ankety zůstávají čitelné.",
+  "composer.mentionAll": "Označit všechny",
+  "composer.mentions": "Zmínit někoho",
+
+  "prefs.messaging.custom_emoji_palette": "Vlastní paleta emoji",
+  "prefs.messaging.custom_emoji_palette.hint":
+    "Vyberte emoji Rychlých reakcí a další emoji pro výběr.",
+  "prefs.customEmoji.enabled": "Použít vlastní paletu",
+  "prefs.customEmoji.quick": "Rychlé reakce",
+  "prefs.customEmoji.emojis": "Emoji pro výběr",
+  "prefs.customEmoji.inputHint": "Emoji oddělte mezerami nebo čárkami.",
+  "prefs.customEmoji.save": "Uložit paletu",
 };

@@ -12,6 +12,7 @@ import {
   replaceOptimistic,
   sortMessages,
   upsertMessage,
+  withoutDeletedChats,
 } from "@/lib/message-store";
 
 export function message(overrides: Partial<Message> = {}): Message {
@@ -111,6 +112,28 @@ describe("message store", () => {
     // A resend that WhatsApp accepted recovers the bubble.
     const failed = message({ id: "failed", status: "failed" });
     expect(applyReceipt([failed], ["failed"], "delivered")[0]?.status).toBe("delivered");
+  });
+
+  it("reconciles optimistic rows by client_id", () => {
+    const temp = message({
+      id: "local:abc",
+      client_id: "client-1",
+      status: "pending",
+    });
+    const saved = message({ id: "saved", client_id: "client-1", status: "sent" });
+    expect(upsertMessage([temp], saved).map((item) => item.id)).toEqual(["saved"]);
+    expect(
+      replaceOptimistic([temp], "local:abc", saved).map((item) => item.id),
+    ).toEqual(["saved"]);
+  });
+
+  it("drops tombstoned chats from the inbox", () => {
+    const chats = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    expect(withoutDeletedChats(chats, ["b", "c"]).map((chat) => chat.id)).toEqual([
+      "a",
+    ]);
+    expect(withoutDeletedChats(chats, [])).toBe(chats);
+    expect(withoutDeletedChats(chats, undefined)).toBe(chats);
   });
 
   it("merges an older page without overwriting loaded messages", () => {

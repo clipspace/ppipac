@@ -2,7 +2,12 @@ import {
   API_BASE_PATH,
   type AuthResponse,
   type Chat,
+  type ChatParticipant,
+  type ChatParticipantsResponse,
   type ChatsResponse,
+  type DirectorySearchResponse,
+  type DirectStartRequest,
+  type DirectStartResponse,
   type ErrorEnvelope,
   type Health,
   type InstancePatch,
@@ -20,6 +25,8 @@ import {
   type MessagePage,
   type MessagePatch,
   type OkResponse,
+  type PatchChatResponse,
+  type SyncResponse,
   type PreferencePatch,
   type UserPreferences,
   type EnableRuleRequest,
@@ -51,6 +58,10 @@ import {
   type WhatsAppStatus,
 } from "@ppipac/contracts";
 
+import {
+  normalizeDirectorySearchResponse,
+  normalizeDirectStartResponse,
+} from "@/lib/new-chat";
 import {
   unwrapAccount,
   unwrapMessage,
@@ -577,9 +588,80 @@ export const api = {
     });
   },
 
+  /**
+   * Unified "New chat" directory search across every connected source.
+   * An empty query returns recent direct chats and makes no bridge calls.
+   */
+  async directorySearch(
+    q: string,
+    options: { source?: SourceId; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<DirectorySearchResponse> {
+    const params = new URLSearchParams();
+    const term = q.trim();
+    if (term) params.set("q", term);
+    if (options.source) params.set("source", options.source);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    const raw = await request<unknown>(`/directory/search${suffix}`, {
+      signal: options.signal,
+    });
+    const result = normalizeDirectorySearchResponse(raw);
+    if (!result) {
+      throw new ApiError(500, "invalid_response", "The directory response was empty.");
+    }
+    return result;
+  },
+
+  /** Open or create a direct chat on one connected source. */
+  async startDirectChat(body: DirectStartRequest): Promise<DirectStartResponse> {
+    const raw = await request<unknown>("/chats/direct/start", {
+      method: "POST",
+      body,
+    });
+    const result = normalizeDirectStartResponse(raw);
+    if (!result) {
+      throw new ApiError(500, "invalid_response", "The direct chat response was empty.");
+    }
+    return result;
+  },
+
+  /** Create or reuse an SMS chat by E.164 number. */
+  async createSmsChat(phone: string): Promise<Chat> {
+    const raw = await request<unknown>("/sms/chats", {
+      method: "POST",
+      body: { phone },
+    });
+    if (raw && typeof raw === "object") {
+      const record = raw as Record<string, unknown>;
+      if (record.chat && typeof record.chat === "object") {
+        return record.chat as Chat;
+      }
+      if (typeof record.id === "string") return raw as Chat;
+    }
+    throw new ApiError(500, "invalid_response", "The SMS chat response was empty.");
+  },
+
+  listChatParticipants(chatId: string): Promise<ChatParticipant[]> {
+    return request<ChatParticipantsResponse>(
+      `/chats/${encodeURIComponent(chatId)}/participants`,
+    ).then((response) => response.participants ?? []);
+  },
+
+  /** Delta sync from a cursor or legacy RFC 3339 timestamp. */
+  sync(
+    since: string,
+    query: { limit?: number; messages?: boolean; compact?: boolean } = {},
+  ): Promise<SyncResponse> {
+    const params = new URLSearchParams({ since });
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.messages === false) params.set("messages", "0");
+    if (query.compact) params.set("compact", "1");
+    return request<SyncResponse>(`/sync?${params.toString()}`);
+  },
+
   /** Additive beta conversation settings. A 404/501 means the server is older. */
-  async updateChat(id: string, patch: ChatActionPatch): Promise<Chat> {
-    return request<Chat>(`/chats/${encodeURIComponent(id)}`, {
+  async updateChat(id: string, patch: ChatActionPatch): Promise<PatchChatResponse> {
+    return request<PatchChatResponse>(`/chats/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: patch,
     });

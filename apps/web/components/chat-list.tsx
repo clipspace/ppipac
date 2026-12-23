@@ -1,20 +1,25 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { Chat } from "@ppipac/contracts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Chat, NotificationLevel } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
 import { useConnections } from "@/components/connections-provider";
+import { NewChatDialog } from "@/components/new-chat-dialog";
+import { NotificationLevelPicker } from "@/components/notification-level-picker";
 import { SourceBadge } from "@/components/source-badge";
 import { Button } from "@/components/ui/button";
-import { SearchIcon } from "@/components/ui/icons";
+import { MoreIcon, SearchIcon } from "@/components/ui/icons";
+import { useToast } from "@/components/ui/toast";
 import {
   chatSourceId,
   chatAccountId,
   isMockAccount,
+  type BetaChat,
   type ChatSource,
 } from "@/lib/beta";
+import { effectiveNotificationLevel } from "@/lib/notification-level";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { sourceOrder } from "@/lib/sources";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
@@ -44,8 +49,13 @@ interface ChatListProps {
   onRetry: () => void;
   /** Opens the global search palette. */
   onOpenSearch?: () => void;
-  /** Opens or creates a 1:1 ppipac room by username. */
-  onNewDirect?: (username: string) => Promise<void>;
+  /** Opens or creates a direct chat from the unified directory search. */
+  onChatStarted?: (chat: BetaChat) => void;
+  onOpenChat?: (chatId: string) => void;
+  onSetNotificationLevel?: (
+    chat: Chat,
+    level: NotificationLevel,
+  ) => Promise<void>;
   onUnsnooze?: (chat: Chat) => Promise<void>;
   onOpenScheduled?: () => void;
   className?: string;
@@ -60,42 +70,41 @@ export function ChatList({
   nowMs,
   onRetry,
   onOpenSearch,
-  onNewDirect,
+  onChatStarted,
+  onOpenChat,
+  onSetNotificationLevel,
   onUnsnooze,
   onOpenScheduled,
   className = "",
 }: ChatListProps) {
   const { accounts } = useConnections();
   const { t } = useI18n();
+  const { pushToast } = useToast();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
-  const [directOpen, setDirectOpen] = useState(false);
-  const [directName, setDirectName] = useState("");
-  const [directBusy, setDirectBusy] = useState(false);
-  const [directError, setDirectError] = useState<string | null>(null);
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [menuChatId, setMenuChatId] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
-  async function submitDirect(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const username = directName.trim();
-    if (!username || !onNewDirect || directBusy) return;
-    setDirectBusy(true);
-    setDirectError(null);
-    try {
-      await onNewDirect(username);
-      setDirectName("");
-      setDirectOpen(false);
-    } catch (cause) {
-      setDirectError(
-        cause instanceof Error
-          ? cause.message
-          : t("chat.directFailed"),
-      );
-    } finally {
-      setDirectBusy(false);
-    }
-  }
+  useEffect(() => {
+    if (!menuChatId) return;
+    const onPointer = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuChatId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuChatId(null);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuChatId]);
 
   const unreadTotal = chats.reduce(
     (sum, chat) =>
@@ -246,60 +255,14 @@ export function ChatList({
           </button>
         ) : null}
 
-        {onNewDirect ? (
-          directOpen ? (
-            <form onSubmit={submitDirect} className="mt-2 space-y-2 rounded-control border border-rule bg-paper p-2.5">
-              <p className="text-2xs text-moss">{t("chat.directHint")}</p>
-              <div className="flex items-center gap-2">
-                <input
-                  autoFocus
-                  value={directName}
-                  onChange={(event) => setDirectName(event.target.value)}
-                  placeholder={t("chat.directPlaceholder")}
-                  aria-label={t("chat.directPlaceholder")}
-                  maxLength={64}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  className="block min-w-0 flex-1 rounded-control border border-rule bg-sunk px-2 py-1.5 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
-                />
-                <Button
-                  type="submit"
-                  disabled={directBusy || directName.trim().length === 0}
-                  className="shrink-0 px-2.5 py-1.5 text-2xs"
-                >
-                  {directBusy ? t("chat.directStarting") : t("chat.directStart")}
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDirectOpen(false);
-                    setDirectError(null);
-                  }}
-                  className="shrink-0 text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
-                >
-                  {t("common.cancel")}
-                </button>
-              </div>
-              {directError ? (
-                <p className="text-2xs text-danger" role="alert">
-                  {directError}
-                </p>
-              ) : null}
-            </form>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setDirectOpen(true);
-                setDirectError(null);
-              }}
-              className="mt-2 flex min-h-8 w-full items-center gap-1.5 rounded-control border border-dashed border-rule px-2.5 text-2xs text-moss hover:border-edge hover:text-ink"
-            >
-              <span aria-hidden>✉</span>
-              {t("chat.newDirect")}
-            </button>
-          )
-        ) : null}
+        <button
+          type="button"
+          onClick={() => setNewChatOpen(true)}
+          className="mt-2 flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-dashed border-rule px-2.5 text-xs font-medium text-moss hover:border-edge hover:text-ink"
+        >
+          <span aria-hidden="true">＋</span>
+          {t("newChat.title")}
+        </button>
 
         <div className="mt-2 flex items-center gap-4 border-b border-rule/70">
           {(["all", "unread", "snoozed", "archived"] as const).map((value) => (
@@ -473,12 +436,15 @@ export function ChatList({
               const account = accounts.find(
                 (entry) => entry.id === chatAccountId(chat),
               );
+              const level = effectiveNotificationLevel(chat, nowMs);
+              const menuOpen = menuChatId === chat.id;
               return (
                 <li key={chat.id} className="border-b border-rule/70">
+                  <div className="flex items-stretch">
                   <Link
                     href={`/app/chat/${chat.id}`}
                     aria-current={activeId === chat.id ? "page" : undefined}
-                    className={`chat-row flex gap-3 px-4 py-3 transition-colors ${
+                    className={`chat-row flex min-w-0 flex-1 gap-3 px-4 py-3 transition-colors ${
                       activeId === chat.id
                         ? "bg-paper"
                         : "hover:bg-[color-mix(in_srgb,var(--color-paper)_55%,transparent)]"
@@ -524,9 +490,13 @@ export function ChatList({
                             · {t("chat.archived")}
                           </span>
                         ) : null}
-                        {chat.muted ? (
+                        {level === "none" ? (
                           <span className="text-2xs text-moss">
                             · {t("chat.muted")}
+                          </span>
+                        ) : level === "mentions" ? (
+                          <span className="text-2xs text-moss">
+                            · {t("chat.mentionsOnly")}
                           </span>
                         ) : null}
                         {chat.snoozed_until && isSnoozed(chat, nowMs) ? (
@@ -558,6 +528,57 @@ export function ChatList({
                       </span>
                     </span>
                   </Link>
+                  {onSetNotificationLevel ? (
+                    <div
+                      ref={menuOpen ? menuRef : undefined}
+                      className="relative flex shrink-0 items-start pr-1 pt-2.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMenuChatId((current) =>
+                            current === chat.id ? null : chat.id,
+                          )
+                        }
+                        aria-label={t("notifications.title")}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
+                      >
+                        <MoreIcon className="h-4 w-4" />
+                      </button>
+                      {menuOpen ? (
+                        <div
+                          role="menu"
+                          aria-label={t("notifications.title")}
+                          className="absolute top-10 right-0 z-30 w-56 border border-edge bg-paper-raised py-1 shadow-none"
+                        >
+                          <p className="px-2.5 py-1 text-2xs font-semibold text-ink">
+                            {t("notifications.title")}
+                          </p>
+                          <NotificationLevelPicker
+                            compact
+                            chat={chat}
+                            onSelect={(next) => {
+                              setMenuChatId(null);
+                              void onSetNotificationLevel(chat, next).catch(
+                                (cause: unknown) => {
+                                  pushToast({
+                                    message:
+                                      cause instanceof Error
+                                        ? cause.message
+                                        : t("newChat.errGeneric"),
+                                    tone: "error",
+                                  });
+                                },
+                              );
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  </div>
                   {isSnoozed(chat, nowMs) && onUnsnooze ? (
                     <div className="flex justify-end px-4 pb-2">
                       <Button
@@ -575,6 +596,13 @@ export function ChatList({
           </ul>
         )}
       </div>
+
+      <NewChatDialog
+        open={newChatOpen}
+        onClose={() => setNewChatOpen(false)}
+        onOpenChat={(id) => onOpenChat?.(id)}
+        onChatStarted={(chat) => onChatStarted?.(chat)}
+      />
     </section>
   );
 }

@@ -1,7 +1,17 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 
-import type { UserPreferences } from "@ppipac/contracts";
+import type {
+  Chat,
+  ChatKind,
+  Message,
+  UserPreferences,
+} from "@ppipac/contracts";
 
+import {
+  shouldNotifyInApp,
+  type SelfMentionIdentity,
+} from "@/lib/notification-level";
+import type { Poll } from "@/lib/beta";
 import { shouldShowInAppNotification } from "@/lib/preferences";
 
 /**
@@ -24,6 +34,14 @@ export const NOTIFICATION_SOUND_URL = "/sounds/blub.mp3";
 /** At most one blip per this window, so a sync burst does not machine-gun. */
 const MIN_GAP_MS = 1200;
 
+export interface NotificationSoundChat {
+  kind?: ChatKind | null;
+  notification_level?: Chat["notification_level"];
+  muted?: boolean;
+  muted_until?: string | null;
+  snoozed_until?: string | null;
+}
+
 export interface NotificationSoundInput {
   preferences: UserPreferences;
   /** The conversation on screen, if any. */
@@ -32,22 +50,29 @@ export interface NotificationSoundInput {
     chat_id: string;
     direction: "incoming" | "outgoing";
     text?: string | null;
+    mentions?: Message["mentions"];
+    raw_metadata?: Message["raw_metadata"];
+    poll?: Poll | null;
   };
   /** The chat row, when the list has it; without it the target is unknown. */
-  chat: { muted?: boolean } | null;
+  chat: NotificationSoundChat | null;
   username: string | null;
+  identity?: SelfMentionIdentity | null;
+  now?: number;
 }
 
 export function shouldPlayNotificationSound(
   input: NotificationSoundInput,
 ): boolean {
-  const { preferences, activeChatId, message, chat, username } = input;
+  const { preferences, activeChatId, message, chat, username, now = Date.now() } = input;
 
   if (message.direction !== "incoming") return false;
   if (message.chat_id === activeChatId) return false;
-  if (!chat || chat.muted === true) return false;
+  if (!chat) return false;
   if (preferences["notifications.sound"] !== true) return false;
 
+  const identity = input.identity ?? { username };
+  if (!shouldNotifyInApp(chat, message, identity, now)) return false;
   return shouldShowInAppNotification(preferences, message.text, username);
 }
 

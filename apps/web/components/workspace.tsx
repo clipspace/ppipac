@@ -2,7 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Chat, MediaRef, Message } from "@ppipac/contracts";
+import type {
+  Chat,
+  MediaRef,
+  Message,
+  NotificationLevel,
+} from "@ppipac/contracts";
 
 import { ChatList } from "@/components/chat-list";
 import { CommandPalette } from "@/components/command-palette";
@@ -20,6 +25,7 @@ import { api, isApiError } from "@/lib/api";
 import {
   chatSourceId,
   messageThreadId,
+  type BetaChat,
   type BetaMessage,
   type BetaMessageCreate,
   type ChatActionPatch,
@@ -37,8 +43,29 @@ import {
   replaceOptimistic,
   sortMessages,
   upsertMessage,
+  withoutDeletedChats,
 } from "@/lib/message-store";
+import { useI18n } from "@/lib/i18n";
+import {
+  chatNotificationPatch,
+  notificationLevelLabelKey,
+  planMuteResultNotice,
+  shouldNotifyInApp,
+  withNotificationLevel,
+} from "@/lib/notification-level";
+import { rollbackNotificationLevel } from "@/lib/notification-level-request";
 import { shouldShowInAppNotification } from "@/lib/preferences";
+import {
+  captionRetryTarget,
+  findMediaForCaption,
+  isLinkedCaptionMessage,
+  isReservedClientId,
+} from "@/lib/media-group";
+import {
+  buildCaptionRetryBody,
+  buildRetryBody,
+  canRetryMessage,
+} from "@/lib/send-resilience";
 import {
   playNotificationSound,
   shouldPlayNotificationSound,
@@ -90,6 +117,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const { accountForChat, capabilitiesForChat } = useConnections();
   const { pushToast } = useToast();
   const router = useRouter();
+  const { t } = useI18n();
   const preferences = usePreferences();
 
   const [chats, setChats] = useState<Chat[]>([]);
@@ -121,6 +149,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const [threadError, setThreadError] = useState<Error | null>(null);
 
   const outboxRef = useRef(new Map<string, OutboxItem>());
+  const muteRequestsRef = useRef(
+    new Map<
+      string,
+      { token: number; original: Chat; optimistic: Chat }
+    >(),
+  );
+  const muteTokenRef = useRef(0);
+  const syncSinceRef = useRef<string | null>(null);
   const typingTimerRef = useRef<number | null>(null);
   const lastTypingSentRef = useRef(0);
   const previousReadyRef = useRef(0);
@@ -188,6 +224,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             : chat,
         ),
       );
+      syncSinceRef.current = new Date().toISOString();
       setChatsError(null);
     } catch (error) {
       if (!silent) setChatsError(error instanceof Error ? error : new Error(String(error)));
@@ -207,6 +244,41 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     return () => window.clearInterval(timer);
   }, []);
 
+  const syncChats = useCallback(async () => {
+    const since = syncSinceRef.current;
+    if (!since) return;
+    try {
+      const payload = await api.sync(since, { messages: false });
+      if (payload.cursor) syncSinceRef.current = payload.cursor;
+      const deleted = payload.deleted_chat_ids ?? [];
+      if (deleted.length > 0) {
+        setChats((current) => withoutDeletedChats(current, deleted));
+        setPreviews((current) => {
+          const next = { ...current };
+          for (const id of deleted) delete next[id];
+          return next;
+        });
+        if (activeChatIdRef.current && deleted.includes(activeChatIdRef.current)) {
+          router.replace("/app");
+        }
+      }
+      if (payload.chats && payload.chats.length > 0) {
+        setChats((current) => {
+          const byId = new Map(payload.chats.map((chat) => [chat.id, chat]));
+          const merged = current.map((chat) => {
+            const update = byId.get(chat.id);
+            if (!update) return chat;
+            byId.delete(chat.id);
+            return { ...chat, ...update };
+          });
+          return [...merged, ...byId.values()];
+        });
+      }
+    } catch (error) {
+      if (isApiError(error) && [404, 405, 501].includes(error.status)) return;
+    }
+  }, [router]);
+
   // Refresh stale state after a WebSocket reconnect. The first ready event is
   // the initial connection, not a reconnect.
   useEffect(() => {
@@ -216,8 +288,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     if (isReconnect) {
       setRefreshNonce((value) => value + 1);
       void loadChats(true);
+      void syncChats();
     }
-  }, [readyCount, loadChats]);
+  }, [readyCount, loadChats, syncChats]);
 
   const markRead = useCallback(async (id: string) => {
     setChats((current) =>
@@ -401,14 +474,24 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         );
       } catch (error) {
         if (isApiError(error) && error.status === 401) return;
+        const code = isApiError(error)
+          ? error.code || error.kind
+          : "network_error";
+        const metadata = {
+          send_error: {
+            code,
+            message: "",
+            at: new Date().toISOString(),
+          },
+        };
         setMessages((current) =>
           activeChatIdRef.current === chatIdValue
-            ? markOptimisticFailed(current, temporaryId)
+            ? markOptimisticFailed(current, temporaryId, metadata)
             : current,
         );
         setThreadMessages((current) =>
           threadParentRef.current
-            ? markOptimisticFailed(current, temporaryId)
+            ? markOptimisticFailed(current, temporaryId, metadata)
             : current,
         );
         setPreviews((current) => ({
@@ -416,12 +499,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           [chatIdValue]: "Message not sent",
         }));
         pushToast({
-          message: `${describeError(error)} You can retry from the message.`,
+          message: `${t("composer.messageNotSent")} You can retry from the message.`,
           tone: "error",
         });
       }
     },
-    [pushToast],
+    [pushToast, t],
   );
 
   const sendMessage = useCallback(
@@ -443,12 +526,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         }
       }
 
-      const text = input.text.trim();
+        const text = input.text.trim();
       const threadId = input.threadId ?? null;
+      const clientId = crypto.randomUUID();
       const common = {
+        client_id: clientId,
         ...(input.replyTo ? { reply_to: input.replyTo } : {}),
         ...(input.viewOnce ? { view_once: true } : {}),
         ...(threadId ? { thread_id: threadId } : {}),
+        ...(input.mentions && input.mentions.length > 0
+          ? { mentions: input.mentions }
+          : {}),
+        ...(input.mentionAll ? { mention_all: true } : {}),
       };
       const body: BetaMessageCreate = mediaRef
         ? {
@@ -462,6 +551,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       const optimistic: BetaMessage = {
         id: temporaryId,
         chat_id: chatId,
+        client_id: clientId,
         sender_id: user.id,
         direction: "outgoing",
         kind: mediaRef?.kind ?? "text",
@@ -483,6 +573,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         source: activeSource as BetaMessage["source"],
         account_id: activeAccount?.id ?? null,
         ...(threadId ? { thread_id: threadId } : {}),
+        ...(input.mentions && input.mentions.length > 0
+          ? { pending_mentions: [...input.mentions] }
+          : {}),
+        ...(input.mentionAll ? { pending_mention_all: true } : {}),
       };
 
       setMessages((current) =>
@@ -546,6 +640,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           ...(mediaRef ? { media_ids: [mediaRef.id] } : {}),
           ...(input.replyTo ? { reply_to: input.replyTo } : {}),
           ...(input.threadId ? { thread_id: input.threadId } : {}),
+          ...(input.mentions && input.mentions.length > 0
+            ? { mentions: input.mentions }
+            : {}),
+          ...(input.mentionAll ? { mention_all: true } : {}),
           send_at: at.toISOString(),
           // Scopes the queued row to this compose action.
           idempotency_key: crypto.randomUUID(),
@@ -601,15 +699,23 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     [pushToast],
   );
 
-  const startDirect = useCallback(
-    async (username: string) => {
-      const chat = await api.openDirectChat(username);
+  const addAndOpenChat = useCallback(
+    (chat: BetaChat) => {
       setChats((current) =>
         current.some((item) => item.id === chat.id)
-          ? current.map((item) => (item.id === chat.id ? { ...item, ...chat } : item))
+          ? current.map((item) =>
+              item.id === chat.id ? { ...item, ...chat } : item,
+            )
           : [chat, ...current],
       );
       router.push(`/app/chat/${chat.id}`);
+    },
+    [router],
+  );
+
+  const openChatById = useCallback(
+    (id: string) => {
+      router.push(`/app/chat/${id}`);
     },
     [router],
   );
@@ -636,15 +742,79 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const retryMessage = useCallback(
     (message: Message) => {
       const item = outboxRef.current.get(message.id);
-      if (!item) {
+      if (item) {
+        setMessages((current) => markOptimisticPending(current, message.id));
+        setThreadMessages((current) => markOptimisticPending(current, message.id));
+        void deliver(message.id, item.chatId, item.body);
+        return;
+      }
+      const captionTarget =
+        isLinkedCaptionMessage(message) || isReservedClientId(message.client_id)
+          ? captionRetryTarget(
+              message,
+              findMediaForCaption(message, messagesRef.current),
+            )
+          : null;
+      if (captionTarget) {
+        const body = buildCaptionRetryBody(message as BetaMessage, captionTarget);
+        setMessages((current) => markOptimisticPending(current, message.id));
+        setThreadMessages((current) => markOptimisticPending(current, message.id));
+        void api
+          .sendMessage(message.chat_id, body)
+          .then(async (saved) => {
+            if (activeChatIdRef.current === message.chat_id) {
+              if (saved.id !== message.id) {
+                setMessages((current) => upsertMessage(current, saved));
+              }
+            }
+            try {
+              const context = await api.messageContext(message.id);
+              if (activeChatIdRef.current === message.chat_id) {
+                setMessages((current) =>
+                  upsertMessage(current, context.message),
+                );
+              }
+            } catch {
+              if (activeChatIdRef.current === message.chat_id) {
+                setMessages((current) =>
+                  upsertMessage(current, { ...message, status: "sent" }),
+                );
+              }
+            }
+          })
+          .catch(() => {
+            setMessages((current) =>
+              markOptimisticFailed(current, message.id),
+            );
+            setThreadMessages((current) =>
+              markOptimisticFailed(current, message.id),
+            );
+            pushToast({
+              message: t("composer.messageNotSent"),
+              tone: "error",
+            });
+          });
+        return;
+      }
+      if (!canRetryMessage(message)) {
+        pushToast({
+          message: "That message cannot be retried.",
+          tone: "error",
+        });
+        return;
+      }
+      const body = buildRetryBody(message as BetaMessage, {
+        newClientId: crypto.randomUUID(),
+      });
+      if (!body) {
         pushToast({ message: "That message has no retry data.", tone: "error" });
         return;
       }
       setMessages((current) => markOptimisticPending(current, message.id));
       setThreadMessages((current) => markOptimisticPending(current, message.id));
-      void deliver(message.id, item.chatId, item.body);
+      void deliver(message.id, message.chat_id, body);
     },
-    [deliver, pushToast],
+    [deliver, pushToast, t],
   );
 
   const saveEdit = useCallback(
@@ -673,10 +843,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     async (message: Message, forEveryone: boolean) => {
       if (isOptimisticId(message.id)) {
         outboxRef.current.delete(message.id);
+        const remaining = messagesRef.current.filter(
+          (item) => item.id !== message.id,
+        );
+        const latest = remaining.length > 0 ? sortMessages(remaining).at(-1) : null;
         setMessages((current) => current.filter((item) => item.id !== message.id));
         setThreadMessages((current) =>
           current.filter((item) => item.id !== message.id),
         );
+        setPreviews((current) => ({
+          ...current,
+          [message.chat_id]: latest ? messageSnippet(latest) : "",
+        }));
         pushToast({ message: "Unsent message discarded.", tone: "success" });
         return;
       }
@@ -920,6 +1098,62 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     [chatId],
   );
 
+  /**
+   * PATCH a per-chat notification level with an optimistic update, honest
+   * bridge-propagation hint and rollback on failure (unless a realtime update
+   * already superseded the optimistic state).
+   */
+  const changeNotificationLevel = useCallback(
+    async (chat: Chat, level: NotificationLevel): Promise<void> => {
+      const original = chatsRef.current.find((item) => item.id === chat.id) ?? chat;
+      const optimistic = withNotificationLevel(original, level);
+      const token = ++muteTokenRef.current;
+      muteRequestsRef.current.set(chat.id, { token, original, optimistic });
+      setChats((current) =>
+        current.map((item) => (item.id === chat.id ? optimistic : item)),
+      );
+      try {
+        const raw = await api.updateChat(chat.id, chatNotificationPatch(level));
+        const pending = muteRequestsRef.current.get(chat.id);
+        if (!pending || pending.token !== token) return;
+        muteRequestsRef.current.delete(chat.id);
+        const { mute_result, ...updated } = raw;
+        setChats((current) =>
+          current.map((item) =>
+            item.id === chat.id ? { ...item, ...updated } : item,
+          ),
+        );
+        const notice = planMuteResultNotice(level, mute_result ?? null);
+        if (notice) {
+          pushToast({
+            message: t(
+              notice.key,
+              notice.mode
+                ? { mode: t(notificationLevelLabelKey(notice.mode)) }
+                : undefined,
+            ),
+            tone: "info",
+          });
+        }
+      } catch (error) {
+        const pending = muteRequestsRef.current.get(chat.id);
+        if (!pending || pending.token !== token) return;
+        muteRequestsRef.current.delete(chat.id);
+        setChats((current) =>
+          current.map((item) => {
+            if (item.id !== chat.id) return item;
+            return (
+              rollbackNotificationLevel(item, pending.optimistic, pending.original) ??
+              item
+            );
+          }),
+        );
+        throw new Error(describeChatActionError(error));
+      }
+    },
+    [pushToast, t],
+  );
+
   const exportChat = useCallback(() => {
     if (!activeChat) return;
     const payload = {
@@ -1020,8 +1254,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           if (!isActive && message.direction === "incoming") {
             const chat = chatsRef.current.find((entry) => entry.id === message.chat_id);
             if (chat) {
+              const identity = {
+                username: user?.username ?? null,
+                ids: [user?.id ?? null],
+              };
               if (
-                !chat.muted &&
+                shouldNotifyInApp(chat, message, identity) &&
                 document.visibilityState === "visible" &&
                 shouldShowInAppNotification(
                   preferences,
@@ -1041,7 +1279,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
               // A short blip for the same event, also when the tab is in the
               // background (that is when a sound earns its place). The gate is
-              // pure and covers mute, mentions-only and the sound preference.
+              // pure and covers mute, mentions-only, snooze and the sound pref.
               if (
                 shouldPlayNotificationSound({
                   preferences,
@@ -1049,6 +1287,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                   message,
                   chat,
                   username: user?.username ?? null,
+                  identity,
                 })
               ) {
                 playNotificationSound();
@@ -1249,7 +1488,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             nowMs={nowMs}
             onRetry={() => void loadChats()}
             onOpenSearch={() => setPaletteOpen(true)}
-            onNewDirect={startDirect}
+            onChatStarted={addAndOpenChat}
+            onOpenChat={openChatById}
+            onSetNotificationLevel={changeNotificationLevel}
             onUnsnooze={unsnoozeChat}
             onOpenScheduled={() => setScheduledOpen(true)}
             className="w-full"
@@ -1350,6 +1591,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 account={activeAccount}
                 capabilities={activeCapabilities}
                 onUpdateChat={updateChat}
+                onSetNotificationLevel={changeNotificationLevel}
                 onExport={exportChat}
                 onSnooze={snoozeChat}
                 onUnsnooze={unsnoozeChat}

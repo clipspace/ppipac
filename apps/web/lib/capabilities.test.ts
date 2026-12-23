@@ -6,8 +6,10 @@ import {
   FALLBACK_CAPABILITIES,
   LOCAL_CAPABILITIES,
   LOCAL_DIRECT_CAPABILITIES,
+  canCreatePollInChat,
   capabilityLimitations,
   capabilityNotice,
+  pollCreationReadOnly,
   pollKindCopy,
   resolveCapabilities,
   resolveChatCapabilities,
@@ -193,5 +195,33 @@ describe("poll voting capability", () => {
     expect(supportsNativePollVoting("sms")).toBe(false);
     expect(supportsNativePollVoting("local")).toBe(false);
     expect(supportsNativePollVoting(null)).toBe(false);
+    const ig = { ...FALLBACK_CAPABILITIES.instagram, native_polls: true };
+    expect(supportsNativePollVoting("instagram", ig, true)).toBe(true);
+    expect(supportsNativePollVoting("instagram", ig, false)).toBe(false);
+  });
+});
+
+describe("poll creation capability", () => {
+  it("honours native_poll_create and the chat.native_polls flag", () => {
+    const whatsapp = FALLBACK_CAPABILITIES.whatsapp;
+    expect(canCreatePollInChat(whatsapp, true, "whatsapp")).toBe(true);
+    expect(
+      canCreatePollInChat(
+        { ...whatsapp, native_poll_create: false, local_polls: false },
+        true,
+        "whatsapp",
+      ),
+    ).toBe(false);
+    const ig = {
+      ...FALLBACK_CAPABILITIES.instagram,
+      native_polls: true,
+      native_poll_create: false,
+      local_polls: false,
+    };
+    expect(canCreatePollInChat(ig, true, "instagram")).toBe(false);
+    expect(pollCreationReadOnly(ig)).toBe(true);
+    expect(
+      canCreatePollInChat({ ...whatsapp, local_polls: true }, false, "whatsapp"),
+    ).toBe(true);
   });
 });

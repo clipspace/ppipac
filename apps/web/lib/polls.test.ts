@@ -250,6 +250,23 @@ describe("poll vote gate", () => {
     ).toBe(false);
   });
 
+  it("lets Instagram native polls vote only with native_polls and an account", () => {
+    const ig = { ...FALLBACK_CAPABILITIES.instagram, native_polls: true };
+    expect(
+      canVoteInPoll(poll({ native: true }), ig, "instagram", {
+        accountBacked: true,
+      }),
+    ).toBe(true);
+    expect(
+      canVoteInPoll(poll({ native: true }), ig, "instagram"),
+    ).toBe(false);
+    expect(
+      canVoteInPoll(poll({ native: true }), FALLBACK_CAPABILITIES.instagram, "instagram", {
+        accountBacked: true,
+      }),
+    ).toBe(false);
+  });
+
   it("closes the gate for closed, expired, already-voted and disabled polls", () => {
     expect(canVoteInPoll(poll({ closed: true }), wa, "whatsapp")).toBe(false);
     expect(

@@ -25,9 +25,18 @@ export function sortMessages(messages: Message[]): Message[] {
   });
 }
 
-/** Replace a message by id, or insert it in timestamp order. */
+/**
+ * Replace a message by id, or by `client_id` when it matches the optimistic
+ * row (HTTP response and WS echo carry the same client_id under a server id).
+ * Insert otherwise in timestamp order.
+ */
 export function upsertMessage(messages: Message[], message: Message): Message[] {
-  const index = messages.findIndex((item) => item.id === message.id);
+  let index = messages.findIndex((item) => item.id === message.id);
+  if (index === -1 && message.client_id) {
+    index = messages.findIndex(
+      (item) => item.client_id === message.client_id,
+    );
+  }
   if (index === -1) return sortMessages([...messages, message]);
   const next = [...messages];
   next[index] = message;
@@ -37,24 +46,46 @@ export function upsertMessage(messages: Message[], message: Message): Message[] 
 /**
  * Swap a local optimistic message for the stored one. If the WebSocket beat
  * the HTTP response, the stored message is already present, so the temp row is
- * simply dropped.
+ * simply dropped. Matching also uses `client_id` so a temp row cannot linger
+ * beside its saved echo.
  */
 export function replaceOptimistic(
   messages: Message[],
   temporaryId: string,
   saved: Message,
 ): Message[] {
-  const withoutTemp = messages.filter((item) => item.id !== temporaryId);
+  const temp = messages.find((item) => item.id === temporaryId);
+  const clientId = saved.client_id ?? temp?.client_id ?? null;
+  const withoutTemp = messages.filter((item) => {
+    if (item.id === temporaryId) return false;
+    if (clientId && isOptimisticId(item.id) && item.client_id === clientId) {
+      return false;
+    }
+    return true;
+  });
   if (withoutTemp.some((item) => item.id === saved.id)) return withoutTemp;
   return sortMessages([...withoutTemp, saved]);
+}
+
+/** Remove chats the server tombstoned (merged LID aliases, deleted accounts). */
+export function withoutDeletedChats<T extends { id: string }>(
+  chats: T[],
+  deletedIds: readonly string[] | null | undefined,
+): T[] {
+  if (!deletedIds || deletedIds.length === 0) return chats;
+  const removed = new Set(deletedIds);
+  return chats.filter((chat) => !removed.has(chat.id));
 }
 
 export function markOptimisticFailed(
   messages: Message[],
   temporaryId: string,
+  rawMetadata: Message["raw_metadata"] = null,
 ): Message[] {
   return messages.map((message) =>
-    message.id === temporaryId ? { ...message, status: "failed" } : message,
+    message.id === temporaryId
+      ? { ...message, status: "failed", raw_metadata: rawMetadata }
+      : message,
   );
 }
 

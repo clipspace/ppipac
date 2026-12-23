@@ -98,6 +98,40 @@ describe("shouldPlayNotificationSound", () => {
     ).toBe(true);
   });
 
+  it("follows chat notification levels and snooze", () => {
+    const now = Date.parse("2026-12-23T12:00:00Z");
+    const base = input();
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        chat: { muted: false, notification_level: "none" },
+        now,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        chat: { muted: false, notification_level: "mentions" },
+        now,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        message: { ...base.message, chat_id: "chat-other", direction: "incoming", text: "hey @ann" },
+        chat: { muted: false, notification_level: "mentions" },
+        now,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        chat: { muted: false, snoozed_until: "2026-12-23T12:10:00Z" },
+        now,
+      }),
+    ).toBe(false);
+  });
+
   it("does not treat a longer name or an email as a mention", () => {
     for (const text of ["ask @anna", "ann@example.com", "@annette"]) {
       expect(

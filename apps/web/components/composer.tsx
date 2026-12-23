@@ -2,13 +2,18 @@
 
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import type { MediaKind, Message } from "@ppipac/contracts";
+import type {
+  ChatParticipant,
+  MediaKind,
+  Message,
+} from "@ppipac/contracts";
 
 import { Button } from "@/components/ui/button";
 import { ScheduleMenu } from "@/components/schedule-menu";
@@ -30,7 +35,11 @@ import type {
   ChatSource,
   PollCreateRequest,
 } from "@/lib/beta";
-import { capabilityLimitations } from "@/lib/capabilities";
+import {
+  canCreatePollInChat,
+  capabilityLimitations,
+  pollCreationReadOnly,
+} from "@/lib/capabilities";
 import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { mediaKindForFile } from "@/lib/media";
@@ -43,6 +52,8 @@ export interface ComposerSendInput {
   replyTo: string | null;
   kind: MediaKind | null;
   threadId: string | null;
+  mentions?: string[];
+  mentionAll?: boolean;
   onProgress: (percent: number) => void;
 }
 
@@ -51,6 +62,10 @@ interface ComposerProps {
   chatTitle: string;
   capabilities: Capabilities;
   source: ChatSource;
+  /** Server-resolved `chat.native_polls`; null/undefined on older servers. */
+  nativePolls?: boolean | null;
+  participants?: ChatParticipant[];
+  mentionAll?: boolean;
   replyTo: Message | null;
   editing: Message | null;
   threadId?: string | null;
@@ -131,6 +146,9 @@ export function Composer({
   chatTitle,
   capabilities,
   source,
+  nativePolls = null,
+  participants = [],
+  mentionAll = false,
   replyTo,
   editing,
   threadId = null,
@@ -151,6 +169,9 @@ export function Composer({
   const [kindOverride, setKindOverride] = useState<MediaKind | null>(null);
   const [viewOnce, setViewOnce] = useState(false);
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const [mentionRefs, setMentionRefs] = useState<Record<string, string>>({});
+  const [mentionAllSelected, setMentionAllSelected] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pollOpen, setPollOpen] = useState(false);
@@ -204,7 +225,8 @@ export function Composer({
   const canAttachDocuments = capabilities.attachments;
   const canPoll =
     Boolean(onCreatePoll) &&
-    (capabilities.native_polls || capabilities.local_polls);
+    canCreatePollInChat(capabilities, nativePolls, source);
+  const pollsReadOnly = pollCreationReadOnly(capabilities);
   const limitations = capabilityLimitations(capabilities);
 
   const canSend =
@@ -214,8 +236,67 @@ export function Composer({
     capabilities.text &&
     (editing ? text.trim().length > 0 : text.trim().length > 0 || file !== null);
 
+  const mentionMatch = editing
+    ? null
+    : /(^|[^\w@])@([A-Za-z0-9_.-]*)$/.exec(text);
+  const mentionQuery = mentionMatch?.[2]?.toLowerCase() ?? null;
+  const mentionSuggestions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    return participants
+      .filter((participant) => {
+        const name = participant.name?.trim().toLowerCase() ?? "";
+        const id = participant.id.toLowerCase();
+        return (
+          mentionQuery === "" ||
+          name.includes(mentionQuery) ||
+          id.includes(mentionQuery)
+        );
+      })
+      .slice(0, 6);
+  }, [mentionQuery, participants]);
+  const showMentionAll =
+    mentionQuery !== null &&
+    mentionAll &&
+    (mentionQuery === "" || "all".startsWith(mentionQuery));
+  const showMentions =
+    mentionQuery !== null && (mentionSuggestions.length > 0 || showMentionAll);
+
+  function chooseMention(participant: ChatParticipant) {
+    const match = /(^|[^\w@])@([A-Za-z0-9_.-]*)$/.exec(text);
+    if (!match) return;
+    const prefix = match[1] ?? "";
+    const query = match[2] ?? "";
+    const start = text.length - query.length - 1;
+    const label = participant.name?.trim() || participant.id;
+    const nextText = `${text.slice(0, start)}${prefix}@${label} `;
+    setText(nextText);
+    setMentionRefs((current) => ({
+      ...current,
+      [participant.id]: label,
+    }));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function chooseMentionAll() {
+    const match = /(^|[^\w@])@([A-Za-z0-9_.-]*)$/.exec(text);
+    if (!match) return;
+    const prefix = match[1] ?? "";
+    const query = match[2] ?? "";
+    const start = text.length - query.length - 1;
+    setText(`${text.slice(0, start)}${prefix}@all `);
+    setMentionAllSelected(true);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function activeMentions(): string[] {
+    return Object.entries(mentionRefs)
+      .filter(([, name]) => text.includes(`@${name}`))
+      .map(([id]) => id);
+  }
+
   async function submit() {
-    if (!canSend) return;
+    if (!canSend || pendingRef.current) return;
+    pendingRef.current = true;
     const value = text.trim();
     setError(null);
 
@@ -231,6 +312,7 @@ export function Composer({
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : t("composer.editNotSaved"));
       } finally {
+        pendingRef.current = false;
         setPending(false);
       }
       return;
@@ -238,6 +320,9 @@ export function Composer({
 
     setPending(true);
     setProgress(file ? 0 : null);
+    const mentions = activeMentions();
+    const mentionAllValue =
+      mentionAllSelected && /(^|\s)@all(?=\s|$)/i.test(value);
     try {
       const accepted = await onSend({
         text: value,
@@ -246,6 +331,8 @@ export function Composer({
         replyTo: replyTo?.id ?? null,
         kind: kindOverride,
         threadId,
+        ...(mentions.length > 0 ? { mentions } : {}),
+        ...(mentionAllValue ? { mentionAll: true } : {}),
         onProgress: (percent) => setProgress(percent),
       });
       if (accepted) {
@@ -253,6 +340,8 @@ export function Composer({
         setFile(null);
         setKindOverride(null);
         setViewOnce(false);
+        setMentionRefs({});
+        setMentionAllSelected(false);
         setError(null);
         dirtyDraftRef.current = false;
         writeDraft(draftKey, "");
@@ -265,16 +354,21 @@ export function Composer({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.messageNotSent"));
     } finally {
+      pendingRef.current = false;
       setPending(false);
       setProgress(null);
     }
   }
 
   async function submitScheduled(at: Date) {
-    if (!onSchedule || !canSend) return;
+    if (!onSchedule || !canSend || pendingRef.current) return;
+    pendingRef.current = true;
     setPending(true);
     setProgress(file ? 0 : null);
     setError(null);
+    const mentions = activeMentions();
+    const mentionAllValue =
+      mentionAllSelected && /(^|\s)@all(?=\s|$)/i.test(text.trim());
     try {
       const accepted = await onSchedule(
         {
@@ -284,6 +378,8 @@ export function Composer({
           replyTo: replyTo?.id ?? null,
           kind: kindOverride,
           threadId,
+          ...(mentions.length > 0 ? { mentions } : {}),
+          ...(mentionAllValue ? { mentionAll: true } : {}),
           onProgress: (percent) => setProgress(percent),
         },
         at,
@@ -293,6 +389,8 @@ export function Composer({
         setFile(null);
         setKindOverride(null);
         setViewOnce(false);
+        setMentionRefs({});
+        setMentionAllSelected(false);
         dirtyDraftRef.current = false;
         writeDraft(draftKey, "");
         onCancelReply();
@@ -304,6 +402,7 @@ export function Composer({
         cause instanceof Error ? cause.message : t("composer.messageNotScheduled"),
       );
     } finally {
+      pendingRef.current = false;
       setPending(false);
       setProgress(null);
     }
@@ -605,6 +704,52 @@ export function Composer({
           </p>
         ) : null}
 
+        {showMentions ? (
+          <div
+            role="listbox"
+            aria-label={t("composer.mentions")}
+            className="relative"
+          >
+            <div className="absolute bottom-1 left-0 z-20 max-h-52 w-full overflow-y-auto border border-edge bg-paper-raised py-1 shadow-none">
+              {mentionSuggestions.map((participant) => (
+                <button
+                  key={participant.id}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => chooseMention(participant)}
+                  className="flex min-h-9 w-full items-center justify-between gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk"
+                >
+                  <span className="truncate">
+                    {participant.name?.trim() || participant.id}
+                  </span>
+                  {participant.phone_number ? (
+                    <span className="shrink-0 text-2xs text-moss">
+                      {participant.phone_number}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+              {showMentionAll ? (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={chooseMentionAll}
+                  className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs font-medium text-ink hover:bg-paper-sunk"
+                >
+                  @all
+                  <span className="text-2xs font-normal text-moss">
+                    {t("composer.mentionAll")}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         <div className="flex items-end gap-2 rounded-control focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
           <textarea
             ref={textareaRef}
@@ -773,6 +918,12 @@ export function Composer({
             <span className="text-2xs text-moss sm:hidden">Enter sends</span>
           </div>
         )}
+
+        {pollsReadOnly && !canPoll ? (
+          <p className="mt-1.5 text-2xs leading-5 text-moss">
+            {t("composer.pollsReadOnly")}
+          </p>
+        ) : null}
 
         {limitsOpen && limitations.length > 0 ? (
           <div className="mt-2 border-t border-rule pt-2 text-2xs leading-5 text-moss">

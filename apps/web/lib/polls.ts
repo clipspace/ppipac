@@ -228,18 +228,21 @@ export function isPollClosed(poll: Poll, now: Date = new Date()): boolean {
   return poll.closed === true || isPollExpired(poll, now);
 }
 
-export interface PollVoteGateOptions {
-  now?: Date;
-  voted?: boolean;
-  disabled?: boolean;
-}
-
 /**
  * Whether this device may cast a ballot right now. A native poll needs the
  * source to advertise `native_polls` *and* to be able to vote as the paired
- * account (see `supportsNativePollVoting`, i.e. WhatsApp). A local poll needs
- * `local_polls`. Closed, already-voted and disabled polls accept nothing.
+ * account (see `supportsNativePollVoting`). A local poll needs `local_polls`.
  */
+export interface PollVoteGateOptions {
+  now?: Date;
+  /** True when a voter already cast a ballot. */
+  voted?: boolean;
+  /** Disable voting while another action is pending. */
+  disabled?: boolean;
+  /** Whether a bridge account backs this chat (needed for IG native vote). */
+  accountBacked?: boolean;
+}
+
 export function canVoteInPoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
@@ -250,7 +253,8 @@ export function canVoteInPoll(
   if (isPollClosed(poll, options.now)) return false;
   if (poll.native) {
     return (
-      capabilities?.native_polls === true && supportsNativePollVoting(source)
+      capabilities?.native_polls === true &&
+      supportsNativePollVoting(source, capabilities, options.accountBacked === true)
     );
   }
   return capabilities?.local_polls === true;
