@@ -64,7 +64,6 @@ import {
 import { queryClient, queryKeys } from "@/lib/query";
 import { sourceMonogram } from "@/lib/source-brand";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
-import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { useOffline } from "@/lib/use-offline";
 import { colors, fonts } from "@/lib/theme";
@@ -115,7 +114,6 @@ const ContactAvatar = memo(function ContactAvatar({
 }: {
   contact: DirectoryContact;
 }) {
-  const autoDownload = useAutoDownloadAllowed();
   const url = rawAvatarUrl(contact);
   const colorKey = avatarColorKey(contact);
   if (contact.chat_id && sourceHasProfilePhotos(contact.source)) {
@@ -128,7 +126,7 @@ const ContactAvatar = memo(function ContactAvatar({
       />
     );
   }
-  if (url && autoDownload) {
+  if (url) {
     return (
       <InitialsAvatar
         title={contact.title}

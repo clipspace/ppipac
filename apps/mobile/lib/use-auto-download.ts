@@ -4,7 +4,7 @@
  * `expo-network` is loaded optionally (same pattern as the update Wi-Fi gate):
  * an older native binary that receives this JS over OTA reports `unknown`,
  * which blocks Wi-Fi-only downloads instead of sending them over cellular.
- * The network listener is shared by every mounted media/avatar component, so
+ * The network listener is shared by every mounted media/preview component, so
  * there is one subscription and no polling.
  */
 
@@ -175,7 +175,7 @@ export function useAutoDownloadPolicy(): AutoDownloadPolicy {
   return normalizeAutoDownload(preferences["media.auto_download"]);
 }
 
-/** Whether automatic thumbnails, previews and avatars may load right now. */
+/** Whether automatic thumbnails and link previews may load right now. */
 export function useAutoDownloadAllowed(): boolean {
   const policy = useAutoDownloadPolicy();
   const network = useNetworkSnapshot();

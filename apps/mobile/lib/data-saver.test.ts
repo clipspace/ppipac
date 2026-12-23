@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   autoDownloadAllowed,
   normalizeAutoDownload,
+  shouldAutoLoadAvatar,
   shouldAutoLoadLinkPreview,
   shouldAutoLoadMedia,
   shouldSaveIncomingToDevice,
@@ -45,6 +46,28 @@ describe("autoDownloadAllowed", () => {
     expect(autoDownloadAllowed("always", "cellular")).toBe(true);
     expect(autoDownloadAllowed("always", "unknown")).toBe(true);
     expect(autoDownloadAllowed("always", "offline")).toBe(false);
+  });
+});
+
+describe("shouldAutoLoadAvatar", () => {
+  it("always allows small profile photos regardless of policy or network", () => {
+    for (const policy of ["never", "wifi", "always"] as const) {
+      for (const network of [
+        "wifi",
+        "ethernet",
+        "cellular",
+        "vpn",
+        "bluetooth",
+        "other",
+        "unknown",
+        "offline",
+      ] as const) {
+        expect(
+          shouldAutoLoadAvatar(policy, network),
+          `${policy}/${network}`,
+        ).toBe(true);
+      }
+    }
   });
 });
 

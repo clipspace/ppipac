@@ -3,8 +3,10 @@
  *
  * `media.auto_download` is stored per account by the server, but the network
  * type lives only on this device. Keeping the policy + network combination
- * pure makes every gate (message thumbnails, media tab, avatars, link preview
- * images) use the same rule and lets tests pin it without React Native.
+ * pure makes every gate (message thumbnails, media tab, link preview images)
+ * use the same rule and lets tests pin it without React Native. Profile photos
+ * are essential UI (tiny 64/128px variants) and deliberately stay outside the
+ * gate: `shouldAutoLoadAvatar` is always true.
  */
 
 import type { UpdateNetwork } from "./update-network";
@@ -24,9 +26,9 @@ export function normalizeAutoDownload(value: unknown): AutoDownloadPolicy {
 }
 
 /**
- * Whether an automatic media request (thumbnail, avatar, preview image) may
- * run on this connection. `never` never spends data; `wifi` only spends
- * unmetered Wi-Fi/ethernet; `always` also spends mobile data except offline.
+ * Whether an automatic media request (thumbnail, preview image) may run on
+ * this connection. `never` never spends data; `wifi` only spends unmetered
+ * Wi-Fi/ethernet; `always` also spends mobile data except offline.
  * Unknown connection types count as not-Wi-Fi so a missing native module fails
  * safe instead of silently using cellular.
  */
@@ -38,6 +40,18 @@ export function autoDownloadAllowed(
   if (network === "offline") return false;
   if (policy === "always") return true;
   return network === "wifi" || network === "ethernet";
+}
+
+/**
+ * Avatars are small, essential UI. They always render regardless of the
+ * data-saver policy or connection type: expo-image serves cached copies from
+ * memory/disk immediately and fetches at most a 64/128px server variant.
+ */
+export function shouldAutoLoadAvatar(
+  _policy: AutoDownloadPolicy,
+  _network: UpdateNetwork,
+): boolean {
+  return true;
 }
 
 /** Inline media waits until its row is on screen unless the policy blocks it. */

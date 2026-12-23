@@ -19,7 +19,6 @@ import {
 } from "@/lib/avatars";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
 import type { BetaChat, ChatRow } from "@/lib/types";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 import { ClipPalAvatar } from "./clip-pal-avatar";
@@ -48,8 +47,10 @@ function Avatar({
   enlarge?: boolean;
 }) {
   const { t } = useI18n();
-  const autoDownload = useAutoDownloadAllowed();
-  const allowed = enabled && autoDownload;
+  // Avatars are tiny essential UI (`?s=64/128`): always render them, even on
+  // cellular or with auto-download off, so expo-image can show cached copies
+  // and fetch the small variant when needed.
+  const allowed = enabled;
   const viewer = useAvatarViewer();
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
@@ -65,8 +66,8 @@ function Avatar({
   // from false to true; a failed request for the old key must not stick. A
   // versioned URI (group membership/name/photo changed) is also a new
   // resource, so retry it immediately instead of inheriting the old failure.
-  // `allowed` also drops to false when the data-saver policy blocks automatic
-  // downloads on the current network, so no avatar request is made then.
+  // `allowed` only reflects whether the chat/sender source supports photos
+  // (or an explicit caller opt-out), never the media data-saver policy.
   const avatarIdentity = useRef({ cacheKey, uri });
   useEffect(() => {
     const previous = avatarIdentity.current;
