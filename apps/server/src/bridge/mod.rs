@@ -19,6 +19,11 @@ use crate::models::{Chat, NotificationLevel, Poll, Source};
 
 /// Every bridge call is bounded so a hung sidecar cannot pin an API request.
 pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sending media includes the server media fetch and the provider upload; the
+/// ordinary 10 s read timeout marked slow media sends failed while the bridge
+/// kept uploading and delivered them. Sends get a dedicated longer ceiling;
+/// unrelated commands keep [`BRIDGE_TIMEOUT`].
+pub const BRIDGE_SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// Starting an account can synchronise the provider inbox before it answers;
 /// Instagram's first start took 14–17 s in production, so it gets its own
 /// ceiling instead of the normal request timeout.
@@ -86,6 +91,11 @@ pub struct SendMessageRequest {
     /// expanded one. Omitted from the wire when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mention_all: bool,
+    /// Client-generated idempotency key. The bridge dedupes retries with the
+    /// same value and echoes it on the outbound message event so an echo can
+    /// be merged into the original row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -341,6 +351,9 @@ pub struct AccountSendRequest {
     /// expanded one. Omitted from the wire when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mention_all: bool,
+    /// Client-generated idempotency key for bridges that can dedupe sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -757,8 +770,12 @@ impl BridgeClient {
         user_id: Uuid,
         request: &SendMessageRequest,
     ) -> Result<SendResult, BridgeError> {
-        self.post(&self.session_path(user_id, "send"), request)
-            .await
+        self.post_with_timeout(
+            &self.session_path(user_id, "send"),
+            request,
+            BRIDGE_SEND_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn edit_message(
@@ -1072,8 +1089,12 @@ impl BridgeClient {
         account_id: Uuid,
         request: &AccountSendRequest,
     ) -> Result<SendResult, BridgeError> {
-        self.post(&self.account_path(account_id, "send"), request)
-            .await
+        self.post_with_timeout(
+            &self.account_path(account_id, "send"),
+            request,
+            BRIDGE_SEND_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn edit_account(
@@ -1804,6 +1825,31 @@ mod tests {
             message: Some(message.to_owned()),
         }
         .into()
+    }
+
+    #[test]
+    fn send_timeout_is_sixty_seconds_and_client_id_is_serialized() {
+        assert_eq!(BRIDGE_SEND_TIMEOUT, Duration::from_secs(60));
+        assert!(BRIDGE_SEND_TIMEOUT > BRIDGE_TIMEOUT);
+        let request = SendMessageRequest {
+            remote_id: "chat".to_owned(),
+            text: Some("hi".to_owned()),
+            reply_to_remote_id: None,
+            view_once: false,
+            media: None,
+            poll: None,
+            mentions: Vec::new(),
+            mention_all: false,
+            client_id: Some("client-1".to_owned()),
+        };
+        let wire = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(wire["client_id"], "client-1");
+        let no_key = SendMessageRequest {
+            client_id: None,
+            ..request
+        };
+        let wire = serde_json::to_value(&no_key).expect("serialize");
+        assert!(wire.get("client_id").is_none());
     }
 
     #[test]

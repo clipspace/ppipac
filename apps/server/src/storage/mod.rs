@@ -3078,16 +3078,14 @@ impl UserStorage {
     /// A unique violation is therefore no longer a 500 for a message that was
     /// in fact delivered.
     pub async fn set_remote_id(&self, id: Uuid, remote_id: &str) -> Result<Uuid, AppError> {
-        let pending = sqlx::query(
-            "SELECT chat_id, remote_id, media_id, timestamp FROM messages WHERE id = ?",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| AppError::not_found("message not found"))?;
+        let pending =
+            sqlx::query("SELECT chat_id, remote_id, timestamp FROM messages WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or_else(|| AppError::not_found("message not found"))?;
         let chat_id: String = pending.try_get("chat_id")?;
         let current: Option<String> = pending.try_get("remote_id")?;
-        let media_id: Option<String> = pending.try_get("media_id")?;
         let timestamp: i64 = pending.try_get("timestamp")?;
 
         match current.as_deref() {
@@ -3139,37 +3137,23 @@ impl UserStorage {
             }
             Err(error) if is_unique_violation(&error) => {
                 tracing::warn!(message_id = %id, %remote_id, "remote_id already owned — send/echo race");
-                let owner = sqlx::query(
-                    "SELECT id, media_id FROM messages WHERE chat_id = ? AND remote_id = ?",
-                )
-                .bind(&chat_id)
-                .bind(remote_id)
-                .fetch_optional(&self.pool)
-                .await?;
+                let owner =
+                    sqlx::query("SELECT id FROM messages WHERE chat_id = ? AND remote_id = ?")
+                        .bind(&chat_id)
+                        .bind(remote_id)
+                        .fetch_optional(&self.pool)
+                        .await?;
                 let Some(owner) = owner else {
                     // The winner was deleted between the UPDATE and this read.
                     return Err(AppError::conflict("message already exists"));
                 };
                 let owner_id: String = owner.try_get("id")?;
-                let owner_media: Option<String> = owner.try_get("media_id")?;
                 let owner_id = Uuid::parse_str(&owner_id).unwrap_or(id);
                 if owner_id == id {
                     return Ok(id);
                 }
-                if owner_media.is_none() {
-                    if let Some(media_id) = media_id.as_deref() {
-                        sqlx::query(
-                            "UPDATE messages SET media_id = ?, updated_at = ? \
-                             WHERE id = ? AND media_id IS NULL",
-                        )
-                        .bind(media_id)
-                        .bind(now_ms())
-                        .bind(owner_id.to_string())
-                        .execute(&self.pool)
-                        .await?;
-                        self.invalidate_chat_media();
-                    }
-                }
+                let placeholder = self.get_message(id).await?;
+                let owner_before = self.get_message(owner_id).await?;
                 // Only a placeholder (no id of its own) may be dropped; if the
                 // row changed under us, keep it and report the id we own.
                 let deleted =
@@ -3182,6 +3166,110 @@ impl UserStorage {
                     return Ok(id);
                 }
                 self.invalidate_chat_media();
+                if let (Some(placeholder), Some(owner_before)) = (placeholder, owner_before) {
+                    // The echo row that won the race belongs to the same send as
+                    // the optimistic placeholder. Preserve the sender's
+                    // identity and description so a retry by client_id still
+                    // finds the row and clients keep their optimistic bubble.
+                    if owner_before.media.is_none() {
+                        if let Some(media) = placeholder.media.as_ref() {
+                            sqlx::query(
+                                "UPDATE messages SET media_id = ?, updated_at = ? \
+                                 WHERE id = ? AND media_id IS NULL",
+                            )
+                            .bind(media.id.to_string())
+                            .bind(now_ms())
+                            .bind(owner_id.to_string())
+                            .execute(&self.pool)
+                            .await?;
+                            self.invalidate_chat_media();
+                        }
+                    }
+                    if owner_before.client_id.is_none() {
+                        if let Some(client_id) = placeholder.client_id.as_deref() {
+                            let result = sqlx::query(
+                                "UPDATE messages SET client_id = ?, updated_at = ? \
+                                 WHERE id = ? AND client_id IS NULL",
+                            )
+                            .bind(client_id)
+                            .bind(now_ms())
+                            .bind(owner_id.to_string())
+                            .execute(&self.pool)
+                            .await;
+                            if let Err(error) = result {
+                                if is_unique_violation(&error) {
+                                    tracing::warn!(
+                                        message_id = %id,
+                                        owner_id = %owner_id,
+                                        "could not copy client id onto echo owner"
+                                    );
+                                } else {
+                                    return Err(error.into());
+                                }
+                            }
+                        }
+                    }
+                    if owner_before.text.is_none() {
+                        if let Some(text) = placeholder.text.as_deref() {
+                            let (encrypted, flag) =
+                                self.encrypt_text("message.text", owner_id, Some(text))?;
+                            sqlx::query(
+                                "UPDATE messages SET text = ?, text_enc = ?, updated_at = ? \
+                                 WHERE id = ? AND text IS NULL",
+                            )
+                            .bind(encrypted.as_deref())
+                            .bind(flag)
+                            .bind(now_ms())
+                            .bind(owner_id.to_string())
+                            .execute(&self.pool)
+                            .await?;
+                        }
+                    }
+                    if owner_before.reply_to.is_none() {
+                        if let Some(reply_to) = placeholder.reply_to {
+                            sqlx::query(
+                                "UPDATE messages SET reply_to = ?, updated_at = ? \
+                                 WHERE id = ? AND reply_to IS NULL",
+                            )
+                            .bind(reply_to.to_string())
+                            .bind(now_ms())
+                            .bind(owner_id.to_string())
+                            .execute(&self.pool)
+                            .await?;
+                        }
+                    }
+                    if owner_before.mentions.is_empty() && !placeholder.mentions.is_empty() {
+                        self.set_message_mentions(owner_id, &placeholder.mentions)
+                            .await?;
+                    }
+                    if let Some(placeholder_meta) = placeholder.raw_metadata.as_ref() {
+                        let before_meta = owner_before
+                            .raw_metadata
+                            .clone()
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        let mut merged = before_meta.clone();
+                        let mut changed_metadata = false;
+                        if let Some(owner_map) = merged.as_object_mut() {
+                            if let Some(ph_map) = placeholder_meta.as_object() {
+                                for (key, value) in ph_map {
+                                    // `send_error` describes the placeholder's
+                                    // old failure; the owner is the delivered
+                                    // echo and must not inherit it.
+                                    if key == "send_error" {
+                                        continue;
+                                    }
+                                    if !owner_map.contains_key(key) {
+                                        owner_map.insert(key.clone(), value.clone());
+                                        changed_metadata = true;
+                                    }
+                                }
+                            }
+                        }
+                        if changed_metadata {
+                            self.set_raw_metadata(owner_id, &merged).await?;
+                        }
+                    }
+                }
                 // The placeholder was just inserted, so it can be the chat's
                 // newest row; point the denormalized ordering column at what is
                 // actually left rather than at a deleted timestamp.
@@ -3196,6 +3284,77 @@ impl UserStorage {
                 .execute(&self.pool)
                 .await?;
                 Ok(owner_id)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Copy the sender's idempotency key onto a row that lacks one (for
+    /// example an echo that landed before the send response). A collision with
+    /// another row is left alone; identity is best-effort, not worth dropping
+    /// a delivered message for.
+    pub async fn set_client_id(&self, id: Uuid, client_id: &str) -> Result<(), AppError> {
+        let result = sqlx::query(
+            "UPDATE messages SET client_id = ?, updated_at = ? \
+             WHERE id = ? AND (client_id IS NULL OR TRIM(client_id) = '')",
+        )
+        .bind(client_id)
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) if is_unique_violation(&error) => {
+                tracing::warn!(message_id = %id, "client id already owned by another row");
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Point an existing outgoing row at the network id carried by its echo.
+    ///
+    /// New remote ids are accepted when the row had none or was still
+    /// unconfirmed (`failed`/`pending`); a row already acknowledged keeps its
+    /// original id. Returns whether the remote id changed.
+    pub async fn reconcile_echo_remote_id(
+        &self,
+        id: Uuid,
+        remote_id: &str,
+    ) -> Result<bool, AppError> {
+        let row = sqlx::query("SELECT remote_id, status FROM messages WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let current: Option<String> = row.try_get("remote_id")?;
+        if current.as_deref() == Some(remote_id) {
+            return Ok(false);
+        }
+        let status: String = row.try_get("status")?;
+        let replace = current
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+            || matches!(status.as_str(), "failed" | "pending");
+        if !replace {
+            return Ok(false);
+        }
+        let result = sqlx::query("UPDATE messages SET remote_id = ?, updated_at = ? WHERE id = ?")
+            .bind(remote_id)
+            .bind(now_ms())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await;
+        match result {
+            Ok(_) => Ok(true),
+            Err(error) if is_unique_violation(&error) => {
+                tracing::warn!(
+                    message_id = %id,
+                    %remote_id,
+                    "echo remote id already owned by another row"
+                );
+                Ok(false)
             }
             Err(error) => Err(error.into()),
         }
@@ -3321,9 +3480,15 @@ impl UserStorage {
     /// Returns `true` only for the caller that performed the transition; a
     /// concurrent retry gets `false` and must return the existing row without
     /// sending it through the bridge a second time.
+    ///
+    /// A failed row that already has a bridge remote id was dispatched: it is
+    /// reconciled to `sent` (and its false `send_error` cleared) instead of
+    /// being claimed for a resend. This makes every retry path idempotent even
+    /// when a delayed receipt or a relaxed expiry marked the row failed.
     pub async fn claim_failed_retry(&self, id: Uuid) -> Result<bool, AppError> {
         let result = sqlx::query(
-            "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+            "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND status = ? \
+             AND (remote_id IS NULL OR TRIM(remote_id) = '')",
         )
         .bind(DeliveryStatus::Pending.as_str())
         .bind(now_ms())
@@ -3331,7 +3496,52 @@ impl UserStorage {
         .bind(DeliveryStatus::Failed.as_str())
         .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() > 0)
+        if result.rows_affected() > 0 {
+            return Ok(true);
+        }
+        let row = sqlx::query("SELECT status, remote_id FROM messages WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let status: String = row.try_get("status")?;
+        let remote_id: Option<String> = row.try_get("remote_id")?;
+        let dispatched = remote_id.is_some_and(|value| !value.trim().is_empty());
+        if status == DeliveryStatus::Failed.as_str() && dispatched {
+            sqlx::query(
+                "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+            )
+            .bind(DeliveryStatus::Sent.as_str())
+            .bind(now_ms())
+            .bind(id.to_string())
+            .bind(DeliveryStatus::Failed.as_str())
+            .execute(&self.pool)
+            .await?;
+            self.clear_send_error_metadata(id).await?;
+        }
+        Ok(false)
+    }
+
+    async fn clear_send_error_metadata(&self, id: Uuid) -> Result<(), AppError> {
+        let Some(message) = self.get_message(id).await? else {
+            return Ok(());
+        };
+        let Some(metadata) = message.raw_metadata.as_ref() else {
+            return Ok(());
+        };
+        let Some(object) = metadata.as_object() else {
+            return Ok(());
+        };
+        if !object.contains_key("send_error") {
+            return Ok(());
+        }
+        let mut cleaned = metadata.clone();
+        if let Some(map) = cleaned.as_object_mut() {
+            map.remove("send_error");
+        }
+        self.set_raw_metadata(id, &cleaned).await
     }
 
     /// Move a message's delivery status forward, never back.
@@ -3370,18 +3580,20 @@ impl UserStorage {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Fail outgoing messages that have waited for a receipt since before
-    /// `cutoff_ms`.
+    /// Fail outgoing messages that waited for a bridge response since before
+    /// `cutoff_ms` and never received a bridge id.
     ///
-    /// A bridge id only proves the send left this device; WhatsApp's receipt is
-    /// what proves it arrived. A late receipt may still promote `failed` back to
-    /// `sent`/`delivered` (see [`Self::promote_status`]), so this is not
-    /// terminal.
+    /// A row with a non-null `remote_id` was dispatched: WhatsApp receipts are
+    /// often delayed or absent for media and group sends, so it must never turn
+    /// into a retryable "Not sent" failure. Such rows are settled separately by
+    /// [`Self::promote_dispatched_outgoing`]. Only rows with no bridge id can
+    /// expire, and they carry a distinct `send_error.code = "unconfirmed"` so
+    /// clients can tell an unanswered send from a rejected one.
     pub async fn expire_pending_outgoing(&self, cutoff_ms: i64) -> Result<Vec<Uuid>, AppError> {
         let rows = sqlx::query(
             "UPDATE messages SET status = 'failed', updated_at = ? \
              WHERE direction = 'outgoing' AND status = 'pending' AND source <> 'sms' \
-               AND timestamp < ? \
+               AND (remote_id IS NULL OR TRIM(remote_id) = '') AND timestamp < ? \
              RETURNING id",
         )
         .bind(now_ms())
@@ -3394,6 +3606,55 @@ impl UserStorage {
             if let Ok(id) = Uuid::parse_str(&id) {
                 ids.push(id);
             }
+        }
+        let at = chrono::Utc::now().to_rfc3339();
+        for id in &ids {
+            let Some(message) = self.get_message(*id).await? else {
+                continue;
+            };
+            let mut metadata = message
+                .raw_metadata
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(object) = metadata.as_object_mut() {
+                object.insert(
+                    "send_error".to_owned(),
+                    serde_json::json!({
+                        "code": "unconfirmed",
+                        "message": "no send response from the bridge",
+                        "at": at,
+                    }),
+                );
+            }
+            self.set_raw_metadata(*id, &metadata).await?;
+        }
+        Ok(ids)
+    }
+
+    /// Settle outgoing messages that have a bridge id but no receipt yet.
+    ///
+    /// They were dispatched, so after the ack window they become `sent` rather
+    /// than failed; a later receipt can still promote them to delivered/read.
+    pub async fn promote_dispatched_outgoing(&self, cutoff_ms: i64) -> Result<Vec<Uuid>, AppError> {
+        let rows = sqlx::query(
+            "UPDATE messages SET status = 'sent', updated_at = ? \
+             WHERE direction = 'outgoing' AND status = 'pending' AND source <> 'sms' \
+               AND remote_id IS NOT NULL AND TRIM(remote_id) <> '' AND timestamp < ? \
+             RETURNING id",
+        )
+        .bind(now_ms())
+        .bind(cutoff_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                ids.push(id);
+            }
+        }
+        for id in &ids {
+            self.clear_send_error_metadata(*id).await?;
         }
         Ok(ids)
     }
@@ -9642,6 +9903,157 @@ mod tests {
                 .expect("id")
                 .as_deref(),
             Some("wa-first")
+        );
+    }
+
+    #[tokio::test]
+    async fn set_remote_id_copies_placeholder_identity_and_media_to_echo_owner() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-echo-copy", "Echo Copy").await;
+        let media = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("photo.png".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: false,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                b"photo",
+            )
+            .await
+            .expect("media");
+        let echo = storage
+            .insert_message(NewMessage {
+                client_id: None,
+                remote_id: Some("wa-owner".to_owned()),
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Sent,
+                text: None,
+                media_id: None,
+                raw_metadata: Some(serde_json::json!({
+                    "source": "baileys",
+                    "content_type": "imageMessage",
+                })),
+                ..new_message(chat.id, "", 1_000)
+            })
+            .await
+            .expect("echo");
+        let placeholder = storage
+            .insert_message(NewMessage {
+                client_id: Some("client-key".to_owned()),
+                remote_id: None,
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Pending,
+                kind: MessageKind::Image,
+                text: Some("caption".to_owned()),
+                media_id: Some(media.id),
+                raw_metadata: Some(serde_json::json!({
+                    "media_group_id": "group-1",
+                    "media_group_role": "media",
+                    "send_error": {"code": "unconfirmed", "message": "x", "at": "now"},
+                })),
+                ..new_message(chat.id, "", 2_000)
+            })
+            .await
+            .expect("placeholder");
+        let owner = storage
+            .set_remote_id(placeholder.id, "wa-owner")
+            .await
+            .expect("merge");
+        assert_eq!(owner, echo.id);
+        assert!(storage
+            .get_message(placeholder.id)
+            .await
+            .expect("lookup")
+            .is_none());
+        let merged = storage
+            .get_message(echo.id)
+            .await
+            .expect("read")
+            .expect("owner");
+        assert_eq!(merged.client_id.as_deref(), Some("client-key"));
+        assert_eq!(merged.text.as_deref(), Some("caption"));
+        assert_eq!(merged.media.as_ref().map(|media| media.id), Some(media.id));
+        let metadata = merged.raw_metadata.expect("metadata");
+        assert_eq!(metadata["media_group_id"], "group-1");
+        assert_eq!(metadata["media_group_role"], "media");
+        assert_eq!(metadata["source"], "baileys");
+        assert!(metadata.get("send_error").is_none());
+    }
+
+    #[tokio::test]
+    async fn claim_failed_retry_reconciles_dispatched_rows_instead_of_resending() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-claim", "Claim").await;
+        let dispatched = storage
+            .insert_message(NewMessage {
+                client_id: Some("c-done".to_owned()),
+                remote_id: Some("wa-done".to_owned()),
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Failed,
+                raw_metadata: Some(serde_json::json!({
+                    "send_error": {"code": "unconfirmed", "message": "x", "at": "now"},
+                })),
+                ..new_message(chat.id, "sent", 1_000)
+            })
+            .await
+            .expect("dispatched");
+        assert!(!storage
+            .claim_failed_retry(dispatched.id)
+            .await
+            .expect("claim"));
+        let reconciled = storage
+            .get_message(dispatched.id)
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(reconciled.status, DeliveryStatus::Sent);
+        assert!(reconciled
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("send_error"))
+            .is_none());
+        assert_eq!(
+            storage
+                .get_remote_id(dispatched.id)
+                .await
+                .expect("remote")
+                .as_deref(),
+            Some("wa-done")
+        );
+
+        let unsent = storage
+            .insert_message(NewMessage {
+                client_id: Some("c-retry".to_owned()),
+                remote_id: None,
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Failed,
+                ..new_message(chat.id, "not sent", 2_000)
+            })
+            .await
+            .expect("unsent");
+        assert!(storage
+            .claim_failed_retry(unsent.id)
+            .await
+            .expect("claim unsent"));
+        assert_eq!(
+            storage
+                .get_message(unsent.id)
+                .await
+                .expect("read")
+                .expect("row")
+                .status,
+            DeliveryStatus::Pending
         );
     }
 

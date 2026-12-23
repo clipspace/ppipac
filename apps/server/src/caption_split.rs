@@ -232,6 +232,7 @@ pub(crate) async fn send_caption_message(
             thread_id: None,
             mentions: mention_jids,
             mention_all,
+            client_id: caption.client_id.clone(),
         };
         context.bridge.send_account(account.id, &request).await
     } else if let Some(remote_id) = context.chat.remote_id.as_deref() {
@@ -244,6 +245,7 @@ pub(crate) async fn send_caption_message(
             poll: None,
             mentions: mention_jids,
             mention_all,
+            client_id: caption.client_id.clone(),
         };
         context.bridge.send_message(context.user_id, &request).await
     } else {

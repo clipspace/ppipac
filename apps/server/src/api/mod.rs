@@ -5809,6 +5809,12 @@ async fn resume_linked_caption_for_media(
         return Ok(None);
     }
     if !storage.claim_failed_retry(existing.id).await? {
+        // Another caller owns the retry, or the caption already had a remote
+        // id and was reconciled to sent instead of resent.
+        let current = load_message(storage, existing.id).await?;
+        if existing.status == DeliveryStatus::Failed && current.status != DeliveryStatus::Failed {
+            broadcast_message(state, user.id, "message.updated", &current);
+        }
         return Ok(None);
     }
     let claimed = load_message(storage, existing.id).await?;
@@ -5966,12 +5972,24 @@ async fn send_message(
         }
         // A retry of a send already accepted (for example a timeout where the
         // HTTP response was lost) must return the original row, never a
-        // duplicate message or a second bridge send. A failed row is the
-        // exception: the retry takes ownership and resends it.
-        if let Some(existing) = storage
+        // duplicate message or a second bridge send. A failed row that already
+        // has a bridge remote id was dispatched too: reconcile it instead of
+        // resending. Only a failed row with no remote id may take ownership.
+        if let Some(mut existing) = storage
             .find_message_by_client_id(chat.id, client_id)
             .await?
         {
+            if existing.status == DeliveryStatus::Failed
+                && storage.get_remote_id(existing.id).await?.is_some()
+            {
+                // `claim_failed_retry` refuses to resend a dispatched row and
+                // clears the false failure; reload and broadcast the recovery.
+                let _ = storage.claim_failed_retry(existing.id).await?;
+                existing = load_message(&storage, existing.id).await?;
+                if existing.status != DeliveryStatus::Failed {
+                    broadcast_message(&state, session.user.id, "message.updated", &existing);
+                }
+            }
             if existing.status != DeliveryStatus::Failed {
                 if crate::caption_split::is_linked_media(&existing) {
                     // Only a media row whose bridge send already finished may
@@ -6177,8 +6195,13 @@ async fn send_message(
         if storage.claim_failed_retry(existing.id).await? {
             load_message(&storage, existing.id).await?
         } else {
-            // Another retry already took ownership; return its current state.
+            // Another retry already took ownership (or reconciled a row that
+            // already had a remote id); return its current state.
             let current = load_message(&storage, existing.id).await?;
+            if existing.status == DeliveryStatus::Failed && current.status != DeliveryStatus::Failed
+            {
+                broadcast_message(&state, session.user.id, "message.updated", &current);
+            }
             return Ok((StatusCode::CREATED, Json(current)));
         }
     } else {
@@ -6216,6 +6239,9 @@ async fn send_message(
             }
             if !storage.claim_failed_retry(message.id).await? {
                 let current = load_message(&storage, message.id).await?;
+                if current.status != DeliveryStatus::Failed {
+                    broadcast_message(&state, session.user.id, "message.updated", &current);
+                }
                 return Ok((StatusCode::CREATED, Json(current)));
             }
             load_message(&storage, message.id).await?
@@ -6330,6 +6356,7 @@ async fn send_message(
             thread_id: thread_id.clone(),
             mentions: media_mentions.clone(),
             mention_all: media_mention_all,
+            client_id: message.client_id.clone(),
         };
         state
             .bridge_for(account.source)
@@ -6345,6 +6372,7 @@ async fn send_message(
             poll: poll_payload,
             mentions: media_mentions,
             mention_all: media_mention_all,
+            client_id: message.client_id.clone(),
         };
         state.bridge.send_message(session.user.id, &request).await
     } else {
@@ -9085,6 +9113,7 @@ async fn create_chat_poll(
             thread_id: None,
             mentions: Vec::new(),
             mention_all: false,
+            client_id: message.client_id.clone(),
         };
         state
             .bridge_for(source)
@@ -9100,6 +9129,7 @@ async fn create_chat_poll(
             poll: poll.native.then(|| poll.clone()),
             mentions: Vec::new(),
             mention_all: false,
+            client_id: message.client_id.clone(),
         };
         state.bridge.send_message(session.user.id, &request).await
     } else {
@@ -10417,6 +10447,7 @@ async fn forward_message(
                 thread_id: None,
                 mentions: Vec::new(),
                 mention_all: false,
+                client_id: message.client_id.clone(),
             };
             state
                 .bridge_for(source)
@@ -10432,6 +10463,7 @@ async fn forward_message(
                 poll: None,
                 mentions: Vec::new(),
                 mention_all: false,
+                client_id: message.client_id.clone(),
             };
             state.bridge.send_message(session.user.id, &request).await
         } else {
@@ -12687,6 +12719,9 @@ struct BridgeMessage {
     /// Bridge-native mentions, when the source reports them (bridge-chat).
     #[serde(default)]
     mentions: Option<Vec<BridgeMention>>,
+    /// Sender idempotency key echoed back for own outbound messages.
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -13564,10 +13599,34 @@ async fn handle_bridge_message(
         return Ok(());
     }
 
-    if let Some(existing) = storage
+    let event_client_id = event
+        .message
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            event
+                .raw_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("client_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        });
+
+    if let Some(mut existing) = storage
         .find_message_by_remote_id(chat.id, &event.message.remote_id)
         .await?
     {
+        if existing.client_id.is_none() {
+            if let Some(client_id) = event_client_id.as_deref() {
+                storage.set_client_id(existing.id, client_id).await?;
+                existing = load_message(storage, existing.id).await?;
+            }
+        }
         // A history replay or a retried pending event can carry media for a
         // message that was first stored while the upload failed. Upgrade the
         // existing row instead of dropping the bytes.
@@ -13613,14 +13672,90 @@ async fn handle_bridge_message(
         }
         // A replay or a second device can carry a fresher delivery status than
         // the first copy. Promote forward only, so a `pending` echo of our own
-        // send never erases a `read` recorded from a receipt.
-        if let Some(status) = event.message.status {
-            if storage.promote_status(existing.id, status).await? {
-                let updated = load_message(storage, existing.id).await?;
-                broadcast_message(state, user_id, "message.updated", &updated);
+        // send never erases a `read` recorded from a receipt. An own echo of a
+        // row falsely marked failed (expired or timed out) recovers it.
+        let was_failed = existing.status == DeliveryStatus::Failed;
+        let echo_status = event.message.status.unwrap_or_else(|| {
+            if event.message.direction == Direction::Incoming {
+                DeliveryStatus::Delivered
+            } else {
+                DeliveryStatus::Sent
             }
+        });
+        let effective_status = if was_failed && echo_status == DeliveryStatus::Pending {
+            DeliveryStatus::Sent
+        } else {
+            echo_status
+        };
+        let mut changed = storage
+            .promote_status(existing.id, effective_status)
+            .await?;
+        if was_failed && effective_status != DeliveryStatus::Failed {
+            clear_send_error(storage, existing.id).await?;
+            changed = true;
+        }
+        if changed {
+            let updated = load_message(storage, existing.id).await?;
+            broadcast_message(state, user_id, "message.updated", &updated);
         }
         return Ok(());
+    }
+
+    // The bridge echoes our own outbound message with the sender's client_id
+    // when it has one. Merge it into the optimistic/failed row instead of
+    // inserting a second bubble (the duplicate-photo bug when a slow media
+    // send timed out and later delivered).
+    if let Some(client_id) = event_client_id.as_deref() {
+        if let Some(existing) = storage
+            .find_message_by_client_id(chat.id, client_id)
+            .await?
+        {
+            if existing.direction == Direction::Outgoing {
+                let remote_changed = storage
+                    .reconcile_echo_remote_id(existing.id, &event.message.remote_id)
+                    .await?;
+                let mut media_changed = false;
+                if let Some(media) = event.message.media.as_ref() {
+                    if existing.media.is_none() {
+                        if storage.get_media(media.id).await?.is_none() {
+                            return Err(AppError::bad_request("message references unknown media"));
+                        }
+                        storage.set_message_media(existing.id, media.id).await?;
+                        media_changed = true;
+                    } else {
+                        // The echo downloads a second copy of the same bytes;
+                        // release it once the original row keeps its media.
+                        let _ = storage.delete_unreferenced_media(media.id).await;
+                    }
+                }
+                let was_failed = existing.status == DeliveryStatus::Failed;
+                let echo_status = event.message.status.unwrap_or_else(|| {
+                    if event.message.direction == Direction::Incoming {
+                        DeliveryStatus::Delivered
+                    } else {
+                        DeliveryStatus::Sent
+                    }
+                });
+                let effective_status = if was_failed && echo_status == DeliveryStatus::Pending {
+                    DeliveryStatus::Sent
+                } else {
+                    echo_status
+                };
+                let mut changed = storage
+                    .promote_status(existing.id, effective_status)
+                    .await?;
+                if was_failed && effective_status != DeliveryStatus::Failed {
+                    clear_send_error(storage, existing.id).await?;
+                    changed = true;
+                }
+                let updated = load_message(storage, existing.id).await?;
+                index_message(state, user_id, storage, &updated).await;
+                if changed || remote_changed || media_changed {
+                    broadcast_message(state, user_id, "message.updated", &updated);
+                }
+                return Ok(());
+            }
+        }
     }
 
     let reply_to = match event.message.reply_to_remote_id.as_deref() {
@@ -13687,7 +13822,7 @@ async fn handle_bridge_message(
     let message_timestamp = parse_timestamp(&event.message.timestamp);
     let mut message = storage
         .insert_message(NewMessage {
-            client_id: None,
+            client_id: event_client_id,
             id: None,
             chat_id: chat.id,
             remote_id: Some(event.message.remote_id.clone()),
@@ -19906,6 +20041,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retrying_a_failed_client_id_with_remote_id_reconciles_without_resend() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-dispatched").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let failed = storage
+            .insert_message(NewMessage {
+                client_id: Some("dispatch-1".to_owned()),
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-already-dispatched".to_owned()),
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Text,
+                text: Some("once".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Failed,
+                raw_metadata: Some(json!({
+                    "send_error": {
+                        "code": "bridge_unavailable",
+                        "message": "the bridge could not be reached",
+                        "at": "2026-12-02T18:00:00Z"
+                    }
+                })),
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("failed row");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "dispatch-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], failed.id.to_string());
+        assert_eq!(retried["status"], "sent", "{retried}");
+        assert!(
+            retried["raw_metadata"].get("send_error").is_none(),
+            "{retried}"
+        );
+        assert_eq!(
+            storage
+                .get_remote_id(failed.id)
+                .await
+                .expect("remote id")
+                .as_deref(),
+            Some("wa-already-dispatched")
+        );
+        let sends = captured.lock().expect("capture lock").clone();
+        assert!(
+            sends.is_empty(),
+            "must not resend a dispatched row: {sends:?}"
+        );
+        let (_, page) = server.json(get_request(&url, &token)).await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn echo_with_client_id_reconciles_failed_row_without_duplicate() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "echo-reconcile").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "120363-echo@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Echo Group".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let failed = storage
+            .insert_message(NewMessage {
+                client_id: Some("echo-cid".to_owned()),
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-old-remote".to_owned()),
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Image,
+                text: Some("caption".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Failed,
+                raw_metadata: Some(json!({
+                    "send_error": {
+                        "code": "bridge_unavailable",
+                        "message": "timeout",
+                        "at": "2026-12-02T18:00:00Z"
+                    }
+                })),
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("failed row");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-echo-reconcile",
+                json!({
+                    "chat": {"remote_id": remote, "title": "Echo Group", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-new-remote",
+                        "sender_remote_id": "420123@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": recent_timestamp(),
+                        "direction": "outgoing",
+                        "kind": "image",
+                        "text": "caption",
+                        "view_once": false,
+                        "status": "delivered",
+                        "client_id": "echo-cid"
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let page = storage
+            .list_messages(chat.id, None, 10, false, None)
+            .await
+            .expect("rows");
+        assert_eq!(
+            page.messages.len(),
+            1,
+            "echo must not insert a duplicate row"
+        );
+        assert_eq!(page.messages[0].id, failed.id);
+        assert_eq!(page.messages[0].status, DeliveryStatus::Delivered);
+        assert!(page.messages[0]
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("send_error"))
+            .is_none());
+        assert_eq!(
+            storage
+                .get_remote_id(failed.id)
+                .await
+                .expect("remote id")
+                .as_deref(),
+            Some("wa-new-remote")
+        );
+    }
+
+    #[tokio::test]
     async fn retrying_a_sent_client_id_does_not_resend() {
         let (bridge_url, captured) = mock_bridge_capturing_send().await;
         let server = TestServer::with_config(|config| {
@@ -20014,11 +20334,11 @@ mod tests {
             .expect("storage");
         let chat = seed_chat(&storage, "Erin").await;
 
-        let pending = |remote_id: &str| NewMessage {
+        let pending = |remote_id: Option<&str>| NewMessage {
             client_id: None,
             id: None,
             chat_id: chat.id,
-            remote_id: Some(remote_id.to_owned()),
+            remote_id: remote_id.map(str::to_owned),
             sender_id: Some(user.id.to_string()),
             sender_name: Some(user.username.clone()),
             sender_avatar: None,
@@ -20039,7 +20359,7 @@ mod tests {
 
         // A bridge id alone leaves it pending ...
         let acked = storage
-            .insert_message(pending("remote-acked"))
+            .insert_message(pending(Some("remote-acked")))
             .await
             .expect("message");
         let row = storage
@@ -20060,9 +20380,16 @@ mod tests {
             .expect("row");
         assert_eq!(row.status, DeliveryStatus::Sent);
 
-        // A second send gets no receipt, so a cutoff past it fails the row.
+        // A row with a bridge id but no receipt is dispatched, not failed: it
+        // settles to sent and never becomes a resendable failure.
+        let dispatched = storage
+            .insert_message(pending(Some("remote-dispatched")))
+            .await
+            .expect("message");
+        // A send whose bridge call never returned an id is the only one that
+        // can expire, and it carries a distinct unconfirmed error.
         let unacked = storage
-            .insert_message(pending("remote-unacked"))
+            .insert_message(pending(None))
             .await
             .expect("message");
         assert_eq!(
@@ -20078,6 +20405,29 @@ mod tests {
             .expect("get")
             .expect("row");
         assert_eq!(row.status, DeliveryStatus::Failed);
+        assert_eq!(
+            row.raw_metadata.as_ref().expect("metadata")["send_error"]["code"],
+            "unconfirmed"
+        );
+        let row = storage
+            .get_message(dispatched.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_ne!(row.status, DeliveryStatus::Failed);
+        assert_eq!(
+            storage
+                .promote_dispatched_outgoing(i64::MAX)
+                .await
+                .expect("settle"),
+            vec![dispatched.id]
+        );
+        let row = storage
+            .get_message(dispatched.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Sent);
     }
 
     /// Reading elsewhere (phone, `WhatsApp` Web) clears the badge here, but the

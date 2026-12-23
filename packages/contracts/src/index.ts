@@ -1231,9 +1231,10 @@ export interface MessageRawMetadata {
   /** Local message id of the media row this caption row belongs to. */
   caption_of?: string;
   /**
-   * Structured bridge rejection for a failed send. `code` is the bridge error
-   * code (or `http_<status>`), `message` is a short human-readable detail and
-   * `at` is an RFC 3339 timestamp. Cleared when a retry succeeds.
+   * Structured send failure detail. `code` is the bridge error code (or
+   * `http_<status>`), `unconfirmed` when the bridge never returned a response
+   * for the send, `message` is a short human-readable detail and `at` is an
+   * RFC 3339 timestamp. Cleared when an echo/receipt or retry reconciles it.
    */
   send_error?: {
     code: string;

@@ -780,6 +780,7 @@ impl RuleEngine {
                             thread_id: None,
                             mentions: Vec::new(),
                             mention_all: false,
+                            client_id: copy.client_id.clone(),
                         },
                     )
                     .await
@@ -797,6 +798,7 @@ impl RuleEngine {
                             poll: None,
                             mentions: Vec::new(),
                             mention_all: false,
+                            client_id: copy.client_id.clone(),
                         },
                     )
                     .await

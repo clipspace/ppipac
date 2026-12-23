@@ -28,9 +28,11 @@ use crate::storage::UserStorage;
 
 /// Claims older than this are assumed to belong to a dead process.
 pub const STALE_CLAIM_MS: i64 = 5 * 60 * 1000;
-/// How long an outgoing message may wait for a WhatsApp receipt before it is
-/// shown as failed. The bridge id is not an ack.
-const ACK_TIMEOUT_MS: i64 = 60 * 1000;
+/// How long an outgoing message that never got a bridge id may wait before it
+/// is shown as failed. Rows that did get a bridge id are settled as `sent`
+/// after this window; delayed receipts still promote them later. Kept above
+/// the 60 s media send timeout so an in-flight upload is not expired early.
+const ACK_TIMEOUT_MS: i64 = 120 * 1000;
 /// How long a row parked by a locked vault waits before being retried.
 const LOCKED_RETRY_MS: i64 = 30 * 1000;
 const CLAIM_BATCH: u32 = 32;
@@ -140,8 +142,9 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
 ///
 /// Opens each user's storage the same way [`process`] does and skips a locked
 /// encrypted vault: there is nothing to read or write for it, and parking is
-/// for queued sends only. Every changed row is broadcast so an open client
-/// replaces the optimistic tick with "Not sent".
+/// for queued sends only. Every changed row is broadcast: rows that never got
+/// a bridge id become "Not sent" with `unconfirmed`; rows that did get one but
+/// have no receipt yet settle to "sent" instead of flipping failed.
 async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
     let cutoff = now.saturating_sub(ACK_TIMEOUT_MS);
     for user in state.db.list_users().await? {
@@ -157,6 +160,11 @@ async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
             None => state.storage.open_plain(&user).await?,
         };
         for id in storage.expire_pending_outgoing(cutoff).await? {
+            if let Some(message) = storage.get_message(id).await? {
+                crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            }
+        }
+        for id in storage.promote_dispatched_outgoing(cutoff).await? {
             if let Some(message) = storage.get_message(id).await? {
                 crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
             }
@@ -312,9 +320,16 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     // remote id is the only safe retry; a split caption half may still be
     // missing or failed and is resumed here without resending the media.
     let remote_id_known = storage.get_remote_id(message.id).await?.is_some();
-    if message.status == DeliveryStatus::Sent
-        || (message.status != DeliveryStatus::Failed && remote_id_known)
-    {
+    if message.status == DeliveryStatus::Failed && remote_id_known {
+        // A dispatched send must never be resent by a scheduled retry; clear
+        // the false failure and finish with the existing remote id.
+        let _ = storage.claim_failed_retry(message.id).await?;
+    }
+    let message = storage
+        .get_message(message.id)
+        .await?
+        .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
+    if message.status == DeliveryStatus::Sent || remote_id_known {
         if let Some(caption_text) = split_caption.clone() {
             if ensure_scheduled_caption(
                 state,
@@ -383,6 +398,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     thread_id: claim.thread_id.clone(),
                     mentions: Vec::new(),
                     mention_all: false,
+                    client_id: message.client_id.clone(),
                 },
             )
             .await
@@ -400,6 +416,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     poll: None,
                     mentions: Vec::new(),
                     mention_all: false,
+                    client_id: message.client_id.clone(),
                 },
             )
             .await
