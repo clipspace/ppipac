@@ -228,15 +228,73 @@ function buildIdentity(identity?: SelfMentionIdentity | null): IdentityIndex {
 
 function isBlockedBefore(ch: string | undefined): boolean {
   if (!ch) return false;
-  return /[\p{L}\p{N}@._+\-/\\]/u.test(ch);
+  return /\p{L}|\p{N}/u.test(ch) || /[@._+\-/\\]/.test(ch);
 }
 
-function isBlockedAfter(ch: string | undefined, allowDot: boolean): boolean {
-  if (!ch) return false;
-  return /[\p{L}\p{N}_]/u.test(ch) || (allowDot && ch === ".");
+function isAlphaNumeric(ch: string): boolean {
+  return /\p{L}|\p{N}/u.test(ch);
 }
 
-/** Standalone `@token` anywhere in already-lowercased text. */
+function codePointBefore(text: string, index: number): string | undefined {
+  if (index <= 0) return undefined;
+  const low = text.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1];
+}
+
+function codePointAt(
+  text: string,
+  index: number,
+): { ch: string; length: number } | undefined {
+  if (index >= text.length) return undefined;
+  const first = text.charCodeAt(index);
+  if (first >= 0xd800 && first <= 0xdbff && index + 1 < text.length) {
+    const second = text.charCodeAt(index + 1);
+    if (second >= 0xdc00 && second <= 0xdfff) {
+      return { ch: text.slice(index, index + 2), length: 2 };
+    }
+  }
+  return { ch: text.charAt(index), length: 1 };
+}
+
+/**
+ * Whether the character after a mention token continues it. Mirrors
+ * `mentions::contains_at_token` on the server: a trailing letter/digit, `_`,
+ * `-` or `+` continues the token (`@alice-bot`, `@alice+1`); a dot only ends
+ * it when it is sentence punctuation, not the start of a domain-like handle
+ * (`@alice.com`).
+ */
+function isBlockedAfter(
+  text: string,
+  afterIndex: number,
+): boolean {
+  const after = codePointAt(text, afterIndex);
+  if (!after) return false;
+  if (
+    isAlphaNumeric(after.ch) ||
+    after.ch === "_" ||
+    after.ch === "-" ||
+    after.ch === "+"
+  ) {
+    return true;
+  }
+  if (after.ch === ".") {
+    const next = codePointAt(text, afterIndex + after.length);
+    return (
+      next !== undefined &&
+      (isAlphaNumeric(next.ch) || next.ch === "_" || next.ch === "-")
+    );
+  }
+  return false;
+}
+
+/**
+ * Standalone `@token` anywhere in already-lowercased text. Boundary rules
+ * mirror `mentions::contains_at_token` and the server's self-mention gate.
+ */
 function containsAtToken(textLower: string, tokenLower: string): boolean {
   if (!tokenLower) return false;
   const needle = `@${tokenLower}`;
@@ -244,28 +302,25 @@ function containsAtToken(textLower: string, tokenLower: string): boolean {
   while (from <= textLower.length) {
     const at = textLower.indexOf(needle, from);
     if (at < 0) return false;
-    const before = at > 0 ? textLower[at - 1] : undefined;
-    const after = textLower[at + needle.length];
-    if (!isBlockedBefore(before) && !isBlockedAfter(after, false)) {
+    if (
+      !isBlockedBefore(codePointBefore(textLower, at)) &&
+      !isBlockedAfter(textLower, at + needle.length)
+    ) {
       return true;
     }
-    from = at + 1;
+    from = at + needle.length;
   }
   return false;
 }
 
-/** Mirrors `mentions::contains_at_all`: lowercase, standalone `@all`. */
-function containsAtAll(text: string): boolean {
-  let from = 0;
-  while (from <= text.length) {
-    const at = text.indexOf("@all", from);
-    if (at < 0) return false;
-    const before = at > 0 ? text[at - 1] : undefined;
-    const after = text[at + "@all".length];
-    if (!isBlockedBefore(before) && !isBlockedAfter(after, true)) {
-      return true;
-    }
-    from = at + 1;
+/**
+ * Mirrors the server's `contains_mention_all_lower`: provider group-wide
+ * mentions are matched case-insensitively in already-lowercased text with the
+ * same token boundaries as self mentions.
+ */
+function containsMentionAllLower(textLower: string): boolean {
+  for (const token of MENTION_ALL_TOKENS) {
+    if (containsAtToken(textLower, token)) return true;
   }
   return false;
 }
@@ -317,8 +372,6 @@ function messageMentionsSelf(
   if (raw && typeof raw === "object" && raw.mention_all === true) return true;
 
   const parts = mentionTextParts(message);
-  if (parts.some(containsAtAll)) return true;
-
   for (const mention of message.mentions ?? []) {
     if (mentionRefIsSelf(index, mention)) return true;
   }
@@ -326,6 +379,7 @@ function messageMentionsSelf(
   const tokens = [...index.tokens, ...index.names];
   for (const text of parts) {
     const lower = text.toLowerCase();
+    if (containsMentionAllLower(lower)) return true;
     for (const token of tokens) {
       if (containsAtToken(lower, token)) return true;
     }
@@ -340,14 +394,30 @@ type InAppNotifyMessage = Pick<
 
 type InAppNotifyChat = Pick<
   BetaChat,
-  "kind" | "notification_level" | "muted" | "muted_until"
+  "kind" | "notification_level" | "muted" | "muted_until" | "snoozed_until"
 >;
 
 /**
+ * Legacy-compatible PATCH body for a notification level. New servers give the
+ * explicit `notification_level` precedence and ignore the legacy `muted`
+ * boolean; old servers ignore `notification_level` and at least apply
+ * `muted: true` (none) / `muted: false` (all, and mentions downgrading to all
+ * on a server that cannot store mentions).
+ */
+export function chatNotificationPatch(level: NotificationLevel): {
+  notification_level: NotificationLevel;
+  muted: boolean;
+} {
+  return { notification_level: level, muted: level === "none" };
+}
+
+/**
  * Whether an incoming message should raise the in-app foreground notice.
- * Mirrors the server's push gate: `none` suppresses everything, `all` allows
- * everything, and `mentions` allows direct chats or a self mention / `@all` /
- * a bridge mention of the signed-in user. Outgoing echoes never notify.
+ * Mirrors the server's push gate: snoozed chats stay quiet, `none` suppresses
+ * everything, `all` allows everything, and `mentions` allows direct chats or
+ * a self mention / provider group mention (`@all`, `@everyone`, `@here`,
+ * `@channel`) / a bridge mention of the signed-in user. Outgoing echoes never
+ * notify.
  */
 export function shouldNotifyInApp(
   chat: InAppNotifyChat | null | undefined,
@@ -357,6 +427,10 @@ export function shouldNotifyInApp(
 ): boolean {
   if (!chat || !message) return false;
   if (message.direction !== "incoming") return false;
+  const snoozedUntil = chat.snoozed_until
+    ? Date.parse(chat.snoozed_until)
+    : Number.NaN;
+  if (Number.isFinite(snoozedUntil) && snoozedUntil > now) return false;
   const level = effectiveNotificationLevel(chat, now);
   if (level === "none") return false;
   if (level === "all") return true;

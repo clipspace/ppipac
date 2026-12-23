@@ -80,6 +80,7 @@ import {
   type GroupParticipantAction,
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
+import { chatNotificationPatch } from "./notification-level";
 import {
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
@@ -661,13 +662,25 @@ export const api = {
       labels?: string[];
       draft?: string | null;
     },
-  ): Promise<PatchChatResponse> =>
-    guarded(() =>
+  ): Promise<PatchChatResponse> => {
+    // Old servers ignore `notification_level`; send the matching legacy
+    // `muted` boolean so mute/unmute still works there. New servers give the
+    // explicit level precedence (mentions is not clobbered by `muted: false`).
+    const body = patch.notification_level
+      ? {
+          ...patch,
+          muted:
+            patch.muted ??
+            chatNotificationPatch(patch.notification_level).muted,
+        }
+      : patch;
+    return guarded(() =>
       requireClient().patch<PatchChatResponse>(
         `${API}/chats/${encodeURIComponent(chatId)}`,
-        patch,
+        body,
       ),
-    ),
+    );
+  },
 
   /* ------------------------------------------------------ scheduled/reminders */
 

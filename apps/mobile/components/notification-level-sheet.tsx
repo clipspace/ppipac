@@ -7,7 +7,7 @@
  * mute, Instagram only mute/unmute, etc.). Local-only changes stay quiet.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import type { NotificationLevel } from "@ppipac/contracts";
 
@@ -15,20 +15,25 @@ import { api, describeError } from "@/lib/api";
 import { normalizeChat } from "@/lib/beta";
 import { useI18n } from "@/lib/i18n";
 import {
+  chatNotificationPatch,
   effectiveNotificationLevel,
   NOTIFICATION_LEVELS,
   notificationLevelHintKey,
   notificationLevelLabelKey,
   planMuteResultNotice,
-  withNotificationLevel,
   type MuteResultNotice,
 } from "@/lib/notification-level";
+import {
+  MuteRequestCoordinator,
+  rollbackNotificationLevel,
+} from "@/lib/notification-level-request";
 import { isOfflineNotice, offlineCopy } from "@/lib/offline";
 import { dismissChatNotification } from "@/lib/push";
+import { queryClient, queryKeys } from "@/lib/query";
 import { updateChat as updateChatCache } from "@/lib/sync";
 import { colors, fonts, radius } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
-import type { BetaChat } from "@/lib/types";
+import type { BetaChat, ChatRow } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
@@ -40,6 +45,13 @@ function levelIcon(level: NotificationLevel): IconName {
   if (level === "none") return "bellOff";
   if (level === "mentions") return "chat";
   return "bell";
+}
+
+function readCachedChat(id: string): BetaChat | null {
+  const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+  const row = rows.find((item) => item.chat.id === id)?.chat;
+  if (row) return row;
+  return queryClient.getQueryData<BetaChat>(queryKeys.chat(id)) ?? null;
 }
 
 export function NotificationLevelSheet({
@@ -58,8 +70,24 @@ export function NotificationLevelSheet({
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<MuteResultNotice | null>(null);
 
+  const coordinatorRef = useRef<MuteRequestCoordinator | null>(null);
+  if (!coordinatorRef.current) {
+    coordinatorRef.current = new MuteRequestCoordinator();
+  }
+  const coordinator = coordinatorRef.current;
+  const activeChatIdRef = useRef<string | null>(null);
+  activeChatIdRef.current = visible && chat ? chat.id : null;
+
   useEffect(() => {
-    if (!visible || !chat) return;
+    // Closing, reopening or switching chats invalidates any in-flight PATCH so
+    // its response cannot touch this sheet or hack the cache later.
+    coordinator.reset();
+    if (!visible || !chat) {
+      setBusy(false);
+      setError(null);
+      setHint(null);
+      return;
+    }
     setLevel(effectiveNotificationLevel(chat));
     setBusy(false);
     setError(null);
@@ -72,10 +100,16 @@ export function NotificationLevelSheet({
   const currentChat = chat;
   const selected = level;
 
+  function closeSheet() {
+    coordinator.reset();
+    setBusy(false);
+    onClose();
+  }
+
   async function choose(next: NotificationLevel) {
     if (!currentChat || busy) return;
     if (next === selected) {
-      onClose();
+      closeSheet();
       return;
     }
     if (offline) {
@@ -85,7 +119,8 @@ export function NotificationLevelSheet({
     }
 
     const original = currentChat;
-    const optimistic = withNotificationLevel(original, next);
+    const request = coordinator.start(original, next);
+    const optimistic = request.optimistic;
     updateChatCache(optimistic);
     setLevel(next);
     setError(null);
@@ -93,11 +128,10 @@ export function NotificationLevelSheet({
     setBusy(true);
 
     try {
-      const raw = await api.updateChat(original.id, {
-        notification_level: next,
-      });
-      const updated = normalizeChat(raw);
-      updateChatCache(updated ?? optimistic);
+      const raw = await api.updateChat(original.id, chatNotificationPatch(next));
+      if (!coordinator.finish(request, activeChatIdRef.current)) return;
+      const updated = normalizeChat(raw) ?? optimistic;
+      updateChatCache(updated);
       if (next === "none") {
         void dismissChatNotification(original.id);
       }
@@ -106,11 +140,14 @@ export function NotificationLevelSheet({
       if (notice) {
         setHint(notice);
       } else {
-        onClose();
+        closeSheet();
       }
     } catch (cause) {
-      updateChatCache(original);
-      setLevel(effectiveNotificationLevel(original));
+      if (!coordinator.finish(request, activeChatIdRef.current)) return;
+      const current = readCachedChat(original.id);
+      const restored = rollbackNotificationLevel(current, optimistic, original);
+      if (restored) updateChatCache(restored);
+      setLevel(effectiveNotificationLevel(restored ?? current ?? original));
       setBusy(false);
       setError(describeError(cause));
     }
@@ -127,7 +164,7 @@ export function NotificationLevelSheet({
   const errorOffline = error ? isOfflineNotice(error) : false;
 
   return (
-    <Sheet visible={visible && Boolean(chat)} onClose={onClose}>
+    <Sheet visible={visible && Boolean(chat)} onClose={closeSheet}>
       <View style={styles.header}>
         <AppText variant="section" numberOfLines={1}>
           {t("notifications.title")}
@@ -202,7 +239,7 @@ export function NotificationLevelSheet({
         <Notice
           tone="warn"
           action={
-            <TextButton onPress={onClose}>{t("common.done")}</TextButton>
+            <TextButton onPress={closeSheet}>{t("common.done")}</TextButton>
           }
         >
           {hintText}

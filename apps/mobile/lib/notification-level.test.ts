@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { normalizeChat } from "./beta";
 import {
+  chatNotificationPatch,
   effectiveNotificationLevel,
   isNotificationLevel,
   notificationLevelHintKey,
@@ -410,5 +411,179 @@ describe("shouldNotifyInApp", () => {
         ALICE,
       ),
     ).toBe(false);
+  });
+
+  it("matches every provider group mention case-insensitively like the server", () => {
+    const mentionsChat = chat({ notification_level: "mentions" });
+    for (const text of [
+      "@ALL",
+      "@Everyone",
+      "@HERE",
+      "@channel",
+      "hey @all!",
+      "(@Channel), ping",
+      "@here\n",
+    ]) {
+      expect(
+        shouldNotifyInApp(mentionsChat, message({ text }), ALICE),
+        text,
+      ).toBe(true);
+    }
+    for (const text of [
+      "@allx",
+      "@all_2",
+      "foo@all",
+      "a@all.com",
+      "@all.com",
+      "@all-something",
+      "@everyone2",
+      "@here+1",
+      "@channel.org",
+    ]) {
+      expect(
+        shouldNotifyInApp(mentionsChat, message({ text }), ALICE),
+        text,
+      ).toBe(false);
+    }
+  });
+
+  it("uses the server's self-mention boundary rules for punctuation", () => {
+    const mentionsChat = chat({ notification_level: "mentions" });
+    for (const text of [
+      "@alice",
+      "hey @alice, check this",
+      "hey @alice.",
+      "(@alice)",
+      "@alice!",
+      "@alice\n",
+      "@alice. Ok",
+    ]) {
+      expect(
+        shouldNotifyInApp(mentionsChat, message({ text }), ALICE),
+        text,
+      ).toBe(true);
+    }
+    for (const text of [
+      "@alice-bot",
+      "@alice+1",
+      "@alice.com",
+      "@alice-b",
+      "@alice.b",
+      "@alice._",
+      "@alice.-",
+      "x@alice",
+      "https://x/@alice",
+      "@alice2",
+      "alice",
+    ]) {
+      expect(
+        shouldNotifyInApp(mentionsChat, message({ text }), ALICE),
+        text,
+      ).toBe(false);
+    }
+  });
+
+  it("suppresses foreground notices for snoozed chats like the server", () => {
+    const now = Date.parse("2026-12-23T12:00:00.000Z");
+    const future = "2026-12-24T00:00:00.000Z";
+    const past = "2026-12-22T00:00:00.000Z";
+    for (const kind of ["group", "direct"] as const) {
+      for (const level of NOTIFICATION_LEVELS) {
+        expect(
+          shouldNotifyInApp(
+            chat({ kind, notification_level: level, snoozed_until: future }),
+            message({ text: "@alice" }),
+            ALICE,
+            now,
+          ),
+        ).toBe(false);
+        expect(
+          shouldNotifyInApp(
+            chat({ kind, notification_level: level, snoozed_until: past }),
+            message({ text: "@alice" }),
+            ALICE,
+            now,
+          ),
+        ).toBe(level === "none" ? false : true);
+      }
+    }
+    expect(
+      shouldNotifyInApp(
+        chat({ notification_level: "mentions", snoozed_until: null }),
+        message({ text: "@alice" }),
+        ALICE,
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      shouldNotifyInApp(
+        chat({ notification_level: "all", snoozed_until: "not-a-date" }),
+        message({ text: "hi" }),
+        ALICE,
+        now,
+      ),
+    ).toBe(true);
+  });
+
+  it("matches localized mention refs, mention_all flags and poll option text", () => {
+    const mentionsChat = chat({ notification_level: "mentions" });
+    expect(
+      shouldNotifyInApp(
+        mentionsChat,
+        message({
+          text: "hi",
+          mentions: [{ token: "125413296730353", name: "Alice A" }],
+        }),
+        ALICE,
+      ),
+    ).toBe(true);
+    expect(
+      shouldNotifyInApp(
+        mentionsChat,
+        message({
+          text: "hi",
+          mentions: [{ token: "@EVERYONE", name: "" }],
+        }),
+        ALICE,
+      ),
+    ).toBe(true);
+    expect(
+      shouldNotifyInApp(
+        mentionsChat,
+        message({
+          text: null,
+          poll: poll({
+            question: "Lunch?",
+            options: [
+              { id: "a", text: "Pizza" },
+              { id: "b", text: "Ask @alice" },
+            ],
+          }),
+        }),
+        ALICE,
+      ),
+    ).toBe(true);
+    expect(
+      shouldNotifyInApp(
+        mentionsChat,
+        message({ text: null, poll: poll({ question: "Ping @ALL" }) }),
+        ALICE,
+      ),
+    ).toBe(true);
+  });
+
+  it("builds legacy-compatible notification PATCH bodies", () => {
+    expect(chatNotificationPatch("all")).toEqual({
+      notification_level: "all",
+      muted: false,
+    });
+    expect(chatNotificationPatch("mentions")).toEqual({
+      notification_level: "mentions",
+      muted: false,
+    });
+    expect(chatNotificationPatch("none")).toEqual({
+      notification_level: "none",
+      muted: true,
+    });
   });
 });

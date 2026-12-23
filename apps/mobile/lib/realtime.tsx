@@ -34,6 +34,7 @@ import {
   normalizeChat,
   normalizeMessage,
   normalizePoll,
+  SOURCE_META,
 } from "./beta";
 import { messageSnippet } from "./format";
 import {
@@ -296,12 +297,26 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             chat
           ) {
             const account = accountForChat(chat, readAccounts());
+            const displayName = account?.display_name?.trim() ?? "";
+            const sourceLabel = account ? SOURCE_META[account.source].label : "";
+            // Best-effort parity with the server's self-mention identity: the
+            // username is added by notification-level; here we add the bridge
+            // account's remote id/display name and the WhatsApp phone. The
+            // server also resolves stored WhatsApp LID/PN/canonical aliases via
+            // `whatsapp_identity_for`, but the public API does not expose that
+            // alias map to the client, so a mention addressed solely to an
+            // unknown own LID alias is still gated correctly for push on the
+            // server and only missed by this foreground banner check.
             const identity: SelfMentionIdentity = {
               username: user?.username ?? null,
               ids: account?.remote_account_id
                 ? [account.remote_account_id]
                 : [],
-              names: account?.display_name ? [account.display_name] : [],
+              names:
+                displayName &&
+                displayName.toLowerCase() !== sourceLabel.toLowerCase()
+                  ? [displayName]
+                  : [],
             };
             const whatsapp = queryClient.getQueryData<WhatsAppStatus>(
               queryKeys.whatsapp,
