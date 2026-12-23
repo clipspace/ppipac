@@ -44,7 +44,11 @@ import { useGenZState } from "@/lib/gen-z";
 import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { useVideoInViewport } from "@/components/video-visibility";
-import { callMessageInfo, callMessageLabelKey } from "@/lib/call-message";
+import {
+  callMessageInfo,
+  callMessageLabelKey,
+  isCallUnanswered,
+} from "@/lib/call-message";
 import {
   ephemeralLabel,
   groupReactions,
@@ -1513,7 +1517,7 @@ export const MessageRow = memo(function MessageRow({
       <CallNotice
         text={`${head} · ${formatTime(message.timestamp)}`}
         video={info.isVideo}
-        unanswered={info.status !== "answered"}
+        unanswered={isCallUnanswered(info)}
       />
     );
   }

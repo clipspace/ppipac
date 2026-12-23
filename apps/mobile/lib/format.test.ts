@@ -198,6 +198,43 @@ describe("call snippets", () => {
       } as unknown as BetaMessage),
     ).toBe("Video call");
   });
+
+  it("reports Instagram started and ended call events", () => {
+    expect(
+      messageSnippet({
+        ...base,
+        raw_metadata: { status: "started", is_video: true },
+      } as unknown as BetaMessage),
+    ).toBe("Video call started");
+    expect(
+      messageSnippet({
+        ...base,
+        raw_metadata: { status: "started", is_video: false },
+      } as unknown as BetaMessage),
+    ).toBe("Call started");
+    expect(
+      messageSnippet({
+        ...base,
+        raw_metadata: { status: "ended", is_video: true },
+      } as unknown as BetaMessage),
+    ).toBe("Video call ended");
+    expect(
+      messageSnippet({
+        ...base,
+        raw_metadata: { status: "ended", is_video: false },
+      } as unknown as BetaMessage),
+    ).toBe("Call ended");
+  });
+
+  it("computes the inbox preview from call metadata instead of a generic attachment line", () => {
+    const call = {
+      ...base,
+      raw_metadata: { status: "started", is_video: true },
+    } as unknown as BetaMessage;
+    expect(chatPreview("Sent an attachment", call)).toBe(
+      "Video call started",
+    );
+  });
 });
 
 describe("colorForKey", () => {
