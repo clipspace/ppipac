@@ -6,6 +6,45 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Evening Reels pager + final OTA republish (`4a20988`, `ce32b05`, `c0ead41`, `882a5bf`, 2026-12-23)
+
+Branch `beta` at `c0ead41` + docs; mobile 2328 tests.
+
+- **Full-screen TikTok/IG-style Reels pager for Experimental Reels mode**
+  (`4a20988`, `ce32b05`, `c0ead41`; 2328 mobile tests): full-bleed vertical
+  FlatList paging (one reel/page, 60% viewability, active ±1 players/prefetch,
+  shared `sharedPlaybackArbiter`/`reelShouldPlay`, cached URI first,
+  loop/cover/poster/firstFrame/error); transparent top overlay (back/tabs/
+  Filters/mute/TikTok inbox); right rail (avatar, heart+count with flying heart
+  targeting measured rail heart, comment only when data, send, save if
+  supported, more); bottom author/caption 3-line See more/less (+ CJK width
+  weighting); tap pause/double-tap like/long-press actions; no horizontal swipe
+  in Reels. Feed mode unchanged; source-agnostic mixed/TikTok posters allowed
+  when IG is off (documented). `experimental.mixed.seeMore` i18n translated in
+  17 locales (`882a5bf`).
+- **Final OTA runtime 0.7.0:** republished after `c0ead41` as
+  `89610273-d564-57cb-ad13-f0c5cffa0f91` (10.53 MB bundle, 11.85 MB total;
+  includes `4a20988`, `ce32b05`, `c0ead41`, `882a5bf`), superseding
+  `202c4c43-bd5a-546f-ae50-f426749ab04c` and
+  `56abe4f9-d7c1-5b03-a90c-0afe6937ad19`; 0.6.0 OTA untouched (`0b4343ed`).
+- **Server deploy 16:55:** `8b30d7d` (clip pal assistant avatar always current
+  + versioned notification avatar URLs; 575 tests / 1 ignored); stale cache
+  moved to `/tmp/opencode/ppipac-clippal-avatar-20261223-163241`; stack clean
+  under `ppipac-stack.service`; vault locked pending user unlock; clip pal old
+  avatar may persist in Android `FACE_CACHE` until app process restart.
+- **Android user state:** APK 58 installed (user confirmed 0.7.0/58/runtime
+  0.7.0/JS `56abe4f9`, then newer OTA); Play Protect workaround documented (SMS
+  permissions trigger block; disable scan or `adb install -r`); update check
+  fixed (Caddy no-store + mobile cache-bust `e6a5fed`); avatars on cellular
+  fixed `f251b68`.
+- **YORD logo concepts:** 16 SVG + PNG previews + `index.html` under untracked
+  `docs/branding/yord/` (awaiting user choice; image-generation credits
+  unavailable, SVGs hand-coded).
+- **Remaining TODO:** user unlock vault + re-add IG; desktop host offline
+  self-update 0.1.4; Resend mail; PNG assets/branding pending logo choice;
+  release keystore; device QA; optional view-once archive setting/UI note;
+  remaining parity gaps ([TODO.md](TODO.md)).
+
 ### Evening final state: flying heart, avatars, Clip pal avatar, 0.7.0 OTA (`8b30d7d`, `044e36d`, 2026-12-23)
 
 Branch `beta` at `8b30d7d`/`044e36d` + docs. Stack cleanly restarted at 16:55
@@ -32,20 +71,20 @@ Clip pal server fix deployed 16:55:57 CET.
   `/tmp/opencode/ppipac-deploy-20261223-165155/`), stale cache file moved to
   `/tmp/opencode/ppipac-clippal-avatar-20261223-163241/`, stack clean under
   `ppipac-stack.service`, health OK, vault locked pending user unlock.
-- **Final OTA runtime 0.7.0:** update id
+- **OTA runtime 0.7.0 at 17:29 (superseded above):** update id
   `56abe4f9-d7c1-5b03-a90c-0afe6937ad19` (10.49 MB bundle, 11.82 MB total;
   includes `a313403`, `4c257db`, `06867ea`, `794f6e3`, `e6a5fed`, `f251b68`,
   `ce4231a`, `3b57ad3`, `044e36d`); 0.6.0 OTA untouched (`0b4343ed`).
 - **YORD logo concepts:** 16 SVG + PNG previews + `index.html` under untracked
   `docs/branding/yord/` (awaiting user selection; branding not yet changed;
   image-gen API had no credits so SVGs were hand-coded).
-- **User state/actions:** APK 58 install blocked by Google Play Protect because
-  0.7.0 adds SMS permissions (`SEND_SMS/READ_SMS/RECEIVE_SMS/
-  READ_PHONE_STATE`); cert/ABI identical. Workaround: temporarily disable Play
-  Protect scanning or `adb install -r`, or ship a no-SMS build flavor later.
-  Then Wi-Fi OTA `56abe4f9`; vault unlock; re-add IG. The 0.6.28 false
-  "Up to date" was OkHttp heuristic cache + missing Caddy Cache-Control (fixed
-  server-side + mobile `e6a5fed`).
+- **User state/actions at 17:30 (superseded above):** APK 58 install was
+  blocked by Google Play Protect because 0.7.0 adds SMS permissions
+  (`SEND_SMS/READ_SMS/RECEIVE_SMS/READ_PHONE_STATE`); cert/ABI identical.
+  Workaround: temporarily disable Play Protect scanning or `adb install -r`, or
+  ship a no-SMS build flavor later. The 0.6.28 false "Up to date" was OkHttp
+  heuristic cache + missing Caddy Cache-Control (fixed server-side + mobile
+  `e6a5fed`).
 
 ### Afternoon hotfix + like polish + cache-bust batch (`c2e4c9f`, `06867ea`, `794f6e3`, `e6a5fed`, 2026-12-23)
 
@@ -75,11 +114,11 @@ fix; mobile changes shipped as OTA `b829c3cc-d563-5aee-a0b9-2614447dcc97`.
   now send no-cache/no-store for `latest.json`/JSON + OTA manifests; APK keeps
   4 h cache. `solta-web` reloaded; public + loopback verified. Existing cached
   phone entries need cache clear or heuristic expiry.
-- **Final OTA runtime 0.7.0 `b829c3cc-d563-5aee-a0b9-2614447dcc97`** (10,456,345
-  B bundle, 11.79 MB total; includes `a313403`, `4c257db`, `06867ea`,
-  `794f6e3`, `e6a5fed`); 0.6.0 OTA untouched. APK 0.7.0 / 58 unchanged (debug
-  cert). OTA check is WIFI_ONLY (user on 5G needs Wi-Fi for OTA JS after
-  installing APK 58).
+- **OTA runtime 0.7.0 `b829c3cc-d563-5aee-a0b9-2614447dcc97` (superseded)**
+  (10,456,345 B bundle, 11.79 MB total; includes `a313403`, `4c257db`,
+  `06867ea`, `794f6e3`, `e6a5fed`); 0.6.0 OTA untouched. APK 0.7.0 / 58
+  unchanged (debug cert). OTA check is WIFI_ONLY (user on 5G needs Wi-Fi for
+  OTA JS after installing APK 58).
 - **User state/actions:** still on 0.6.28 / 57 until APK 58 is installed
   (clear app cache → Check for updates / `/dl`); IG account empty in DB, vault
   needs unlock, re-add IG after unlock; passkey spinner fixed in APK ≥57/58
