@@ -9,8 +9,14 @@ import {
   createDebouncer,
   deviceContactMatchesQuery,
   deviceContactToSmsContact,
+  dedupeDirectoryContacts,
+  directoryContactKey,
   directoryContactSubtitle,
+  beginDirectorySearch,
+  directorySearchFailed,
+  directorySearchSucceeded,
   groupDirectoryContacts,
+  initialDirectorySearchState,
   isAbortedRequest,
   localUsernameForQuery,
   looksLikePhoneQuery,
@@ -20,6 +26,7 @@ import {
   querySmsE164,
   resolveContactAction,
   sanitizeSmsPhonePrefill,
+  settleDirectorySearch,
   smsNewPhoneParam,
 } from "./new-chat";
 import { smsPhoneToE164 } from "./phone";
@@ -132,6 +139,78 @@ describe("phone detection and local usernames", () => {
     expect(localUsernameForQuery("John Smith")).toBeNull();
     expect(localUsernameForQuery("+420777123456")).toBeNull();
     expect(localUsernameForQuery("")).toBeNull();
+  });
+});
+
+describe("stable directory keys and stale-while-refresh state", () => {
+  it("keys a contact by source/account/durable identity and stays stable across title edits", () => {
+    const first = contact({
+      source: "whatsapp",
+      account_id: "acc-1",
+      remote_id: "420777123456@s.whatsapp.net",
+      title: "Alice",
+      username: "alice",
+      phone: "+420777123456",
+    });
+    const renamed = contact({ ...first, title: "Alice Nováková" });
+    const withExtraField = contact({ ...first, chat_id: "chat-1" });
+    expect(directoryContactKey(first)).toBe(
+      "whatsapp|acc-1|420777123456@s.whatsapp.net",
+    );
+    expect(directoryContactKey(renamed)).toBe(directoryContactKey(first));
+    expect(directoryContactKey(withExtraField)).toBe("whatsapp|acc-1|chat-1");
+    expect(directoryContactKey(contact({ source: "sms", remote_id: "+420777123456", title: "A" })))
+      .not.toBe(directoryContactKey(contact({ source: "whatsapp", remote_id: "+420777123456", title: "A" })));
+    expect(
+      directoryContactKey(contact({ source: "telegram", remote_id: undefined, username: "alice", title: "A" })),
+    ).not.toBe(
+      directoryContactKey(contact({ source: "telegram", remote_id: undefined, username: "bob", title: "A" })),
+    );
+  });
+
+  it("dedupes repeated directory rows while preserving first rank order", () => {
+    const alice = contact({ source: "whatsapp", remote_id: "1@s.whatsapp.net", title: "Alice" });
+    const bob = contact({ source: "whatsapp", remote_id: "2@s.whatsapp.net", title: "Bob" });
+    const duplicate = { ...alice, title: "Alice duplicate" };
+    expect(dedupeDirectoryContacts([alice, bob, duplicate])).toEqual([alice, bob]);
+    expect(dedupeDirectoryContacts([alice, bob])).toEqual([alice, bob]);
+  });
+
+  it("keeps previous results while refreshing and replaces them on success", () => {
+    const initial = initialDirectorySearchState();
+    expect(initial.pending).toBe(true);
+    expect(initial.response).toBeNull();
+
+    const response = {
+      query: "al",
+      partial: false,
+      contacts: [contact()],
+    };
+    const loaded = directorySearchSucceeded(initial, response, "al");
+    expect(loaded.response).toBe(response);
+    expect(loaded.responseQuery).toBe("al");
+    expect(loaded.pending).toBe(false);
+
+    const refreshing = beginDirectorySearch(loaded);
+    expect(refreshing.response).toBe(response);
+    expect(refreshing.pending).toBe(true);
+    expect(refreshing.errorKey).toBeNull();
+
+    const failed = directorySearchFailed(
+      { ...refreshing, errorKey: "newChat.errGeneric" },
+      "newChat.errOffline",
+    );
+    expect(failed.response).toBe(response);
+    expect(failed.pending).toBe(false);
+    expect(failed.errorKey).toBe("newChat.errOffline");
+
+    const settled = settleDirectorySearch(failed);
+    expect(settled.pending).toBe(false);
+    expect(settled.response).toBe(response);
+
+    expect(beginDirectorySearch(settled).errorKey).toBeNull();
+    const inFlight = { ...settled, pending: true, errorKey: null };
+    expect(beginDirectorySearch(inFlight)).toBe(inFlight);
   });
 });
 

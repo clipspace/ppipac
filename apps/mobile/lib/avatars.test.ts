@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   AvatarFailureCache,
+  avatarQueryString,
   avatarRetryUri,
+  avatarVariantSize,
   canFetchSenderAvatar,
   chatAvatarCacheKey,
   chatAvatarVersion,
@@ -29,6 +31,33 @@ describe("avatar source rules", () => {
     );
     expect(canFetchSenderAvatar("alice")).toBe(false);
     expect(canFetchSenderAvatar("42", false)).toBe(false);
+  });
+});
+
+describe("avatar variant sizing and URL query params", () => {
+  it("maps display sizes to the server's 64/128/256 variants", () => {
+    expect(avatarVariantSize(28)).toBe(64);
+    expect(avatarVariantSize(20)).toBe(64);
+    expect(avatarVariantSize(36)).toBe(128);
+    expect(avatarVariantSize(44)).toBe(128);
+    expect(avatarVariantSize(64)).toBe(128);
+    expect(avatarVariantSize(96)).toBe(256);
+    expect(avatarVariantSize(0)).toBe(64);
+    expect(avatarVariantSize(Number.NaN)).toBe(64);
+  });
+
+  it("builds query strings for version and size without breaking either param", () => {
+    expect(avatarQueryString({})).toBe("");
+    expect(avatarQueryString({ version: null, size: null })).toBe("");
+    expect(avatarQueryString({ size: 44 })).toBe("?s=128");
+    expect(avatarQueryString({ size: 28 })).toBe("?s=64");
+    expect(avatarQueryString({ version: "group-v2" })).toBe("?v=group-v2");
+    expect(avatarQueryString({ version: "group v2", size: 44 })).toBe(
+      "?v=group%20v2&s=128",
+    );
+    expect(avatarRetryUri(`/avatar${avatarQueryString({ size: 44 })}`, 1)).toBe(
+      "/avatar?s=128&v=1",
+    );
   });
 });
 

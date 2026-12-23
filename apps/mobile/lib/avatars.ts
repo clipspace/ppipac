@@ -27,6 +27,40 @@ export function canFetchSenderAvatar(
 
 /** How long a failed avatar request is remembered before trying again. */
 export const AVATAR_FAILURE_TTL_MS = 60_000;
+
+/** Server-side resized avatar variants accepted by the `?s=` parameter. */
+export type AvatarVariantSize = 64 | 128 | 256;
+
+/**
+ * Pick the nearest server avatar variant for an avatar laid out at `size`
+ * dp. Small sender avatars use 64px, directory/inbox 44-64dp avatars use
+ * 128px, and larger headers use the 256px variant.
+ */
+export function avatarVariantSize(size: number): AvatarVariantSize {
+  if (!Number.isFinite(size) || size <= 28) return 64;
+  if (size <= 64) return 128;
+  return 256;
+}
+
+/**
+ * Query string for a chat/sender avatar URL. `v` busts the client cache for a
+ * versioned group composite; `s` asks the server for a smaller resized copy.
+ * The server ignores `v` and older servers ignore an unknown `s`.
+ */
+export function avatarQueryString(options: {
+  version?: string | null;
+  size?: number | null;
+}): string {
+  const parts: string[] = [];
+  if (options.version) {
+    parts.push(`v=${encodeURIComponent(options.version)}`);
+  }
+  if (typeof options.size === "number" && Number.isFinite(options.size)) {
+    parts.push(`s=${avatarVariantSize(options.size)}`);
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+
 /** Repeated failures back off exponentially up to this ceiling. */
 export const AVATAR_FAILURE_MAX_TTL_MS = 30 * 60_000;
 /** Upper bound on remembered failures; oldest entries are evicted first. */

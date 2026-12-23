@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
-import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { ApiError } from "@ppipac/client-core";
 
 import { DirectSheet } from "@/components/direct-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
+import { InitialsAvatar } from "@/components/initials-avatar";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -33,11 +33,16 @@ import {
   DIRECTORY_DEBOUNCE_MS,
   NEW_CHAT_QUERY_MAX_LENGTH,
   RequestSequence,
+  beginDirectorySearch,
   buildDirectStartPayload,
   createDebouncer,
+  dedupeDirectoryContacts,
   directoryContactKey,
   directoryContactSubtitle,
+  directorySearchFailed,
+  directorySearchSucceeded,
   groupDirectoryContacts,
+  initialDirectorySearchState,
   isAbortedRequest,
   localUsernameForQuery,
   looksLikePhoneQuery,
@@ -45,6 +50,7 @@ import {
   newChatErrorKey,
   normalizeNewChatQuery,
   resolveContactAction,
+  settleDirectorySearch,
   smsNewPhoneParam,
   type NewChatErrorKey,
 } from "@/lib/new-chat";
@@ -63,7 +69,6 @@ import { useOffline } from "@/lib/use-offline";
 import { colors, fonts } from "@/lib/theme";
 import type {
   DirectoryContact,
-  DirectorySearchResult,
   Source,
 } from "@/lib/types";
 
@@ -71,35 +76,67 @@ const AVATAR = 44;
 
 /* --------------------------------------------------------------- avatars */
 
-function ContactAvatar({ contact }: { contact: DirectoryContact }) {
+function rawAvatarUrl(contact: DirectoryContact): string | null {
+  const raw = contact.avatar_url?.trim();
+  return raw && /^https?:\/\//i.test(raw) ? raw : null;
+}
+
+function avatarColorKey(contact: DirectoryContact): string {
+  return (
+    contact.remote_id ??
+    contact.user_id ??
+    contact.username ??
+    contact.title
+  );
+}
+
+function sameContactAvatar(
+  prev: { contact: DirectoryContact },
+  next: { contact: DirectoryContact },
+): boolean {
+  const a = prev.contact;
+  const b = next.contact;
+  return (
+    directoryContactKey(a) === directoryContactKey(b) &&
+    a.title === b.title &&
+    a.avatar_url === b.avatar_url &&
+    a.chat_id === b.chat_id &&
+    a.source === b.source &&
+    a.remote_id === b.remote_id &&
+    a.user_id === b.user_id &&
+    a.username === b.username &&
+    a.phone === b.phone
+  );
+}
+
+const ContactAvatar = memo(function ContactAvatar({
+  contact,
+}: {
+  contact: DirectoryContact;
+}) {
   const autoDownload = useAutoDownloadAllowed();
-  const [failed, setFailed] = useState(false);
-  if (contact.chat_id) {
+  const url = rawAvatarUrl(contact);
+  const colorKey = avatarColorKey(contact);
+  if (contact.chat_id && sourceHasProfilePhotos(contact.source)) {
     return (
       <ChatAvatar
         chatId={contact.chat_id}
         title={contact.title}
         size={AVATAR}
-        enabled={sourceHasProfilePhotos(contact.source)}
+        enabled
       />
     );
   }
-  const rawUrl = contact.avatar_url?.trim();
-  const url = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
-  if (url && autoDownload && !failed) {
+  if (url && autoDownload) {
     return (
-      <Image
-        source={{ uri: url }}
-        style={styles.avatarImage}
-        contentFit="cover"
-        transition={120}
-        onError={() => setFailed(true)}
-        accessibilityIgnoresInvertColors
+      <InitialsAvatar
+        title={contact.title}
+        colorKey={colorKey}
+        size={AVATAR}
+        uri={url}
       />
     );
   }
-  const colorKey =
-    contact.remote_id ?? contact.user_id ?? contact.username ?? contact.title;
   return (
     <View
       style={[
@@ -112,7 +149,7 @@ function ContactAvatar({ contact }: { contact: DirectoryContact }) {
       <AppText style={styles.avatarInitials}>{initials(contact.title)}</AppText>
     </View>
   );
-}
+}, sameContactAvatar);
 
 function LetterAvatar({ name }: { name: string }) {
   return (
@@ -131,7 +168,7 @@ function LetterAvatar({ name }: { name: string }) {
 
 /* ------------------------------------------------------------------ rows */
 
-function ActionRow({
+const ActionRow = memo(function ActionRow({
   avatar,
   title,
   subtitle,
@@ -215,7 +252,7 @@ function ActionRow({
       </View>
     </PressableScale>
   );
-}
+});
 
 function LoadingRows() {
   return (
@@ -243,6 +280,111 @@ function LoadingRows() {
   );
 }
 
+function sameDirectoryContact(
+  a: DirectoryContact,
+  b: DirectoryContact,
+): boolean {
+  return (
+    a === b ||
+    (a.source === b.source &&
+      a.account_id === b.account_id &&
+      a.remote_id === b.remote_id &&
+      a.user_id === b.user_id &&
+      a.thread_id === b.thread_id &&
+      a.title === b.title &&
+      a.username === b.username &&
+      a.phone === b.phone &&
+      a.avatar_url === b.avatar_url &&
+      a.existing_chat === b.existing_chat &&
+      a.action === b.action &&
+      a.chat_id === b.chat_id)
+  );
+}
+
+interface DirectoryRowProps {
+  contact: DirectoryContact;
+  busy: boolean;
+  disabled: boolean;
+  errorText: string | null;
+  recent?: boolean;
+  onOpenChat: (chatId: string) => void;
+  onStartDirectory: (contact: DirectoryContact, key: string) => void;
+}
+
+const DirectoryRow = memo(function DirectoryRow({
+  contact,
+  busy,
+  disabled,
+  errorText,
+  recent = false,
+  onOpenChat,
+  onStartDirectory,
+}: DirectoryRowProps) {
+  const { t } = useI18n();
+  const action = resolveContactAction(contact);
+  const key = directoryContactKey(contact);
+  const subtitle =
+    directoryContactSubtitle(contact, formatPhone) ??
+    sourceLabel(contact.source);
+  const actionLabel =
+    action === "open"
+      ? t("newChat.actionOpen")
+      : action === "create"
+        ? t("newChat.actionCreate")
+        : t("newChat.actionUnavailable");
+  const handlePress = useCallback(() => {
+    if (action === "open" && contact.chat_id) {
+      onOpenChat(contact.chat_id);
+    } else if (action === "create") {
+      onStartDirectory(contact, key);
+    }
+  }, [action, contact, key, onOpenChat, onStartDirectory]);
+  return (
+    <ActionRow
+      avatar={<ContactAvatar contact={contact} />}
+      title={contact.title}
+      subtitle={
+        recent ? `${sourceLabel(contact.source)} · ${subtitle}` : subtitle
+      }
+      action={actionLabel}
+      busy={busy}
+      disabled={disabled || action === "existing_only"}
+      interactive={action !== "existing_only"}
+      explanation={
+        action === "existing_only"
+          ? t("newChat.existingOnly", {
+              source: sourceLabel(contact.source),
+            })
+          : null
+      }
+      errorText={errorText}
+      accessibilityHint={
+        action === "open"
+          ? t("a11y.opensConversation")
+          : action === "create"
+            ? t("newChat.actionCreate")
+            : undefined
+      }
+      onPress={handlePress}
+    />
+  );
+}, sameDirectoryRow);
+
+function sameDirectoryRow(
+  prev: DirectoryRowProps,
+  next: DirectoryRowProps,
+): boolean {
+  return (
+    prev.recent === next.recent &&
+    prev.busy === next.busy &&
+    prev.disabled === next.disabled &&
+    prev.errorText === next.errorText &&
+    prev.onOpenChat === next.onOpenChat &&
+    prev.onStartDirectory === next.onStartDirectory &&
+    sameDirectoryContact(prev.contact, next.contact)
+  );
+}
+
 /* ---------------------------------------------------------------- screen */
 
 export default function NewChatScreen() {
@@ -253,9 +395,7 @@ export default function NewChatScreen() {
   const region = useMemo(() => countryForRegion(preferredRegion()).region, []);
 
   const [query, setQuery] = useState("");
-  const [response, setResponse] = useState<DirectorySearchResult | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [errorKey, setErrorKey] = useState<NewChatErrorKey | null>(null);
+  const [search, setSearch] = useState(() => initialDirectorySearchState());
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{
     key: string;
@@ -264,6 +404,7 @@ export default function NewChatScreen() {
   const [ppipacOpen, setPpipacOpen] = useState(false);
   const [deviceContacts, setDeviceContacts] = useState<DeviceContact[]>([]);
 
+  const { response, pending, errorKey } = search;
   const trimmedQuery = normalizeNewChatQuery(query);
 
   const sequenceRef = useRef<RequestSequence | null>(null);
@@ -282,42 +423,37 @@ export default function NewChatScreen() {
       const controller = new AbortController();
       abortRef.current = controller;
       const token = sequence.next();
-      setLoading(true);
-      setErrorKey(null);
+      setSearch(beginDirectorySearch);
       try {
         const result = await api.directorySearch(term, {
           signal: controller.signal,
         });
         if (!sequence.isCurrent(token)) return;
-        setResponse(result);
+        setSearch((state) => directorySearchSucceeded(state, result, term));
       } catch (cause) {
         if (!sequence.isCurrent(token) || isAbortedRequest(cause)) return;
-        setResponse(null);
-        setErrorKey(newChatErrorKey(cause));
+        setSearch((state) =>
+          directorySearchFailed(state, newChatErrorKey(cause)),
+        );
       } finally {
         if (sequence.isCurrent(token)) {
-          setLoading(false);
           if (abortRef.current === controller) abortRef.current = null;
+          setSearch(settleDirectorySearch);
         }
       }
     },
     [sequence],
   );
 
-  // Debounced query with immediate empty-query recent-chats load.
+  // Debounced query. Previous results stay mounted while the next query is
+  // debounced and fetched; the initial request alone shows the skeleton.
   useEffect(() => {
     debouncerRef.current?.cancel();
     sequence.invalidate();
     abortRef.current?.abort();
     abortRef.current = null;
-    setResponse(null);
-    setErrorKey(null);
+    setSearch(beginDirectorySearch);
     setRowError(null);
-    setLoading(true);
-    if (trimmedQuery === "") {
-      void runSearch("");
-      return;
-    }
     debouncerRef.current?.schedule(() => {
       void runSearch(trimmedQuery);
     });
@@ -365,13 +501,15 @@ export default function NewChatScreen() {
 
   const mergedContacts = useMemo(() => {
     if (!response) return [];
-    return mergeDirectoryContacts({
-      contacts: response.contacts,
-      deviceContacts,
-      query: trimmedQuery,
-      region,
-      smsE164,
-    });
+    return dedupeDirectoryContacts(
+      mergeDirectoryContacts({
+        contacts: response.contacts,
+        deviceContacts,
+        query: trimmedQuery,
+        region,
+        smsE164,
+      }),
+    );
   }, [response, deviceContacts, trimmedQuery, region, smsE164]);
 
   const sections = useMemo(
@@ -382,6 +520,13 @@ export default function NewChatScreen() {
   const retry = useCallback(() => {
     void runSearch(trimmedQuery);
   }, [runSearch, trimmedQuery]);
+
+  const openChat = useCallback(
+    (chatId: string) => {
+      openChatFromNewChat(router, chatId);
+    },
+    [router],
+  );
 
   const begin = useCallback((key: string): boolean => {
     if (busyRef.current) return false;
@@ -504,7 +649,7 @@ export default function NewChatScreen() {
     ) : null;
 
   const searchError =
-    errorKey && !loading ? (
+    errorKey && !pending ? (
       <Notice
         tone={errorKey === "newChat.errOffline" ? "offline" : "danger"}
         action={
@@ -556,6 +701,9 @@ export default function NewChatScreen() {
     mergedContacts.length > 0 ||
     Boolean(smsE164) ||
     Boolean(localUsername);
+  /** True only when the visible response belongs to the current query. */
+  const settled =
+    !pending && errorKey === null && search.responseQuery === trimmedQuery;
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -584,7 +732,7 @@ export default function NewChatScreen() {
           autoFocus
           maxLength={NEW_CHAT_QUERY_MAX_LENGTH}
           trailing={
-            loading ? (
+            pending ? (
               <ActivityIndicator
                 size="small"
                 color={colors.moss}
@@ -594,6 +742,15 @@ export default function NewChatScreen() {
             ) : null
           }
         />
+        {pending && response ? (
+          <View
+            style={styles.searchProgress}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          >
+            <View style={styles.searchProgressFill} />
+          </View>
+        ) : null}
       </View>
       <ScrollView
         contentContainerStyle={[
@@ -604,7 +761,7 @@ export default function NewChatScreen() {
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        {loading && !response ? <LoadingRows /> : null}
+        {pending && !response ? <LoadingRows /> : null}
 
         {searchError}
 
@@ -641,50 +798,17 @@ export default function NewChatScreen() {
                 {sourceLabel(section.source as Source)}
               </AppText>
             </View>
-            {section.contacts.map((contact, index) => {
-              const action = resolveContactAction(contact);
-              const key = `${directoryContactKey(contact)}:${index}`;
-              const subtitle =
-                directoryContactSubtitle(contact, formatPhone) ??
-                sourceLabel(contact.source);
-              const actionLabel =
-                action === "open"
-                  ? t("newChat.actionOpen")
-                  : action === "create"
-                    ? t("newChat.actionCreate")
-                    : t("newChat.actionUnavailable");
+            {section.contacts.map((contact) => {
+              const key = directoryContactKey(contact);
               return (
-                <ActionRow
+                <DirectoryRow
                   key={key}
-                  avatar={<ContactAvatar contact={contact} />}
-                  title={contact.title}
-                  subtitle={subtitle}
-                  action={actionLabel}
+                  contact={contact}
                   busy={busyKey === key}
-                  disabled={busyKey !== null || action === "existing_only"}
-                  interactive={action !== "existing_only"}
-                  explanation={
-                    action === "existing_only"
-                      ? t("newChat.existingOnly", {
-                          source: sourceLabel(contact.source),
-                        })
-                      : null
-                  }
+                  disabled={busyKey !== null}
                   errorText={rowErrorText(key)}
-                  accessibilityHint={
-                    action === "open"
-                      ? t("a11y.opensConversation")
-                      : action === "create"
-                        ? t("newChat.actionCreate")
-                        : undefined
-                  }
-                  onPress={() => {
-                    if (action === "open" && contact.chat_id) {
-                      openChatFromNewChat(router, contact.chat_id);
-                    } else if (action === "create") {
-                      void startDirectory(contact, key);
-                    }
-                  }}
+                  onOpenChat={openChat}
+                  onStartDirectory={startDirectory}
                 />
               );
             })}
@@ -714,7 +838,7 @@ export default function NewChatScreen() {
           </View>
         ) : null}
 
-        {response && trimmedQuery !== "" && !hasContent ? (
+        {response && trimmedQuery !== "" && !hasContent && settled ? (
           <EmptyState
             title={t("newChat.noResultsTitle")}
             body={t("newChat.noResultsBody", { query: trimmedQuery })}
@@ -728,60 +852,35 @@ export default function NewChatScreen() {
                 <View style={styles.sectionHeader}>
                   <AppText variant="label">{t("newChat.recent")}</AppText>
                 </View>
-                {mergedContacts.map((contact, index) => {
-                  const action = resolveContactAction(contact);
-                  const key = `${directoryContactKey(contact)}:${index}`;
-                  const subtitle =
-                    directoryContactSubtitle(contact, formatPhone) ??
-                    sourceLabel(contact.source);
-                  const actionLabel =
-                    action === "open"
-                      ? t("newChat.actionOpen")
-                      : action === "create"
-                        ? t("newChat.actionCreate")
-                        : t("newChat.actionUnavailable");
+                {mergedContacts.map((contact) => {
+                  const key = directoryContactKey(contact);
                   return (
-                    <ActionRow
+                    <DirectoryRow
                       key={key}
-                      avatar={<ContactAvatar contact={contact} />}
-                      title={contact.title}
-                      subtitle={`${sourceLabel(contact.source)} · ${subtitle}`}
-                      action={actionLabel}
+                      contact={contact}
+                      recent
                       busy={busyKey === key}
-                      disabled={
-                        busyKey !== null || action === "existing_only"
-                      }
-                      interactive={action !== "existing_only"}
-                      explanation={
-                        action === "existing_only"
-                          ? t("newChat.existingOnly", {
-                              source: sourceLabel(contact.source),
-                            })
-                          : null
-                      }
+                      disabled={busyKey !== null}
                       errorText={rowErrorText(key)}
-                      onPress={() => {
-                        if (action === "open" && contact.chat_id) {
-                          openChatFromNewChat(router, contact.chat_id);
-                        } else if (action === "create") {
-                          void startDirectory(contact, key);
-                        }
-                      }}
+                      onOpenChat={openChat}
+                      onStartDirectory={startDirectory}
                     />
                   );
                 })}
               </View>
-            ) : (
+            ) : settled ? (
               <EmptyState
                 title={t("newChat.emptyTitle")}
                 body={t("newChat.emptyBody")}
               />
-            )}
+            ) : null}
             {quickActions}
           </>
         ) : null}
 
-        {response && trimmedQuery !== "" && !hasContent ? quickActions : null}
+        {response && trimmedQuery !== "" && !hasContent && settled
+          ? quickActions
+          : null}
 
         {!response && searchError ? quickActions : null}
       </ScrollView>
@@ -810,6 +909,22 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
   },
   searchSpinner: { marginRight: 8 },
+  searchProgress: {
+    position: "absolute",
+    left: 16,
+    right: 16,
+    bottom: 5,
+    height: 2,
+    borderRadius: 1,
+    overflow: "hidden",
+    backgroundColor: colors.rule,
+  },
+  searchProgressFill: {
+    height: 2,
+    width: "55%",
+    borderRadius: 1,
+    backgroundColor: colors.accent,
+  },
   content: {
     paddingHorizontal: 20,
     paddingTop: 8,
@@ -845,12 +960,6 @@ const styles = StyleSheet.create({
   rowMuted: { opacity: 0.5 },
   rowBody: { flex: 1, gap: 2 },
   rowAction: { alignItems: "flex-end", justifyContent: "center", minWidth: 54 },
-  avatarImage: {
-    width: AVATAR,
-    height: AVATAR,
-    borderRadius: AVATAR / 2,
-    backgroundColor: colors.raised,
-  },
   avatarFallback: {
     width: AVATAR,
     height: AVATAR,

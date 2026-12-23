@@ -1,7 +1,6 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
-import { Image } from "expo-image";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable } from "react-native";
 
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -18,14 +17,12 @@ import {
   subscribeAvatarFailures,
 } from "@/lib/avatars";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
-import { colorForKey, initials } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
-import { colors, fonts } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
-import { AppText } from "./ui/app-text";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 import { ClipPalAvatar } from "./clip-pal-avatar";
+import { InitialsAvatar } from "./initials-avatar";
 
 /**
  * A photo with coloured initials as the fallback. The server fetches the
@@ -120,7 +117,7 @@ function Avatar({
   }, [allowed, cacheKey, failed]);
 
   const sourceUri = avatarRetryUri(uri, attempt);
-  const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
+  const headers = useMemo(() => api.mediaHeaders(), [sourceUri]);
   const canEnlarge = enlarge && !failed && viewer !== null;
 
   /**
@@ -150,47 +147,23 @@ function Avatar({
     });
   }, [shape, size, sourceUri, title, viewer]);
 
+  const handleAvatarError = useCallback(() => {
+    markAvatarFailure(cacheKey);
+    failedRef.current = true;
+    setFailed(true);
+  }, [cacheKey]);
+
   const photo = (
-    <View
+    <InitialsAvatar
       ref={circleRef}
-      style={[
-        styles.wrap,
-        {
-          width: size,
-          height: size,
-          borderRadius: avatarRadius(shape, size),
-          backgroundColor,
-        },
-      ]}
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-    >
-      {failed ? (
-        <AppText
-          style={[
-            styles.initials,
-            { fontSize: size * 0.36, lineHeight: size * 0.44 },
-          ]}
-        >
-          {initials(title)}
-        </AppText>
-      ) : (
-        <Image
-          source={{ uri: sourceUri, headers: api.mediaHeaders() }}
-          style={{ width: size, height: size }}
-          contentFit="cover"
-          transition={120}
-          cachePolicy="memory-disk"
-          recyclingKey={sourceUri}
-          onError={() => {
-            markAvatarFailure(cacheKey);
-            failedRef.current = true;
-            setFailed(true);
-          }}
-          accessibilityIgnoresInvertColors
-        />
-      )}
-    </View>
+      title={title}
+      colorKey={colorKey}
+      size={size}
+      radius={avatarRadius(shape, size)}
+      uri={failed ? null : sourceUri}
+      headers={headers}
+      onError={handleAvatarError}
+    />
   );
 
   // Initials are drawn from a colour, not a photo, so there is nothing to
@@ -244,7 +217,7 @@ export const ChatAvatar = memo(function ChatAvatar({
     <Avatar
       cacheKey={chatAvatarCacheKey(chatId, version)}
       colorKey={chatId}
-      uri={api.chatAvatarUri(chatId, version)}
+      uri={api.chatAvatarUri(chatId, version, size)}
       title={title}
       size={size}
       enabled={enabled}
@@ -284,7 +257,7 @@ export const SenderAvatar = memo(function SenderAvatar({
     <Avatar
       cacheKey={`sender:${chatId}:${senderId}`}
       colorKey={senderId || title}
-      uri={api.senderAvatarUri(chatId, senderId)}
+      uri={api.senderAvatarUri(chatId, senderId, size)}
       title={title}
       size={size}
       enabled={canFetchSenderAvatar(senderId, enabled)}
@@ -303,16 +276,4 @@ export const SenderAvatar = memo(function SenderAvatar({
       {photo}
     </Pressable>
   );
-});
-
-const styles = StyleSheet.create({
-  wrap: {
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
-  },
-  initials: {
-    fontFamily: fonts.uiMedium,
-    color: colors.ground,
-  },
 });

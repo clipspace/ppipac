@@ -59,6 +59,7 @@ import type {
 } from "@ppipac/contracts";
 
 import { translateCurrent } from "./i18n/locales";
+import { avatarQueryString } from "./avatars";
 import { bootstrapQuery, syncQuery } from "./sync-params";
 import { uploadFormFields } from "./upload-fields";
 import { getCachedServerUrl } from "./settings";
@@ -1092,16 +1093,26 @@ export const api = {
   /**
    * Authenticated URL for a chat's cached profile photo. An optional group
    * membership version (`?v=`) busts expo-image's disk cache; the server
-   * ignores it except as a client cache key.
+   * ignores it except as a client cache key. An optional display `size` (dp)
+   * requests a resized server variant with `?s=64|128|256`.
    */
-  chatAvatarUri(chatId: string, version?: string | null): string {
+  chatAvatarUri(
+    chatId: string,
+    version?: string | null,
+    size?: number | null,
+  ): string {
     const base = `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
-    return version ? `${base}?v=${encodeURIComponent(version)}` : base;
+    return `${base}${avatarQueryString({ version, size })}`;
   },
 
   /** Authenticated URL for a group participant's cached profile photo. */
-  senderAvatarUri(chatId: string, senderId: string): string {
-    return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar`;
+  senderAvatarUri(
+    chatId: string,
+    senderId: string,
+    size?: number | null,
+  ): string {
+    const base = `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar`;
+    return `${base}${avatarQueryString({ size })}`;
   },
 
   /** Register this phone's FCM token with the signed-in account. */

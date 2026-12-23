@@ -13,6 +13,7 @@ import type { TranslationKey } from "./i18n/locales/en";
 import type {
   DirectoryAction,
   DirectoryContact,
+  DirectorySearchResult,
   DirectStartRequest,
   Source,
 } from "./types";
@@ -124,6 +125,69 @@ export function newChatErrorKey(error: unknown): NewChatErrorKey {
   }
   if (code === "not_found" || status === 404) return "newChat.errNotFound";
   return "newChat.errGeneric";
+}
+
+/* --------------------------------------------------- stale-while-refresh */
+
+/**
+ * Directory search view state. Keeping the previous response while a new
+ * query is debounced/fetched avoids wiping rows, remounting avatars and
+ * flashing the skeleton on every keystroke; `responseQuery` records which
+ * query produced the visible rows so empty states stay honest while stale.
+ */
+export interface DirectorySearchState {
+  response: DirectorySearchResult | null;
+  responseQuery: string | null;
+  pending: boolean;
+  errorKey: NewChatErrorKey | null;
+}
+
+export function initialDirectorySearchState(): DirectorySearchState {
+  return {
+    response: null,
+    responseQuery: null,
+    pending: true,
+    errorKey: null,
+  };
+}
+
+/** A new query started: keep rows visible, clear the old error, show progress. */
+export function beginDirectorySearch(
+  state: DirectorySearchState,
+): DirectorySearchState {
+  if (state.pending && state.errorKey === null) return state;
+  return { ...state, pending: true, errorKey: null };
+}
+
+/** A current response arrived and replaces the previous rows. */
+export function directorySearchSucceeded(
+  state: DirectorySearchState,
+  response: DirectorySearchResult,
+  query: string,
+): DirectorySearchState {
+  return {
+    ...state,
+    response,
+    responseQuery: query,
+    pending: false,
+    errorKey: null,
+  };
+}
+
+/** A current request failed; keep any previous rows visible under the notice. */
+export function directorySearchFailed(
+  state: DirectorySearchState,
+  errorKey: NewChatErrorKey,
+): DirectorySearchState {
+  return { ...state, pending: false, errorKey };
+}
+
+/** An aborted current request still finishes its pending indicator. */
+export function settleDirectorySearch(
+  state: DirectorySearchState,
+): DirectorySearchState {
+  if (!state.pending) return state;
+  return { ...state, pending: false };
 }
 
 /* ------------------------------------------------------- phone / SMS rows */
@@ -383,14 +447,34 @@ export function directoryContactSubtitle(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/** Stable React key for a directory row. */
+/**
+ * Stable React key for a directory row. Prefer one durable identity so server
+ * ranking changes, title edits or a newly added secondary field do not
+ * remount the row (and its avatar) between queries.
+ */
 export function directoryContactKey(contact: DirectoryContact): string {
-  return [
-    contact.source,
-    contact.account_id ?? "",
-    contact.chat_id ?? contact.remote_id ?? contact.user_id ?? "",
-    contact.username ?? "",
-    contact.phone ?? "",
-    contact.title,
-  ].join("|");
+  const identity =
+    contact.chat_id?.trim() ||
+    contact.thread_id?.trim() ||
+    contact.remote_id?.trim() ||
+    contact.user_id?.trim() ||
+    contact.username?.trim() ||
+    contact.phone?.trim() ||
+    contact.title.trim();
+  return [contact.source, contact.account_id?.trim() ?? "", identity].join("|");
+}
+
+/** Drop duplicate directory rows (same source/account/identity), keeping order. */
+export function dedupeDirectoryContacts(
+  contacts: readonly DirectoryContact[],
+): DirectoryContact[] {
+  const seen = new Set<string>();
+  const unique: DirectoryContact[] = [];
+  for (const contact of contacts) {
+    const key = directoryContactKey(contact);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(contact);
+  }
+  return unique;
 }
