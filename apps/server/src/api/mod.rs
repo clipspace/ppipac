@@ -140,6 +140,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/link-preview/image",
             get(crate::link_preview::link_preview_image),
         )
+        .route("/tiktok/oembed", get(crate::tiktok::tiktok_oembed))
         .route("/accounts", get(list_accounts).post(create_account))
         .route(
             "/accounts/{id}",
@@ -157,6 +158,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/instagram/feed", get(instagram_feed))
         .route("/accounts/{id}/instagram/reels", get(instagram_reels))
         .route("/accounts/{id}/instagram/media", get(instagram_media))
+        .route(
+            "/accounts/{id}/instagram/media/like",
+            post(instagram_media_like),
+        )
+        .route(
+            "/accounts/{id}/instagram/media/save",
+            post(instagram_media_save),
+        )
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route("/chats/direct/start", post(start_direct_chat))
@@ -1943,6 +1952,7 @@ async fn create_sms_chat(
 ) -> Result<Json<Value>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let (chat, _created) = find_or_create_sms_chat(&storage, &input.phone).await?;
+    state.invalidate_local_directory(session.user.id);
     let dto = broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok(Json(json!({"chat": dto})))
 }
@@ -4226,6 +4236,9 @@ impl DirectoryAggregator {
             existing.existing_chat = true;
             existing.action = "open";
             existing.is_chat = true;
+            // The local chat row's owner is authoritative; never keep an
+            // account guessed from a bridge hit for an open chat.
+            existing.account_id = incoming.account_id;
             if incoming.remote_id.is_some() {
                 existing.remote_id = incoming.remote_id.clone();
             }
@@ -4235,8 +4248,11 @@ impl DirectoryAggregator {
             }
             if existing.action != "open" && incoming.action == "open" {
                 existing.action = "open";
-            } else if existing.action == "create" && incoming.action == "existing_only" {
-                existing.action = "existing_only";
+            } else if existing.action == "existing_only" && incoming.action == "create" {
+                // A bridge hit with a concrete connected target can create,
+                // even when a stored contact was kept openable-only because
+                // its account ownership was ambiguous or offline.
+                existing.action = "create";
             }
         }
         if !existing.is_chat && existing.account_id.is_none() && incoming.account_id.is_some() {
@@ -4331,6 +4347,104 @@ fn cleaned_identifier(
     Ok(Some(value))
 }
 
+#[derive(Debug, Clone, Default)]
+struct WhatsappConnectivity {
+    connected_bridge_accounts: Vec<Uuid>,
+    legacy_connected: bool,
+}
+
+impl WhatsappConnectivity {
+    fn has_target(&self) -> bool {
+        !self.connected_bridge_accounts.is_empty() || self.legacy_connected
+    }
+
+    /// The single unambiguous route for the global WhatsApp contact book:
+    /// `Some(Some(id))` when exactly one bridge account is connected and no
+    /// legacy session competes with it, `Some(None)` for a legacy-only
+    /// session, and `None` when there is no target or the ownership is
+    /// ambiguous (multiple bridge accounts or bridge + legacy both connected).
+    fn unambiguous_account(&self) -> Option<Option<Uuid>> {
+        match (
+            self.connected_bridge_accounts.as_slice(),
+            self.legacy_connected,
+        ) {
+            ([], false) => None,
+            ([], true) => Some(None),
+            ([account_id], false) => Some(Some(*account_id)),
+            _ => None,
+        }
+    }
+
+    /// Stored contacts have no account column and no connectivity metadata, so
+    /// they may only advertise `create` when there is exactly one usable
+    /// WhatsApp route; otherwise they stay openable-only (`existing_only`) and
+    /// never carry a guessed `account_id`.
+    fn stored_contact_route(&self) -> (Option<Uuid>, &'static str) {
+        if !self.has_target() {
+            return (None, "existing_only");
+        }
+        match self.unambiguous_account() {
+            Some(account_id) => (account_id, "create"),
+            None => (None, "existing_only"),
+        }
+    }
+}
+
+async fn load_local_directory_chats(
+    storage: &crate::storage::UserStorage,
+) -> Result<Vec<crate::directory::CachedLocalDirectChat>, AppError> {
+    let chats = storage.list_direct_chats_for_directory().await?;
+    let mut cached = Vec::with_capacity(chats.len());
+    for chat in chats {
+        if chat.source == Source::Local || crate::local::is_local_chat(&chat) {
+            continue;
+        }
+        let remote_id = directory_trimmed(chat.remote_id.clone());
+        let (contact_name, contact_phone) = if let Some(remote) = remote_id.as_deref() {
+            storage
+                .direct_participant_identity(chat.id, remote, chat.account_id)
+                .await?
+        } else {
+            (None, None)
+        };
+        let mut alias_ids = Vec::new();
+        if chat.source == Source::Whatsapp {
+            if let Some(remote) = remote_id.as_deref() {
+                let (_, ids) = whatsapp_identity_group(storage, remote, chat.account_id).await?;
+                for id in ids {
+                    if Some(id.as_str()) != remote_id.as_deref() && !alias_ids.contains(&id) {
+                        alias_ids.push(id);
+                    }
+                }
+            }
+        }
+        let phone = directory_trimmed(contact_phone).or_else(|| {
+            if chat.source == Source::Sms {
+                remote_id.clone()
+            } else {
+                remote_id.as_deref().and_then(whatsapp_person_phone)
+            }
+        });
+        let recency = chat
+            .last_message_at
+            .map(|at| at.timestamp_millis())
+            .unwrap_or_else(|| chat.updated_at.timestamp_millis());
+        cached.push(crate::directory::CachedLocalDirectChat {
+            chat_id: chat.id,
+            source: chat.source,
+            account_id: chat.account_id,
+            remote_id,
+            title: chat.title,
+            contact_name: directory_trimmed(contact_name),
+            phone,
+            avatar_url: directory_trimmed(chat.avatar_url),
+            recency,
+            alias_ids,
+        });
+    }
+    Ok(cached)
+}
+
 fn first_nonempty(values: &[&str]) -> String {
     values
         .iter()
@@ -4379,72 +4493,66 @@ async fn search_directory(
     let accounts = state.db.list_bridge_accounts(user_id).await?;
     let query_empty = q.is_empty();
 
-    // Connected WhatsApp accounts are only used to tag the global contact
-    // book when there is a single unambiguous owner.
-    let whatsapp_contact_account = {
-        let mut connected = accounts.iter().filter(|account| {
-            account.source == Source::Whatsapp && account.status == AccountStatus::Connected
-        });
-        match (connected.next(), connected.next()) {
-            (Some(account), None) => Some(account.id),
-            _ => None,
-        }
+    // Detect every usable WhatsApp route: connected bridge accounts plus the
+    // legacy session. Stored contacts are only tagged with an account when
+    // ownership is unambiguous.
+    let legacy_whatsapp_connected = state
+        .db
+        .get_whatsapp_status(user_id)
+        .await?
+        .is_some_and(|status| status.state == WhatsAppConnectionState::Connected);
+    let whatsapp = WhatsappConnectivity {
+        connected_bridge_accounts: accounts
+            .iter()
+            .filter(|account| {
+                account.source == Source::Whatsapp && account.status == AccountStatus::Connected
+            })
+            .map(|account| account.id)
+            .collect(),
+        legacy_connected: legacy_whatsapp_connected,
     };
 
     let mut aggregator = DirectoryAggregator::default();
     let mut partial = false;
 
-    // 1. Existing local direct chats across every source.
-    let summaries = storage
-        .list_chats_with_last_message_filtered(source, None, true)
-        .await?;
-    for summary in summaries {
-        let chat = summary.chat;
-        if chat.kind != ChatKind::Direct
-            || chat.source == Source::Local
-            || crate::local::is_local_chat(&chat)
-        {
+    // 1. Existing local direct chats across every source. The per-user
+    //    snapshot is cached briefly (single query, no last-message N+1) and
+    //    re-ranked in memory per query.
+    let local_chats = {
+        let cached = state
+            .local_directory_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.get(user_id));
+        match cached {
+            Some(chats) => chats,
+            None => {
+                let loaded = load_local_directory_chats(&storage).await?;
+                if let Ok(mut cache) = state.local_directory_cache.lock() {
+                    cache.put(user_id, loaded.clone());
+                }
+                loaded
+            }
+        }
+    };
+    for chat in local_chats {
+        if source.is_some_and(|filter| filter != chat.source) {
             continue;
         }
-        let remote_id = directory_trimmed(chat.remote_id.clone());
-        let (contact_name, contact_phone) = if let Some(remote) = remote_id.as_deref() {
-            storage
-                .direct_participant_identity(chat.id, remote, chat.account_id)
-                .await?
-        } else {
-            (None, None)
-        };
-        let mut alias_ids = Vec::new();
-        if chat.source == Source::Whatsapp {
-            if let Some(remote) = remote_id.as_deref() {
-                let (_, ids) = whatsapp_identity_group(&storage, remote, chat.account_id).await?;
-                for id in ids {
-                    if Some(id.as_str()) != remote_id.as_deref() && !alias_ids.contains(&id) {
-                        alias_ids.push(id);
-                    }
-                }
-            }
-        }
-        let phone = directory_trimmed(contact_phone).or_else(|| {
-            if chat.source == Source::Sms {
-                remote_id.clone()
-            } else {
-                remote_id.as_deref().and_then(whatsapp_person_phone)
-            }
-        });
+        let title = chat.display_title();
         let rank = if query_empty {
             0
         } else {
             let mut rank = query_rank(
                 &q,
                 &[
-                    Some(chat.title.as_str()),
-                    contact_name.as_deref(),
-                    phone.as_deref(),
-                    remote_id.as_deref(),
+                    Some(title.as_str()),
+                    chat.contact_name.as_deref(),
+                    chat.phone.as_deref(),
+                    chat.remote_id.as_deref(),
                 ],
             );
-            for alias in &alias_ids {
+            for alias in &chat.alias_ids {
                 let alias_rank = query_rank(&q, &[Some(alias.as_str())]);
                 if let Some(alias_rank) = alias_rank {
                     rank = Some(rank.map_or(alias_rank, |current| current.min(alias_rank)));
@@ -4455,35 +4563,23 @@ async fn search_directory(
             };
             rank
         };
-        let title = if chat.title.trim().is_empty() {
-            first_nonempty(&[
-                phone.as_deref().unwrap_or(""),
-                remote_id.as_deref().unwrap_or(""),
-            ])
-        } else {
-            chat.title.trim().to_owned()
-        };
-        let recency = chat
-            .last_message_at
-            .map(|at| at.timestamp_millis())
-            .unwrap_or_else(|| chat.updated_at.timestamp_millis());
         aggregator.add_or_merge(DirectoryEntry {
             source: chat.source,
             account_id: chat.account_id,
-            remote_id: remote_id.clone(),
+            remote_id: chat.remote_id.clone(),
             user_id: None,
             thread_id: None,
             title,
             username: None,
-            phone,
-            avatar_url: directory_trimmed(chat.avatar_url.clone()),
+            phone: chat.phone.clone(),
+            avatar_url: chat.avatar_url.clone(),
             existing_chat: true,
             action: "open",
-            chat_id: Some(chat.id),
+            chat_id: Some(chat.chat_id),
             rank,
-            recency,
+            recency: chat.recency,
             is_chat: true,
-            match_ids: alias_ids,
+            match_ids: chat.alias_ids.clone(),
         });
     }
 
@@ -4528,13 +4624,7 @@ async fn search_directory(
                 });
             }
         }
-        if source_allows(Source::Whatsapp)
-            && state
-                .db
-                .get_whatsapp_status(user_id)
-                .await?
-                .is_some_and(|status| status.state == WhatsAppConnectionState::Connected)
-        {
+        if source_allows(Source::Whatsapp) && whatsapp.legacy_connected {
             targets.push(DirectoryBridgeTarget::LegacyWhatsapp { user_id });
         }
     }
@@ -4712,16 +4802,17 @@ async fn search_directory(
                 continue;
             };
             let mut match_ids = Vec::new();
-            let (_, aliases) =
-                whatsapp_identity_group(&storage, &remote_id, whatsapp_contact_account).await?;
+            let alias_account = whatsapp.unambiguous_account().flatten();
+            let (_, aliases) = whatsapp_identity_group(&storage, &remote_id, alias_account).await?;
             for alias in aliases {
                 if alias != remote_id && !match_ids.contains(&alias) {
                     match_ids.push(alias);
                 }
             }
+            let (contact_account, contact_action) = whatsapp.stored_contact_route();
             aggregator.add_or_merge(DirectoryEntry {
                 source: Source::Whatsapp,
-                account_id: whatsapp_contact_account,
+                account_id: contact_account,
                 remote_id: Some(remote_id.clone()),
                 user_id: Some(remote_id),
                 thread_id: None,
@@ -4730,7 +4821,7 @@ async fn search_directory(
                 phone,
                 avatar_url,
                 existing_chat: false,
-                action: "create",
+                action: contact_action,
                 chat_id: None,
                 rank,
                 recency: 0,
@@ -4783,6 +4874,8 @@ struct DirectStartInput {
     #[serde(default)]
     user_id: Option<String>,
     #[serde(default)]
+    thread_id: Option<String>,
+    #[serde(default)]
     username: Option<String>,
     #[serde(default)]
     phone: Option<String>,
@@ -4800,76 +4893,47 @@ struct DirectStartResponse {
     needs_send: Option<bool>,
 }
 
+/// Map a bridge direct-chat failure to a stable public error.
+///
+/// Bridge rejection messages may echo request fragments (usernames, phone
+/// numbers or peer ids), so the server keeps the stable code/status mapping
+/// and returns its own generic message instead of forwarding the bridge text.
 fn direct_bridge_error(error: crate::bridge::BridgeError) -> AppError {
     use crate::bridge::BridgeError;
-    let message_or = |message: Option<String>, fallback: &str| {
-        message
-            .map(|message| message.trim().to_owned())
-            .filter(|message| !message.is_empty())
-            .unwrap_or_else(|| fallback.to_owned())
-    };
     match error {
-        BridgeError::Rejected {
-            status,
-            code,
-            message,
-        } => match code.as_deref() {
-            Some("invalid_request" | "bad_request") => AppError::bad_request_code(
-                "invalid_request",
-                message_or(message, "the bridge rejected the request"),
-            ),
-            Some("not_found") => {
-                AppError::not_found(message_or(message, "the contact was not found"))
+        BridgeError::Rejected { status, code, .. } => match code.as_deref() {
+            Some("invalid_request" | "bad_request") => {
+                AppError::bad_request_code("invalid_request", "the bridge rejected the request")
             }
+            Some("not_found") => AppError::not_found("the contact was not found"),
             Some("unsupported_source" | "unsupported" | "unsupported_capability") => {
-                AppError::unsupported_source(message_or(
-                    message,
-                    "this source cannot start a direct chat",
-                ))
+                AppError::unsupported_source("this source cannot start a direct chat")
             }
-            Some("rate_limited") => {
-                AppError::rate_limited(message_or(message, "the source is rate limiting requests"))
+            Some("rate_limited") => AppError::rate_limited("the source is rate limiting requests"),
+            Some("unauthorized") => AppError::unauthorized("the source rejected the credentials"),
+            Some("bridge_unavailable") => {
+                AppError::bridge_unavailable("the source bridge is unavailable")
             }
-            Some("unauthorized") => {
-                AppError::unauthorized(message_or(message, "the source rejected the credentials"))
-            }
-            Some("bridge_unavailable") => AppError::bridge_unavailable(message_or(
-                message,
-                "the source bridge is unavailable",
-            )),
-            Some("locked") => AppError::locked(message_or(message, "the bridge session is locked")),
+            Some("locked") => AppError::locked("the bridge session is locked"),
+            _ if status == 423 => AppError::locked("the bridge session is locked"),
             _ => match status {
-                400 => AppError::bad_request_code(
-                    "invalid_request",
-                    message_or(message, "the bridge rejected the request"),
-                ),
-                401 => AppError::unauthorized(message_or(
-                    message,
-                    "the source rejected the credentials",
-                )),
-                404 => AppError::not_found(message_or(message, "the contact was not found")),
-                409 | 423 => {
-                    AppError::conflict(message_or(message, "the bridge rejected the request"))
+                400 => {
+                    AppError::bad_request_code("invalid_request", "the bridge rejected the request")
                 }
-                422 | 501 => AppError::unsupported_source(message_or(
-                    message,
-                    "this source cannot start a direct chat",
-                )),
-                429 => AppError::rate_limited(message_or(
-                    message,
-                    "the source is rate limiting requests",
-                )),
-                _ => AppError::bridge_unavailable(message_or(
-                    message,
-                    "the source bridge is unavailable",
-                )),
+                401 => AppError::unauthorized("the source rejected the credentials"),
+                404 => AppError::not_found("the contact was not found"),
+                409 => AppError::conflict("the bridge rejected the request"),
+                422 | 501 => AppError::unsupported_source("this source cannot start a direct chat"),
+                429 => AppError::rate_limited("the source is rate limiting requests"),
+                _ => AppError::bridge_unavailable("the source bridge is unavailable"),
             },
         },
         BridgeError::Status { status } => match status {
             400 => AppError::bad_request_code("invalid_request", "the bridge rejected the request"),
             401 => AppError::unauthorized("the source rejected the credentials"),
             404 => AppError::not_found("the contact was not found"),
-            409 | 423 => AppError::conflict("the bridge session rejected the request"),
+            409 => AppError::conflict("the bridge session rejected the request"),
+            423 => AppError::locked("the bridge session is locked"),
             422 | 501 => AppError::unsupported_source("this source cannot start a direct chat"),
             429 => AppError::rate_limited("the source is rate limiting requests"),
             _ => AppError::bridge_unavailable("the source bridge is unavailable"),
@@ -4904,31 +4968,55 @@ async fn start_direct_chat(
         .transpose()?;
     let remote_id = cleaned_identifier(input.remote_id, 512, "remote_id")?;
     let user_id_value = cleaned_identifier(input.user_id, 512, "user_id")?;
+    let thread_id_value = cleaned_identifier(input.thread_id, 512, "thread_id")?;
     let username = cleaned_identifier(input.username, 256, "username")?;
     let phone = cleaned_identifier(input.phone, 64, "phone")?;
     let title = cleaned_identifier(input.title, 512, "title")?;
 
-    if remote_id.is_none() && user_id_value.is_none() && username.is_none() && phone.is_none() {
+    if remote_id.is_none()
+        && user_id_value.is_none()
+        && thread_id_value.is_none()
+        && username.is_none()
+        && phone.is_none()
+    {
         return Err(AppError::bad_request_code(
             "invalid_request",
-            "one of remote_id, user_id, username, or phone is required",
+            "one of thread_id, remote_id, user_id, username, or phone is required",
         ));
     }
-    if phone.is_some() && (remote_id.is_some() || user_id_value.is_some() || username.is_some()) {
+    if phone.is_some()
+        && (remote_id.is_some()
+            || user_id_value.is_some()
+            || thread_id_value.is_some()
+            || username.is_some())
+    {
         return Err(AppError::bad_request_code(
             "invalid_request",
-            "phone cannot be combined with remote_id, user_id, or username",
+            "phone cannot be combined with thread_id, remote_id, user_id, or username",
         ));
     }
 
     let user_id = session.user.id;
     let storage = state.storage_for(&session.user).await?;
+    let accounts = state.db.list_bridge_accounts(user_id).await?;
 
     if source == Source::Sms {
+        if let Some(account_id) = account_id {
+            let valid = accounts
+                .iter()
+                .any(|account| account.id == account_id && account.source == Source::Sms);
+            if !valid {
+                return Err(AppError::bad_request_code(
+                    "invalid_request",
+                    "account_id is not a valid SMS account",
+                ));
+            }
+        }
         let phone = phone.ok_or_else(|| {
             AppError::bad_request_code("invalid_request", "phone is required for SMS")
         })?;
         let (chat, created) = find_or_create_sms_chat(&storage, &phone).await?;
+        state.invalidate_local_directory(user_id);
         let dto = broadcast_chat(&state, &storage, user_id, chat.clone()).await?;
         return Ok(Json(DirectStartResponse {
             status: "ok",
@@ -4939,7 +5027,6 @@ async fn start_direct_chat(
         }));
     }
 
-    let accounts = state.db.list_bridge_accounts(user_id).await?;
     let route = if let Some(account_id) = account_id {
         let account = accounts
             .iter()
@@ -5031,18 +5118,32 @@ async fn start_direct_chat(
         if let Some(value) = user_id_value.as_deref() {
             push_candidate(value);
         }
+        if let Some(value) = thread_id_value.as_deref() {
+            push_candidate(value);
+        }
     }
     if let Some(existing) =
         find_existing_direct_chat(&storage, &candidates, source, route_account_id, true).await?
     {
+        let reused_needs_send = matches!(source, Source::Instagram | Source::Facebook)
+            && storage.chat_needs_send(existing.id).await?;
         let dto = broadcast_chat(&state, &storage, user_id, existing.clone()).await?;
         return Ok(Json(DirectStartResponse {
             status: "ok",
             chat: dto,
             chat_id: existing.id.to_string(),
             created: false,
-            needs_send: None,
+            needs_send: reused_needs_send.then_some(true),
         }));
+    }
+
+    // `thread_id` is only a local lookup hint; the bridge direct resolver does
+    // not accept it as an identifier on its own.
+    if remote_id.is_none() && user_id_value.is_none() && username.is_none() && phone.is_none() {
+        return Err(AppError::bad_request_code(
+            "invalid_request",
+            "thread_id did not match an existing chat; provide remote_id, user_id, username, or phone",
+        ));
     }
 
     let title_hint = title.clone();
@@ -5105,6 +5206,8 @@ async fn start_direct_chat(
             account_id: route_account_id,
         })
         .await?;
+    storage.set_chat_needs_send(chat.id, needs_send).await?;
+    state.invalidate_local_directory(user_id);
     let dto = broadcast_chat(&state, &storage, user_id, chat.clone()).await?;
     Ok(Json(DirectStartResponse {
         status: "ok",
@@ -6922,6 +7025,120 @@ async fn instagram_media(
     Ok(Json(crate::bridge::InstagramMediaResponse {
         items: vec![item],
     }))
+}
+
+/// Validate the JSON body shared by the Instagram media like/save proxies.
+/// `media_id` must be a non-empty string of at most 256 characters; the
+/// optional action flag defaults to true and must be a boolean when present.
+fn instagram_media_action_body(body: &Value, flag: &str) -> Result<(String, bool), AppError> {
+    let object = body
+        .as_object()
+        .ok_or_else(|| AppError::bad_request("request body must be a JSON object"))?;
+    let media_id = object
+        .get("media_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::bad_request("media_id is required"))?;
+    if media_id.chars().count() > 256 {
+        return Err(AppError::bad_request(
+            "media_id must be at most 256 characters",
+        ));
+    }
+    let action = match object.get(flag) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(AppError::bad_request(format!("{flag} must be a boolean"))),
+    };
+    Ok((media_id.to_owned(), action))
+}
+
+/// Map bridge-meta media action failures onto the app's Instagram envelopes:
+/// 401 means the session is gone (`instagram_session_expired`), 404 means the
+/// media is missing, 501 (Graph/source without personal session) is
+/// `unsupported_source`, and bridge messages are replaced with stable text so
+/// upstream error payloads can never reach the client.
+fn instagram_media_action_error(error: crate::bridge::BridgeError) -> AppError {
+    use crate::bridge::BridgeError;
+    match error {
+        BridgeError::Rejected { status, code, .. } => match (status, code.as_deref()) {
+            (400, Some("invalid_request")) => AppError::bad_request_code(
+                "invalid_request",
+                "invalid Instagram media action request",
+            ),
+            (400, _) => AppError::bad_request("invalid Instagram media action request"),
+            (401, _) => AppError::unauthorized_code(
+                "instagram_session_expired",
+                "Instagram signed this session out. Sign in again to reconnect.",
+            ),
+            (404, _) => AppError::not_found("Instagram media not found."),
+            (409, Some("unsupported_capability")) => AppError::unsupported_capability(
+                "Instagram feed actions require a personal Instagram session.",
+            ),
+            (409, _) => {
+                AppError::conflict("Instagram media action is not available for this account.")
+            }
+            (429, _) => {
+                AppError::rate_limited("Instagram is rate limiting requests; try again shortly.")
+            }
+            (501, Some("unsupported_source" | "unsupported")) => AppError::unsupported_source(
+                "Instagram feed actions require a personal Instagram session.",
+            ),
+            _ => AppError::bridge_unavailable("Instagram is unavailable right now."),
+        },
+        BridgeError::Status { status } => match status {
+            400 => AppError::bad_request("invalid Instagram media action request"),
+            401 => AppError::unauthorized_code(
+                "instagram_session_expired",
+                "Instagram signed this session out. Sign in again to reconnect.",
+            ),
+            404 => AppError::not_found("Instagram media not found."),
+            409 => AppError::conflict("Instagram media action is not available for this account."),
+            429 => {
+                AppError::rate_limited("Instagram is rate limiting requests; try again shortly.")
+            }
+            501 => AppError::unsupported_source(
+                "Instagram feed actions require a personal Instagram session.",
+            ),
+            _ => AppError::bridge_unavailable("Instagram is unavailable right now."),
+        },
+        BridgeError::Config(_) | BridgeError::Transport(_) => {
+            tracing::warn!("Instagram bridge request failed");
+            AppError::bridge_unavailable("Instagram bridge is unavailable")
+        }
+    }
+}
+
+async fn instagram_media_like(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Result<Json<crate::bridge::InstagramMediaLikeResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let (media_id, liked) = instagram_media_action_body(&body, "liked")?;
+    let response = state
+        .bridge_for(Source::Instagram)
+        .instagram_media_like_account(id, &media_id, liked)
+        .await
+        .map_err(instagram_media_action_error)?;
+    Ok(Json(response))
+}
+
+async fn instagram_media_save(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Result<Json<crate::bridge::InstagramMediaSaveResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let (media_id, saved) = instagram_media_action_body(&body, "saved")?;
+    let response = state
+        .bridge_for(Source::Instagram)
+        .instagram_media_save_account(id, &media_id, saved)
+        .await
+        .map_err(instagram_media_action_error)?;
+    Ok(Json(response))
 }
 
 /// The sign-in mode requested by an account's credentials. Missing means `bot`
@@ -37460,6 +37677,159 @@ mod tests {
         assert_eq!(chats[0]["id"].as_str(), Some(pn.id.to_string().as_str()));
     }
 
+    #[allow(clippy::type_complexity)]
+    #[tokio::test]
+    async fn tiktok_oembed_route_validates_caches_and_maps_upstream() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let route_calls = Arc::clone(&calls);
+        let route = Router::new().route(
+            "/oembed",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let calls = Arc::clone(&route_calls);
+                async move {
+                    let requested = query.get("url").cloned().unwrap_or_default();
+                    calls.lock().expect("calls").push(requested.clone());
+                    if requested.contains("/video/404") {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"error": {"message": "secret missing"}})),
+                        )
+                            .into_response();
+                    }
+                    if requested.contains("/video/400") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": {"message": "bad request"}})),
+                        )
+                            .into_response();
+                    }
+                    if requested.contains("/video/429") {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {"message": "slow"}})),
+                        )
+                            .into_response();
+                    }
+                    if requested.contains("/video/500") {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": {"message": "boom"}})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "title": "TikTok clip",
+                        "author_name": "Alice",
+                        "author_url": "https://www.tiktok.com/@alice",
+                        "thumbnail_url": "https://cdn.example/t.jpg",
+                        "width": 320,
+                        "height": 568,
+                        "provider_name": "TikTok",
+                        "type": "video"
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, route).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.tiktok_oembed_url = format!("http://{addr}/oembed");
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "tiktok-oembed").await;
+        let encode = |url: &str| -> String {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("url", url)
+                .finish()
+        };
+        let get_oembed = |raw_url: Option<&str>, token: &str| {
+            let uri = raw_url.map_or_else(
+                || "/api/v1/tiktok/oembed".to_owned(),
+                |url| format!("/api/v1/tiktok/oembed?{}", encode(url)),
+            );
+            get_request(&uri, token)
+        };
+
+        // Auth is required.
+        let unauth = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/tiktok/oembed?url=https%3A%2F%2Fwww.tiktok.com%2F%40a%2Fvideo%2F1")
+            .body(Body::empty())
+            .expect("request");
+        let (status, _) = server.json(unauth).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Missing/invalid URLs never touch the upstream.
+        for raw in [
+            None,
+            Some(""),
+            Some("https://evil.example/@a/video/1"),
+            Some("ftp://www.tiktok.com/@a/video/1"),
+            Some("https://www.tiktok.com/@a/photo/1"),
+            Some("https://vm.tiktok.com/"),
+        ] {
+            let (status, body) = server.json(get_oembed(raw, &token)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{raw:?}: {body}");
+            assert_eq!(body["error"]["code"], "invalid_request", "{body}");
+        }
+        assert!(calls.lock().expect("calls").is_empty());
+
+        // Valid full video URL is proxied and parsed.
+        let video = "https://www.tiktok.com/@alice/video/1234567890";
+        let (status, body) = server.json(get_oembed(Some(video), &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["url"], video);
+        assert_eq!(body["title"], "TikTok clip");
+        assert_eq!(body["author_name"], "Alice");
+        assert_eq!(body["author_url"], "https://www.tiktok.com/@alice");
+        assert_eq!(body["thumbnail_url"], "https://cdn.example/t.jpg");
+        assert_eq!(body["width"], 320);
+        assert_eq!(body["height"], 568);
+        assert!(body.get("html").is_none(), "{body}");
+        assert!(body.get("provider_name").is_none(), "{body}");
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+
+        // Cache hit is served without another upstream call.
+        let (status, again) = server.json(get_oembed(Some(video), &token)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again, body);
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+
+        // Short links use the same proxy and cache keyed by URL.
+        let short = "https://vm.tiktok.com/ZM8abc123/";
+        let (status, body) = server.json(get_oembed(Some(short), &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["url"], short);
+        assert_eq!(calls.lock().expect("calls").len(), 2);
+
+        // Upstream statuses map onto stable public errors without leaking text.
+        for (media, expected_status, expected_code) in [
+            ("404", StatusCode::NOT_FOUND, "not_found"),
+            ("400", StatusCode::BAD_REQUEST, "invalid_request"),
+            ("429", StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            ("500", StatusCode::BAD_GATEWAY, "bridge_unavailable"),
+        ] {
+            let link = format!("https://www.tiktok.com/@alice/video/{media}");
+            let (status, body) = server.json(get_oembed(Some(&link), &token)).await;
+            assert_eq!(status, expected_status, "{media}: {body}");
+            assert_eq!(body["error"]["code"], expected_code, "{media}: {body}");
+            assert!(
+                !body["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("secret missing"),
+                "{body}"
+            );
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn instagram_browse_routes_proxy_bridge_and_map_errors() {
@@ -37961,6 +38331,279 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["error"]["code"], "not_found");
         assert_eq!(body["error"]["message"], "Instagram media not found.");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_media_like_and_save_proxy_bridge_and_map_errors() {
+        #[allow(clippy::type_complexity)]
+        let captured: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        fn action_reply(path: &'static str, body: &Value) -> axum::response::Response {
+            let media_id = body["media_id"].as_str().unwrap_or_default();
+            let error = match media_id {
+                "bad" => Some((StatusCode::BAD_REQUEST, "bad_request", "bad media")),
+                "expired" => Some((
+                    StatusCode::UNAUTHORIZED,
+                    "unauthorized",
+                    "session gone with secret fragment",
+                )),
+                "missing" => Some((StatusCode::NOT_FOUND, "not_found", "media missing")),
+                "slow" => Some((StatusCode::TOO_MANY_REQUESTS, "rate_limited", "slow")),
+                "graph" => Some((StatusCode::NOT_IMPLEMENTED, "unsupported_source", "graph")),
+                "down" => Some((StatusCode::BAD_GATEWAY, "bridge_unavailable", "down")),
+                "cap" => Some((StatusCode::CONFLICT, "unsupported_capability", "no cap")),
+                _ => None,
+            };
+            if let Some((status, code, message)) = error {
+                return (
+                    status,
+                    Json(json!({"error": {"code": code, "message": message}})),
+                )
+                    .into_response();
+            }
+            if path.ends_with("/like") {
+                Json(json!({
+                    "status": "ok",
+                    "media_id": "999_42",
+                    "liked": body["liked"].as_bool().unwrap_or(true),
+                }))
+                .into_response()
+            } else {
+                Json(json!({
+                    "status": "ok",
+                    "saved": body["saved"].as_bool().unwrap_or(true),
+                }))
+                .into_response()
+            }
+        }
+        let like_sink = Arc::clone(&captured);
+        let like_route = Router::new().route(
+            "/accounts/{account}/instagram/media/like",
+            post(
+                move |Path(account): Path<String>, Json(body): Json<Value>| {
+                    let sink = Arc::clone(&like_sink);
+                    async move {
+                        sink.lock().expect("capture").push((
+                            format!("/accounts/{account}/instagram/media/like"),
+                            body.clone(),
+                        ));
+                        action_reply("/like", &body)
+                    }
+                },
+            ),
+        );
+        let save_sink = Arc::clone(&captured);
+        let save_route = Router::new().route(
+            "/accounts/{account}/instagram/media/save",
+            post(
+                move |Path(account): Path<String>, Json(body): Json<Value>| {
+                    let sink = Arc::clone(&save_sink);
+                    async move {
+                        sink.lock().expect("capture").push((
+                            format!("/accounts/{account}/instagram/media/save"),
+                            body.clone(),
+                        ));
+                        action_reply("/save", &body)
+                    }
+                },
+            ),
+        );
+        let bridge = like_route.merge(save_route);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "media-actions").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let other_source = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (bob_token, _bob) = register_plain(&server, "media-actions-bob").await;
+        let post_action = |account_id: Uuid, action: &str, body: Value, token: &str| {
+            json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/instagram/media/{action}"),
+                &body,
+                Some(token),
+            )
+        };
+
+        let unauth = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/api/v1/accounts/{}/instagram/media/like",
+                account.id
+            ))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"media_id": "123"}).to_string()))
+            .expect("request");
+        let (status, _) = server.json(unauth).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Ownership and source checks.
+        let (status, body) = server
+            .json(post_action(
+                account.id,
+                "like",
+                json!({"media_id": "123"}),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+        let (status, body) = server
+            .json(post_action(
+                other_source.id,
+                "save",
+                json!({"media_id": "123"}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        // Body validation never reaches the bridge.
+        for (action, body) in [
+            ("like", json!({})),
+            ("like", json!({"media_id": null})),
+            ("like", json!({"media_id": "   "})),
+            ("like", json!({"media_id": 42})),
+            ("like", json!({"media_id": "x".repeat(257)})),
+            ("like", json!({"media_id": "123", "liked": "yes"})),
+            ("save", json!({"media_id": ""})),
+            ("save", json!({"media_id": "123", "saved": 1})),
+        ] {
+            let (status, response) = server
+                .json(post_action(account.id, action, body.clone(), &token))
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{action} {body}: {response}"
+            );
+        }
+        assert!(captured.lock().expect("capture").is_empty());
+
+        // Like defaults liked=true, trims media_id and forwards the response.
+        let (status, body) = server
+            .json(post_action(
+                account.id,
+                "like",
+                json!({"media_id": "  123_456  "}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["media_id"], "999_42");
+        assert_eq!(body["liked"], true);
+        {
+            let calls = captured.lock().expect("capture");
+            assert_eq!(
+                calls[0].0,
+                format!("/accounts/{}/instagram/media/like", account.id)
+            );
+            assert_eq!(calls[0].1, json!({"media_id": "123_456", "liked": true}));
+        }
+
+        // Unlike and save/unsave forward explicit booleans.
+        let (status, body) = server
+            .json(post_action(
+                account.id,
+                "like",
+                json!({"media_id": "123_456", "liked": false}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["liked"], false);
+        let (status, body) = server
+            .json(post_action(
+                account.id,
+                "save",
+                json!({"media_id": "123_456"}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["saved"], true);
+        let (status, body) = server
+            .json(post_action(
+                account.id,
+                "save",
+                json!({"media_id": "123_456", "saved": false}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["saved"], false);
+        {
+            let calls = captured.lock().expect("capture");
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[1].1, json!({"media_id": "123_456", "liked": false}));
+            assert_eq!(
+                calls[2].0,
+                format!("/accounts/{}/instagram/media/save", account.id)
+            );
+            assert_eq!(calls[2].1, json!({"media_id": "123_456", "saved": true}));
+            assert_eq!(calls[3].1, json!({"media_id": "123_456", "saved": false}));
+        }
+
+        // Structured bridge errors map to stable statuses/codes/messages.
+        for (media_id, expected_status, expected_code) in [
+            ("bad", StatusCode::BAD_REQUEST, "bad_request"),
+            (
+                "expired",
+                StatusCode::UNAUTHORIZED,
+                "instagram_session_expired",
+            ),
+            ("missing", StatusCode::NOT_FOUND, "not_found"),
+            ("slow", StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            (
+                "graph",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_source",
+            ),
+            ("down", StatusCode::BAD_GATEWAY, "bridge_unavailable"),
+            ("cap", StatusCode::CONFLICT, "unsupported_capability"),
+        ] {
+            let (status, body) = server
+                .json(post_action(
+                    account.id,
+                    "like",
+                    json!({"media_id": media_id}),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, expected_status, "{media_id}: {body}");
+            assert_eq!(body["error"]["code"], expected_code, "{media_id}: {body}");
+            assert!(
+                !body["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("secret fragment"),
+                "bridge error text must not be forwarded: {body}"
+            );
+        }
     }
 
     fn drain_ws_events(
@@ -44784,6 +45427,240 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn directory_stored_whatsapp_contacts_need_connected_unambiguous_target() {
+        let (wa_url, _wa_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = wa_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "dir-wa-targets").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_contacts(vec![
+                NewContact {
+                    remote_id: Some("111@s.whatsapp.net".to_owned()),
+                    name: Some("Alice Stored".to_owned()),
+                    phone_number: Some("+420111000111".to_owned()),
+                    avatar_url: None,
+                },
+                NewContact {
+                    remote_id: Some("222@s.whatsapp.net".to_owned()),
+                    name: Some("Bob Stored".to_owned()),
+                    phone_number: Some("+420222000222".to_owned()),
+                    avatar_url: None,
+                },
+            ])
+            .await
+            .expect("contacts");
+        let search = |q: &'static str| {
+            let token = token.clone();
+            let server = &server;
+            async move {
+                server
+                    .json(get_request(
+                        &format!("/api/v1/directory/search?q={q}"),
+                        &token,
+                    ))
+                    .await
+            }
+        };
+
+        // No WhatsApp connectivity: stored contacts cannot be started.
+        let (status, body) = search("alice").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let alice = body["contacts"]
+            .as_array()
+            .expect("contacts")
+            .iter()
+            .find(|contact| contact["title"] == "Alice Stored")
+            .unwrap_or_else(|| panic!("alice missing: {body}"));
+        assert_eq!(alice["action"], "existing_only");
+        assert!(alice.get("account_id").is_none(), "{body}");
+
+        // Legacy-only connectivity is a single usable route.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15550001111"),
+                None,
+                crate::models::now_ms(),
+            )
+            .await
+            .expect("legacy status");
+        let (status, body) = search("alice").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let alice = &body["contacts"][0];
+        assert_eq!(alice["title"], "Alice Stored");
+        assert_eq!(alice["action"], "create");
+        assert!(alice.get("account_id").is_none(), "{body}");
+
+        // A single bridge account with no competing legacy session tags it.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Disconnected,
+                None,
+                None,
+                crate::models::now_ms(),
+            )
+            .await
+            .expect("legacy disconnect");
+        let wa = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (status, body) = search("alice").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let alice = &body["contacts"][0];
+        assert_eq!(alice["action"], "create");
+        assert_eq!(alice["account_id"], wa.id.to_string());
+
+        // One bridge account plus a connected legacy session is ambiguous:
+        // never guess the bridge account for the global contact book.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15550001111"),
+                None,
+                crate::models::now_ms(),
+            )
+            .await
+            .expect("legacy reconnect");
+        let legacy_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("222@s.whatsapp.net".to_owned()),
+                title: "Bob Local".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("legacy chat");
+        server.state.invalidate_local_directory(user.id);
+        let (status, body) = search("alice").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let alice = &body["contacts"][0];
+        assert_eq!(alice["action"], "existing_only");
+        assert!(alice.get("account_id").is_none(), "{body}");
+        // Existing local chats stay openable with their real owner.
+        let (status, body) = search("bob").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let bob = &body["contacts"][0];
+        assert_eq!(bob["action"], "open");
+        assert_eq!(bob["chat_id"], legacy_chat.id.to_string());
+        assert!(bob.get("account_id").is_none(), "{body}");
+
+        // Multiple connected bridge accounts are ambiguous too.
+        let _second = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (status, body) = search("alice").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let alice = &body["contacts"][0];
+        assert_eq!(alice["action"], "existing_only");
+        assert!(alice.get("account_id").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn directory_legacy_hit_is_not_misrouted_to_the_bridge_account() {
+        let bridge = Router::new()
+            .route(
+                "/accounts/{id}/directory/search",
+                get(|| async { Json(json!({"status": "ok", "contacts": []})) }),
+            )
+            .route(
+                "/sessions/{id}/directory/search",
+                get(|| async {
+                    Json(json!({
+                        "status": "ok",
+                        "contacts": [{
+                            "remote_id": "333@s.whatsapp.net",
+                            "user_id": "333@s.whatsapp.net",
+                            "title": "Alice Legacy",
+                            "phone": "+420333000333"
+                        }]
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "dir-legacy-hit").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("333@s.whatsapp.net".to_owned()),
+                name: Some("Alice Saved".to_owned()),
+                phone_number: Some("+420333000333".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        let _wa = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15550001111"),
+                None,
+                crate::models::now_ms(),
+            )
+            .await
+            .expect("legacy status");
+
+        let (status, body) = server
+            .json(get_request("/api/v1/directory/search?q=alice", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let contacts = body["contacts"].as_array().expect("contacts");
+        assert_eq!(contacts.len(), 1, "{body}");
+        assert_eq!(contacts[0]["title"], "Alice Legacy");
+        assert_eq!(contacts[0]["action"], "create");
+        assert!(
+            contacts[0].get("account_id").is_none(),
+            "legacy-only hit must not be tagged with the bridge account: {body}"
+        );
+        assert_eq!(contacts[0]["remote_id"], "333@s.whatsapp.net");
+    }
+
+    #[tokio::test]
     async fn direct_start_sms_creates_reuses_validates_and_broadcasts() {
         let server = TestServer::new().await;
         let (token, _user) = register_plain(&server, "direct-sms").await;
@@ -44869,6 +45746,25 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(response["error"]["code"], "invalid_request");
+
+        // SMS ignores no account_id silently: unknown/foreign accounts are
+        // rejected as an invalid request before any chat is created.
+        for account_id in [Uuid::new_v4().to_string()] {
+            let (status, response) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/chats/direct/start",
+                    &json!({
+                        "source": "sms",
+                        "phone": "+420777123456",
+                        "account_id": account_id
+                    }),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert_eq!(response["error"]["code"], "invalid_request");
+        }
     }
 
     #[tokio::test]
@@ -45387,6 +46283,163 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_start_reuses_meta_by_thread_id_and_keeps_pending_needs_send() {
+        let (meta_url, meta_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "5550002",
+                    "title": "IG Bob",
+                    "username": "bob_ig"
+                },
+                "created": true,
+                "needs_send": true
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = meta_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "direct-meta-thread-reuse").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let instagram = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let existing_thread = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("thread-existing-7".to_owned()),
+                title: "IG Existing".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(instagram.id),
+            })
+            .await
+            .expect("existing thread");
+
+        // A stored real thread is reused by thread_id without a bridge call.
+        let (status, reused) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "thread_id": "thread-existing-7"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reused}");
+        assert_eq!(reused["created"], false);
+        assert_eq!(reused["chat_id"], existing_thread.id.to_string());
+        assert!(reused.get("needs_send").is_none(), "{reused}");
+        assert_eq!(meta_calls.lock().expect("calls").direct.len(), 0);
+
+        // A new peer creates a pending pk chat with needs_send true.
+        let (status, started) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "remote_id": "5550002",
+                    "title": "Bob"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        assert_eq!(started["created"], true);
+        assert_eq!(started["needs_send"], true);
+        let chat_id = started["chat_id"].as_str().expect("chat id").to_owned();
+        assert_eq!(meta_calls.lock().expect("calls").direct.len(), 1);
+
+        // Reusing the pending chat by thread_id/user id still reports that the
+        // first send has not happened yet.
+        for body in [
+            json!({
+                "source": "instagram",
+                "account_id": instagram.id.to_string(),
+                "thread_id": "5550002"
+            }),
+            json!({
+                "source": "instagram",
+                "account_id": instagram.id.to_string(),
+                "user_id": "5550002"
+            }),
+        ] {
+            let (status, again) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/chats/direct/start",
+                    &body,
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again["created"], false, "{body}");
+            assert_eq!(again["chat_id"], chat_id);
+            assert_eq!(again["needs_send"], true, "{body}");
+        }
+        assert_eq!(meta_calls.lock().expect("calls").direct.len(), 1);
+
+        // Once a message exists the pending state is over.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let (status, again) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "thread_id": "5550002"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["created"], false);
+        assert_eq!(again["chat_id"], chat_id);
+        assert!(again.get("needs_send").is_none(), "{again}");
+        assert_eq!(meta_calls.lock().expect("calls").direct.len(), 1);
+
+        // A thread_id alone that matches nothing is rejected instead of
+        // sending an empty identifier set to the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "thread_id": "missing-thread"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "invalid_request");
+        assert_eq!(meta_calls.lock().expect("calls").direct.len(), 1);
+    }
+
+    #[tokio::test]
     async fn direct_start_validates_accounts_and_maps_bridge_errors() {
         let (chat_url, _chat_calls) = spawn_mock_bridge(
             MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
@@ -45535,5 +46588,47 @@ mod tests {
         let transport_error = direct_bridge_error(BridgeError::Transport(transport));
         assert_eq!(transport_error.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(transport_error.code(), "bridge_unavailable");
+
+        // 423 stays `locked` for both status-only and coded rejections; 409
+        // remains `conflict`.
+        let locked_status = direct_bridge_error(BridgeError::Status { status: 423 });
+        assert_eq!(locked_status.status(), StatusCode::LOCKED);
+        assert_eq!(locked_status.code(), "locked");
+        let locked_rejected = direct_bridge_error(BridgeError::Rejected {
+            status: 423,
+            code: Some("something_else".to_owned()),
+            message: Some("secret-peer-handle".to_owned()),
+        });
+        assert_eq!(locked_rejected.status(), StatusCode::LOCKED);
+        assert_eq!(locked_rejected.code(), "locked");
+        assert!(!locked_rejected.message().contains("secret-peer-handle"));
+        let locked_code = direct_bridge_error(BridgeError::Rejected {
+            status: 400,
+            code: Some("locked".to_owned()),
+            message: None,
+        });
+        assert_eq!(locked_code.status(), StatusCode::LOCKED);
+        assert_eq!(locked_code.code(), "locked");
+        let conflict = direct_bridge_error(BridgeError::Status { status: 409 });
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(conflict.code(), "conflict");
+
+        // Bridge rejection text may echo request fragments; never forward it.
+        let leaking = direct_bridge_error(BridgeError::Rejected {
+            status: 400,
+            code: Some("invalid_request".to_owned()),
+            message: Some("user +420777999888 is not valid".to_owned()),
+        });
+        assert_eq!(leaking.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(leaking.code(), "invalid_request");
+        assert!(!leaking.message().contains("420777999888"));
+        assert_eq!(leaking.message(), "the bridge rejected the request");
+        let leak_other = direct_bridge_error(BridgeError::Rejected {
+            status: 404,
+            code: Some("not_found".to_owned()),
+            message: Some("alice_private_handle missing".to_owned()),
+        });
+        assert!(!leak_other.message().contains("alice_private_handle"));
+        assert_eq!(leak_other.message(), "the contact was not found");
     }
 }

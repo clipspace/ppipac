@@ -364,6 +364,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         muted_until INTEGER,
         source TEXT NOT NULL DEFAULT 'whatsapp',
         account_id TEXT,
+        needs_send INTEGER NOT NULL DEFAULT 0,
         pinned INTEGER NOT NULL DEFAULT 0,
         labels TEXT NOT NULL DEFAULT '[]',
         draft TEXT,
@@ -1583,6 +1584,51 @@ impl UserStorage {
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref().map(chat_from_row).transpose()
+    }
+
+    /// Local direct chats for the "New chat" directory, without the per-chat
+    /// last-message lookup the inbox list needs. The directory only uses the
+    /// chat metadata and sorts/ranks in memory after one batched load.
+    pub async fn list_direct_chats_for_directory(&self) -> Result<Vec<Chat>, AppError> {
+        let sql = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats \
+             WHERE left_at IS NULL AND kind = 'direct' \
+             ORDER BY last_message_at IS NULL, last_message_at DESC, updated_at DESC, id ASC"
+        );
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        rows.iter().map(chat_from_row).collect()
+    }
+
+    /// Mark a Meta direct chat as still pending its first send (peer pk has
+    /// no real network thread yet), or clear the marker when the bridge
+    /// resolved an existing thread.
+    pub async fn set_chat_needs_send(
+        &self,
+        chat_id: Uuid,
+        needs_send: bool,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE chats SET needs_send = ? WHERE id = ?")
+            .bind(i64::from(needs_send))
+            .bind(chat_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// True when this chat was stored as a pending Meta peer pk and has not
+    /// seen any message yet. Once a send or echoed message lands in the chat,
+    /// the pending marker no longer applies.
+    pub async fn chat_needs_send(&self, chat_id: Uuid) -> Result<bool, AppError> {
+        let value: i64 = sqlx::query_scalar(
+            "SELECT CASE WHEN COALESCE((SELECT needs_send FROM chats WHERE id = ?), 0) != 0 \
+             AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = ?) \
+             THEN 1 ELSE 0 END",
+        )
+        .bind(chat_id.to_string())
+        .bind(chat_id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(value != 0)
     }
 
     pub async fn list_chats_with_last_message(&self) -> Result<Vec<ChatWithLastMessage>, AppError> {
@@ -8506,6 +8552,10 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("muted_until", "INTEGER"),
         // Left group tombstone; hidden from every list and `/sync`.
         ("left_at", "INTEGER"),
+        // Meta peer pk stored while awaiting the first send that creates the
+        // real network thread (Instagram needs_send). Cleared implicitly once
+        // the chat has any message.
+        ("needs_send", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, "chats", name, definition).await?;
     }

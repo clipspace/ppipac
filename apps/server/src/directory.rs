@@ -8,13 +8,24 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use uuid::Uuid;
+
 use crate::bridge::BridgeDirectoryContact;
+use crate::models::Source;
 
 /// Bridge directory results are reused briefly for search-as-you-type. The
 /// cache stays per server state, never shared across users or instances.
 pub const DIRECTORY_CACHE_TTL: Duration = Duration::from_secs(15);
 /// Upper bound on cached bridge results; evicts the oldest entry when full.
 pub const DIRECTORY_CACHE_MAX_ENTRIES: usize = 256;
+/// Local direct chats plus their resolved contact identities are aggregated
+/// with a handful of queries per chat, so a short per-user snapshot keeps
+/// search-as-you-type cheap. New direct chats created through the API
+/// invalidate the user's snapshot immediately; bridge-driven inserts become
+/// visible within the TTL.
+pub const LOCAL_DIRECTORY_CACHE_TTL: Duration = Duration::from_secs(10);
+/// Upper bound on per-user local directory snapshots.
+pub const LOCAL_DIRECTORY_CACHE_MAX_ENTRIES: usize = 64;
 
 /// Cache key: one bridge target (account or legacy session), normalized query
 /// and per-bridge limit. Including the limit keeps a later larger request from
@@ -71,6 +82,93 @@ impl DirectoryCache {
             }
         }
         self.entries.insert(key, (now, contacts));
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// One local direct chat with the contact identity already resolved from the
+/// contacts/participants/alias tables. Query ranking runs in memory over this
+/// snapshot, so a search never repeats the per-chat N+1 lookups.
+#[derive(Debug, Clone)]
+pub struct CachedLocalDirectChat {
+    pub chat_id: Uuid,
+    pub source: Source,
+    pub account_id: Option<Uuid>,
+    pub remote_id: Option<String>,
+    /// Stored chat title; the response title falls back to the phone/peer id
+    /// when it is empty.
+    pub title: String,
+    pub contact_name: Option<String>,
+    pub phone: Option<String>,
+    pub avatar_url: Option<String>,
+    pub recency: i64,
+    pub alias_ids: Vec<String>,
+}
+
+impl CachedLocalDirectChat {
+    /// Display title shared by the cached row and the directory entry.
+    #[must_use]
+    pub fn display_title(&self) -> String {
+        if !self.title.trim().is_empty() {
+            return self.title.trim().to_owned();
+        }
+        [self.phone.as_deref(), self.remote_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|value| !value.is_empty())
+            .unwrap_or("Unknown contact")
+            .to_owned()
+    }
+}
+
+/// Short-lived per-user snapshot of the local direct chats. Bounded like the
+/// bridge cache: oldest entry is evicted when the map is full and entries
+/// expire after [`LOCAL_DIRECTORY_CACHE_TTL`].
+#[derive(Debug, Default)]
+pub struct LocalDirectoryCache {
+    entries: HashMap<Uuid, (Instant, Vec<CachedLocalDirectChat>)>,
+}
+
+impl LocalDirectoryCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn get(&mut self, user_id: Uuid) -> Option<Vec<CachedLocalDirectChat>> {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, (at, _)| now.duration_since(*at) < LOCAL_DIRECTORY_CACHE_TTL);
+        self.entries.get(&user_id).map(|(_, chats)| chats.clone())
+    }
+
+    pub fn put(&mut self, user_id: Uuid, chats: Vec<CachedLocalDirectChat>) {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, (at, _)| now.duration_since(*at) < LOCAL_DIRECTORY_CACHE_TTL);
+        if !self.entries.contains_key(&user_id)
+            && self.entries.len() >= LOCAL_DIRECTORY_CACHE_MAX_ENTRIES
+        {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(user_id, _)| *user_id)
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(user_id, (now, chats));
+    }
+
+    pub fn invalidate(&mut self, user_id: Uuid) {
+        self.entries.remove(&user_id);
     }
 
     #[must_use]
@@ -202,5 +300,32 @@ mod tests {
         assert!(cache
             .get(&DirectoryCacheKey::new("target", "Q260", 20))
             .is_some());
+    }
+
+    #[test]
+    fn local_directory_cache_is_bounded_and_invalidated_per_user() {
+        let mut cache = LocalDirectoryCache::new();
+        let chat = |index: usize| CachedLocalDirectChat {
+            chat_id: Uuid::new_v4(),
+            source: Source::Whatsapp,
+            account_id: None,
+            remote_id: Some(format!("{index}@s.whatsapp.net")),
+            title: format!("Chat {index}"),
+            contact_name: None,
+            phone: None,
+            avatar_url: None,
+            recency: i64::try_from(index).unwrap_or(0),
+            alias_ids: Vec::new(),
+        };
+        for _ in 0..=LOCAL_DIRECTORY_CACHE_MAX_ENTRIES {
+            let user = Uuid::new_v4();
+            cache.put(user, vec![chat(0)]);
+        }
+        assert_eq!(cache.len(), LOCAL_DIRECTORY_CACHE_MAX_ENTRIES);
+        let user = Uuid::new_v4();
+        cache.put(user, vec![chat(1)]);
+        assert_eq!(cache.get(user).expect("cached").len(), 1);
+        cache.invalidate(user);
+        assert!(cache.get(user).is_none());
     }
 }

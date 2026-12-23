@@ -43,6 +43,8 @@ pub struct AppState {
     pub push: crate::push::PushDispatcher,
     /// Short-lived per-bridge directory-search results for "New chat".
     pub directory_cache: Arc<std::sync::Mutex<crate::directory::DirectoryCache>>,
+    /// Short-lived per-user local direct-chat snapshots for "New chat".
+    pub local_directory_cache: Arc<std::sync::Mutex<crate::directory::LocalDirectoryCache>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -137,6 +139,9 @@ impl AppState {
             directory_cache: Arc::new(std::sync::Mutex::new(
                 crate::directory::DirectoryCache::new(),
             )),
+            local_directory_cache: Arc::new(std::sync::Mutex::new(
+                crate::directory::LocalDirectoryCache::new(),
+            )),
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -168,6 +173,14 @@ impl AppState {
             fcm: self.fcm.clone(),
             push: self.push.clone(),
             directory_cache: Arc::clone(&self.directory_cache),
+            local_directory_cache: Arc::clone(&self.local_directory_cache),
+        }
+    }
+
+    /// Drop one user's cached local directory snapshot after creating a chat.
+    pub fn invalidate_local_directory(&self, user_id: uuid::Uuid) {
+        if let Ok(mut cache) = self.local_directory_cache.lock() {
+            cache.invalidate(user_id);
         }
     }
 
@@ -208,6 +221,9 @@ impl AppState {
                         search.drop_user(user_id).await;
                         storage.invalidate(user_id).await;
                         rules.invalidate(user_id).await;
+                        if let Ok(mut cache) = app.local_directory_cache.lock() {
+                            cache.invalidate(user_id);
+                        }
                         if let Err(error) = bridge.stop_session(user_id).await {
                             tracing::debug!(
                                 kind = %bridge_error_kind(&error),

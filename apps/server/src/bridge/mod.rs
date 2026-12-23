@@ -284,6 +284,39 @@ pub struct InstagramMediaResponse {
     pub items: Vec<InstagramReelItem>,
 }
 
+/// Body for `POST /accounts/:accountId/instagram/media/like`. `media_id` may
+/// be a media pk, a full `pk_authorid` id or a shortcode; the bridge resolves
+/// and validates it. `liked` defaults to true when omitted.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstagramMediaLikeRequest {
+    pub media_id: String,
+    pub liked: bool,
+}
+
+/// Bridge response for an Instagram like/unlike action. `media_id` is the
+/// canonical numeric media pk chosen by the bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramMediaLikeResponse {
+    pub status: String,
+    pub media_id: String,
+    pub liked: bool,
+}
+
+/// Body for `POST /accounts/:accountId/instagram/media/save`. `saved`
+/// defaults to true when omitted.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstagramMediaSaveRequest {
+    pub media_id: String,
+    pub saved: bool,
+}
+
+/// Bridge response for an Instagram save/unsave action.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramMediaSaveResponse {
+    pub status: String,
+    pub saved: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountSendRequest {
     pub remote_id: String,
@@ -1000,6 +1033,38 @@ impl BridgeClient {
                 code: Some("not_found".to_owned()),
                 message: Some("Instagram media not found.".to_owned()),
             })
+    }
+
+    pub async fn instagram_media_like_account(
+        &self,
+        account_id: Uuid,
+        media_id: &str,
+        liked: bool,
+    ) -> Result<InstagramMediaLikeResponse, BridgeError> {
+        self.post_structured(
+            &self.account_path(account_id, "instagram/media/like"),
+            &InstagramMediaLikeRequest {
+                media_id: media_id.to_owned(),
+                liked,
+            },
+        )
+        .await
+    }
+
+    pub async fn instagram_media_save_account(
+        &self,
+        account_id: Uuid,
+        media_id: &str,
+        saved: bool,
+    ) -> Result<InstagramMediaSaveResponse, BridgeError> {
+        self.post_structured(
+            &self.account_path(account_id, "instagram/media/save"),
+            &InstagramMediaSaveRequest {
+                media_id: media_id.to_owned(),
+                saved,
+            },
+        )
+        .await
     }
 
     pub async fn send_account(

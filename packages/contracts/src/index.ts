@@ -848,7 +848,15 @@ export interface OpenDirectChatFromMessageRequest {
  * - `create`: call `POST /api/v1/chats/direct/start` with `source`,
  *   `account_id` (when present) and the contact's identifier.
  * - `existing_only`: the source can open an existing chat but cannot create a
- *   new one (for example Facebook Graph).
+ *   new one (for example Facebook Graph, a stored WhatsApp contact with no
+ *   connected WhatsApp route, or ambiguous/multiple WhatsApp accounts).
+ *
+ * Stored WhatsApp contacts carry `account_id` and `action: "create"` only
+ * when exactly one WhatsApp route is connected and unambiguous (one bridge
+ * account, or the legacy session alone). With no connection, multiple
+ * bridge accounts, or bridge + legacy both connected they stay
+ * `existing_only` without an `account_id`; existing local chats still merge
+ * into an `open` row with `chat_id`.
  *
  * `remote_id` is a send-ready chat target when the source knows one (WhatsApp
  * JID, Discord/Slack DM channel id, Matrix room id, Telegram user id, Meta
@@ -865,8 +873,8 @@ export interface DirectoryContact {
   username?: string;
   phone?: string;
   avatar_url?: string;
-  existing_chat?: boolean;
-  action?: "open" | "create" | "existing_only";
+  existing_chat: boolean;
+  action: "open" | "create" | "existing_only";
   chat_id?: string;
 }
 
@@ -895,17 +903,23 @@ export interface DirectorySearchQuery {
 /**
  * Body for `POST /api/v1/chats/direct/start`.
  *
- * `source` is required. At least one of `remote_id`, `user_id`, `username`, or
- * `phone` is required, except for `sms` which requires `phone` only. `phone`
- * cannot be combined with the other identifiers. For non-SMS sources
- * `account_id` may be omitted only when exactly one account exists for the
- * source; otherwise it must identify one of the caller's accounts.
+ * `source` is required. At least one of `thread_id`, `remote_id`, `user_id`,
+ * `username`, or `phone` is required, except for `sms` which requires `phone`
+ * only. `phone` cannot be combined with the other identifiers. For non-SMS
+ * sources `account_id` may be omitted only when exactly one account exists for
+ * the source; otherwise it must identify one of the caller's accounts.
+ *
+ * `thread_id` is a Meta thread id hint matched against existing local direct
+ * chats before any bridge call (together with `remote_id`/`user_id`). It is
+ * not forwarded to the bridge on its own; if it matches no chat, another
+ * identifier is required.
  */
 export interface DirectStartRequest {
   source: Source;
   account_id?: string;
   remote_id?: string;
   user_id?: string;
+  thread_id?: string;
   username?: string;
   phone?: string;
   title?: string;
@@ -919,8 +933,10 @@ export interface DirectStartResponse {
   /** True when this call created the local chat row. */
   created: boolean;
   /**
-   * Meta Instagram only: the network thread does not exist yet and the first
-   * message send will create it. The chat's `remote_id` is the peer pk.
+   * Meta Instagram/Facebook only: the network thread does not exist yet and
+   * the first message send will create it. The chat's `remote_id` is the peer
+   * pk. Also returned when an existing pending pk chat (still without any
+   * message) is reused; omitted once a message exists or the thread is real.
    */
   needs_send?: boolean;
 }
@@ -1781,6 +1797,53 @@ export interface InstagramReelsPage {
 /** A single resolved Instagram media item; `items` has exactly one entry. */
 export interface InstagramMediaResponse {
   items: InstagramReelItem[];
+}
+
+/** Body for `POST /api/v1/accounts/{id}/instagram/media/like`. */
+export interface InstagramMediaLikeRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode; trimmed, 1..256 chars. */
+  media_id: string;
+  /** Defaults to true (like); false unlikes. */
+  liked?: boolean;
+}
+
+/** Response of `POST /api/v1/accounts/{id}/instagram/media/like`. */
+export interface InstagramMediaLikeResponse {
+  status: "ok";
+  /** Canonical numeric media pk resolved by the bridge. */
+  media_id: string;
+  liked: boolean;
+}
+
+/** Body for `POST /api/v1/accounts/{id}/instagram/media/save`. */
+export interface InstagramMediaSaveRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode; trimmed, 1..256 chars. */
+  media_id: string;
+  /** Defaults to true (save); false unsaves. */
+  saved?: boolean;
+}
+
+/** Response of `POST /api/v1/accounts/{id}/instagram/media/save`. */
+export interface InstagramMediaSaveResponse {
+  status: "ok";
+  saved: boolean;
+}
+
+/**
+ * Response of `GET /api/v1/tiktok/oembed?url=...`. Undefined optional fields
+ * are omitted by the server.
+ */
+export interface TiktokOEmbedResponse {
+  status: "ok";
+  /** Normalized validated TikTok video URL (query kept, fragment stripped). */
+  url: string;
+  title: string;
+  author_name?: string;
+  author_url?: string;
+  thumbnail_url?: string;
+  width?: number;
+  height?: number;
+  html?: string;
 }
 
 /* ------------------------------------------------------------------------- */

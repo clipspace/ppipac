@@ -40,6 +40,9 @@ pub struct Config {
     pub bridge_chat_url: String,
     /// Meta sources (Instagram, Facebook Messenger).
     pub bridge_meta_url: String,
+    /// Public TikTok oEmbed endpoint used by `GET /api/v1/tiktok/oembed`.
+    /// Fixed in production; tests override it with a loopback mock server.
+    pub tiktok_oembed_url: String,
     pub bridge_token: String,
     /// Optional scoped tokens. When set, a chat bridge cannot use the WhatsApp
     /// token and vice versa.
@@ -107,6 +110,7 @@ impl Config {
             .unwrap_or_else(|_| "http://127.0.0.1:3102".to_owned())
             .trim_end_matches('/')
             .to_owned();
+        let tiktok_oembed_url = "https://www.tiktok.com/oembed".to_owned();
         let bridge_token = env::var("BRIDGE_TOKEN").unwrap_or_default();
         // Scoped tokens must be configured separately. Falling back to the
         // WhatsApp token would make every bridge resolve to the WhatsApp group
@@ -196,6 +200,7 @@ impl Config {
             bridge_url,
             bridge_chat_url,
             bridge_meta_url,
+            tiktok_oembed_url,
             bridge_token,
             bridge_token_chat,
             bridge_token_meta,
@@ -275,6 +280,7 @@ impl Config {
             bridge_url: "http://127.0.0.1:3001".to_owned(),
             bridge_chat_url: "http://127.0.0.1:3101".to_owned(),
             bridge_meta_url: "http://127.0.0.1:3102".to_owned(),
+            tiktok_oembed_url: "https://www.tiktok.com/oembed".to_owned(),
             bridge_token: "test-bridge-token".to_owned(),
             bridge_token_chat: "test-chat-token".to_owned(),
             bridge_token_meta: "test-meta-token".to_owned(),
