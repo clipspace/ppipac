@@ -436,9 +436,11 @@ beyond a trusted LAN, use HTTPS and leave cleartext disabled.
 - Voice notes can be recorded/sent/received; inline audio playback with seek and
   speed still uses the system audio app on this build (adding an audio player
   dependency is future work).
-- Native Android notifications are implemented (with inline reply); the newest
-  SMS/camera/NotificationReply/image-manipulator native modules need a new APK
-  before device work. Foreground in-app banners still cover the active app.
+- Native Android notifications are implemented (with inline reply); release
+  bump `3f91812` prepares 0.7.0 / versionCode 58 / runtime 0.7.0 for the newest
+  SMS/camera/NotificationReply/image-manipulator modules, but APK/OTA
+  publication is still pending. Foreground in-app banners still cover the
+  active app.
 - Reaction and thread-history writes use `/messages/:id/reactions` and
   `/messages/:id/thread`; if an older server answers 404 the UI says so; thread
   replies still send through the documented `thread_id` field.

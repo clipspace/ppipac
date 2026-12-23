@@ -390,9 +390,11 @@ protocol is separate and never exposed to clients — see
   server now serves size variants and `ETag`/Range conditional responses, but
   web/desktop do not opt into compact sync/size variants yet and PNG
   icon/splash assets still use the old palette.
-- The Android APK is still signed with the debug certificate and predates the
-  Dec 21–23 native modules; Resend mail (domain verification) is currently
-  failing; iOS has no build pipeline.
+- The Android APK is still signed with the debug certificate; release bump
+  `3f91812` prepares 0.7.0 / versionCode 58 for the Dec 21–23 native modules,
+  but APK/OTA publication is pending and public `latest.json` still serves
+  0.6.28 / 57; Resend mail (domain verification) is currently failing; iOS has
+  no build pipeline.
 - Web/desktop do not yet mirror mobile per-chat notification levels, unified
   New chat, `@all` picker, Instagram caption grouping/send-error/carousel and
   custom emoji palette UI — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).

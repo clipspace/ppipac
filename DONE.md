@@ -10,10 +10,11 @@ that stood when they were closed.
 
 108 commits after OTA `96326b8b` / `749e761`; branch `beta` at `a2a4670`.
 Per-client status and deferred web/desktop work are in
-[CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **No deploy, APK or OTA for this
-batch is recorded in these docs**; the newest published OTA remains
-`96326b8b` (2026-12-21) on APK 0.6.28 / versionCode 57, which predates the new
-native modules.
+[CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **No deploy, APK or OTA
+publication for this batch is recorded in these docs**; the release bump
+`3f91812` prepares 0.7.0 / versionCode 58 / runtime 0.7.0, while the newest
+published OTA remains `96326b8b` (2026-12-21) and public `latest.json` still
+serves 0.6.28 / versionCode 57, which predates the new native modules.
 
 - **Health watchdog (`0b36efc`).** `scripts/ppipac-watchdog.mjs` plus
   `deploy/systemd/ppipac-watchdog.{service,timer}` checks server, web and

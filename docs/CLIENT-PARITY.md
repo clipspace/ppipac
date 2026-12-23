@@ -83,8 +83,9 @@ These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
 ## 4. Verification notes
 
 - Client status was checked against the `beta` tree at `a2a4670` and the
-  commits named in the matrix; there are no recorded deploy/APK/OTA steps for
-  this batch in [DONE.md](../DONE.md) yet.
+  commits named in the matrix; release bump `3f91812` prepares 0.7.0 /
+  versionCode 58 / runtime 0.7.0, but there are no recorded deploy/APK/OTA
+  publication steps for this batch in [DONE.md](../DONE.md) yet.
 - Device-only checks (SMS module, camera, inline reply, mute propagation,
   New chat, experimental feed/WebView, YORD splash/icon) remain in
   [TODO.md](../TODO.md).

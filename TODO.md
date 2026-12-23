@@ -29,13 +29,15 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 
 ## Current state — active items
 
-1. **Release the Dec 21–23 mobile batch (APK + OTA).** `apps/mobile/app.json`
-   is still 0.6.28 / versionCode 57 / runtime 0.6.0, before new native modules
-   in this batch (`modules/sms`, `modules/notification-reply`, `expo-camera`,
-   `expo-image-manipulator`); the newest published OTA is `96326b8b`
-   (2026-12-21). Bump version/versionCode, run
-   `node scripts/preflight-release.mjs`, build/sign the APK, publish the OTA
-   for the matching runtime, verify local + public manifests/assets and record
+1. **Release the Dec 21–23 mobile batch (APK + OTA).** The release bump
+   `3f91812` sets `apps/mobile/app.json` to 0.7.0 / versionCode 58 / runtime
+   0.7.0 (needed for new native modules `modules/sms`,
+   `modules/notification-reply`, `expo-camera`, `expo-image-manipulator`).
+   As of this documentation update, APK build/publish + OTA publication and
+   public `latest.json` (still 0.6.28 / 57) are pending; newest published OTA
+   remains `96326b8b` (2026-12-21). Run
+   `node scripts/preflight-release.mjs`, build/sign and publish APK 58, publish
+   the OTA for runtime 0.7.0, verify local + public manifests/assets and record
    hashes in DONE.md. New APK required before SMS/camera/inline-reply work on a
    device.
 2. **Record/complete the stack deploy for the Dec 21–23 batch.** No deploy
@@ -116,9 +118,11 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   chat bridge `18101`, Meta bridge `18102`.
 - Downloads: `/home/jachym/web/site/downloads`; the API serves the same
   folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
-  Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`. Latest
-  published mobile release is 0.6.28 / APK 57; latest OTA is `96326b8b`
-  (runtime 0.6.0, 2026-12-21 07:42).
+  Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`. Release bump
+  `3f91812` prepares 0.7.0 / APK 58 / runtime 0.7.0, but as of this update
+  public `latest.json` still serves 0.6.28 / APK 57 and the newest published
+  OTA is `96326b8b` (runtime 0.6.0, 2026-12-21 07:42); APK/OTA publication for
+  0.7.0 is pending.
 - Desktop releases: version 0.1.3 (`53396bf`); `desktop-v0.1.1` was the first
   tag built entirely by `.github/workflows/desktop-release.yml`
   (linux-x86_64 glibc 2.35, linux-aarch64, macOS arm64/x86_64,
