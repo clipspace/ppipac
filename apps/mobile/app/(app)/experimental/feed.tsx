@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 
 import { ExperimentalFeedView } from "@/components/experimental/experimental-feed";
+import { BootScreen } from "@/components/boot-screen";
 import { InstagramErrorBoundary } from "@/components/experimental/instagram-error-boundary";
 import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
@@ -18,17 +19,41 @@ import {
 } from "@/lib/experimental-instagram";
 import type { InstagramFeedKind } from "@/lib/experimental-feed-source";
 import { useI18n } from "@/lib/i18n";
-import { useDevicePrefs } from "@/lib/local-prefs";
+import {
+  setDevicePref,
+  useDevicePrefs,
+  useDevicePrefsLoaded,
+} from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 export default function ExperimentalFeedScreen() {
+  const { t } = useI18n();
+  const prefsLoaded = useDevicePrefsLoaded();
+  if (!prefsLoaded) {
+    // Wait for the stored map before deciding full-bleed Reels vs Feed, so a
+    // remembered Reels session never flashes the header and feed list first.
+    return (
+      <TabSwipe current="experimental" swipeEnabled={false}>
+        <BootScreen message={t("boot.openingWorkspace")} />
+      </TabSwipe>
+    );
+  }
+  return <ExperimentalFeedScreenContent />;
+}
+
+function ExperimentalFeedScreenContent() {
   const router = useRouter();
   const { t } = useI18n();
   const device = useDevicePrefs();
   const { accounts } = useAccounts();
-  const [instagramKind, setInstagramKind] =
-    useState<InstagramFeedKind>("feed");
+  const [instagramKind, setInstagramKindState] = useState<InstagramFeedKind>(
+    () => device.experimentalFeedInstagramKind,
+  );
+  const setInstagramKind = useCallback((next: InstagramFeedKind) => {
+    setInstagramKindState(next);
+    void setDevicePref("experimentalFeedInstagramKind", next);
+  }, []);
   const enabled = device.experimentalFeed;
   const platforms = device.experimentalFeedPlatforms;
   const hasInstagram = platforms.includes("instagram");

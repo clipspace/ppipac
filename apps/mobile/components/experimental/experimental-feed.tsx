@@ -157,7 +157,7 @@ import {
 import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { formatDuration, initials } from "@/lib/format";
 import { tapLight, tapMedium, success, warn } from "@/lib/haptics";
-import { useDevicePrefs } from "@/lib/local-prefs";
+import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { motion } from "@/lib/motion";
@@ -1413,11 +1413,14 @@ export function ExperimentalFeedView({
   const hasTikTokPlatform = platforms.includes("tiktok");
   const likesAccountSupported = accountCanLike ?? Boolean(accountId);
 
+  const devicePrefs = useDevicePrefs();
   const [appActive, setAppActive] = useState(
     () => AppState.currentState === "active" || AppState.currentState === null,
   );
   const isReels = instagramKind === "reels";
-  const [mode, setMode] = useState<FeedMode>("forYou");
+  const [mode, setMode] = useState<FeedMode>(
+    () => devicePrefs.experimentalFeedMode,
+  );
   const modeRef = useRef<FeedMode>(mode);
   modeRef.current = mode;
   const [items, setItems] = useState<FeedPost[]>([]);
@@ -1440,7 +1443,6 @@ export function ExperimentalFeedView({
   const [actionsPost, setActionsPost] = useState<FeedPost | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [toast, setToast] = useState<FeedToast | null>(null);
-  const devicePrefs = useDevicePrefs();
   const downloadPolicy = devicePrefs.experimentalFeedDownloadPolicy;
   const tiktokUrls = devicePrefs.experimentalTikTokUrls;
   const tiktokUrlsKey = tiktokUrlSetKey(tiktokUrls);
@@ -2212,6 +2214,7 @@ export function ExperimentalFeedView({
       modeRef.current = next;
       setMode(next);
       publish(next, false);
+      void setDevicePref("experimentalFeedMode", next);
     },
     [publish],
   );

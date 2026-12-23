@@ -8,6 +8,8 @@
  */
 
 import type { FeedPlatform } from "./experimental-feed";
+import type { InstagramFeedKind } from "./experimental-feed-source";
+import type { FeedMode } from "./feed-mix";
 import { normalizeTikTokUrlList } from "./tiktok-feed";
 
 /** How much haptic feedback a direct interaction gives. */
@@ -46,6 +48,10 @@ export interface DevicePrefs {
   experimentalTikTokUrls: string[];
   /** Intended download policy for feed media; enforced in a later phase. */
   experimentalFeedDownloadPolicy: FeedDownloadPolicy;
+  /** Last Instagram tab the user picked in the feed (Feed or Reels). */
+  experimentalFeedInstagramKind: InstagramFeedKind;
+  /** Last ranking mode the user picked in the feed. */
+  experimentalFeedMode: FeedMode;
 }
 
 export const HAPTIC_STRENGTHS: readonly HapticStrength[] = [
@@ -72,6 +78,13 @@ export const FEED_PLATFORM_CHOICES: readonly FeedPlatform[] = [
   "tiktok",
 ];
 
+export const FEED_INSTAGRAM_KINDS: readonly InstagramFeedKind[] = [
+  "feed",
+  "reels",
+];
+
+export const FEED_MODES: readonly FeedMode[] = ["forYou", "following"];
+
 /** Medium: a noticeable tick without turning every tap into a buzz. */
 export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   haptics: "medium",
@@ -82,6 +95,8 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   experimentalFeedPlatforms: ["instagram"],
   experimentalTikTokUrls: [],
   experimentalFeedDownloadPolicy: "wifi",
+  experimentalFeedInstagramKind: "feed",
+  experimentalFeedMode: "forYou",
 };
 
 export function normalizeHapticStrength(value: unknown): HapticStrength {
@@ -141,6 +156,22 @@ export function normalizeFeedDownloadPolicy(
     : DEFAULT_DEVICE_PREFS.experimentalFeedDownloadPolicy;
 }
 
+/** Remembered Instagram tab: only Feed or Reels, defaulting to Feed. */
+export function normalizeExperimentalFeedInstagramKind(
+  value: unknown,
+): InstagramFeedKind {
+  return FEED_INSTAGRAM_KINDS.includes(value as InstagramFeedKind)
+    ? (value as InstagramFeedKind)
+    : DEFAULT_DEVICE_PREFS.experimentalFeedInstagramKind;
+}
+
+/** Remembered ranking mode: only For you or Following, defaulting to For you. */
+export function normalizeExperimentalFeedMode(value: unknown): FeedMode {
+  return FEED_MODES.includes(value as FeedMode)
+    ? (value as FeedMode)
+    : DEFAULT_DEVICE_PREFS.experimentalFeedMode;
+}
+
 /**
  * Defaults overlaid with whatever the stored JSON still has valid. A missing,
  * corrupt or older value falls back per key instead of dropping the whole map.
@@ -174,6 +205,12 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
     ),
     experimentalFeedDownloadPolicy: normalizeFeedDownloadPolicy(
       record.experimentalFeedDownloadPolicy,
+    ),
+    experimentalFeedInstagramKind: normalizeExperimentalFeedInstagramKind(
+      record.experimentalFeedInstagramKind,
+    ),
+    experimentalFeedMode: normalizeExperimentalFeedMode(
+      record.experimentalFeedMode,
     ),
   };
 }

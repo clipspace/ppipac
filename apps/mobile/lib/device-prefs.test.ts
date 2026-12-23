@@ -4,10 +4,14 @@ import {
   APP_ICON_CHOICES,
   DEFAULT_DEVICE_PREFS,
   FEED_DOWNLOAD_POLICIES,
+  FEED_INSTAGRAM_KINDS,
+  FEED_MODES,
   HAPTIC_STRENGTHS,
   mergeDevicePrefs,
   normalizeAppIconChoice,
   normalizeExperimentalFeed,
+  normalizeExperimentalFeedInstagramKind,
+  normalizeExperimentalFeedMode,
   normalizeExperimentalFeedPlatforms,
   normalizeExperimentalInstagramFeed,
   normalizeExperimentalTikTokUrls,
@@ -43,6 +47,8 @@ describe("device preference values", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
     expect(mergeDevicePrefs({ haptics: "off", appIcon: "mono" })).toEqual({
       haptics: "off",
@@ -53,6 +59,8 @@ describe("device preference values", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 
@@ -100,6 +108,42 @@ describe("device preference values", () => {
       experimentalFeed: true,
       experimentalFeedPlatforms: ["instagram"],
       experimentalFeedDownloadPolicy: "off",
+    });
+  });
+
+  it("normalizes the remembered feed tab and ranking mode", () => {
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeedInstagramKind).toBe("feed");
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeedMode).toBe("forYou");
+    for (const kind of FEED_INSTAGRAM_KINDS) {
+      expect(normalizeExperimentalFeedInstagramKind(kind)).toBe(kind);
+    }
+    for (const mode of FEED_MODES) {
+      expect(normalizeExperimentalFeedMode(mode)).toBe(mode);
+    }
+    expect(normalizeExperimentalFeedInstagramKind("reels")).toBe("reels");
+    expect(normalizeExperimentalFeedInstagramKind("stories")).toBe("feed");
+    expect(normalizeExperimentalFeedInstagramKind(undefined)).toBe("feed");
+    expect(normalizeExperimentalFeedInstagramKind(true)).toBe("feed");
+    expect(normalizeExperimentalFeedMode("following")).toBe("following");
+    expect(normalizeExperimentalFeedMode("popular")).toBe("forYou");
+    expect(normalizeExperimentalFeedMode(undefined)).toBe("forYou");
+    expect(
+      mergeDevicePrefs({
+        experimentalFeedInstagramKind: "reels",
+        experimentalFeedMode: "following",
+      }),
+    ).toMatchObject({
+      experimentalFeedInstagramKind: "reels",
+      experimentalFeedMode: "following",
+    });
+    expect(
+      mergeDevicePrefs({
+        experimentalFeedInstagramKind: "stories",
+        experimentalFeedMode: 42,
+      }),
+    ).toMatchObject({
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 

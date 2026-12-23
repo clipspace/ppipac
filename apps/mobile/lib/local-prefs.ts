@@ -406,12 +406,26 @@ export function getDevicePrefs(): DevicePrefs {
   return devicePrefs ?? DEFAULT_DEVICE_PREFS;
 }
 
+/** True once the stored map has been read (or fallen back to defaults). */
+export function isDevicePrefsLoaded(): boolean {
+  return devicePrefs !== null;
+}
+
 function subscribeDevicePrefs(listener: () => void) {
   void loadDevicePrefs();
   deviceListeners.add(listener);
   return () => {
     deviceListeners.delete(listener);
   };
+}
+
+/** Whether the stored map is available yet; avoids painting default choices first. */
+export function useDevicePrefsLoaded(): boolean {
+  return useSyncExternalStore(
+    subscribeDevicePrefs,
+    isDevicePrefsLoaded,
+    isDevicePrefsLoaded,
+  );
 }
 
 export async function setDevicePref<K extends keyof DevicePrefs>(

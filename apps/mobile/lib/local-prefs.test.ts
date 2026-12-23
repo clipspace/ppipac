@@ -122,6 +122,8 @@ describe("device preferences", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
       haptics: "strong",
@@ -132,6 +134,8 @@ describe("device preferences", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 
@@ -160,6 +164,57 @@ describe("device preferences", () => {
       experimentalTikTokUrls: ["https://www.tiktok.com/@alice/video/42"],
       experimentalFeedDownloadPolicy: "always",
     });
+  });
+
+  it("remembers the Experimental feed Reels tab and ranking mode", async () => {
+    const {
+      getDevicePrefs,
+      isDevicePrefsLoaded,
+      setDevicePref,
+    } = await import("./local-prefs");
+
+    expect(isDevicePrefsLoaded()).toBe(false);
+    expect(getDevicePrefs().experimentalFeedInstagramKind).toBe("feed");
+    expect(getDevicePrefs().experimentalFeedMode).toBe("forYou");
+
+    await setDevicePref("experimentalFeedInstagramKind", "reels");
+    await setDevicePref("experimentalFeedMode", "following");
+
+    expect(isDevicePrefsLoaded()).toBe(true);
+    expect(getDevicePrefs().experimentalFeedInstagramKind).toBe("reels");
+    expect(getDevicePrefs().experimentalFeedMode).toBe("following");
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
+      experimentalFeedInstagramKind: "reels",
+      experimentalFeedMode: "following",
+    });
+  });
+
+  it("reads back a remembered Reels tab and repairs a bad value", async () => {
+    store.data.set(
+      DEVICE_KEY,
+      JSON.stringify({
+        experimentalFeedInstagramKind: "reels",
+        experimentalFeedMode: "following",
+      }),
+    );
+    const { ensureDevicePrefs, getDevicePrefs } = await import("./local-prefs");
+
+    await ensureDevicePrefs();
+    expect(getDevicePrefs().experimentalFeedInstagramKind).toBe("reels");
+    expect(getDevicePrefs().experimentalFeedMode).toBe("following");
+
+    vi.resetModules();
+    store.data.set(
+      DEVICE_KEY,
+      JSON.stringify({
+        experimentalFeedInstagramKind: "stories",
+        experimentalFeedMode: "trending",
+      }),
+    );
+    const reloaded = await import("./local-prefs");
+    await reloaded.ensureDevicePrefs();
+    expect(reloaded.getDevicePrefs().experimentalFeedInstagramKind).toBe("feed");
+    expect(reloaded.getDevicePrefs().experimentalFeedMode).toBe("forYou");
   });
 
   it("persists the experimental Instagram feed switch off by default", async () => {
@@ -202,6 +257,8 @@ describe("device preferences", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 
@@ -220,6 +277,8 @@ describe("device preferences", () => {
       experimentalFeedPlatforms: ["instagram"],
       experimentalTikTokUrls: [],
       experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 });
