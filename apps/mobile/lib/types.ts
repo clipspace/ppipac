@@ -416,6 +416,8 @@ export type AccountLoginMethod =
 export interface AccountLoginResult {
   state: string;
   detail: string | null;
+  /** Stable machine-readable outcome code, e.g. `login_rejected`. */
+  code?: string | null;
   /** Present when `state` is `captcha_required` and the challenge is usable. */
   captcha?: AccountLoginCaptcha | null;
   /** How the next code is delivered, when the network says. */

@@ -1224,6 +1224,11 @@ describe("connections", () => {
       "username",
       "password",
     ]);
+    expect(
+      loginFormFields(discord, "discord", { includeDiscordToken: true }).map(
+        (field) => field.name,
+      ),
+    ).toEqual(["username", "password", "user_token"]);
     const slack = normalizeCredentialFields([
       { name: "user_token", label: "Session token", kind: "secret", secret: true, required: true },
     ]);

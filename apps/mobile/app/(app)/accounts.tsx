@@ -16,6 +16,11 @@ import {
   instagramBrowserAvailable,
 } from "@/components/instagram-login-sheet";
 import {
+  DiscordLoginSheet,
+  discordBrowserAvailable,
+  type DiscordConnectOutcome,
+} from "@/components/discord-login-sheet";
+import {
   SlackLoginSheet,
   slackBrowserAvailable,
   type SlackConnectOutcome,
@@ -78,6 +83,14 @@ import {
   instagramSessionError,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
+import {
+  discordAccountCredentials,
+  discordAccountFailure,
+  discordLoginCodeMessage,
+  discordSessionError,
+  discordUserIdFromToken,
+  type DiscordWebSession,
+} from "@/lib/discord-session";
 import {
   slackAccountCredentials,
   slackAccountFailure,
@@ -144,6 +157,10 @@ export default function AccountsScreen() {
   const [captchaOpen, setCaptchaOpen] = useState(false);
   /** Instagram's own sign-in page is open over the form. */
   const [instagramOpen, setInstagramOpen] = useState(false);
+  /** Discord's own sign-in page is open over the form. */
+  const [discordOpen, setDiscordOpen] = useState(false);
+  /** Discord manual password/token/captcha fallback instead of the browser flow. */
+  const [discordManual, setDiscordManual] = useState(false);
   /** Slack's own sign-in page is open over the form. */
   const [slackOpen, setSlackOpen] = useState(false);
   /** Slack manual token/cookie fallback instead of the browser flow. */
@@ -201,6 +218,9 @@ export default function AccountsScreen() {
     ? loginFormFields(
         credentialFields(selectedInfo.credential_fields, activeMode),
         selected ?? undefined,
+        {
+          includeDiscordToken: selected === "discord" && discordManual,
+        },
       )
     : [];
   // The session field has its own import step and Discord's legacy token is
@@ -213,6 +233,8 @@ export default function AccountsScreen() {
   // the account, and the bridge resolves the handle from the cookies.
   const browserOnly =
     selected === "instagram" && activeMode === "user";
+  const discordBrowserMode =
+    selected === "discord" && activeMode === "user" && !discordManual;
   const slackBrowserMode =
     selected === "slack" && activeMode === "user" && !slackManual;
   const formFields = fields.filter(
@@ -220,6 +242,12 @@ export default function AccountsScreen() {
       !(
         browserOnly &&
         (field.name === "password" || field.name === "username")
+      ) &&
+      !(
+        discordBrowserMode &&
+        (field.name === "username" ||
+          field.name === "password" ||
+          field.name === "user_token")
       ) &&
       !(
         slackBrowserMode &&
@@ -237,6 +265,8 @@ export default function AccountsScreen() {
     setLoginError(null);
     setCaptchaOpen(false);
     setInstagramOpen(false);
+    setDiscordOpen(false);
+    setDiscordManual(false);
     setSlackOpen(false);
     setSlackManual(false);
     setLoginPhone("");
@@ -384,6 +414,12 @@ export default function AccountsScreen() {
     setNotice(null);
     const replacing =
       reloginAccount && reloginAccount.source === selected ? reloginAccount : null;
+    const discordTokenOnly =
+      selected === "discord" &&
+      activeMode === "user" &&
+      Boolean((credentials.user_token ?? "").trim()) &&
+      !(credentials.username ?? "").trim() &&
+      !(credentials.password ?? "").trim();
     try {
       const account = await api.createAccount({
         source: selected,
@@ -403,6 +439,15 @@ export default function AccountsScreen() {
       // instead of leaving a broken account in the list.
       if (selected === "slack" && account.status === "error") {
         const message = slackAccountFailure(account) ?? t("slack.sessionRejected");
+        removeAccountCache(account.id);
+        void api.deleteAccount(account.id).then(refetch).catch(refetch);
+        setError(message);
+        refetch();
+        return;
+      }
+      if (discordTokenOnly && account.status === "error") {
+        const message =
+          discordAccountFailure(account) ?? t("discord.sessionRejected");
         removeAccountCache(account.id);
         void api.deleteAccount(account.id).then(refetch).catch(refetch);
         setError(message);
@@ -514,12 +559,24 @@ export default function AccountsScreen() {
     refetch();
   }
 
-  function openDiscordSignInAgain(account?: BridgeAccount) {
-    prepareSource("discord");
-    if (account) setReloginAccount(account);
-    setAddAppsAnchor(null);
-    setAddAppsDirect(true);
-    setAddApps({ phase: "login", source: "discord" });
+  /**
+   * Open Discord's own page. The browser handles login, hCaptcha and any
+   * verification, then captures the session token; the manual password/captcha
+   * or token form stays as fallback.
+   */
+  function openDiscordLogin(account?: BridgeAccount) {
+    if (account) {
+      prepareSource("discord");
+      setReloginAccount(account);
+      setAddAppsAnchor(null);
+      setAddAppsDirect(true);
+      setAddApps({ phase: "login", source: "discord" });
+    } else if (selected !== "discord") {
+      prepareSource("discord");
+    }
+    setDiscordManual(false);
+    setError(null);
+    setDiscordOpen(true);
   }
 
   /**
@@ -572,7 +629,11 @@ export default function AccountsScreen() {
       removeAccountCache(pending.id);
       void api.deleteAccount(pending.id).then(refetch).catch(refetch);
     }
-    openDiscordSignInAgain(reconnecting && pending ? pending : undefined);
+    // "Use password instead" leaves QR for the manual password/captcha form.
+    openDiscordLogin(reconnecting && pending ? pending : undefined);
+    setDiscordManual(true);
+    setDiscordOpen(false);
+    setError(null);
     refetch();
   }
 
@@ -703,6 +764,103 @@ export default function AccountsScreen() {
     }
   }
 
+  /**
+   * The Discord browser produced a session token: create the account with
+   * `{mode:"user", user_token}`, remove a rejected attempt, and close on
+   * success. The returned outcome keeps a rejected session in the sheet.
+   */
+  async function connectWithDiscordSession(
+    session: DiscordWebSession,
+  ): Promise<DiscordConnectOutcome> {
+    const replacing =
+      reloginAccount && reloginAccount.source === "discord"
+        ? reloginAccount
+        : null;
+    if (!selectedInfo && !replacing) {
+      return { ok: false, error: t("discord.notSignedIn") };
+    }
+    setFormBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const userId = discordUserIdFromToken(session.token);
+      const displayName =
+        replacing?.display_name ??
+        selectedInfo?.label ??
+        sourceLabel("discord");
+      if (!replacing && userId) {
+        const duplicate = accounts.find(
+          (account) =>
+            account.source === "discord" &&
+            account.mode !== "bot" &&
+            account.remote_account_id === userId,
+        );
+        if (duplicate) {
+          const message = t("discord.alreadyConnected");
+          setError(message);
+          return { ok: false, error: message };
+        }
+      }
+      const account = await api.createAccount({
+        source: "discord",
+        display_name: displayName,
+        credentials: discordAccountCredentials(session),
+      });
+      upsertAccountCache(account);
+      setCredentials({});
+      const duplicate = accounts.find(
+        (existing) =>
+          existing.id !== replacing?.id &&
+          existing.id !== account.id &&
+          existing.source === "discord" &&
+          existing.mode !== "bot" &&
+          ((existing.remote_account_id !== null &&
+            (existing.remote_account_id === userId ||
+              (account.remote_account_id !== null &&
+                existing.remote_account_id === account.remote_account_id))) ||
+            (displayName.trim().toLowerCase() !== "discord" &&
+              existing.display_name.trim().toLowerCase() ===
+                displayName.trim().toLowerCase())),
+      );
+      if (duplicate) {
+        const message = t("discord.alreadyConnected");
+        removeAccountCache(account.id);
+        void api.deleteAccount(account.id).then(refetch).catch(refetch);
+        setError(message);
+        refetch();
+        return { ok: false, error: message };
+      }
+      if (account.status === "error") {
+        const message =
+          discordAccountFailure(account) ?? t("discord.sessionRejected");
+        removeAccountCache(account.id);
+        void api.deleteAccount(account.id).then(refetch).catch(refetch);
+        setError(message);
+        refetch();
+        return { ok: false, error: message };
+      }
+      retireReplacedAccount(replacing, account.id);
+      clearForm();
+      setNotice(t("accounts.accountAdded", { account: displayName }));
+      setAddApps(ADD_APPS_CLOSED);
+      setDiscordOpen(false);
+      refetch();
+      return { ok: true };
+    } catch (cause) {
+      if (isTimeoutFailure(cause)) {
+        const message = t("accounts.stillConnecting");
+        setError(message);
+        refetch();
+        return { ok: false, error: message };
+      }
+      const message = discordSessionError(cause) ?? describeError(cause);
+      setError(message);
+      return { ok: false, error: message };
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
   function cancelQrLogin() {
     const pending = qrAccount;
     const reconnecting = qrReconnect;
@@ -745,8 +903,15 @@ export default function AccountsScreen() {
         // out; keep that sentence instead of a generic failure.
         const instagram =
           account.source === "instagram" ? instagramLoginMessage(result) : null;
+        const discordCode =
+          account.source === "discord"
+            ? discordLoginCodeMessage(result.code)
+            : null;
         setLoginError(
-          instagram ?? result.detail ?? t("connections.login.failed"),
+          instagram ??
+            discordCode ??
+            result.detail ??
+            t("connections.login.failed"),
         );
       }
     } catch (cause) {
@@ -881,6 +1046,10 @@ export default function AccountsScreen() {
         openSlackLogin(account);
         return;
       }
+      if (account.source === "discord") {
+        openDiscordLogin(account);
+        return;
+      }
       setAddApps(ADD_APPS_CLOSED);
       setQrReconnect(true);
       setQrAccount(account);
@@ -900,8 +1069,7 @@ export default function AccountsScreen() {
       return;
     }
     if (account.source === "discord") {
-      setAddApps(ADD_APPS_CLOSED);
-      openDiscordSignInAgain(account);
+      openDiscordLogin(account);
       return;
     }
     if (reconnectNeedsLogin(account)) {
@@ -1211,9 +1379,23 @@ export default function AccountsScreen() {
               </AppText>
             </Reveal>
           ) : null}
-          {selected === "discord" ? (
+          {selected === "discord" && activeMode === "user" ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <AppText variant="micro">
+                {discordManual ? t("discord.manualHint") : t("discord.hint")}
+              </AppText>
+            </Reveal>
+          ) : selected === "discord" ? (
             <Reveal delay={fieldDelay(0)} distance={4}>
               <AppText variant="micro">{t("accounts.discordPasswordHint")}</AppText>
+            </Reveal>
+          ) : null}
+          {selected === "discord" &&
+          activeMode === "user" &&
+          discordBrowserMode &&
+          !discordBrowserAvailable ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <Notice tone="warn">{t("discord.unavailable")}</Notice>
             </Reveal>
           ) : null}
           {selected === "slack" && activeMode === "user" ? (
@@ -1283,6 +1465,20 @@ export default function AccountsScreen() {
 
           {error ? <Notice tone="danger">{error}</Notice> : null}
 
+          {selected === "discord" && activeMode === "user" ? (
+            <TextButton
+              onPress={() => {
+                setDiscordManual((current) => !current);
+                setError(null);
+              }}
+              disabled={formBusy}
+              color={colors.moss}
+            >
+              {discordManual
+                ? t("accounts.signInWithDiscord")
+                : t("discord.manualFallback")}
+            </TextButton>
+          ) : null}
           {selected === "slack" && activeMode === "user" ? (
             <TextButton
               onPress={() => {
@@ -1297,7 +1493,7 @@ export default function AccountsScreen() {
                 : t("slack.manualFallback")}
             </TextButton>
           ) : null}
-          {supportsQrLogin(selected) ? (
+          {supportsQrLogin(selected) && !discordBrowserMode ? (
             <TextButton
               onPress={() => void connectWithQr()}
               disabled={formBusy}
@@ -1356,6 +1552,17 @@ export default function AccountsScreen() {
         >
           <AppText variant="button" color={colors.accentInk}>
             {t("accounts.signInWithInstagram")}
+          </AppText>
+        </Button>
+      ) : selected === "discord" && activeMode === "user" && !discordManual ? (
+        <Button
+          variant="signal"
+          onPress={() => openDiscordLogin()}
+          loading={formBusy}
+          disabled={!supported}
+        >
+          <AppText variant="button" color={colors.accentInk}>
+            {t("accounts.signInWithDiscord")}
           </AppText>
         </Button>
       ) : selected === "slack" && activeMode === "user" && !slackManual ? (
@@ -1541,6 +1748,23 @@ export default function AccountsScreen() {
           setInstagramOpen(false);
           void connectWithInstagramSession(session);
         }}
+      />
+
+      <DiscordLoginSheet
+        visible={discordOpen}
+        onCancel={() => {
+          setDiscordOpen(false);
+          if (reloginAccount && !loginAccount) {
+            clearForm();
+            setAddApps(ADD_APPS_CLOSED);
+          }
+        }}
+        onFallback={() => {
+          setDiscordOpen(false);
+          setDiscordManual(true);
+          setError(null);
+        }}
+        onDone={(session) => connectWithDiscordSession(session)}
       />
 
       <SlackLoginSheet

@@ -79,6 +79,20 @@ export function isSlackAuthFailureError(
   );
 }
 
+/**
+ * Discord's bridge says the stored user session/token was rejected. Old rows
+ * may carry the raw adapter text; keep matching both.
+ */
+export function isDiscordAuthFailureError(
+  message: string | null | undefined,
+): boolean {
+  const text = (message ?? "").trim();
+  if (!text) return false;
+  return /discord authentication failed|discord user credentials require|verification_required|login_rejected|invalid token|unauthorized|token revoked|token expired|session rejected/i.test(
+    text,
+  );
+}
+
 /** True when the row must offer a fresh sign-in instead of a plain Reconnect. */
 export function accountNeedsSignInAgain(
   account: Pick<BridgeAccount, "source" | "status" | "mode" | "last_error">,
@@ -90,7 +104,9 @@ export function accountNeedsSignInAgain(
   if (account.source === "discord") {
     return (
       account.mode !== "bot" &&
-      (account.status === "error" || isIncompleteCredentialsError(error))
+      (account.status === "error" ||
+        isIncompleteCredentialsError(error) ||
+        isDiscordAuthFailureError(error))
     );
   }
   if (account.source === "slack") {
@@ -126,6 +142,19 @@ export function accountDisplayError(
     isSlackAuthFailureError(raw)
   ) {
     return translateCurrent("slack.sessionRejected");
+  }
+  if (
+    account.source === "discord" &&
+    account.mode !== "bot" &&
+    isDiscordAuthFailureError(raw)
+  ) {
+    if (/verification_required|verification required/i.test(raw)) {
+      return translateCurrent("discord.verificationRequired");
+    }
+    if (/login_rejected|invalid credentials/i.test(raw)) {
+      return translateCurrent("discord.loginRejected");
+    }
+    return translateCurrent("discord.sessionRejected");
   }
   return raw;
 }

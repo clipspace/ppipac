@@ -385,9 +385,14 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     typeof record?.destination === "string" && record.destination.trim()
       ? record.destination.trim().slice(0, 120)
       : null;
+  const code =
+    typeof record?.code === "string" && record.code.trim()
+      ? record.code.trim().slice(0, 80)
+      : null;
   return {
     state,
     detail,
+    code,
     captcha: normalizeCaptchaChallenge(record?.captcha),
     method,
     destination,

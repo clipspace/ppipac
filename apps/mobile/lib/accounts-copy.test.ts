@@ -135,6 +135,47 @@ describe("accounts copy", () => {
     });
   });
 
+  it("maps a rejected Discord browser session to friendly copy", () => {
+    const row = account({
+      source: "discord",
+      mode: "user",
+      status: "error",
+      last_error: "Discord: discord authentication failed",
+    });
+    expect(accountNeedsSignInAgain(row)).toBe(true);
+    expect(accountDisplayError(row)).toBe(
+      translate("en", "discord.sessionRejected"),
+    );
+    expect(accountDisplayError(row)).not.toContain("authentication failed");
+    const verification = account({
+      source: "discord",
+      mode: "user",
+      status: "error",
+      last_error: "verification_required",
+    });
+    expect(accountDisplayError(verification)).toBe(
+      translate("en", "discord.verificationRequired"),
+    );
+    const rejected = account({
+      source: "discord",
+      mode: "user",
+      status: "error",
+      last_error: "login_rejected",
+    });
+    expect(accountDisplayError(rejected)).toBe(
+      translate("en", "discord.loginRejected"),
+    );
+    // A Discord bot keeps its raw error and plain Reconnect.
+    const bot = account({
+      source: "discord",
+      mode: "bot",
+      status: "error",
+      last_error: "Discord: discord authentication failed",
+    });
+    expect(accountDisplayError(bot)).toBe("Discord: discord authentication failed");
+    expect(accountNeedsSignInAgain(bot)).toBe(false);
+  });
+
   it("offers Sign in again for a rejected Slack session and hides the raw error", () => {
     const row = account({
       source: "slack",

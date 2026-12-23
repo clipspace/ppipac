@@ -481,10 +481,17 @@ export function credentialFields(
 export function loginFormFields(
   fields: CredentialField[],
   source?: Source,
+  options?: { includeDiscordToken?: boolean },
 ): CredentialField[] {
   return fields.filter((field) => {
     if (field.name === "session") return false;
-    if (source === "discord" && field.name === "user_token") return false;
+    if (
+      source === "discord" &&
+      field.name === "user_token" &&
+      !options?.includeDiscordToken
+    ) {
+      return false;
+    }
     return true;
   });
 }

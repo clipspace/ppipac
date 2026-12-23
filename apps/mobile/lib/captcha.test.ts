@@ -143,6 +143,52 @@ describe("captcha submit feedback", () => {
     );
   });
 
+  it("maps the bridge's honest login_rejected/verification_required codes", () => {
+    const fallback = { failed: "Sign-in failed", codeInvalid: "Bad code" };
+    expect(
+      captchaSubmitFeedback(
+        {
+          state: "error",
+          code: "verification_required",
+          detail: "Discord requires verification",
+        },
+        "error",
+        fallback,
+      ),
+    ).toEqual({
+      error: "Discord requires verification — check your email or verify in Discord, then sign in again.",
+      restart: false,
+      clearCode: false,
+    });
+    expect(
+      captchaSubmitFeedback(
+        {
+          state: "error",
+          code: "login_rejected",
+          detail: "Discord rejected the login details",
+        },
+        "error",
+        fallback,
+      ),
+    ).toEqual({
+      error: "Discord rejected that sign-in. Check your details or verify your account in Discord, then try again.",
+      restart: false,
+      clearCode: false,
+    });
+    // A captcha rejection stays the captcha sentence, never a fake credentials error.
+    expect(
+      captchaSubmitFeedback(
+        {
+          state: "captcha_required",
+          code: "captcha_rejected",
+          detail: "different text",
+        },
+        "captcha",
+        fallback,
+      ).error,
+    ).toBe(CAPTCHA_REJECTED_MESSAGE);
+  });
+
   it("offers a restart when the bridge lost the pending challenge", () => {
     const detail = "no Discord login is in progress; sign in again";
     expect(
