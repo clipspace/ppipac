@@ -45,10 +45,11 @@ const monochrome = path.join(assets, "android-icon-monochrome.png");
 const splashMark = path.join(assets, "splash-icon.png");
 const splashMarkDark = path.join(assets, "splash-icon-dark.png");
 
-/** The app's neutral ground: never the brand field, so the splash cannot
- * fight a palette chosen in Settings. */
-const NEUTRAL_DARK = "#141312";
-const NEUTRAL_LIGHT = "#F1F1F1";
+/** YORD's canvas tokens: the default look owns the screen before JS boots,
+ * so the native splash and launcher field match YORD instead of the old
+ * ppipac graphite ground. */
+const YORD_DARK_CANVAS = "#000000";
+const YORD_LIGHT_CANVAS = "#f5f4f5";
 
 const webp = { lossless: true };
 
@@ -225,8 +226,8 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
     path.join(drawable, "splashscreen_logo.png"),
     await splash(Math.round(288 * factor)),
   );
-  // Same mark, opposite ink: the light splash is dark glasses on paper and
-  // the dark one is cream glasses on the neutral ground.
+  // Same mark, opposite ink: the light splash is dark glasses on the YORD
+  // light canvas and the dark one is cream glasses on the YORD dark canvas.
   fs.writeFileSync(
     path.join(nightDrawable, "splashscreen_logo.png"),
     await splash(Math.round(288 * factor), splashMarkDark),
@@ -254,15 +255,16 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
   console.log(`${density}: launcher ${legacy}px, adaptive ${adaptiveSize}px, splash ${Math.round(288 * factor)}px`);
 }
 
-// The neutral ground replaces the brand field, and each alternate icon gets
-// its own field colour for the adaptive XML above. The splash keeps a paper
-// value for the light theme and the neutral ground for the dark one.
+// The YORD canvas replaces the old graphite neutral ground, and each
+// alternate icon gets its own field colour for the adaptive XML above. The
+// splash keeps the YORD light canvas for the light theme and the YORD dark
+// canvas for the dark one.
 const colorsPath = path.join(res, "values/colors.xml");
 let colors = fs.readFileSync(colorsPath, "utf8");
 colors = colors
-  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, `$1${NEUTRAL_DARK}$2`)
-  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, `$1${NEUTRAL_LIGHT}$2`)
-  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, `$1${NEUTRAL_DARK}$2`);
+  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, `$1${YORD_DARK_CANVAS}$2`)
+  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, `$1${YORD_LIGHT_CANVAS}$2`)
+  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, `$1${YORD_DARK_CANVAS}$2`);
 for (const variant of Object.values(VARIANTS)) {
   if (colors.includes(`name="${variant.colorName}"`)) {
     colors = colors.replace(
@@ -286,15 +288,15 @@ if (fs.existsSync(nightColorsPath)) {
   if (night.includes('name="splashscreen_background"')) {
     night = night.replace(
       /(<color name="splashscreen_background">)[^<]*(<\/color>)/,
-      `$1${NEUTRAL_DARK}$2`,
+      `$1${YORD_DARK_CANVAS}$2`,
     );
   } else if (night.includes("</resources>")) {
     night = night.replace(
       "</resources>",
-      `  <color name="splashscreen_background">${NEUTRAL_DARK}</color>\n</resources>`,
+      `  <color name="splashscreen_background">${YORD_DARK_CANVAS}</color>\n</resources>`,
     );
   }
   fs.writeFileSync(nightColorsPath, night);
 }
 
-console.log("colors.xml: neutral icon and splash backgrounds, alternate icon fields");
+console.log("colors.xml: YORD icon and splash canvases, alternate icon fields");
