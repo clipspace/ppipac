@@ -1040,8 +1040,9 @@ export interface BootstrapQuery {
   /** Clamped to 1..5000; default 5000. */
   contacts_limit?: number;
   /**
-   * `1` strips `raw_metadata` from each nested last message and drops its
-   * `reads` and `reactions` (inbox preview fields stay).
+   * `1` strips provider-specific `raw_metadata` keys from each nested last
+   * message, keeping only {@link COMPACT_RAW_METADATA_KEYS} (`null` when none
+   * remain), and drops its `reads` and `reactions` (inbox preview fields stay).
    */
   compact?: boolean | 0 | 1 | "0" | "1";
 }
@@ -1049,15 +1050,21 @@ export interface BootstrapQuery {
 /**
  * Delta sync result.
  *
- * Rows are selected with `updated_at >= since`, so updates that share the
- * cursor millisecond appear again. Merge idempotently by `id`.
+ * Each collection is ordered by `(updated_at, id)` and paginated with an
+ * opaque per-stream cursor, so rows sharing a millisecond timestamp cannot
+ * stall small limits. A legacy RFC 3339 `since` still uses
+ * `updated_at >= since` until rows advance that stream's cursor. Merge
+ * idempotently by `id`.
  */
 export interface SyncResponse {
   chats: Chat[];
   messages: Message[];
   contacts: Contact[];
   whatsapp: WhatsAppStatus;
-  /** Max `updated_at` among returned rows, or `since` when nothing changed. */
+  /**
+   * Opaque cursor for the next `/sync` page; pass it back as `since`. Also
+   * accepts a legacy RFC 3339 timestamp on input.
+   */
   cursor: string;
   /** True when any collection was truncated; page with `cursor`. */
   has_more: boolean;
@@ -1070,11 +1077,14 @@ export interface SyncResponse {
 }
 
 export interface SyncQuery {
-  /** RFC 3339 timestamp, normally the previous response's `cursor`. */
+  /** Opaque cursor from the previous response, or an RFC 3339 timestamp. */
   since: string;
   /** Max rows per collection per page; clamped to 1..500 (default 500). */
   limit?: number;
-  /** `1` omits `raw_metadata` from returned messages (all other fields stay). */
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `raw_metadata` is `null` if none remain.
+   */
   compact?: boolean | 0 | 1 | "0" | "1";
   /** `messages=0` returns chats/contacts/deletions only. */
   messages?: boolean | 0 | 1 | "0" | "1";
@@ -1158,8 +1168,44 @@ export interface MentionRef {
 }
 
 /**
+ * Canonical allowlist of `Message.raw_metadata` keys kept by server
+ * `compact=1` responses and compact WebSocket events. Provider-specific keys
+ * are stripped; if none of these keys remain, `raw_metadata` is `null` (the
+ * key is still present). This list is canonical: the server constant in
+ * `apps/server/src/models/mod.rs` and the mobile reader whitelist mirror it.
+ */
+export const COMPACT_RAW_METADATA_KEYS = [
+  "transcript",
+  "ephemeral",
+  "expires_at",
+  "disappearing",
+  "media_group_id",
+  "media_group_role",
+  "caption_of",
+  "send_error",
+  "sms_error",
+  "media_unavailable_reason",
+  "media_unavailable_size",
+  "media_unavailable",
+  "forwarded_from",
+  "mention_jids",
+  "mention_all",
+  "mentions",
+  "view_once",
+  "call",
+  "call_id",
+  "status",
+  "is_video",
+  "is_group",
+  "caller_phone_number",
+  "instagram_post_url",
+  "instagram_shortcode",
+] as const;
+
+/**
  * Known keys stored in `Message.raw_metadata`. Unknown keys remain opaque and
- * must be preserved by clients; all fields are optional.
+ * must be preserved by clients; all fields are optional. Compact responses
+ * keep only {@link COMPACT_RAW_METADATA_KEYS}.
  */
 export interface MessageRawMetadata {
   [key: string]: unknown;
@@ -1237,7 +1283,9 @@ export interface Message {
   /**
    * Bridge-specific metadata. Known keys (linked caption rows, send errors,
    * Instagram post links, forwards) are typed on {@link MessageRawMetadata};
-   * unknown keys remain opaque.
+   * unknown keys remain opaque. With `compact=1` only
+   * {@link COMPACT_RAW_METADATA_KEYS} survive and the field is `null` when
+   * none remain.
    */
   raw_metadata: MessageRawMetadata | null;
   /** Set when the owner explicitly reveals deleted or view-once content. */
@@ -1349,7 +1397,10 @@ export interface SavedMessagesQuery {
   limit?: number;
   offset?: number;
   include_deleted?: boolean;
-  /** `1` omits `raw_metadata` from each message. */
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `null` when none remain.
+   */
   compact?: boolean | 0 | 1 | "0" | "1";
 }
 
@@ -1536,7 +1587,10 @@ export type MessageListQuery = {
   limit?: number;
   include_deleted?: "1";
   thread_id?: string;
-  /** `1` omits `raw_metadata` from each message. */
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `null` when none remain.
+   */
   compact?: boolean | 0 | 1 | "0" | "1";
 };
 
@@ -1603,7 +1657,10 @@ export interface SearchQuery {
   limit?: number;
   offset?: number;
   include_deleted?: boolean;
-  /** `1` omits `raw_metadata` from each message. */
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `null` when none remain.
+   */
   compact?: boolean | 0 | 1 | "0" | "1";
 }
 

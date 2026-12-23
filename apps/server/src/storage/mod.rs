@@ -1696,9 +1696,27 @@ impl UserStorage {
         limit: u32,
         chat_ids: Option<&[Uuid]>,
     ) -> Result<Vec<Chat>, AppError> {
+        self.chats_since_after_filtered(since_ms, None, limit, chat_ids)
+            .await
+    }
+
+    /// [`Self::chats_since_filtered`] with an optional exclusive `(updated_at,
+    /// id)` tie-break cursor. `after = None` keeps the legacy `>= since_ms`
+    /// behavior.
+    pub async fn chats_since_after_filtered(
+        &self,
+        since_ms: i64,
+        after: Option<&(i64, String)>,
+        limit: u32,
+        chat_ids: Option<&[Uuid]>,
+    ) -> Result<Vec<Chat>, AppError> {
         let limit = i64::from(limit.clamp(1, 1000));
-        let mut sql =
-            format!("SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= ? AND left_at IS NULL");
+        let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE ");
+        match after {
+            Some(_) => sql.push_str("(updated_at > ? OR (updated_at = ? AND id > ?))"),
+            None => sql.push_str("updated_at >= ?"),
+        }
+        sql.push_str(" AND left_at IS NULL");
         if let Some(ids) = chat_ids {
             if ids.is_empty() {
                 return Ok(Vec::new());
@@ -1708,7 +1726,11 @@ impl UserStorage {
             sql.push(')');
         }
         sql.push_str(" ORDER BY updated_at ASC, id ASC LIMIT ?");
-        let mut query = sqlx::query(&sql).bind(since_ms);
+        let mut query = sqlx::query(&sql);
+        query = match after {
+            Some((updated_at, id)) => query.bind(*updated_at).bind(*updated_at).bind(id.as_str()),
+            None => query.bind(since_ms),
+        };
         if let Some(ids) = chat_ids {
             for id in ids {
                 query = query.bind(id.to_string());
@@ -1736,9 +1758,27 @@ impl UserStorage {
         limit: u32,
         chat_ids: Option<&[Uuid]>,
     ) -> Result<Vec<(String, i64)>, AppError> {
+        self.deleted_chats_since_after_filtered(since_ms, None, limit, chat_ids)
+            .await
+    }
+
+    /// [`Self::deleted_chats_since_filtered`] with an optional exclusive
+    /// `(deleted_at, chat_id)` tie-break cursor.
+    pub async fn deleted_chats_since_after_filtered(
+        &self,
+        since_ms: i64,
+        after: Option<&(i64, String)>,
+        limit: u32,
+        chat_ids: Option<&[Uuid]>,
+    ) -> Result<Vec<(String, i64)>, AppError> {
         let limit = i64::from(limit.clamp(1, 1000));
-        let mut sql =
-            String::from("SELECT chat_id, deleted_at FROM chat_deletions WHERE deleted_at >= ?");
+        let mut sql = String::from("SELECT chat_id, deleted_at FROM chat_deletions WHERE ");
+        match after {
+            Some(_) => {
+                sql.push_str("(deleted_at > ? OR (deleted_at = ? AND chat_id > ?))");
+            }
+            None => sql.push_str("deleted_at >= ?"),
+        }
         if let Some(ids) = chat_ids {
             if ids.is_empty() {
                 return Ok(Vec::new());
@@ -1748,7 +1788,11 @@ impl UserStorage {
             sql.push(')');
         }
         sql.push_str(" ORDER BY deleted_at ASC, chat_id ASC LIMIT ?");
-        let mut query = sqlx::query(&sql).bind(since_ms);
+        let mut query = sqlx::query(&sql);
+        query = match after {
+            Some((updated_at, id)) => query.bind(*updated_at).bind(*updated_at).bind(id.as_str()),
+            None => query.bind(since_ms),
+        };
         if let Some(ids) = chat_ids {
             for id in ids {
                 query = query.bind(id.to_string());
@@ -2643,8 +2687,26 @@ impl UserStorage {
         limit: u32,
         chat_ids: Option<&[Uuid]>,
     ) -> Result<Vec<Message>, AppError> {
+        self.messages_since_after_filtered(since_ms, None, limit, chat_ids)
+            .await
+    }
+
+    /// [`Self::messages_since_filtered`] with an optional exclusive
+    /// `(updated_at, id)` tie-break cursor.
+    pub async fn messages_since_after_filtered(
+        &self,
+        since_ms: i64,
+        after: Option<&(i64, String)>,
+        limit: u32,
+        chat_ids: Option<&[Uuid]>,
+    ) -> Result<Vec<Message>, AppError> {
         let limit = i64::from(limit.clamp(1, 1000));
-        let mut sql = format!("{MESSAGE_SELECT} WHERE m.updated_at >= ? AND m.hidden_at IS NULL");
+        let mut sql = format!("{MESSAGE_SELECT} WHERE ");
+        match after {
+            Some(_) => sql.push_str("(m.updated_at > ? OR (m.updated_at = ? AND m.id > ?))"),
+            None => sql.push_str("m.updated_at >= ?"),
+        }
+        sql.push_str(" AND m.hidden_at IS NULL");
         if let Some(ids) = chat_ids {
             if ids.is_empty() {
                 return Ok(Vec::new());
@@ -2654,7 +2716,11 @@ impl UserStorage {
             sql.push(')');
         }
         sql.push_str(" ORDER BY m.updated_at ASC, m.id ASC LIMIT ?");
-        let mut query = sqlx::query(&sql).bind(since_ms);
+        let mut query = sqlx::query(&sql);
+        query = match after {
+            Some((updated_at, id)) => query.bind(*updated_at).bind(*updated_at).bind(id.as_str()),
+            None => query.bind(since_ms),
+        };
         if let Some(ids) = chat_ids {
             for id in ids {
                 query = query.bind(id.to_string());
@@ -5774,16 +5840,43 @@ impl UserStorage {
         since_ms: i64,
         limit: u32,
     ) -> Result<Vec<Contact>, AppError> {
+        let rows = self
+            .contacts_since_after_limited(since_ms, None, limit)
+            .await?;
+        Ok(rows.into_iter().map(|(_, contact)| contact).collect())
+    }
+
+    /// [`Self::contacts_since_limited`] with an optional exclusive
+    /// `(updated_at, id)` tie-break cursor. Returns the internal SQL `id`
+    /// alongside each contact so `/sync` can advance the cursor deterministically.
+    pub async fn contacts_since_after_limited(
+        &self,
+        since_ms: i64,
+        after: Option<&(i64, String)>,
+        limit: u32,
+    ) -> Result<Vec<(String, Contact)>, AppError> {
         let limit = i64::from(limit.clamp(1, 1000));
-        let rows = sqlx::query(
+        let mut sql = String::from(
             "SELECT id, remote_id, name, nickname, phone_number, avatar_url, updated_at \
-             FROM contacts WHERE updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT ?",
-        )
-        .bind(since_ms)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(contact_from_row).collect()
+             FROM contacts WHERE ",
+        );
+        match after {
+            Some(_) => sql.push_str("(updated_at > ? OR (updated_at = ? AND id > ?))"),
+            None => sql.push_str("updated_at >= ?"),
+        }
+        sql.push_str(" ORDER BY updated_at ASC, id ASC LIMIT ?");
+        let mut query = sqlx::query(&sql);
+        query = match after {
+            Some((updated_at, id)) => query.bind(*updated_at).bind(*updated_at).bind(id.as_str()),
+            None => query.bind(since_ms),
+        };
+        let rows = query.bind(limit).fetch_all(&self.pool).await?;
+        let mut contacts = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: String = row.try_get("id")?;
+            contacts.push((id, contact_from_row(row)?));
+        }
+        Ok(contacts)
     }
 
     /// Set or clear a contact's user nickname. `id` is the public contact id
@@ -8368,8 +8461,70 @@ fn hide_deleted_content(message: &mut Message) {
     }
 }
 
-/// Decode an image and re-encode a JPEG thumbnail that fits within
-/// [`THUMBNAIL_MAX_EDGE`] on both axes. SVG and non-images are skipped.
+/// Read the EXIF/container orientation of encoded image bytes without decoding
+/// pixels. Missing metadata or formats without orientation map to
+/// [`image::metadata::Orientation::NoTransforms`].
+pub(crate) fn read_image_orientation(bytes: &[u8]) -> Option<image::metadata::Orientation> {
+    use image::ImageDecoder as _;
+
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader
+        .into_decoder()
+        .ok()
+        .and_then(|mut decoder| decoder.orientation().ok())
+}
+
+/// Decode encoded image bytes and apply their EXIF orientation before callers
+/// resize, re-encode, or store the result. `image` 0.25 decodes raw pixels and
+/// does not auto-orient, so skipping this rotates portrait photos.
+pub(crate) fn decode_image_oriented(
+    bytes: &[u8],
+    limits: image::Limits,
+) -> Option<image::DynamicImage> {
+    let orientation =
+        read_image_orientation(bytes).unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let mut image = reader.decode().ok()?;
+    image.apply_orientation(orientation);
+    Some(image)
+}
+
+/// Encoded dimensions with EXIF orientation applied (90/270-degree rotations
+/// swap width and height) without decoding the pixel buffer.
+pub(crate) fn image_oriented_dimensions(bytes: &[u8], limits: image::Limits) -> Option<(u32, u32)> {
+    use image::ImageDecoder as _;
+
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let (width, height) = decoder.dimensions();
+    let swaps = matches!(
+        orientation,
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    );
+    Some(if swaps {
+        (height, width)
+    } else {
+        (width, height)
+    })
+}
+
+/// Decode an image (honoring EXIF orientation) and re-encode a JPEG thumbnail
+/// that fits within [`THUMBNAIL_MAX_EDGE`] on both axes. SVG and non-images are
+/// skipped.
 fn generate_thumbnail(mime_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     use image::ImageEncoder as _;
 
@@ -8378,15 +8533,11 @@ fn generate_thumbnail(mime_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let image = decode_image_oriented(bytes, limits)?;
     let thumbnail = image.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
     let rgb = thumbnail.to_rgb8();
     let mut output = Vec::new();

@@ -966,8 +966,11 @@ paths:
           in: query
           required: false
           description: |
-            `1` strips `raw_metadata` from each nested last message and drops
-            its `reads` and `reactions`; inbox preview fields stay.
+            `1` strips provider-specific `raw_metadata` keys from each nested
+            last message, keeping only the documented compact allowlist
+            (`COMPACT_RAW_METADATA_KEYS`); `raw_metadata` is `null` when no
+            allowlisted key remains. Also drops its `reads` and `reactions`;
+            inbox preview fields stay.
           schema:
             type: string
             enum: ["0", "1"]
@@ -991,13 +994,16 @@ paths:
       operationId: syncChanges
       summary: Fetch changes since a cursor
       description: |
-        Returns chats, messages, and contacts whose internal `updated_at` is at
-        or after `since`, plus the current WhatsApp status. Deleted messages are
-        tombstones (`deleted: true`, `text` and `media` null).
+        Returns chats, messages, and contacts changed since the cursor, plus
+        the current WhatsApp status. Deleted messages are tombstones
+        (`deleted: true`, `text` and `media` null).
 
-        The comparison is `>=`, so rows updated in the same millisecond as the
-        cursor are returned again. Clients must merge idempotently by `id`;
-        re-applying a row is safe.
+        Each collection is ordered by `(updated_at, id)` and paginated with an
+        opaque per-stream cursor, so rows sharing the same millisecond
+        timestamp advance deterministically even with `limit=1` and are never
+        skipped or returned forever. A legacy RFC 3339 timestamp as `since`
+        maps to `updated_at >= since` until each stream's cursor advances;
+        clients must still merge idempotently by `id`.
 
         At most `limit` rows (default/max 500) of each collection are returned.
         `has_more` is true when any collection was truncated; request the next
@@ -1008,10 +1014,11 @@ paths:
         - name: since
           in: query
           required: true
-          description: RFC 3339 timestamp, normally the previous response's `cursor`.
+          description: |
+            Opaque `cursor` from the previous response, or an RFC 3339
+            timestamp (for example the bootstrap cursor or a legacy client).
           schema:
             type: string
-            format: date-time
         - name: limit
           in: query
           required: false
@@ -1024,7 +1031,11 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from returned messages; all other fields stay.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys from returned
+            messages, keeping only the documented compact allowlist
+            (`COMPACT_RAW_METADATA_KEYS`); `raw_metadata` is `null` when none
+            remain. All other fields stay.
           schema:
             type: string
             enum: ["0", "1"]
@@ -1087,7 +1098,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from exported JSON messages.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys from exported JSON
+            messages, keeping only the documented compact allowlist; `null` when
+            none remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -1633,7 +1647,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from each returned message.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys, keeping only the
+            documented compact allowlist; `raw_metadata` is `null` when none
+            remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -1717,7 +1734,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from exported JSON messages.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys from exported JSON
+            messages, keeping only the documented compact allowlist; `null` when
+            none remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -1910,7 +1930,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from each returned message.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys, keeping only the
+            documented compact allowlist; `raw_metadata` is `null` when none
+            remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -2046,7 +2069,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from each returned message.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys, keeping only the
+            documented compact allowlist; `raw_metadata` is `null` when none
+            remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -2219,7 +2245,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` omits `raw_metadata` from the target and neighbours.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys from the target and
+            neighbours, keeping only the documented compact allowlist; `null`
+            when none remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -3230,8 +3259,10 @@ paths:
 
         Reconnect with exponential backoff. Events carry no replay guarantee;
         refetch chats/messages after reconnecting. `compact=1` strips
-        `raw_metadata` from `message.new` / `message.updated` events on this
-        socket only.
+        provider-specific `raw_metadata` keys from `message.new` /
+        `message.updated` events on this socket only, keeping the documented
+        compact allowlist and setting `raw_metadata` to `null` when none remain
+        (the key is never removed).
       security: []
       parameters:
         - name: token
@@ -3243,7 +3274,10 @@ paths:
         - name: compact
           in: query
           required: false
-          description: '`1` strips `raw_metadata` from message events.'
+          description: |
+            `1` strips provider-specific `raw_metadata` keys from message
+            events, keeping only the documented compact allowlist; `null` when
+            none remain.
           schema:
             type: string
             enum: ["0", "1"]
@@ -5097,33 +5131,36 @@ components:
       properties:
         chats:
           type: array
-          description: Chats with `updated_at >= since`.
+          description: Chats changed since the cursor, ordered by `(updated_at, id)`.
           items:
             $ref: "#/components/schemas/Chat"
         messages:
           type: array
           maxItems: 500
           description: |
-            Messages with `updated_at >= since`, oldest first. Deleted messages
-            are tombstones. Merge by `id`.
+            Messages changed since the cursor, ordered by `(updated_at, id)`.
+            Deleted messages are tombstones. Merge by `id`.
           items:
             $ref: "#/components/schemas/Message"
         contacts:
           type: array
-          description: Contacts with `updated_at >= since`.
+          description: Contacts changed since the cursor, ordered by `(updated_at, id)`.
           items:
             $ref: "#/components/schemas/Contact"
         whatsapp:
           $ref: "#/components/schemas/WhatsAppStatus"
         cursor:
           type: string
-          format: date-time
           description: |
-            RFC 3339 with milliseconds. Maximum `updated_at` among returned
-            rows, or `since` when nothing changed.
+            Opaque per-stream cursor to pass back as `since` for the next page.
+            It encodes each stream's last `(updated_at, id)` key (or the
+            inclusive legacy timestamp for streams with no returned rows yet),
+            so tied timestamps paginate deterministically.
         has_more:
           type: boolean
-          description: True when the 500-message cap was hit; page with `cursor`.
+          description: |
+            True when any collection was truncated at `limit`; page with
+            `cursor`.
         deleted_chat_ids:
           type: array
           items:
@@ -5204,7 +5241,10 @@ components:
         Content fields (`text`, `media`) are null when `deleted` is true unless
         the caller requested `include_deleted=1` or explicitly revealed the
         message. `raw_metadata` is bridge-specific and must not be relied on.
-        The server tracks an internal `updated_at` column for `/sync`; it is not
+        With `compact=1` it is filtered down to the canonical allowlist
+        (`COMPACT_RAW_METADATA_KEYS` in the TypeScript contract) and is `null`
+        when no allowlisted key remains; the key itself stays present. The
+        server tracks an internal `updated_at` column for `/sync`; it is not
         part of this payload.
       required:
         [id, chat_id, sender_id, direction, kind, text, media, timestamp, edited_at,
@@ -5303,6 +5343,13 @@ components:
         raw_metadata:
           type: [object, "null"]
           additionalProperties: true
+          description: |
+            Bridge-specific metadata. Unknown keys are opaque in full responses.
+            With `compact=1` only the documented compact allowlist
+            (`COMPACT_RAW_METADATA_KEYS`: linked caption rows, send/SMS errors,
+            Instagram post links, mention metadata, call status, transcripts,
+            ephemeral/view-once flags, media-unavailable details) is kept and
+            `null` is returned when none remain (the key is never omitted).
 
     MentionRef:
       type: object

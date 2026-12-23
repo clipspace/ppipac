@@ -142,9 +142,12 @@ pub async fn handler(
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, hub, user_id, token_hash, compact)))
 }
 
-/// Strip `raw_metadata` from message event payloads for a compact socket.
-/// Other event types pass through unchanged; malformed payloads are forwarded
-/// verbatim so a formatting change cannot drop an event.
+/// Filter `raw_metadata` on message event payloads for a compact socket using
+/// the same allowlist as the REST `compact=1` endpoints. If no allowlisted key
+/// remains, `raw_metadata` is set to `null` (never removed) so the message
+/// keeps the same shape as REST responses. Other event types pass through
+/// unchanged; malformed payloads are forwarded verbatim so a formatting change
+/// cannot drop an event.
 fn compact_event_payload(payload: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(payload) else {
         return payload.to_owned();
@@ -156,9 +159,15 @@ fn compact_event_payload(payload: &str) -> String {
             .and_then(|data| data.get_mut("message"))
             .and_then(serde_json::Value::as_object_mut)
         {
-            if message.remove("raw_metadata").is_none() {
+            let Some(existing) = message.get("raw_metadata") else {
+                return payload.to_owned();
+            };
+            let filtered =
+                crate::models::compact_raw_metadata(existing).unwrap_or(serde_json::Value::Null);
+            if filtered == *existing {
                 return payload.to_owned();
             }
+            message.insert("raw_metadata".to_owned(), filtered);
             return value.to_string();
         }
     }
@@ -255,22 +264,47 @@ mod tests {
     use super::compact_event_payload;
 
     #[test]
-    fn compact_event_payload_strips_message_raw_metadata_only_for_compact_sockets() {
+    fn compact_event_payload_filters_message_raw_metadata_only_for_compact_sockets() {
         let payload = serde_json::json!({
             "type": "message.new",
             "data": {
                 "message": {
                     "id": "m1",
                     "text": "hello",
-                    "raw_metadata": {"huge": "x".repeat(1024)}
+                    "raw_metadata": {
+                        "huge": "x".repeat(1024),
+                        "media_group_id": "g1",
+                        "mention_all": true
+                    }
                 }
             }
         })
         .to_string();
         let compacted: serde_json::Value =
             serde_json::from_str(&compact_event_payload(&payload)).expect("json");
-        assert!(compacted["data"]["message"].get("raw_metadata").is_none());
+        assert_eq!(
+            compacted["data"]["message"]["raw_metadata"],
+            serde_json::json!({"media_group_id": "g1", "mention_all": true})
+        );
         assert_eq!(compacted["data"]["message"]["text"], "hello");
+
+        let provider_only = serde_json::json!({
+            "type": "message.updated",
+            "data": {
+                "message": {
+                    "id": "m2",
+                    "raw_metadata": {"provider_blob": "x"}
+                }
+            }
+        })
+        .to_string();
+        let compacted: serde_json::Value =
+            serde_json::from_str(&compact_event_payload(&provider_only)).expect("json");
+        assert!(compacted["data"]["message"]
+            .as_object()
+            .expect("message")
+            .contains_key("raw_metadata"));
+        assert!(compacted["data"]["message"]["raw_metadata"].is_null());
 
         let other = serde_json::json!({"type": "chat.updated", "data": {}}).to_string();
         assert_eq!(compact_event_payload(&other), other);

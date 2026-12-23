@@ -13,6 +13,60 @@ use uuid::Uuid;
 
 use crate::mentions::MentionRef;
 
+/// Canonical allowlist of `Message.raw_metadata` keys kept when a client asks
+/// for `compact=1`. It mirrors the mobile reader whitelist
+/// (`apps/mobile/lib/raw-metadata.ts`) and the typed keys on
+/// `MessageRawMetadata` in `packages/contracts/src/index.ts`; the contracts
+/// list is the source of truth, so add new client-read keys there and here.
+/// Every other key is provider-specific payload and is stripped by compact.
+pub const COMPACT_RAW_METADATA_KEYS: &[&str] = &[
+    "transcript",
+    "ephemeral",
+    "expires_at",
+    "disappearing",
+    "media_group_id",
+    "media_group_role",
+    "caption_of",
+    "send_error",
+    "sms_error",
+    "media_unavailable_reason",
+    "media_unavailable_size",
+    "media_unavailable",
+    "forwarded_from",
+    "mention_jids",
+    "mention_all",
+    "mentions",
+    "view_once",
+    "call",
+    "call_id",
+    "status",
+    "is_video",
+    "is_group",
+    "caller_phone_number",
+    "instagram_post_url",
+    "instagram_shortcode",
+];
+
+/// Filter `raw_metadata` down to [`COMPACT_RAW_METADATA_KEYS`]. Returns
+/// `None` for non-object metadata or when no allowlisted key is present.
+#[must_use]
+pub fn compact_raw_metadata(raw: &Value) -> Option<Value> {
+    let Value::Object(source) = raw else {
+        return None;
+    };
+    let mut kept = serde_json::Map::new();
+    for key in COMPACT_RAW_METADATA_KEYS {
+        if let Some(value) = source.get(*key) {
+            kept.insert((*key).to_owned(), value.clone());
+        }
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(Value::Object(kept))
+    }
+}
+
 /// Generate a simple string-valued enum with serde + SQLite mapping helpers.
 macro_rules! wire_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {

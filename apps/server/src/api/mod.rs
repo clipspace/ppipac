@@ -22,7 +22,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
@@ -950,10 +950,15 @@ fn parse_optional_flag(value: Option<&str>) -> bool {
     value.is_some_and(parse_flag)
 }
 
-/// `compact=1` omits provider `raw_metadata` from message rows; all other
-/// fields (ids, media references, timestamps, status, reactions) stay.
+/// `compact=1` strips provider-specific `raw_metadata` keys from message rows,
+/// keeping only the documented allowlist in
+/// [`crate::models::COMPACT_RAW_METADATA_KEYS`]. When no allowlisted key
+/// remains the field is `null`; all other message fields stay.
 fn strip_message_raw_metadata(message: &mut Message) {
-    message.raw_metadata = None;
+    message.raw_metadata = message
+        .raw_metadata
+        .as_ref()
+        .and_then(crate::models::compact_raw_metadata);
 }
 
 fn compact_messages(messages: &mut [Message]) {
@@ -1069,7 +1074,10 @@ fn media_bytes_response(media: &Media, bytes: Vec<u8>, range: Option<&HeaderValu
     match range_result {
         Some(Some(Ok((start, end)))) => {
             let length = end - start + 1;
-            let mut response = Body::from(bytes[start..=end].to_vec()).into_response();
+            // Slice the owned buffer through `Bytes` so a range response does
+            // not clone the selected window (~2x peak memory).
+            let body = bytes::Bytes::from(bytes).slice(start..=end);
+            let mut response = Body::from(body).into_response();
             *response.status_mut() = StatusCode::PARTIAL_CONTENT;
             if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
                 response.headers_mut().insert(CONTENT_RANGE, value);
@@ -3239,6 +3247,8 @@ struct SyncResponse {
     messages: Vec<Message>,
     contacts: Vec<Contact>,
     whatsapp: WhatsAppStatus,
+    /// Opaque cursor for the next `/sync` page. Pass it back as `since`; for
+    /// backwards compatibility `since` also accepts an RFC 3339 timestamp.
     cursor: String,
     has_more: bool,
     /// Chats merged away since the cursor. Kept separate from `chats` because
@@ -3246,6 +3256,59 @@ struct SyncResponse {
     /// the upserts above.
     #[serde(default)]
     deleted_chat_ids: Vec<String>,
+}
+
+/// One stream's exclusive tie-break position `(updated_at_ms, id)`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SyncStreamCursor {
+    t: i64,
+    id: String,
+}
+
+/// Per-stream `/sync` cursor state. `s` is the inclusive lower bound used by
+/// streams that have not returned a row yet (also what a legacy RFC 3339
+/// `since` maps to); each `Option<SyncStreamCursor>` advances that stream past
+/// rows it already returned using `(updated_at, id)` ordering, so rows sharing
+/// a millisecond timestamp cannot livelock pagination.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SyncCursorState {
+    s: i64,
+    #[serde(default)]
+    m: Option<SyncStreamCursor>,
+    #[serde(default)]
+    c: Option<SyncStreamCursor>,
+    #[serde(default)]
+    k: Option<SyncStreamCursor>,
+    #[serde(default)]
+    d: Option<SyncStreamCursor>,
+}
+
+fn parse_sync_cursor(raw: &str) -> Result<SyncCursorState, AppError> {
+    let raw = raw.trim();
+    if let Some(encoded) = raw.strip_prefix("v2.") {
+        let bytes = BASE64_URL
+            .decode(encoded)
+            .map_err(|_| AppError::bad_request("invalid since cursor"))?;
+        return serde_json::from_slice(&bytes)
+            .map_err(|_| AppError::bad_request("invalid since cursor"));
+    }
+    let since = DateTime::parse_from_rfc3339(raw)
+        .map_err(|_| AppError::bad_request("invalid since timestamp"))?
+        .with_timezone(&Utc);
+    Ok(SyncCursorState {
+        s: since.timestamp_millis(),
+        m: None,
+        c: None,
+        k: None,
+        d: None,
+    })
+}
+
+fn encode_sync_cursor(state: &SyncCursorState) -> Result<String, AppError> {
+    let bytes = serde_json::to_vec(state).map_err(|error| {
+        AppError::internal(format_args!("could not encode sync cursor: {error}"))
+    })?;
+    Ok(format!("v2.{}", BASE64_URL.encode(bytes)))
 }
 
 fn rfc3339_ms(timestamp: DateTime<Utc>) -> String {
@@ -3357,11 +3420,15 @@ struct SyncQuery {
 
 /// Delta sync for reconnecting clients.
 ///
-/// Uses `updated_at >= since` on purpose: updates that share the cursor
-/// millisecond are returned again, and clients merge idempotently by id.
-/// `limit` bounds each collection per page (default/max 500); `has_more` is
-/// true when any collection was truncated. `messages=0` skips message rows and
-/// `chat_ids=` scopes messages/chats/deletions to those chats.
+/// Each stream is ordered by `(updated_at, id)` and paginated with an opaque
+/// per-stream cursor carrying its last returned key, so tied `updated_at`
+/// milliseconds cannot livelock small limits. A legacy RFC 3339 `since` is
+/// still accepted and uses `updated_at >= since` until the first row of each
+/// stream advances its cursor. `limit` bounds each collection per page
+/// (default/max 500); `has_more` is true when any collection was truncated.
+/// `messages=0` skips message rows and `chat_ids=` scopes
+/// messages/chats/deletions to those chats.
+#[allow(clippy::too_many_lines)]
 async fn sync(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -3372,20 +3439,18 @@ async fn sync(
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::bad_request("since is required"))?;
-    let since = DateTime::parse_from_rfc3339(raw_since)
-        .map_err(|_| AppError::bad_request("invalid since timestamp"))?
-        .with_timezone(&Utc);
-    let since_ms = since.timestamp_millis();
+    let cursor_state = parse_sync_cursor(raw_since)?;
+    let since_ms = cursor_state.s;
     let compact = parse_optional_flag(query.compact.as_deref());
     let include_messages = query
         .messages
         .as_deref()
         .is_none_or(|value| parse_flag(value.trim()));
-    let explicit_limit = query.limit.is_some();
     let limit = query
         .limit
         .unwrap_or(SYNC_MESSAGE_LIMIT)
         .clamp(1, SYNC_MESSAGE_LIMIT);
+    let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
     let fetch_limit = limit.saturating_add(1);
     let chat_ids = parse_sync_chat_ids(query.chat_ids.as_deref())?;
     let chat_ids_slice = chat_ids.as_deref();
@@ -3408,70 +3473,99 @@ async fn sync(
         .expire_platform_mutes(crate::models::now_ms())
         .await?;
 
+    let mut next_cursor = cursor_state.clone();
+    let after_messages = cursor_state
+        .m
+        .as_ref()
+        .map(|position| (position.t, position.id.clone()));
     let mut messages = if include_messages {
         storage
-            .messages_since_filtered(since_ms, fetch_limit, chat_ids_slice)
+            .messages_since_after_filtered(
+                since_ms,
+                after_messages.as_ref(),
+                fetch_limit,
+                chat_ids_slice,
+            )
             .await?
     } else {
         Vec::new()
     };
-    let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
     let has_more_messages = messages.len() > limit_usize;
-    let next_message_cursor = has_more_messages
-        .then(|| messages.get(limit_usize).map(|message| message.updated_at))
-        .flatten();
     if has_more_messages {
         messages.truncate(limit_usize);
     }
-    let message_cursor = messages.iter().map(|message| message.updated_at).max();
+    if let Some(last) = messages.last() {
+        next_cursor.m = Some(SyncStreamCursor {
+            t: last.updated_at.timestamp_millis(),
+            id: last.id.to_string(),
+        });
+    }
     if compact {
         compact_messages(&mut messages);
     }
 
+    let after_chats = cursor_state
+        .c
+        .as_ref()
+        .map(|position| (position.t, position.id.clone()));
     let mut changed_chats = storage
-        .chats_since_filtered(since_ms, fetch_limit, chat_ids_slice)
+        .chats_since_after_filtered(since_ms, after_chats.as_ref(), fetch_limit, chat_ids_slice)
         .await?;
     let has_more_chats = changed_chats.len() > limit_usize;
-    let next_chat_cursor = has_more_chats
-        .then(|| changed_chats.get(limit_usize).map(|chat| chat.updated_at))
-        .flatten();
     if has_more_chats {
         changed_chats.truncate(limit_usize);
     }
-    let chat_cursor = changed_chats.iter().map(|chat| chat.updated_at).max();
+    if let Some(last) = changed_chats.last() {
+        next_cursor.c = Some(SyncStreamCursor {
+            t: last.updated_at.timestamp_millis(),
+            id: last.id.to_string(),
+        });
+    }
 
+    let after_deletions = cursor_state
+        .d
+        .as_ref()
+        .map(|position| (position.t, position.id.clone()));
     let mut deleted_chats = storage
-        .deleted_chats_since_filtered(since_ms, fetch_limit, chat_ids_slice)
+        .deleted_chats_since_after_filtered(
+            since_ms,
+            after_deletions.as_ref(),
+            fetch_limit,
+            chat_ids_slice,
+        )
         .await?;
     let has_more_deletions = deleted_chats.len() > limit_usize;
-    let next_deletion_cursor = has_more_deletions
-        .then(|| {
-            deleted_chats
-                .get(limit_usize)
-                .map(|(_, deleted_at)| *deleted_at)
-                .and_then(DateTime::from_timestamp_millis)
-        })
-        .flatten();
     if has_more_deletions {
         deleted_chats.truncate(limit_usize);
     }
-    let deletion_cursor = deleted_chats
-        .iter()
-        .map(|(_, deleted_at)| *deleted_at)
-        .max()
-        .and_then(DateTime::from_timestamp_millis);
-
-    let mut contacts = storage
-        .contacts_since_limited(since_ms, fetch_limit)
-        .await?;
-    let has_more_contacts = contacts.len() > limit_usize;
-    let next_contact_cursor = has_more_contacts
-        .then(|| contacts.get(limit_usize).map(|contact| contact.updated_at))
-        .flatten();
-    if has_more_contacts {
-        contacts.truncate(limit_usize);
+    if let Some((chat_id, deleted_at)) = deleted_chats.last() {
+        next_cursor.d = Some(SyncStreamCursor {
+            t: *deleted_at,
+            id: chat_id.clone(),
+        });
     }
-    let contact_cursor = contacts.iter().map(|contact| contact.updated_at).max();
+
+    let after_contacts = cursor_state
+        .k
+        .as_ref()
+        .map(|position| (position.t, position.id.clone()));
+    let mut contact_rows = storage
+        .contacts_since_after_limited(since_ms, after_contacts.as_ref(), fetch_limit)
+        .await?;
+    let has_more_contacts = contact_rows.len() > limit_usize;
+    if has_more_contacts {
+        contact_rows.truncate(limit_usize);
+    }
+    if let Some((id, contact)) = contact_rows.last() {
+        next_cursor.k = Some(SyncStreamCursor {
+            t: contact.updated_at.timestamp_millis(),
+            id: id.clone(),
+        });
+    }
+    let contacts: Vec<Contact> = contact_rows
+        .into_iter()
+        .map(|(_, contact)| contact)
+        .collect();
 
     let whatsapp = current_whatsapp_status(&state, session.user.id).await?;
 
@@ -3479,43 +3573,8 @@ async fn sync(
     for chat in changed_chats {
         chats.push(chat_dto(&state, session.user.id, &storage, chat).await?);
     }
-    let chat_cursor = chat_cursor.max(chats.iter().map(|chat| chat.chat.updated_at).max());
 
     let has_more = has_more_messages || has_more_chats || has_more_contacts || has_more_deletions;
-    let other_cursor = chat_cursor.max(contact_cursor).max(deletion_cursor);
-    // If any stream was truncated, the cursor may only advance to the oldest
-    // of the truncated streams' newest returned rows so no unreturned row is
-    // skipped; the next page re-sends later rows from other streams
-    // idempotently. When nothing was truncated, advance over everything.
-    //
-    // With an explicit `limit`, a truncated stream also knows the timestamp of
-    // the first row it did not return. Advancing the cursor to that timestamp
-    // (when it is strictly newer) keeps `>= since` and avoids re-returning a
-    // full page at the boundary row, so small limits (even `limit=1`) loop.
-    let cursor_at = if has_more {
-        let advance = |has_more: bool, max: Option<DateTime<Utc>>, next: Option<DateTime<Utc>>| {
-            if !has_more {
-                return None;
-            }
-            if explicit_limit {
-                match (max, next) {
-                    (Some(max), Some(next)) if next > max => Some(next),
-                    (max, _) => max,
-                }
-            } else {
-                max
-            }
-        };
-        let truncated = [
-            advance(has_more_messages, message_cursor, next_message_cursor),
-            advance(has_more_chats, chat_cursor, next_chat_cursor),
-            advance(has_more_contacts, contact_cursor, next_contact_cursor),
-            advance(has_more_deletions, deletion_cursor, next_deletion_cursor),
-        ];
-        truncated.into_iter().flatten().min().unwrap_or(since)
-    } else {
-        message_cursor.max(other_cursor).unwrap_or(since)
-    };
 
     // Upserts win over deletions if an id ever appears in both sets: a live
     // chat must never be dropped by a stale tombstone.
@@ -3534,7 +3593,7 @@ async fn sync(
         messages,
         contacts,
         whatsapp,
-        cursor: rfc3339_ms(cursor_at),
+        cursor: encode_sync_cursor(&next_cursor)?,
         has_more,
         deleted_chat_ids,
     }))
@@ -10436,15 +10495,17 @@ fn store_avatar_variant_bytes(
     }
 }
 
-/// Decode an image and shrink it to fit `max_edge` on both axes, preserving
-/// PNG alpha by keeping PNG for PNG sources and encoding JPEG otherwise.
-/// `Ok(None)` means the image already fits; `Err(())` means it could not be
-/// decoded and the caller should serve the original bytes.
+/// Decode an image (honoring EXIF orientation) and shrink it to fit `max_edge`
+/// on both axes, preserving PNG alpha by keeping PNG for PNG sources and
+/// encoding JPEG otherwise. Returns the encoded bytes plus their actual MIME
+/// type. `Ok(None)` means the image already fits and needs no orientation
+/// rewrite; `Err(())` means it could not be decoded and the caller should serve
+/// the original bytes.
 async fn shrink_image_fit(
     bytes: Vec<u8>,
     max_edge: u32,
     quality: u8,
-) -> Result<Option<Vec<u8>>, ()> {
+) -> Result<Option<(Vec<u8>, &'static str)>, ()> {
     tokio::task::spawn_blocking(move || shrink_image_fit_blocking(&bytes, max_edge, quality))
         .await
         .map_err(|_| ())?
@@ -10454,24 +10515,28 @@ fn shrink_image_fit_blocking(
     bytes: &[u8],
     max_edge: u32,
     quality: u8,
-) -> Result<Option<Vec<u8>>, ()> {
+) -> Result<Option<(Vec<u8>, &'static str)>, ()> {
     use image::ImageEncoder as _;
 
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| ())?;
+    let orientation = crate::storage::read_image_orientation(bytes)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().map_err(|_| ())?;
-    if image.width() <= max_edge && image.height() <= max_edge {
+    let image = crate::storage::decode_image_oriented(bytes, limits).ok_or(())?;
+    let fits = image.width() <= max_edge && image.height() <= max_edge;
+    if fits && orientation == image::metadata::Orientation::NoTransforms {
         return Ok(None);
     }
-    let resized = image.thumbnail(max_edge.max(1), max_edge.max(1));
+    let resized = if fits {
+        image
+    } else {
+        image.thumbnail(max_edge.max(1), max_edge.max(1))
+    };
     let mut output = Vec::new();
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+    let mime_type = if is_png {
         let rgba = resized.to_rgba8();
         image::codecs::png::PngEncoder::new(&mut output)
             .write_image(
@@ -10481,6 +10546,7 @@ fn shrink_image_fit_blocking(
                 image::ExtendedColorType::Rgba8,
             )
             .map_err(|_| ())?;
+        "image/png"
     } else {
         let rgb = resized.to_rgb8();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
@@ -10491,8 +10557,9 @@ fn shrink_image_fit_blocking(
                 image::ExtendedColorType::Rgb8,
             )
             .map_err(|_| ())?;
-    }
-    Ok(Some(output))
+        "image/jpeg"
+    };
+    Ok(Some((output, mime_type)))
 }
 
 async fn apply_avatar_variant(
@@ -10508,7 +10575,7 @@ async fn apply_avatar_variant(
         return cached;
     }
     match shrink_image_fit(base.clone(), size, 82).await {
-        Ok(Some(resized)) => {
+        Ok(Some((resized, _))) => {
             if let Err(error) = store_avatar_variant_bytes(storage, target, size, &resized) {
                 tracing::debug!(%error, "could not cache avatar size variant");
             }
@@ -10800,15 +10867,11 @@ fn decode_avatar_photo(bytes: &[u8]) -> Option<image::DynamicImage> {
     if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
         return None;
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(AVATAR_MAX_DIMENSION);
     limits.max_image_height = Some(AVATAR_MAX_DIMENSION);
     limits.max_alloc = Some(AVATAR_MAX_ALLOC);
-    reader.limits(limits);
-    reader.decode().ok()
+    crate::storage::decode_image_oriented(bytes, limits)
 }
 
 /// Compose up to four member photos into a 512x512 JPEG like a group collage:
@@ -11788,26 +11851,22 @@ fn optimize_uploaded_image_blocking(
     if !is_jpeg && !is_png {
         return None;
     }
-    let make_reader = || {
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(16_384);
-        limits.max_image_height = Some(16_384);
-        limits.max_alloc = Some(128 * 1024 * 1024);
-        reader.limits(limits);
-        Some(reader)
-    };
-    let (width, height) = make_reader()?.into_dimensions().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    let (width, height) = crate::storage::image_oriented_dimensions(bytes, limits.clone())?;
+    let orientation = crate::storage::read_image_orientation(bytes)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let needs_orientation = orientation != image::metadata::Orientation::NoTransforms;
     let needs_resize = width > UPLOAD_IMAGE_MAX_EDGE || height > UPLOAD_IMAGE_MAX_EDGE;
     // Only oversized JPEGs are recompressed by byte size; PNG stays lossless
     // unless it needs resizing (and arbitrary padded PNGs keep their bytes).
     let needs_recompress = is_jpeg && bytes.len() > UPLOAD_IMAGE_RECOMPRESS_BYTES;
-    if !needs_resize && !needs_recompress {
+    if !needs_resize && !needs_recompress && !needs_orientation {
         return None;
     }
-    let image = make_reader()?.decode().ok()?;
+    let image = crate::storage::decode_image_oriented(bytes, limits)?;
     let resized = if needs_resize {
         image.thumbnail(UPLOAD_IMAGE_MAX_EDGE, UPLOAD_IMAGE_MAX_EDGE)
     } else {
@@ -11836,7 +11895,7 @@ fn optimize_uploaded_image_blocking(
             )
             .ok()?;
     }
-    if !needs_resize && output.len() >= bytes.len() {
+    if !needs_resize && !needs_orientation && output.len() >= bytes.len() {
         return None;
     }
     let out_mime = if is_jpeg {
@@ -12010,6 +12069,16 @@ async fn download_media(
 
     let (media, bytes) = storage.read_media_bytes(id).await?;
 
+    // Validate the requested byte range before spending a view-once open:
+    // an unsatisfiable range must return 416 without consuming the one view.
+    let range_header = headers.get(RANGE);
+    let requested_range = range_header
+        .and_then(|value| value.to_str().ok())
+        .map(|range| parse_byte_range(range, bytes.len()));
+    if matches!(requested_range, Some(Some(Err(())))) {
+        return Ok(media_bytes_response(&media, bytes, range_header));
+    }
+
     if consume_view_once {
         let at = now();
         storage.mark_media_viewed(id, at).await?;
@@ -12024,7 +12093,7 @@ async fn download_media(
         }
     }
 
-    Ok(media_bytes_response(&media, bytes, headers.get(RANGE)))
+    Ok(media_bytes_response(&media, bytes, range_header))
 }
 
 fn thumbnail_width_param(query: &HashMap<String, String>) -> Result<Option<u32>, AppError> {
@@ -12063,14 +12132,14 @@ async fn thumbnail_variant_bytes(
                 bytes = cached;
             } else {
                 match shrink_image_fit(bytes.clone(), width, 75).await {
-                    Ok(Some(resized)) => {
+                    Ok(Some((resized, resized_mime))) => {
                         if let Err(error) = storage
                             .store_media_thumbnail_variant(id, width, &resized)
                             .await
                         {
                             tracing::debug!(%error, "could not cache thumbnail size variant");
                         }
-                        mime_type = "image/jpeg".to_owned();
+                        mime_type = resized_mime.to_owned();
                         bytes = resized;
                     }
                     _ => {}
@@ -16045,6 +16114,52 @@ mod tests {
             .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
             .expect("png");
         bytes
+    }
+
+    /// A JPEG with two color bands (top red, bottom blue) and an EXIF APP1
+    /// segment carrying `orientation` (6 = rotate 90 degrees clockwise).
+    fn jpeg_with_orientation(width: u32, height: u32, orientation: u16) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let mut pixels = Vec::with_capacity(usize::try_from(width * height).expect("pixels") * 3);
+        for y in 0..height {
+            for _ in 0..width {
+                if y < height / 2 {
+                    pixels.extend_from_slice(&[230, 30, 30]);
+                } else {
+                    pixels.extend_from_slice(&[30, 30, 230]);
+                }
+            }
+        }
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+            .expect("jpeg");
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+
+        // Little-endian TIFF header with one IFD0 entry: tag 0x0112
+        // (Orientation), type SHORT, count 1, value `orientation`.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42_u16.to_le_bytes());
+        tiff.extend_from_slice(&8_u32.to_le_bytes());
+        tiff.extend_from_slice(&1_u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
+        tiff.extend_from_slice(&3_u16.to_le_bytes());
+        tiff.extend_from_slice(&1_u32.to_le_bytes());
+        tiff.extend_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&0_u16.to_le_bytes());
+        tiff.extend_from_slice(&0_u32.to_le_bytes());
+
+        let payload_len = 6 + tiff.len();
+        let segment_len = u16::try_from(payload_len + 2).expect("segment length");
+        let mut out = Vec::with_capacity(jpeg.len() + segment_len as usize + 2);
+        out.extend_from_slice(&jpeg[..2]);
+        out.extend_from_slice(&[0xff, 0xe1]);
+        out.extend_from_slice(&segment_len.to_be_bytes());
+        out.extend_from_slice(b"Exif\0\0");
+        out.extend_from_slice(&tiff);
+        out.extend_from_slice(&jpeg[2..]);
+        out
     }
 
     /// A 1x1 lossy webp, the shape WhatsApp stickers arrive in.
@@ -23594,17 +23709,9 @@ mod tests {
             "the surviving chat is never reported deleted: {body}"
         );
         let cursor = body["cursor"].as_str().expect("cursor").to_owned();
-        let after_cursor = DateTime::parse_from_rfc3339(&cursor).expect("cursor time")
-            + chrono::Duration::milliseconds(1);
 
         let (status, body) = server
-            .json(get_request(
-                &format!(
-                    "/api/v1/sync?since={}",
-                    after_cursor.to_rfc3339_opts(SecondsFormat::Millis, true)
-                ),
-                &token,
-            ))
+            .json(get_request(&format!("/api/v1/sync?since={cursor}"), &token))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
@@ -23648,9 +23755,26 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["messages"].as_array().expect("messages").len(), 500);
+        let first_page = body["messages"].as_array().expect("messages");
+        assert_eq!(first_page.len(), 500);
         assert_eq!(body["has_more"], true);
-        assert_eq!(body["cursor"], rfc3339_ms(crate::models::from_ms(1_499)));
+        let cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        assert!(
+            cursor.starts_with("v2."),
+            "sync returns an opaque v2 cursor"
+        );
+        let first_ids: HashSet<String> = first_page
+            .iter()
+            .map(|message| message["id"].as_str().expect("id").to_owned())
+            .collect();
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/sync?since={cursor}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let second_page = body["messages"].as_array().expect("messages");
+        assert_eq!(second_page.len(), 1, "the 501st message follows the cursor");
+        assert_eq!(body["has_more"], false);
+        assert!(!first_ids.contains(second_page[0]["id"].as_str().expect("id")));
     }
 
     #[tokio::test]
@@ -23804,7 +23928,12 @@ mod tests {
         assert_eq!(chats[0]["chat"]["last_message_preview"], "hello rich");
         let last = &chats[0]["last_message"];
         assert_eq!(last["text"], "hello rich");
-        assert!(last["raw_metadata"].is_null(), "compact drops raw_metadata");
+        assert_eq!(
+            last["raw_metadata"],
+            json!({"media_group_id": "g1"}),
+            "compact keeps documented keys and drops provider payload"
+        );
+        assert!(last["raw_metadata"].get("provider_blob").is_none());
         assert!(last["reactions"].as_array().is_some_and(Vec::is_empty));
         assert!(last.get("reads").is_none_or(Value::is_null));
         let contacts = body["contacts"].as_array().expect("contacts");
@@ -23887,7 +24016,11 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["chat_id"], chat_a.id.to_string());
         assert_eq!(messages[0]["text"], "hello a");
-        assert!(messages[0]["raw_metadata"].is_null());
+        assert_eq!(
+            messages[0]["raw_metadata"],
+            json!({"media_group_id": "g1"}),
+            "compact keeps contract keys and drops provider_blob"
+        );
         let chats = body["chats"].as_array().expect("chats");
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0]["id"], chat_a.id.to_string());
@@ -23933,6 +24066,127 @@ mod tests {
             let (status, body) = server.json(get_request(&uri, &token)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn sync_tied_timestamps_paginate_with_limit_one_without_looping() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "tiedsync").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        let mut expected_messages = HashSet::new();
+        let mut expected_chats = HashSet::new();
+        for index in 0..3 {
+            let chat = seed_chat(&storage, &format!("Tie {index}")).await;
+            expected_chats.insert(chat.id.to_string());
+            let message = seed_message(
+                &storage,
+                chat.id,
+                &format!("tie-{index}"),
+                "tied timestamp message",
+            )
+            .await;
+            expected_messages.insert(message.id.to_string());
+        }
+        storage
+            .upsert_contacts(vec![
+                NewContact {
+                    remote_id: Some("tie-c1@s.whatsapp.net".to_owned()),
+                    name: Some("Tie C1".to_owned()),
+                    phone_number: None,
+                    avatar_url: None,
+                },
+                NewContact {
+                    remote_id: Some("tie-c2@s.whatsapp.net".to_owned()),
+                    name: Some("Tie C2".to_owned()),
+                    phone_number: None,
+                    avatar_url: None,
+                },
+                NewContact {
+                    remote_id: Some("tie-c3@s.whatsapp.net".to_owned()),
+                    name: Some("Tie C3".to_owned()),
+                    phone_number: None,
+                    avatar_url: None,
+                },
+            ])
+            .await
+            .expect("contacts");
+        let expected_contacts: HashSet<String> = storage
+            .list_contacts()
+            .await
+            .expect("contacts")
+            .into_iter()
+            .map(|contact| contact.id)
+            .collect();
+        assert_eq!(expected_contacts.len(), 3);
+
+        let mut expected_deletions = HashSet::new();
+        for _ in 0..3 {
+            let id = Uuid::new_v4().to_string();
+            expected_deletions.insert(id.clone());
+            sqlx::query(
+                "INSERT INTO chat_deletions (chat_id, account_id, deleted_at) VALUES (?, NULL, 5000)",
+            )
+            .bind(&id)
+            .execute(storage.pool())
+            .await
+            .expect("insert deletion");
+        }
+        sqlx::query("UPDATE chats SET updated_at = 5000")
+            .execute(storage.pool())
+            .await
+            .expect("tie chats");
+        sqlx::query("UPDATE messages SET updated_at = 5000")
+            .execute(storage.pool())
+            .await
+            .expect("tie messages");
+        sqlx::query("UPDATE contacts SET updated_at = 5000")
+            .execute(storage.pool())
+            .await
+            .expect("tie contacts");
+
+        let mut cursor = "1970-01-01T00:00:00Z".to_owned();
+        let mut seen_messages = HashSet::new();
+        let mut seen_chats = HashSet::new();
+        let mut seen_contacts = HashSet::new();
+        let mut seen_deletions = HashSet::new();
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            assert!(pages < 10, "tied sync loop did not terminate");
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/sync?since={cursor}&limit=1"),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            for message in body["messages"].as_array().expect("messages") {
+                let id = message["id"].as_str().expect("id").to_owned();
+                assert!(seen_messages.insert(id), "duplicate message across pages");
+            }
+            for chat in body["chats"].as_array().expect("chats") {
+                let id = chat["id"].as_str().expect("id").to_owned();
+                assert!(seen_chats.insert(id), "duplicate chat across pages");
+            }
+            for contact in body["contacts"].as_array().expect("contacts") {
+                let id = contact["id"].as_str().expect("id").to_owned();
+                assert!(seen_contacts.insert(id), "duplicate contact across pages");
+            }
+            for id in body["deleted_chat_ids"].as_array().expect("deletions") {
+                let id = id.as_str().expect("deletion id").to_owned();
+                assert!(seen_deletions.insert(id), "duplicate deletion across pages");
+            }
+            if body["has_more"] != true {
+                break;
+            }
+            cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(seen_messages, expected_messages);
+        assert_eq!(seen_chats, expected_chats);
+        assert_eq!(seen_contacts, expected_contacts);
+        assert_eq!(seen_deletions, expected_deletions);
     }
 
     #[tokio::test]
@@ -24100,9 +24354,12 @@ mod tests {
         )
         .await;
         let neighbor = seed_message_at(&storage, chat.id, "neighbor-1", "neighbour", now()).await;
+        let kept_metadata = json!({"media_group_id": "group-1", "instagram_shortcode": "abc123"});
         for message in [&target, &neighbor] {
+            let mut metadata = kept_metadata.clone();
+            metadata["provider_blob"] = json!("x".repeat(300));
             storage
-                .set_raw_metadata(message.id, &json!({"provider_blob": "x".repeat(300)}))
+                .set_raw_metadata(message.id, &metadata)
                 .await
                 .expect("metadata");
         }
@@ -24132,11 +24389,14 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        let is_compact_metadata = |metadata: &Value| {
+            metadata == &kept_metadata && metadata.get("provider_blob").is_none()
+        };
         assert!(body["messages"]
             .as_array()
             .expect("messages")
             .iter()
-            .all(|message| message["raw_metadata"].is_null()));
+            .all(|message| is_compact_metadata(&message["raw_metadata"])));
 
         let (status, body) = server
             .json(get_request("/api/v1/search?q=he&compact=1", &token))
@@ -24147,7 +24407,7 @@ mod tests {
             .as_array()
             .expect("messages")
             .iter()
-            .all(|message| message["raw_metadata"].is_null()));
+            .all(|message| is_compact_metadata(&message["raw_metadata"])));
 
         let (status, body) = server
             .json(get_request("/api/v1/messages/starred?compact=1", &token))
@@ -24155,7 +24415,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let saved = body["messages"].as_array().expect("messages");
         assert_eq!(saved.len(), 1);
-        assert!(saved[0]["raw_metadata"].is_null());
+        assert!(is_compact_metadata(&saved[0]["raw_metadata"]));
 
         let (status, body) = server
             .json(get_request(
@@ -24167,13 +24427,13 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(body["message"]["raw_metadata"].is_null());
+        assert!(is_compact_metadata(&body["message"]["raw_metadata"]));
         assert!(!body["after"].as_array().expect("after").is_empty());
         assert!(body["after"]
             .as_array()
             .expect("after")
             .iter()
-            .all(|message| message["raw_metadata"].is_null()));
+            .all(|message| is_compact_metadata(&message["raw_metadata"])));
 
         let (status, body) = server
             .json(get_request(
@@ -24186,7 +24446,7 @@ mod tests {
             .as_array()
             .expect("messages")
             .iter()
-            .all(|message| message["raw_metadata"].is_null()));
+            .all(|message| is_compact_metadata(&message["raw_metadata"])));
 
         let (status, body) = server
             .json(get_request("/api/v1/export?compact=1", &token))
@@ -24197,8 +24457,207 @@ mod tests {
                 .as_array()
                 .expect("messages")
                 .iter()
-                .all(|message| message["raw_metadata"].is_null()));
+                .all(|message| is_compact_metadata(&message["raw_metadata"])));
         }
+    }
+
+    #[tokio::test]
+    async fn upload_thumbnail_and_avatar_apply_exif_orientation() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "exiforient").await;
+        let rotated = jpeg_with_orientation(80, 40, 6);
+
+        let (status, body) = server
+            .json(upload_request_mime(
+                "/api/v1/media",
+                &token,
+                &rotated,
+                "image/jpeg",
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(
+            body["media"]["width"], 40,
+            "EXIF orientation swaps dimensions"
+        );
+        assert_eq!(body["media"]["height"], 80);
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        let (status, headers, stored) = server
+            .raw(get_request(&format!("/api/v1/media/{media_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        let image = image::load_from_memory(&stored).expect("stored image");
+        assert_eq!((image.width(), image.height()), (40, 80));
+        let rgb = image.to_rgb8();
+        let left = rgb.get_pixel(4, 40);
+        let right = rgb.get_pixel(35, 40);
+        assert!(
+            left[2] > 150 && left[0] < 100,
+            "rotated bottom band is on the left: {left:?}"
+        );
+        assert!(
+            right[0] > 150 && right[2] < 100,
+            "rotated top band is on the right: {right:?}"
+        );
+
+        // The thumbnail path must orient too, including when the upload keeps
+        // the original EXIF bytes (`optimize=0`).
+        let (status, body) = server
+            .json(upload_request_mime(
+                "/api/v1/media?optimize=0",
+                &token,
+                &rotated,
+                "image/jpeg",
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let raw_id = body["media"]["id"].as_str().expect("media id").to_owned();
+        let (status, headers, thumbnail) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{raw_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        let image = image::load_from_memory(&thumbnail).expect("thumbnail image");
+        assert_eq!(
+            (image.width(), image.height()),
+            (256, 512),
+            "thumbnail aspect ratio reflects oriented portrait dimensions"
+        );
+
+        // Avatar resize variants decode with EXIF orientation as well.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Oriented avatar").await;
+        storage
+            .store_avatar(chat.id, &rotated)
+            .expect("store avatar");
+        let (status, headers, avatar) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?s=64", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        let image = image::load_from_memory(&avatar).expect("avatar image");
+        assert_eq!((image.width(), image.height()), (32, 64));
+    }
+
+    #[tokio::test]
+    async fn png_thumbnail_variant_serves_png_content_type() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "pngthumb").await;
+        let png = solid_png(600, 300);
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        // Seed a PNG base thumbnail so the first `w=256` variant is generated
+        // from PNG and stays PNG; its response must not be mislabeled JPEG.
+        let paths = UserPaths::new(&server.state.config.data_dir, "pngthumb").expect("paths");
+        std::fs::write(
+            paths
+                .media_thumbnail_file(&media_id)
+                .expect("thumbnail path"),
+            &png,
+        )
+        .expect("write png thumbnail");
+
+        let (status, headers, variant) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=256"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/png");
+        assert!(variant.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let image = image::load_from_memory(&variant).expect("variant image");
+        assert_eq!((image.width(), image.height()), (256, 128));
+    }
+
+    #[tokio::test]
+    async fn invalid_range_does_not_consume_view_once() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "rangeonce").await;
+        let content = tiny_png();
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &content, true))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Range once").await;
+        storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("incoming-range-once".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(media_id),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        let uri = format!("/api/v1/media/{media_id}?open=1");
+        let invalid = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(RANGE, "bytes=999999-")
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(invalid).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert!(body.is_empty());
+
+        let media = storage
+            .get_media(media_id)
+            .await
+            .expect("media query")
+            .expect("media");
+        assert!(media.viewed_at.is_none(), "416 must not spend view-once");
+        assert!(storage.media_file_exists(media_id));
+        let messages = storage
+            .list_messages(chat.id, None, 10, true, None)
+            .await
+            .expect("messages")
+            .messages;
+        assert!(messages.iter().all(|message| message.viewed_at.is_none()));
+
+        let (status, _headers, downloaded) = server.raw(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, content);
+        let media = storage
+            .get_media(media_id)
+            .await
+            .expect("media query")
+            .expect("media");
+        assert!(media.viewed_at.is_some());
     }
 
     #[tokio::test]
