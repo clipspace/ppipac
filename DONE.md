@@ -6,6 +6,116 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Dec 21–23 batch: mute levels, New chat, Instagram fixes, SMS, YORD default, camera, data saver, experimental feed (`511376d..a2a4670`, 2026-12-23)
+
+108 commits after OTA `96326b8b` / `749e761`; branch `beta` at `a2a4670`.
+Per-client status and deferred web/desktop work are in
+[CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **No deploy, APK or OTA for this
+batch is recorded in these docs**; the newest published OTA remains
+`96326b8b` (2026-12-21) on APK 0.6.28 / versionCode 57, which predates the new
+native modules.
+
+- **Health watchdog (`0b36efc`).** `scripts/ppipac-watchdog.mjs` plus
+  `deploy/systemd/ppipac-watchdog.{service,timer}` checks server, web and
+  WhatsApp/chat/Meta bridges every 30 s, alerts by ntfy + mail + ppipac inbox
+  DM with 6 h dedup and recovery notice, keeps atomic state/log/lock, and has
+  `--dry-run`/`--simulate`/`--test-notify`. Live alert + recovery verified;
+  mail delivery fails (Resend 550, `bot.solta.tech` not verified) and the
+  watchdog tolerates it. Docs: `docs/DEPLOYMENT.md` §9.
+- **License and platform/ops.** Relicensed under FSL-1.1-Apache-2.0 with the
+  WhatsApp bridge kept AGPL-3.0-or-later (`06915b3`); adaptive desktop install
+  `/i` now supports macOS and a Windows PowerShell `/i.ps1` one-liner
+  (`cc7e1d9`); desktop bumped to 0.1.3 (`53396bf`); OTA publisher clears Metro
+  cache and validates every exported route before publishing (`511376d`).
+- **Per-chat notification levels (`all` / `mentions` / `none`).** Server field,
+  expiry, rules async propagation, mention/all gating and muted-chat push
+  behaviour (`fc4384e`, `af372d7`); WhatsApp/Meta/chat bridge mute-mode routes
+  including Telegram user, Matrix and Instagram, with validated responses and
+  unsupported reasons (`8f875bf`, `42f4963`, `404905f`); mobile 3-choice
+  `NotificationLevelSheet`, in-app gating, hints, stale-reply handling and all
+  19 locales (`a28d4d6`, `ecdfd68`, `b2bc51a`). Web/desktop remain binary mute.
+- **Unified New chat.** Server `GET /api/v1/directory/search` and
+  `POST /api/v1/chats/direct/start` with identifier validation, budgets and
+  source resolution (`f1f66a5`, `cfd0d19`); bridge directory/direct endpoints
+  for WhatsApp and Meta (`1dae74e`) and chat bridges Discord, Telegram, Slack,
+  Matrix (`ccf322b`, `73a9fc4`, `4f5165b`, `a42b5b5`, `8d496ab`); mobile New
+  chat screen searches across sources with SMS row, device contacts and ppipac
+  fallback (`97906c2`, `59c34cd`, `2e11448`, `6ef6389`).
+- **Instagram backend + mobile.** Native media send/upload/voice, reply/reply
+  quote, history/avatar refresh, profile/group composite avatars with cache and
+  honest misses (`bbbbfd6`, `1fbcdcb`, `3698be0`, `1867481`, `4968a3a`);
+  caption split into linked media + caption rows with retries/races, forward,
+  rules, scheduler and retry handling (`d80e116`, `940cd93`); DM poll ingest/vote
+  (create unsupported) and numeric expiry (`3698be0`, `d80e116`, `6d02941`).
+  Mobile caption grouping (`mediaGroup`), poll capability gating, safe localized
+  `send_error` display, JPEG photo conversion and effective caps (`8150098`,
+  `3bcf040`, `8431dfa`, `e5e3997`); shared post/reel preview hardening and
+  carousel viewer (`c5f258a`, `78a9869`); Instagram feed media like/save
+  endpoints (`1659020`).
+- **Messaging, polls, mentions and receipts.** `@all` in WhatsApp groups:
+  server/contracts/bridge expansion and mention metadata translation
+  (`592c441`, `a80629a`), mobile `@all` row and virtualized suggestion list
+  (`7281ce1`, `6b4ca14`, `36feb4d`); poll voters kept and named for anonymous
+  polls on server/bridge/web/desktop/mobile (`0f52715`, `3f951aa`, `a80629a`).
+  WhatsApp groups only mark messages read when everyone read, recover delivered
+  on partial read, and mobile shows honest partial "Seen by" readers
+  (`377e766`, `f9a8c10`, `859ab01`). View-once unavailable-stub and false-label
+  fixes (`dc11418`); duplicate-send prevention, status/retry, saved-row merge,
+  failed-delete tombstones and retry mentions (`582d88f`, `557bf2f`, `0deda98`,
+  `a0e5c88`); notification-opened chat anchors and navigation stack dedupe
+  (`113a0b8`, `115b37e`, `ad857da`); Android inline-reply headless token/
+  generation, confirmation only after send result and empty-action removal
+  (`d1488eb`, `250e1b2`, `703fec0`); smoother reaction/like animations
+  (`3c3e57d`, `599409d`).
+- **SMS source.** Server SMS gateway: device registration/revoke, heartbeat,
+  outgoing command queue with claim/ack/lease/TTL, inbound ingestion, SMS
+  chats, contracts/OpenAPI and text-only capabilities (`0741e85`, `254d3bf`);
+  web/desktop know the server-owned text-only SMS source and send text via the
+  generic composer (`bd7722b`); mobile native Android SMS module + setup,
+  permissions, SIM/default-SIM, history import, new-SMS flow and i18n
+  (`94ae948`, `e7e5c0a`, `b2bc51a`). Native change → needs a new APK.
+- **YORD default appearance.** Mobile YORD default, legacy `ppipac` migration,
+  YORD canvas native splash/icon colors, copy/migration cleanup (`a658591`,
+  `e814bfb`, `3603396`); web YORD default + full appearance settings parity,
+  boot-flash/contrast/emoji-only fixes (`bb2d34e`, `02db981`); desktop YORD
+  appearance, persisted migration and light contrast fixes (`a892e46`,
+  `a59a6e8`). PNG raster icon/splash assets still use the old palette.
+- **Custom in-app camera.** `expo-camera` photo/video screen, permission states,
+  recording abort/duration/cleanup, size limits and metadata validation
+  (`c4d5c89`, `28c4780`, `4dcbfe5`). Native change → needs a new APK.
+- **Data savings and boot.** Server honours `compact`/`limit` sync params,
+  raw_metadata allowlist, sync cursor tie-break, media/avatar size variants,
+  Range/ETag/conditional caching, EXIF orientation and range safety
+  (`63f47eb`, `d334c83`); mobile trims cached raw_metadata, auto-download/save
+  preferences, media cache GC, data-saver policy, parallel auth, lazy locales,
+  fewer fonts, DEK prefetch/dispose on timeout and safer i18n unmount
+  (`e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4`, `ee3487a`).
+- **Experimental feed P1–P5 and TikTok.** Mobile multi-platform feed model/mix
+  algorithm/dock/settings, Instagram + TikTok sources via oEmbed, feed actions
+  and gestures, like state/cache integrity/UX, cache + media LRU, save to
+  phone, send-to-chat and TikTok chats WebView fallback with navigation policy
+  (`c6e3eb2`, `b186f7d`, `ee582ff`, `e6d5956`, `f0ab7f4`, `02e578b`, `b0750db`,
+  `a2a4670`, and i18n `927c98b`, `3a59bb4`, `eea7cea`, `8c86b12`); server
+  Instagram media like/save (`1659020`) and TikTok oEmbed with URL validation
+  and hardening (`cfd0d19`).
+- **Custom emoji reaction palette.** Validated `messaging.custom_emoji_palette`
+  server preference and web/desktop key registry (`8ea9f9f`, `0c08a9b`);
+  mobile palette editor/store/apply and sync/logout hardening (`1d0c4f9`,
+  `aebc680`, `4a6f63d`, `057ec4f`).
+- **Docs.** TODO/DONE refreshed and new client parity matrix
+  (`docs/CLIENT-PARITY.md`) added for this batch; parity research docs marked
+  with current status.
+
+**Honest limits / deferred after this batch:** web and desktop do not yet
+mirror mobile mute levels, New chat, `@all` picker, Instagram caption grouping,
+safe send-error copy, post carousel viewer, custom emoji palette UI or partial
+group Seen-by (see CLIENT-PARITY §3); custom camera, notification inline reply,
+SMS gateway pairing/import and experimental feed/TikTok are mobile-only by
+design; APK + OTA for the new native modules (`sms`, `notification-reply`,
+`expo-camera`, `expo-image-manipulator`) are pending; Resend mail is still 550;
+PNG icon/splash assets are still old palette; device-only checks remain in
+TODO.md.
+
 ### OTA `96326b8b` + manifest deep-link fix `749e761` (JS-only, 2026-12-21 ~07:42)
 
 - **Symptom:** Jáchym's device Diagnostics → "Last app error":

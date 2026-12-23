@@ -13,11 +13,14 @@ Turn ppipac from a WhatsApp client into a unified, self-hosted inbox for:
 - Discord
 - Slack
 - Matrix
-- Instagram (professional accounts, Meta Graph API)
+- Instagram (professional accounts, Meta Graph API; plus user mode)
 - Facebook Messenger (Pages, Meta Graph API)
+- SMS (server-owned text-only Android phone gateway; not a bridge account)
 
 "All possible features" means a **capability matrix**, not pretending every
 network supports everything. The UI shows only actions a source advertises.
+Per-client parity (mobile/web/desktop) is tracked in
+[CLIENT-PARITY.md](CLIENT-PARITY.md).
 
 ## Source capability matrix
 
@@ -46,7 +49,9 @@ network supports everything. The UI shows only actions a source advertises.
 
 `local polls` are ppipac-owned polls rendered as a normal message on networks
 without a poll API; votes are stored in ppipac and the bridge posts a readable
-summary. `native polls` use the network's poll object and receive votes from the
+summary. `sms` is a special server-owned source (not in the bridge table above):
+text-only capabilities, no bridge account, paired Android gateway. See
+`docs/API.md` for the `/sms/*` routes. `native polls` use the network's poll object and receive votes from the
 network where the API allows it. A bot usually cannot vote as a human; the UI
 must not imply otherwise. Native WhatsApp polls set `counts_partial: true` when
 the totals only cover votes this device has seen (votes cast while the bridge
@@ -61,7 +66,7 @@ they report `private_reply: false`.
 ## Data model
 
 ```text
-Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook
+Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook | sms
 
 BridgeAccount {
   id: uuid

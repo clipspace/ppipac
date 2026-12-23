@@ -15,6 +15,26 @@ bridge protocol (not part of the public API).
 
 ## Endpoint map
 
+> **Recent additions (Dec 21–23 batch, 2026-12-23).** The
+> [OpenAPI spec](../packages/contracts/openapi.yaml) remains authoritative. New
+> routes since this page was first written:
+> - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
+>   (cross-source contact lookup + direct chat creation; also
+>   `POST /api/v1/chats/direct/from-message` for WhatsApp private reply).
+> - SMS gateway: `POST /api/v1/sms/devices`, `GET /api/v1/sms/status`,
+>   `POST /api/v1/sms/devices/revoke`, `POST /api/v1/sms/chats`,
+>   `POST /api/v1/sms/heartbeat`, `GET/POST /api/v1/sms/commands[/claim|/ack]`
+>   and `POST /api/v1/sms/inbound` (device-token auth for the phone gateway).
+> - `notification_level` (`all` | `mentions` | `none`) on chat updates;
+>   mute expiry/rules gating and mention-all handling.
+> - `GET /api/v1/tiktok/oembed` and Instagram feed/media like/save endpoints
+>   behind the mobile experimental feed.
+> - Sync/message `compact` + `limit` params, raw_metadata compact allowlist,
+>   media/avatar size variants, `Range` and `ETag`/conditional caching, EXIF
+>   orientation normalization.
+>
+> Check the OpenAPI file for exact request/response shapes.
+
 ### System and auth
 
 | Method | Path | Auth | Purpose |

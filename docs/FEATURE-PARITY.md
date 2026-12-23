@@ -1,32 +1,38 @@
 # Beeper feature parity and beta checklist
 
-Status: `beta` branch snapshot, refreshed 2026-12-06. This document is a
-planning and review artifact, not a claim that every row is implemented. The
-tree is moving; re-check the evidence paths before changing a status.
+Status: `beta` branch snapshot, refreshed 2026-12-23 (`a2a4670`). This document
+tracks **source/bridge parity and honest API limits**; the per-client matrix
+(mobile/web/desktop) is in [CLIENT-PARITY.md](CLIENT-PARITY.md). The checklist
+in section 3 is the original 2026-12-06 planning snapshot — current shipped
+status is in [DONE.md](../DONE.md). Re-check evidence paths before changing a
+status.
 
 Read this with [BETA-CONTRACT.md](BETA-CONTRACT.md), [SECURITY.md](SECURITY.md),
-[DESIGN.md](DESIGN.md), and [README.md](../README.md).
+[DESIGN.md](DESIGN.md), fully updated per-client matrix
+[CLIENT-PARITY.md](CLIENT-PARITY.md), and [README.md](../README.md).
 
 ## One-screen summary
 
-- The beta contract names seven sources and every one has a runnable bridge
-  path: WhatsApp (Baileys or mock), Telegram, Discord, Slack and Matrix in
-  `services/bridge-chat`, Instagram and Facebook in `services/bridge-meta`.
-  Telegram, Discord, Slack, Matrix and Instagram also support a `user` mode
-  where the person signs in with their own account.
+- The beta contract names eight sources: WhatsApp (Baileys/mock), Telegram,
+  Discord, Slack and Matrix in `services/bridge-chat`, Instagram and Facebook in
+  `services/bridge-meta`, plus **SMS** as a server-owned text-only Android phone
+  gateway (`apps/server/src/sms.rs`, `apps/mobile/modules/sms`, `0741e85`,
+  `94ae948`). The first seven have bridge paths; SMS needs a paired Android
+  phone (new APK) and has no bridge account.
 - The Rust server exposes `/sources`, `/accounts` CRUD, start/stop/logout,
-  `login/start|verify`, polls, threads and message search. Web, mobile and
-  desktop clients all drive that API.
+  `login/start|verify`, polls, threads, message/contact search, directory
+  search + direct chat start, per-chat notification levels and the SMS gateway.
+  Web, mobile and desktop clients drive that API.
 - The differentiators hold across every source: **deleted-message retention
   with owner reveal**, **view-once archive with reveal**, **encryption at
   rest**, and **self-hosted operation with no telemetry**.
 - The biggest remaining gaps are **Facebook user sessions** (no vetted client),
-  **Instagram realtime** (DMs are polled), **native Meta webhooks** (need a
-  public IPv4), **push notifications**, **history export**, **voice
-  recording/waveform** and **E2E** (ppipac is encrypted at rest, not end to
-  end).
-- Most `user` modes are covered by tests with fakes but have not been exercised
-  against a real account. Treat them as implemented, not proven.
+  **Instagram realtime** (DMs are polled), native Meta webhooks (need public
+  IPv4), restore/import for backups, transcription, full WhatsApp protocol calls
+  and E2E (ppipac is encrypted at rest, not end to end). Web/desktop parity for
+  recent mobile-first chat features is tracked in CLIENT-PARITY §3.
+- Most `user` modes are covered by tests with fakes and some live paths; treat
+  them as implemented, not universally proven.
 - The biggest honesty risks are calling at-rest encryption "end-to-end",
   showing native poll/call/view-once affordances a network does not expose, and
   marking a planned bridge as connected.
@@ -91,101 +97,31 @@ feature-count race.
 
 | Source | Code today | Can a user connect today? | Status | Main blocker |
 | --- | --- | --- | --- | --- |
-| **WhatsApp** | `services/whatsapp-bridge` (Fastify + Baileys 7), mock adapter, QR, text/media, edit/delete/reaction/receipt/typing/presence, view-once ingest. | Yes with the mock bridge. Real QR pairing needs a phone and has not been exercised here. | **Supported** (with real-device QA caveat) | Real Baileys pairing/media quirks; unofficial client ban risk. |
-| **Telegram** | `services/bridge-chat/src/adapters/telegram.ts` (Bot API) and `telegram-user.ts` (MTProto, code + 2FA), wired into the `bridge-chat` service. | Yes: a bot token, or your own account with an `api_id`/`api_hash` and the in-app code step. | **Supported** (bot; user mode unit-tested only) | User mode needs your own API credentials and carries an unofficial-client ban risk. |
-| **Discord** | `services/bridge-chat/src/adapters/discord.ts`: gateway loop, native poll normalization, thread-channel mapping, bot and user-token auth. | Yes: a bot token, or your own user token as `mode: "user"`. | **Supported** (bot; user mode unit-tested only) | Self-botting violates Discord's terms and can end in a ban. |
-| **Slack** | `services/bridge-chat/src/adapters/slack.ts`: Socket Mode, Block Kit local polls, thread timestamps, bot and `xoxc-` + `d` cookie auth. | Yes: a bot/user token, or your own `xoxc-` token and `d` cookie. | **Supported** (bot; user mode unit-tested only) | No native poll API; no typing indicator; user tokens break when Slack rotates them. |
-| **Matrix** | `services/bridge-chat/src/adapters/matrix.ts`: `m.login.password` (or access token), sync loop, media, threads. | Yes: homeserver URL plus password or token. | **Supported** (password login; E2E rooms are not decrypted) | The bridge sees plaintext, so it cannot claim Matrix E2E. |
-| **Instagram** | `services/bridge-meta` with a Graph adapter and webhook ingress for professional accounts, plus `instagram-user/` (private mobile API, interactive 2FA, polled DMs) for personal accounts. | Yes for personal accounts (`mode: "user"`, username/password). Graph mode still needs a Meta app and app review. | **Supported** (user mode, with ban-risk caveat) | Private API is unofficial; no realtime, reactions, edits, typing or polls. Graph mode needs a public IPv4 webhook. |
+| **WhatsApp** | `services/whatsapp-bridge` (Fastify + Baileys 7), mock adapter, QR, text/media, edit/delete/reaction/receipt/typing/presence, polls, calls fallback, mute modes, directory search, view-once ingest. | Yes with QR pairing on the live beta deployment; mock bridge for tests; new device checks stay in TODO. | **Supported** (device QA items open) | Real Baileys pairing/media quirks; unofficial client ban risk. |
+| **Telegram** | `services/bridge-chat/src/adapters/telegram.ts` (Bot API) and `telegram-user.ts` (MTProto, code + 2FA), directory/mute routes. | Yes: a bot token, or your own account with an `api_id`/`api_hash` and the in-app code step. | **Supported** (bot; user mode unit-tested only) | User mode needs your own API credentials and carries an unofficial-client ban risk. |
+| **Discord** | `services/bridge-chat/src/adapters/discord.ts`: gateway loop, native poll normalization, thread-channel mapping, bot and user-token auth, directory/mute routes. | Yes: a bot token, or your own user token as `mode: "user"`. | **Supported** (bot; user mode unit-tested only) | Self-botting violates Discord's terms and can end in a ban. |
+| **Slack** | `services/bridge-chat/src/adapters/slack.ts`: Socket Mode, Block Kit local polls, thread timestamps, bot and `xoxc-` + `d` cookie auth, directory/mute routes. | Yes: a bot/user token, or your own `xoxc-` token and `d` cookie. | **Supported** (bot; user mode unit-tested only) | No native poll API; no typing indicator; user tokens break when Slack rotates them. |
+| **Matrix** | `services/bridge-chat/src/adapters/matrix.ts`: `m.login.password` (or access token), sync loop, media, threads, direct-room dedupe and mute routes. | Yes: homeserver URL plus password or token. | **Supported** (password login; E2E rooms are not decrypted) | The bridge sees plaintext, so it cannot claim Matrix E2E. |
+| **Instagram** | `services/bridge-meta` with a Graph adapter for professional accounts, plus `instagram-user/` (private mobile API, interactive 2FA, polled DMs): media/voice send, replies/quotes, reactions, read state, mute, DM poll read/vote (create unsupported), composite group avatars, feed/reels and like/save. | Yes for personal accounts (`mode: "user"`, username/password); Graph mode needs a Meta app and app review. | **Supported** (user mode, with ban-risk caveat) | Private API is unofficial; no realtime/edits/typing; creating native IG polls is unsupported; Graph needs public IPv4 webhook. |
 | **Facebook** | `services/bridge-meta` Page adapter and webhook ingress. No password/user-session client: the maintained forks relay the password to a third party. | Only with an official Page token. | **Partial** (bot only) | Meta app, Page token, app review, webhook verification, public IPv4; no vetted user-session client. |
+| **SMS** | `apps/server/src/sms.rs` gateway (device tokens, command queue/lease, inbound batches) + Android native module `apps/mobile/modules/sms`; no bridge service. | Pair an Android phone in the mobile app (new APK); web/desktop see the text-only source and can send text through the generic composer. | **Supported** (mobile gateway; new APK pending; device check pending) | Text only — no MMS, RCS, attachments, reactions or polls; import/permissions are Android-specific. |
 
-Section 2.2 below is the 0.3.x matrix, kept for its per-source footnotes on what
-each network's API can and cannot do. Where it disagrees with section 2.1, the
-footnote about the network is still right and the status cell is stale.
+### 2.2 Source parity snapshot (2026-12-23)
 
-### 2.2 Parity matrix
+`S` supported, `P` partial / API-limited, `B` blocked, `n/a` not applicable.
+This replaces the older 0.3.x matrix; per-client differences are in
+[CLIENT-PARITY.md](CLIENT-PARITY.md).
 
-`S` supported, `P` partial, `○` planned, `B` blocked. A cell describes the
-**source's beta status**, not the network's theoretical capability.
-
-#### Inbox, messaging, media, voice, view-once, polls
-
-| Source | Inbox | Messaging | Media | Voice | View-once | Polls |
-| --- | --- | --- | --- | --- | --- | --- |
-| **WhatsApp** | P¹ | P² | S | P³ | S⁴ | ○⁵ |
-| **Telegram** | P | P | P | P | B⁶ | P⁷ |
-| **Discord** | P | P | P | P | B⁸ | P⁹ |
-| **Slack** | P | P | P | P | B⁸ | P¹⁰ |
-| **Matrix** | ○ | ○ | ○ | ○ | B¹¹ | ○¹² |
-| **Instagram** | ○ | ○ | ○ | ○ | B¹³ | B native · ○ local¹⁴ |
-| **Facebook** | ○ | ○ | ○ | ○ | B¹³ | B native · ○ local¹⁴ |
-
-#### Threads, search/archive, notifications, multi-device, bridges, security/backup
-
-| Source | Threads | Search / archive | Notifications | Multi-device | Bridges | Security / backup |
-| --- | --- | --- | --- | --- | --- | --- |
-| **WhatsApp** | B¹⁵ | P¹⁶ | ○ | P¹⁷ | S | P¹⁸ |
-| **Telegram** | B¹⁹ | ○ | ○ | P¹⁷ | P | P¹⁸ |
-| **Discord** | P²⁰ | ○ | ○ | P¹⁷ | P | P¹⁸ |
-| **Slack** | P²¹ | ○ | ○ | P¹⁷ | P | P¹⁸ |
-| **Matrix** | ○²² | ○ | ○ | P¹⁷ | ○ | P²³ |
-| **Instagram** | B²⁴ | ○ | ○ | P¹⁷ | ○ | P²⁵ |
-| **Facebook** | B²⁴ | ○ | ○ | P¹⁷ | ○ | P²⁵ |
-
-Footnotes:
-
-1. Chat list, unread counts, source badge, and client-side chat filter work. No
-   archive/mute action, labels/folders, message search, or true multi-account
-   rail yet.
-2. WhatsApp text/media/reply/edit/delete/receipts/typing/presence work.
-   Reactions are read-only; forwarding, scheduled send, reminders, and mentions
-   UI are not implemented.
-3. Audio attachments can be sent and played. There is no recorder, waveform,
-   playback speed, or transcription.
-4. View-once media is downloaded and archived on receipt, served once, then
-   `410`; owner reveal returns the archive. Screenshots and screen recording
-   cannot be prevented.
-5. `services/whatsapp-bridge/src/polls.ts` and poll types exist, but the Baileys
-   adapter does not send/normalize polls and the server has no poll route.
-6. The Telegram Bot API does not expose secret chats or one-time media.
-7. The adapter normalizes/creates native polls and receives `poll_answer`
-   updates. The bot cannot vote as a human. No server route or poll UI yet.
-8. Discord and Slack have no native view-once message type. Do not send a normal
-   attachment and label it view-once.
-9. Discord poll create/read is implemented in the adapter; bot voting and early
-   close are not exposed by Discord, and the server/UI path is missing.
-10. Slack has no poll message API for bots; the adapter posts a Block Kit local
-    poll and collects votes through interactions. It is not a native poll.
-11. Matrix has no view-once primitive. Disappearing messages are not the same
-    feature, and the bridge does not implement either yet.
-12. Matrix polls use MSC3381 where the homeserver supports it; local polls are
-    the fallback. No adapter exists yet.
-13. Instagram/Facebook messaging APIs do not expose one-time media in DMs.
-14. Instagram/Facebook native DM polls and story polls are not available through
-    the official APIs. A ppipac-owned local poll card is the only option. Story
-    polls are a separate Stories surface, not a DM feature.
-15. WhatsApp has no thread object in the protocol.
-16. Search is a client-side filter over loaded chat titles/snippets. There is no
-    message full-text search, global search, or export path.
-17. Multi-device here means web, desktop, and mobile clients talking to the same
-    server. There is no device-to-device key sync, no E2E, and no "link a new
-    device" flow. This row is a platform property, not a source capability.
-18. Encryption at rest, deleted retention, and view-once archive exist. There is
-    no E2E, no export/restore UI, and no reveal audit log yet. See
-    `SECURITY.md`.
-19. The Telegram Bot API has no thread objects. Forum topics use
-    `message_thread_id`, but that is not a thread pane or thread semantics.
-20. The Discord adapter maps thread channels and `thread_id`; there is no server
-    thread query or thread UI.
-21. The Slack adapter maps `thread_ts`; there is no server thread query or
-    thread UI.
-22. Matrix threads use MSC3440; planned with the Matrix adapter.
-23. Matrix E2E rooms require Olm/Megolm. The beta bridge would decrypt and see
-    plaintext, so claiming Matrix E2E support would be false until a crypto
-    implementation lands.
-24. Instagram/Facebook messaging APIs do not expose threads or message edits.
-25. Same at-rest model as every source: the Meta bridge would see plaintext
-    while active. The platform has no E2E between ppipac clients.
+| Source | Messaging / media | Reactions / replies | Polls | Voice | View-once | Threads | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **WhatsApp** | S | S | S | S | S | B | Native polls vote/close gating, voter names, mute modes, @all, directory search, call fallback rows. |
+| **Telegram** | S / P | P | P | P | B | B | Bot mode; user mode MTProto. Bot cannot vote as a human. |
+| **Discord** | S / P | S | P | P | B | P | Native poll read/create; bot cannot vote; threads mapped. |
+| **Slack** | S / P | P | P | P | B | P | Local Block Kit polls only; no typing indicator. |
+| **Matrix** | S / P | P | P | P | B | P | Password/token; native polls MSC3381; E2E rooms not decrypted. |
+| **Instagram** | S | S | P | P | B | B | User mode: media/voice, reactions, replies/quotes, read state, mute, DM poll read/vote (create unsupported), feed/reels. Graph mode is narrower. |
+| **Facebook** | P | P | P | P | B | B | Page API only; no vetted user session. |
+| **SMS** | S (text only) | B | B | B | B | B | Android phone gateway; no MMS/RCS/media/reactions/polls. |
 
 ### 2.3 Honest API limits
 
@@ -196,15 +132,19 @@ docs must show.
 
 - The bridge is an **unofficial Baileys linked device**. Account bans are
   possible. Do not recommend a primary number without that warning.
-- **Calls are not supported by the Baileys linked-device bridge.** No outgoing
-  or incoming call UI. The only honest call surface is a call-log event in the
-  timeline; the current code emits none, so the beta has no call feature at all.
+- **Full protocol calls are not supported by the Baileys linked-device bridge.**
+  The shipped call surface is the quick fallback: a `wa.me`/`tel:` Call action
+  plus call rows/notifications from call events (`7157e90`, `4073b37`). Real
+  `baileys-voip` calls await a decision.
 - History sync is whatever the phone/linked device exposes. Do not promise a
   complete archive of every message ever sent.
-- Polls are a WhatsApp-native feature in the protocol, but the current adapter
-  does not send or normalize them. Treat them as planned.
+- Native polls work end to end with capability gating; anonymous poll voters are
+  kept/named, and a WhatsApp native poll may report `counts_partial` when votes
+  from offline periods are unrecoverable.
 - View-once is a client convention. The archive/reveal is a ppipac policy, not
   proof that the sender's intent can be enforced.
+- LID-only DM sends can still fall back to a phone-number lookup and fail when
+  only a LID is exposed; see TODO.md.
 
 #### Telegram
 
@@ -258,15 +198,18 @@ docs must show.
   toggle.
 - Instagram `user` mode signs in as the person (`instagram-private-api`), which
   is how Beeper does it. It needs no webhook (DMs are polled) but is unofficial,
-  has no realtime, reactions, edits, typing or polls, and can trigger a
-  checkpoint/ban. Facebook has no vetted equivalent in this build: the popular
+  has no realtime, edits or typing, and can trigger a checkpoint/ban. It supports
+  media/voice send, reactions, quote replies, read state, per-chat mute, DM poll
+  read/vote (creating a native poll is unsupported), composite group avatars and
+  feed/reels. Facebook has no vetted equivalent in this build: the popular
   password-login forks upload the password to a third-party server, so ppipac
   does not offer one.
-- **Native DM/story polls are not available through the official APIs.** Local
-  poll cards are the only option. A story poll is a separate Stories surface and
-  is not a DM poll.
-- No threads, no message edits, and limited reactions/replies/deletes/attachments
-  through the messaging APIs. Do not render those actions.
+- The official Graph APIs do not expose native DM/story polls; Graph-mode local
+  polls are ppipac-owned. A story poll is a separate Stories surface, not a DM
+  poll.
+- No threads or message edits; reactions/replies/deletes/attachments are
+  capability-gated and partial on Graph, stronger on Instagram user mode. Do not
+  render actions a source does not advertise.
 - Meta's 24-hour messaging window and message-tag rules apply. A delayed reply
   may be rejected by the platform; show the error, do not fake delivery.
 - Rate limits and webhook verification apply. The bridge must verify signatures
@@ -277,25 +220,27 @@ docs must show.
 - **Encryption is at rest, not end-to-end.** The bridge and the server can read
   plaintext while the vault is unlocked. `SECURITY.md` is explicit; the UI must
   be too.
-- **Bot voting is not human voting.** No beta source lets the bridge vote as the
-  user on a native poll. Local polls are the only polls where ppipac counts the
-  ballot.
+- **Bot voting is not human voting.** Bots cannot vote on native polls. Where
+  the paired account can vote (WhatsApp, Instagram user mode) the client sends
+  the account's ballot; the UI gates this by capability. Local polls are counted
+  by ppipac.
 - **Local polls are local.** On a network without a poll API, the bridge can post
   a readable summary, but remote participants cannot vote through ppipac. Do not
   imply that they can unless a text-reply parser is implemented and documented.
-- **Search over encrypted text is not free.** Encrypted fields are not
-  server-searchable without a searchable-encryption design or decrypt-on-read.
-  Client-side search is the honest default.
+- **Search over encrypted text is not free.** Search runs server-side while the
+  vault is unlocked and stores no plaintext index on disk; a locked vault must
+  not silently return decrypted results. Client-side search remains the fallback
+  for loaded/local data.
 
 ### 2.4 Sources not in the beta
 
-These are not rows in the matrix because there is no beta bridge. Listing them
-prevents contributors from assuming "seven sources" means "all networks".
+These are not rows in the matrix because there is no beta bridge. SMS is now
+in the beta as the server-owned Android phone gateway (section 2.1). Listing
+these prevents contributors from assuming "eight sources" means "all networks".
 
 | Source | Requirement | Blocker / status |
 | --- | --- | --- |
 | **iMessage** | Apple ID, an Apple device or a macOS host, and a bridge that speaks Apple's private protocol (or a Mac relay). | No public API. Requires Apple hardware and carries ToS/ban/legal risk. **Blocked** for a portable Linux server; possible later as a macOS sidecar. |
-| **SMS** | A GSM modem or an Android phone/companion app; carrier messaging plan; MMS handling. | No portable server-side SMS API. **Blocked** unless a host with a modem/phone is added. |
 | **RCS / Google Messages** | Google Messages or carrier RCS APIs; device pairing. | No public self-hosted RCS API. **Blocked** for the beta. |
 | **Signal** | A phone number, `signal-cli` or a linked-device bridge, and registration/rate-limit handling. | Unofficial sidecar; number registration and rate limits are real. **Planned**, not beta. The bridge would see plaintext while active. |
 | **X / Twitter DMs** | X API access at a paid tier, OAuth, DM endpoints. | No free/self-hosted path; API pricing and access rules. **Blocked** for the default beta. |
@@ -317,7 +262,14 @@ limit, restart behavior, and the 1:1 DM sketch.
 
 ---
 
-## 3. Prioritized beta checklist for "better than Beeper"
+## 3. Beta checklist — historical 2026-12-06 planning snapshot
+
+> **Status note (2026-12-23):** this checklist is kept as the original planning
+> record. Many items have since shipped (sources/accounts API, bridges, polls,
+> search, view-once reveal, backup export, voice notes, SMS); check
+> [DONE.md](../DONE.md) and [CLIENT-PARITY.md](CLIENT-PARITY.md) for current
+> status and unfinished remainders in [TODO.md](../TODO.md) before using a
+> checkbox here as a to-do.
 
 The goal is not to out-feature Beeper on every network. It is to win on promises
 a cloud inbox cannot make without qualification: **local ownership, retained
@@ -498,9 +450,9 @@ encrypted retention. Finish the trust story.
 | --- | --- |
 | "End-to-end encrypted" | "Encrypted at rest. The server/bridge can read while unlocked." Link to `SECURITY.md`. |
 | View-once cannot be copied | "Best effort. Screenshots and screen recording cannot be prevented." Archive and reveal are explicit. |
-| WhatsApp calls | No call button. If call-log events are added, show a timeline event only. Baileys is a linked device, not a call client. |
-| Native polls on Instagram/Facebook/Slack | "Local poll. Votes are counted in ppipac." Post a readable summary; do not draw a native poll card. |
-| The bot voted for you | "Open the app to vote." Native poll actions are read-only for the bridge. |
+| WhatsApp calls | Only the quick fallback (Call button deep-link + call events/rows). No protocol audio calls; Baileys is a linked device, not a call client. |
+| Native polls on Instagram/Facebook/Slack | Instagram user mode can read/vote in native DM polls but cannot create them; Graph/Facebook/Slack use local or readable cards. Never draw a poll affordance the source does not support. |
+| The bot voted for you | "Open the app to vote." Bots cannot vote; only a paired user account where supported (WhatsApp, Instagram user mode) can cast a ballot. |
 | A bridge is connected when it is not | Show the real status, last error, and a mock label when mock mode is on. |
 | Read receipts / typing / presence the API does not expose | Hide the affordance or show "not available on this source". |
 | Search over locked encrypted content | Client-side search after unlock, or an honest locked state. No hidden plaintext index. |
@@ -510,7 +462,7 @@ encrypted retention. Finish the trust story.
 | Complete history sync | "Whatever the bridge can sync from the network." |
 | Local poll votes from remote contacts | "Remote participants see a summary; only ppipac users can vote." Until a text-reply parser exists. |
 | Transcription is automatic/accurate | "Opt-in local transcription, machine-generated, may be wrong." |
-| iMessage/SMS/Signal/X/LinkedIn are supported | Keep them out of the source rail until a real bridge exists. |
+| iMessage/Signal/X/LinkedIn are supported | Keep them out of the source rail until a real bridge exists. SMS is supported only through the paired Android phone gateway (text only). |
 | "All features on all networks" | The capability matrix is the promise. The UI shows only advertised actions. |
 
 ---

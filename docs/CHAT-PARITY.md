@@ -6,6 +6,24 @@ in-flight work on top — see "Citation policy"). This document compares
 picks the best implementation variant from the reference clients, and proposes a
 shipping order.
 
+> **Update (2026-12-23, `beta` @ `a2a4670`).** This document is the
+> 2026-12-13 research snapshot below; it is kept for the reference analysis.
+> Current per-client status is in [CLIENT-PARITY.md](CLIENT-PARITY.md). Since
+> this snapshot: native WhatsApp poll voting shipped with capability gating and
+> anonymous-poll voter names (rows 19–21 and 6 partially addressed); `@all`
+> shipped on mobile + server/bridge, web still lacks a composer picker (row
+> 28 partially); per-chat notification levels `all`/`mentions`/`none` with
+> server gating and bridge mute routes shipped on mobile, web/desktop still
+> binary mute (row 29 partially); unified directory search / New chat direct
+> start shipped across bridges (mobile UI; web/desktop backlog); view-once
+> stub/label fixes, group all-read ticks, partial "Seen by" readers, LID merge
+> and send-retry hardening shipped. Still open research items unless a later
+> batch closes them: WhatsApp markdown (row 1), caption edit/2-day delete gates
+> (rows 3–5), manual forward UI, in-chat pin, disappearing policy/timer
+> control (rows 22–23), web mention picker (row 28), history backfill (row 35),
+> full group admin actions (row 37). The "What ppipac should not copy" section
+> remains a design decision record.
+
 Scope: text, replies, edits, deletes, reactions, polls, receipts, presence,
 typing, media, view-once, disappearing messages, voice notes, stickers,
 forwarding, starred, pinning, archive, mute, search, mentions, group actions.

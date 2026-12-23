@@ -4,14 +4,15 @@ The phone client for ppipac, built with Expo SDK 58, React Native 0.88, Expo
 Router and TypeScript. It talks to the same self-hosted server as the web and
 desktop clients through `@ppipac/client-core` and `@ppipac/contracts`.
 
-The design carries the web system onto a phone: cool paper (#E8ECE4), ink
-(#17211A), moss metadata, one signal amber for attention, fine rules instead of
-cards, Familjen Grotesk for the interface and Literata for message text.
+The default look is **YORD** (yordstudio.com theme: black/light canvas, Jost
+body + Unbounded display), shared with web and desktop; classic looks
+(ppipac/Beeper/Instagram/WhatsApp) stay selectable in Settings → Appearance.
+The app is the primary client and also hosts the Android SMS gateway module.
 
-This branch also carries the experimental multi-source beta: WhatsApp,
-Telegram, Discord, Slack, Matrix, Instagram and Facebook share one inbox, and
-the UI only offers actions each source advertises. The `main` branch remains
-the WhatsApp-first MVP.
+This branch carries the multi-source beta: WhatsApp, Telegram, Discord, Slack,
+Matrix, Instagram, Facebook and SMS share one inbox, and the UI only offers
+actions each source advertises. The `main` branch remains the WhatsApp-first
+MVP.
 
 ## What works
 
@@ -30,28 +31,47 @@ the WhatsApp-first MVP.
   reactions, edits, deleted messages with reveal, view-once media, image
   thumbnails and full view, other media download/share, 50-message paging,
   typing indicator, read receipts, optimistic send/retry.
+- New chat: unified directory search across sources, SMS row, device contacts
+  and ppipac fallback.
 - Polls: create a poll (question, 2–10 options, multiple, anonymous, expiry),
-  render native or local poll state, vote on local polls, close, show totals
-  and voter names where the API allows. Native polls collect votes on the
-  network and the app does not pretend a bot can vote as the user.
+  render native or local poll state, vote on local and supported native polls
+  (WhatsApp, Instagram user mode), close where allowed, show totals and voter
+  names including anonymous polls where the API allows.
 - Threads: reply within a thread on Discord, Slack and Matrix; existing
   replies are collected from the loaded log, with an optional thread-history
   endpoint when the server has one.
-- Chat actions beyond WhatsApp: reaction picker and chips, thread replies,
-  edit/delete gated by capability, in-conversation search over loaded messages,
-  and a text export of the loaded conversation through the share sheet.
+- Chat actions beyond WhatsApp: reaction picker and chips (including a custom
+  emoji palette editor), thread replies, edit/delete gated by capability,
+  in-conversation search over loaded messages, per-chat notification levels
+  (`all`/`mentions`/`none`), and a text export of the loaded conversation
+  through the share sheet.
+- Instagram: caption grouping for split media+caption rows, native DM poll
+  read/vote gating, safe localized send-error copy, JPEG photo conversion,
+  composite group avatars, shared post/reel carousel viewer and inline reel
+  playback.
 - Message context: optional transcripts for voice notes, disappearing-message
-  countdowns when the bridge supplies expiry metadata, channel badges, and the
-  existing view-once open/consume/archive flow.
+  countdowns when the bridge supplies expiry metadata, channel badges, call
+  rows/fallback Call action and the existing view-once open/consume/archive flow.
+- Devices and sources: Android SMS gateway setup (permissions/SIM/history
+  import/new SMS/send/receive, text only), custom in-app camera for photo and
+  video, and a per-source capability-gated connect flow.
+- Experimental feed (Settings → Experimental, opt-in): Instagram + TikTok
+  curated feed via oEmbed, mix algorithm, likes/send/gestures/save-to-phone,
+  cache/media LRU and TikTok chats WebView fallback. Mobile-only for now; web
+  and desktop parity is tracked in docs/CLIENT-PARITY.md.
+- Notifications: Android notification service with inline reply (confirmed only
+  after send result), Beeper-style previews, per-chat notification levels and
+  in-app gating; foreground in-app banners for active chats.
+- Performance/data: data-saver auto-download/save prefs, compact sync params,
+  raw_metadata trimming, media cache GC, parallel auth/lazy locales and faster
+  boot.
 - Device-local extras: drafts are saved per chat, and chats can be starred,
   pinned or labelled on this phone. These stay on the device; the beta API has
   no write endpoints for them.
-- Foreground notifications: an in-app banner for new messages in other chats
-  while the app is active. No native notification permission is requested.
 - WhatsApp: pairing screen with QR from the WebSocket, expiry countdown,
   connected state, unlink; bridge status and errors are honest.
-- Settings: account, storage mode, vault lock, server address, WhatsApp,
-  accounts, sync, danger zone.
+- Settings: appearance (YORD default), accounts, storage mode, vault lock,
+  server address, WhatsApp, SMS, accounts, sync, experimental feed, danger zone.
 - One bootstrap at launch, then the WebSocket. A delta sync runs after
   reconnect and on foreground; nothing polls.
 - Query cache is persisted and hydrated before the workspace renders, so a
@@ -72,10 +92,15 @@ These are the same limits the app shows in the connect flow and details sheet.
   API and no typing indicator, so ppipac uses local polls and hides typing.
 - **Matrix** — needs a homeserver URL and access token. Native polls use
   MSC3381 and may not render on older homeservers.
-- **Instagram** — DMs require a Meta app, a professional account, permissions
-  and app review. Threads, edits and native polls are not exposed.
+- **Instagram** — personal DMs use the unofficial private API (ban risk);
+  Graph requires a Meta app, a professional account, permissions and app
+  review. Threads, edits and creating native polls are not exposed; DM poll
+  read/vote and replies/quotes are supported. Typing is not exposed.
 - **Facebook** — Messenger requires a Meta app, a Page, permissions and app
   review. Threads, edits and native polls are not exposed.
+- **SMS** — text only through this Android phone's SIM (no MMS, RCS, media,
+  reactions or polls); needs a new APK with the native SMS module and Android
+  permissions.
 
 ## Requirements
 
@@ -408,33 +433,33 @@ beyond a trusted LAN, use HTTPS and leave cleartext disabled.
 
 ## Known gaps
 
-- Inline voice playback, seeking, speed control and in-app recording are not in
-  this build: it has no audio dependency. The voice card shows the real
-  duration, a derived waveform, an optional transcript and opens the file in
-  the system audio app. Adding `expo-audio` (a native dependency) is the next
-  step.
-- Native OS notifications are not requested. New messages in other chats show
-  a foreground in-app banner only; background delivery still needs an Expo
-  notification dependency and server push.
+- Voice notes can be recorded/sent/received; inline audio playback with seek and
+  speed still uses the system audio app on this build (adding an audio player
+  dependency is future work).
+- Native Android notifications are implemented (with inline reply); the newest
+  SMS/camera/NotificationReply/image-manipulator native modules need a new APK
+  before device work. Foreground in-app banners still cover the active app.
 - Reaction and thread-history writes use `/messages/:id/reactions` and
-  `/messages/:id/thread`, which are not in the published beta API list. Older
-  servers answer 404 and the UI says so; thread replies still send through the
-  documented `thread_id` field. If the server picks different paths, only
-  `lib/api.ts` needs changing.
-- Poll votes on native polls are not cast from the app. Telegram, Discord and
-  Matrix bots cannot vote as a human; the card shows network totals and points
-  to the source. Local polls (including Instagram/Facebook, which have no poll
-  API) are voted and closed in ppipac.
-- Pin, star, labels and drafts are device-local; the beta server has no write
-  endpoints. Archive and mute come from the server and are read-only here.
-- WhatsApp statuses, channels and calls have no public endpoint in this beta.
+  `/messages/:id/thread`; if an older server answers 404 the UI says so; thread
+  replies still send through the documented `thread_id` field.
+- Native poll voting is capability-gated per source (WhatsApp, Instagram user
+  mode); Telegram, Discord and Matrix bots cannot vote as a human. The card
+  shows network totals and points to the source where voting is unsupported.
+- Pin, star, labels, snoozes and drafts are device-local; archive/read-state and
+  per-chat notification levels now use server fields.
+- WhatsApp statuses, channels and full protocol calls have no public endpoint in
+  this beta (only the quick fallback Call button + call rows/notifications).
   Channel chats get a badge; disappearing-message countdowns appear when the
-  bridge supplies `expires_at`/`ephemeral`. There is no call log to show.
+  bridge supplies `expires_at`/`ephemeral`.
+- Web/desktop parity for this batch (mute levels, New chat, `@all` picker,
+  Instagram caption grouping/errors/carousel, custom emoji palette UI) is open
+  and tracked in `docs/CLIENT-PARITY.md`.
 - Instagram/Facebook require Meta apps, permissions and app review; Discord,
   Slack and Telegram need bot/app tokens; Matrix needs a homeserver token. The
   connect screen says this rather than showing a fake connected state.
-- No inline video/audio player beyond the voice card; video and documents
-  download to the cache and open through the system share/open sheet.
+- Video and documents use the custom `expo-video` player / system share/open
+  sheet; inline Instagram reels play through `expo-video`. Voice playback still
+  lacks seek/speed controls in the in-app card (see above).
 - Read/typing calls tolerate 404/405 from older servers. Polls, accounts and
   thread history also fall back gracefully, but an old server has no such data.
 - Plain user accounts cannot be converted to encrypted in-app, and the user

@@ -6,49 +6,70 @@ FSL-1.1-Apache-2.0 (the WhatsApp bridge stays AGPL-3.0-or-later).
 
 **Status: beta — multi-source.** The stable WhatsApp MVP lives on `main`. The
 `beta` branch adds a multi-source account model, Telegram/Discord/Slack/Matrix
-and Instagram/Facebook bridge services, local ppipac polls, statuses, private
-1:1 ppipac rooms with read receipts, whole-account JSON backup, richer
-voice/view-once metadata, and the matching web/mobile/desktop UI.
+and Instagram/Facebook bridge services, a text-only SMS Android phone gateway,
+local ppipac polls (including poll voters), per-chat notification levels
+(`all`/`mentions`/`none`), unified New chat/directory search, private 1:1
+ppipac rooms with read receipts, whole-account JSON backup, richer
+voice/view-once metadata, YORD as the default look, and the matching
+web/mobile/desktop UI.
 
 A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
 client, and an Expo/React Native mobile client are implemented. Encryption at
-rest, deleted-message retention, view-once media, fast bootstrap/delta sync, and
-first-run instance setup (domain + owner + optional user limit) work end to end. Real
-Baileys pairing still needs a phone; the mock bridge covers the full stack
-without one.
+rest, deleted-message retention, view-once media, fast bootstrap/delta sync,
+per-chat notification levels, directory search, and first-run instance setup
+(domain + owner + optional user limit) work end to end. Real Baileys pairing
+is exercised on the live beta deployment and the mock bridge covers the full
+stack without a phone.
 
 The beta bridge services are real adapters, not fake network support: each
 source advertises a capability matrix, and the clients only show actions the
 source actually supports. Provider credentials and, for Meta, App Review are
 still required for live accounts.
 
+See [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) for the per-client matrix
+(mobile/web/desktop), deferred web/desktop parity items and mobile-only
+rationale.
+
 ## What works today
 
 - **Rust server** (Axum + SQLite): accounts, sessions, client-generated vaults,
   encrypted or plain per-user storage, chats, messages, media, reactions,
-  receipts, typing, WebSocket events, thumbnails, gzip/brotli, and the internal
-  bridge API.
+  receipts, typing, WebSocket events, thumbnails, gzip/brotli, per-chat
+  notification levels with mute expiry/rules gating, directory search +
+  direct-chat start, SMS gateway queue, media size variants/Range/conditional
+  caching, and the internal bridge API.
 - **Fast client protocol**: one `GET /bootstrap`, then WebSocket updates, and
-  `GET /sync?since=` on reconnect. One request is enough to paint the chat list.
+  `GET /sync?since=` on reconnect. One request is enough to paint the chat list;
+  the server honours `compact`/`limit` sync params and an allowlisted
+  `raw_metadata` compact form.
 - **Instance setup and limits**: a fresh instance asks for the public domain,
   owner account, and an optional maximum number of users (**unlimited** by
   default, `0`) via `POST /setup`. The owner can set, raise, or remove the cap
   and change the domain later; with an explicit cap, registration closes at the
   limit (`403 registration_closed`).
 - **WhatsApp bridge** (Fastify + Baileys 7): QR pairing, text and media send,
-  receive, edit/revoke/reaction/receipt events, native polls, statuses,
-  view-once archive metadata, credential persistence, and a mock adapter for
-  testing without a phone.
+  receive, edit/revoke/reaction/receipt events, native polls (create/vote/close
+  gating, voter names), statuses, view-once archive metadata, per-chat mute
+  modes, directory search/direct resolution, call-event rows fallback,
+  credential persistence, and a mock adapter for testing without a phone.
 - **Chat bridges** (Fastify): Telegram, Discord, Slack and Matrix, with a
   capability matrix, local ppipac polls, reactions, replies/threads where the
-  provider allows them, per-account tokens, and SSRF/redirect hardening. Each
-  account picks a sign-in mode: `bot` (official bot/OAuth) or `user` (your own
-  account, the Beeper model — MTProto login for Telegram, `xoxc` + cookie for
-  Slack, self-bot token for Discord, password login for Matrix); see
+  provider allows them, per-account tokens, directory search/direct resolution,
+  per-chat mute routing, and SSRF/redirect hardening. Each account picks a
+  sign-in mode: `bot` (official bot/OAuth) or `user` (your own account, the
+  Beeper model — MTProto login for Telegram, `xoxc` + cookie for Slack,
+  self-bot token for Discord, password login for Matrix); see
   [docs/USER-SESSIONS.md](docs/USER-SESSIONS.md).
 - **Meta bridge** (Fastify): Facebook Messenger Pages and Instagram professional
   accounts through the Graph API, HMAC-verified webhooks, local polls parsed from
-  replies/reactions, and honest limits for native polls and personal DMs.
+  replies/reactions, and honest limits for native polls; Instagram user mode
+  adds media/voice send, quote replies, reactions, read state/mute, DM poll
+  read/vote (create unsupported), composite group avatars, feed/reels and
+  media like/save.
+- **SMS source**: the server-owned text-only Android phone gateway
+  (`/api/v1/sms/*`, command queue/lease, inbound ingestion, history import) with
+  mobile setup/new-SMS UI; web and desktop see the text-only source and can send
+  through the generic composer. No MMS, RCS, media, reactions or polls.
 - **Accounts and sources API**: `GET /sources` and `/accounts` CRUD/start/stop/
   logout, account-scoped chats/messages/media, and bridge event deduplication.
 - **Server-local rooms**: a shared `ppipac lobby` that never touches a bridge.
@@ -57,13 +78,20 @@ still required for live accounts.
   [docs/LOCAL-MESSAGING.md](docs/LOCAL-MESSAGING.md).
 - **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
   optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
-  settings, and honest lock/bridge status.
-- **Desktop client** (pure Rust, iced 0.14): native window, no Tauri, no webview,
-  no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache, bootstrap/delta sync,
-  QR pairing, and motion via `iced::Animation`.
-- **Mobile client** (Expo SDK 58 / React Native): Expo Go, FlashList, Reanimated,
-  SecureStore, SQLite-backed query cache, swipe-to-reply, sheets, media, QR
-  pairing, and the same honest lock/bridge states.
+  settings, profile photos with initials fallback, poll voters, SMS text-only
+  source, YORD default look with full appearance settings, and honest
+  lock/bridge status.
+- **Desktop client** (pure Rust, iced 0.14, 0.1.3): native window, no Tauri, no
+  webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
+  bootstrap/delta sync, QR pairing, YORD default appearance, SMS text-only
+  source support, and motion via `iced::Animation`.
+- **Mobile client** (Expo SDK 58 / React Native, primary surface): Expo Go,
+  FlashList, Reanimated, SecureStore, SQLite-backed query cache, swipe-to-reply,
+  sheets, media, QR pairing, per-chat notification levels, unified New chat,
+  native Android notification inline reply, custom in-app camera, custom emoji
+  palette, experimental Instagram/TikTok feed with TikTok chats WebView
+  fallback, SMS gateway module, data-saver/cache GC/boot optimizations, YORD
+  default look, and the same honest lock/bridge states.
 - **Shared client core** (`@ppipac/client-core`): API client with request
   deduplication, reconnecting WebSocket, and the exact vault format used by the
   web client and Rust server.
@@ -79,11 +107,14 @@ still required for live accounts.
   returns `410`, and an explicit owner reveal makes it available again.
 - **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
 
-Still needs: real-device Baileys pairing, provider credentials/App Review for
-live chat and Meta accounts, true zero-knowledge E2E, release signing/EAS for
-mobile, and desktop visual QA on a real display. Native polls are only available
-where the provider exposes them; elsewhere ppipac uses local poll cards. See
-[docs/SECURITY.md](docs/SECURITY.md) and
+Still needs: a new APK + OTA for the Dec 21–23 native modules (SMS, camera,
+notification inline reply, image manipulator) and device verification,
+provider credentials/App Review for live chat and Meta accounts, web/desktop
+parity for recent mobile-first chat features ([TODO.md](TODO.md),
+[docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)), true zero-knowledge E2E,
+release signing/EAS for mobile, and desktop visual QA on a real display.
+Native polls are only available where the provider exposes them; elsewhere
+ppipac uses local poll cards. See [docs/SECURITY.md](docs/SECURITY.md) and
 [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
 
 ## Screenshots
@@ -293,6 +324,7 @@ docs/
   ARCHITECTURE.md         components, data flow, storage, key decisions
   SECURITY.md             threat model, encryption design, honest limits
   API.md                  endpoint map, WebSocket events, internal bridge API
+  CLIENT-PARITY.md        per-client feature matrix (mobile/web/desktop) + backlog
   LOCAL-MESSAGING.md      server-local ppipac lobby: wire shape, limits, DM sketch
   USER-SESSIONS.md        bot vs user sign-in, Beeper-style accounts, limits
   DESIGN.md               brief for the web client
@@ -354,8 +386,16 @@ protocol is separate and never exposed to clients — see
   key, and there is no IPA build. Expo Go and the web export are also verified.
 - Video/audio use the system player; account deletion is not offered; message
   lists are paginated, not fully virtualized on web/desktop.
-- Thumbnails are JPEG only, old media has no retroactive thumbnail, and media
-  `ETag`/304 handling is not implemented.
+- Thumbnails are JPEG only and old media has no retroactive thumbnail; the
+  server now serves size variants and `ETag`/Range conditional responses, but
+  web/desktop do not opt into compact sync/size variants yet and PNG
+  icon/splash assets still use the old palette.
+- The Android APK is still signed with the debug certificate and predates the
+  Dec 21–23 native modules; Resend mail (domain verification) is currently
+  failing; iOS has no build pipeline.
+- Web/desktop do not yet mirror mobile per-chat notification levels, unified
+  New chat, `@all` picker, Instagram caption grouping/send-error/carousel and
+  custom emoji palette UI — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 - This is encryption at rest, not E2E. The server can read while unlocked.
 - `npm audit` reports transitive advisories in the Expo/Metro toolchain; review
   before exposing the app beyond a trusted network.

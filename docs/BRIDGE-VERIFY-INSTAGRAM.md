@@ -1,3 +1,11 @@
+> **Update (2026-12-23, `beta` @ `a2a4670`).** This verdict is a 2026-12-14
+> verification snapshot (pinned private client failed at that time). Since then
+> Instagram login was reworked (in-app browser session import with `IGT:2`,
+> async start/background sync, 30/60 s timeouts, honest still-connecting state;
+> see DONE.md 2026-12-20/21, `7d394f2`, `553783b`, `c87090e`, `bbbbfd6`,
+> `3698be0`) and the live IG account is connected with chats/messages. Re-run
+> this verification before treating the "Verdict" below as current.
+
 # Instagram bridge: what actually works
 
 Status: verification record, 2026-12-14, branch `beta` @ `5186234`.
