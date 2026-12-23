@@ -363,6 +363,24 @@ export function shortcodeToMediaPk(shortcode: string): string | null {
   return pk.toString();
 }
 
+const MEDIA_PK_PATTERN = /^\d{1,30}$/;
+const FULL_MEDIA_ID_PATTERN = /^(\d{1,30})_\d{1,30}$/;
+
+/**
+ * Normalize the media identifiers callers may send (`pk`, full `pk_authorid`
+ * id from feed items, or a URL shortcode) into the numeric media pk the
+ * private API uses for media actions and info lookups. Returns null for
+ * malformed input.
+ */
+export function normalizeInstagramMediaId(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.length > 64) return null;
+  const full = FULL_MEDIA_ID_PATTERN.exec(trimmed);
+  if (full !== null) return full[1] ?? null;
+  if (MEDIA_PK_PATTERN.test(trimmed)) return trimmed;
+  return shortcodeToMediaPk(trimmed);
+}
+
 /**
  * Normalize any post/reel/photo/carousel media-info item into the superset
  * shape the bridge returns for `instagram/media`. Reels keep every legacy
@@ -559,6 +577,66 @@ export function isInstagramMediaUnavailableError(error: unknown): boolean {
   return mediaErrorStrings(error).some((value) =>
     MEDIA_UNAVAILABLE_PATTERN.test(value),
   );
+}
+
+export type InstagramMediaAction = "like" | "unlike" | "save" | "unsave";
+
+const IDEMPOTENT_ACTION_PATTERNS: Record<InstagramMediaAction, RegExp> = {
+  like:
+    /already liked|already_liked|already like|have already liked|you've already liked/,
+  unlike:
+    /not liked|not_liked|already unliked|already_unliked|haven't liked|have not liked/,
+  save: /already saved|already_saved/,
+  unsave: /not saved|not_saved|already unsaved|already_unsaved/,
+};
+
+/** True when Instagram's reply means the requested state is already set. */
+export function isIdempotentInstagramMediaActionText(
+  text: string,
+  action: InstagramMediaAction,
+): boolean {
+  return IDEMPOTENT_ACTION_PATTERNS[action].test(text.toLowerCase());
+}
+
+/**
+ * Some private-API builds reject like/unlike/save/unsave for an already
+ * applied state with a 400 and a message instead of returning `status: ok`.
+ * Treat only those explicit duplicate-state replies as idempotent success.
+ */
+export function isIdempotentInstagramMediaActionError(
+  error: unknown,
+  action: InstagramMediaAction,
+): boolean {
+  return mediaErrorStrings(error).some((value) =>
+    isIdempotentInstagramMediaActionText(value, action),
+  );
+}
+
+export type InstagramMediaActionBodyOutcome =
+  | "ok"
+  | "idempotent"
+  | "not_found"
+  | "rejected";
+
+/** Classify a raw media-action response body without echoing its content. */
+export function classifyInstagramMediaActionBody(
+  body: unknown,
+  action: InstagramMediaAction,
+): InstagramMediaActionBodyOutcome {
+  const root = asRecord(body);
+  if (root === null) return "ok";
+  const status = asString(root["status"]);
+  if (status !== "fail" && status !== "failed") return "ok";
+  const strings = mediaErrorStrings({ response: { body } });
+  if (
+    strings.some((value) => isIdempotentInstagramMediaActionText(value, action))
+  ) {
+    return "idempotent";
+  }
+  if (strings.some((value) => MEDIA_UNAVAILABLE_PATTERN.test(value))) {
+    return "not_found";
+  }
+  return "rejected";
 }
 
 /**

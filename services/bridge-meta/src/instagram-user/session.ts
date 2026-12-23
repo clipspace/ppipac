@@ -48,6 +48,8 @@ import type {
   DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
+  InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
   LeaveRequest,
@@ -95,10 +97,15 @@ import {
   pollSnapshotSignature,
 } from "./polls.js";
 import {
+  classifyInstagramMediaActionBody,
   fetchInstagramFeed,
   fetchInstagramReels,
   InstagramReelsUnavailableError,
+  isIdempotentInstagramMediaActionError,
+  isInstagramMediaUnavailableError,
+  normalizeInstagramMediaId,
   resolveInstagramMedia,
+  type InstagramMediaAction,
 } from "./browse.js";
 import {
   MemoryInstagramStateStore,
@@ -2455,6 +2462,122 @@ export class InstagramUserSession implements MetaSession {
     }
   }
 
+  /** Like or unlike an Instagram feed/reel post. Input may be pk, id, or shortcode. */
+  async likeMedia(
+    mediaIdOrPk: string,
+    liked: boolean,
+  ): Promise<InstagramMediaLikeResult> {
+    const mediaId = this.resolveMediaActionId(mediaIdOrPk);
+    const ig = this.requireBrowseReady();
+    const action: InstagramMediaAction = liked ? "like" : "unlike";
+    const moduleInfo = { module_name: "feed_timeline" } as const;
+    try {
+      const body = liked
+        ? await ig.media.like({ mediaId, moduleInfo, d: 1 })
+        : await ig.media.unlike({ mediaId, moduleInfo, d: 0 });
+      const outcome = classifyInstagramMediaActionBody(body, action);
+      if (outcome === "not_found") {
+        throw new NotFoundError("Instagram media not found.");
+      }
+      if (outcome === "rejected") {
+        throw new Error("Instagram rejected the media action");
+      }
+      return { status: "ok", media_id: mediaId, liked };
+    } catch (error) {
+      if (isIdempotentInstagramMediaActionError(error, action)) {
+        return { status: "ok", media_id: mediaId, liked };
+      }
+      throw this.mediaActionError(error, action);
+    }
+  }
+
+  /** Save or unsave an Instagram feed/reel post. Input may be pk, id, or shortcode. */
+  async saveMedia(
+    mediaIdOrPk: string,
+    saved: boolean,
+  ): Promise<InstagramMediaSaveResult> {
+    const mediaId = this.resolveMediaActionId(mediaIdOrPk);
+    const ig = this.requireBrowseReady();
+    const action: InstagramMediaAction = saved ? "save" : "unsave";
+    try {
+      const body = saved
+        ? await ig.media.save(mediaId)
+        : await ig.media.unsave(mediaId);
+      const outcome = classifyInstagramMediaActionBody(body, action);
+      if (outcome === "not_found") {
+        throw new NotFoundError("Instagram media not found.");
+      }
+      if (outcome === "rejected") {
+        throw new Error("Instagram rejected the media action");
+      }
+      return { status: "ok", saved };
+    } catch (error) {
+      if (isIdempotentInstagramMediaActionError(error, action)) {
+        return { status: "ok", saved };
+      }
+      throw this.mediaActionError(error, action);
+    }
+  }
+
+  private resolveMediaActionId(mediaIdOrPk: string): string {
+    const mediaId = normalizeInstagramMediaId(mediaIdOrPk);
+    if (mediaId === null) {
+      throw new BadRequestError(
+        "media_id must be an Instagram media pk, id, or shortcode",
+      );
+    }
+    return mediaId;
+  }
+
+  private failInstagramAuth(message: string): UnauthorizedError {
+    if (this.running || this.connected) {
+      this.connected = false;
+      this.running = false;
+      this.setStatus("error", this.selfId, this.displayName, message);
+    }
+    return new UnauthorizedError(message);
+  }
+
+  private mediaActionError(
+    error: unknown,
+    action: InstagramMediaAction,
+  ): Error {
+    if (error instanceof BridgeError) return error;
+    if (this.isBrowseAuthFailure(error) || error instanceof IgCheckpointError) {
+      const message =
+        error instanceof IgCheckpointError
+          ? "Instagram wants a security check. Approve the login in the Instagram app, then reconnect."
+          : "Instagram signed this session out. Sign in again to reconnect.";
+      return this.failInstagramAuth(message);
+    }
+    const response = asRecord(asRecord(error)?.["response"]);
+    const statusCode = asNumber(response?.["statusCode"]);
+    if (error instanceof IgActionSpamError || statusCode === 429) {
+      return new RateLimitedError(
+        "Instagram is rate limiting requests; try again shortly.",
+      );
+    }
+    if (isInstagramMediaUnavailableError(error)) {
+      return new NotFoundError("Instagram media not found.");
+    }
+    const request = asRecord(response?.["request"]);
+    const requestPath = asString(asRecord(request?.["uri"])?.["path"]);
+    this.logger.warn(
+      {
+        accountId: this.accountId,
+        action,
+        statusCode,
+        requestPath,
+        error: safeErrorMessage(error),
+      },
+      "Instagram media action failed",
+    );
+    return new BridgeUnavailableError(
+      "Instagram could not complete the media action right now.",
+      502,
+    );
+  }
+
   private requireBrowseReady(): InstagramClient {
     if (!this.running || !this.connected || this.ig === null) {
       throw new UnauthorizedError(
@@ -2488,12 +2611,7 @@ export class InstagramUserSession implements MetaSession {
         error instanceof IgCheckpointError
           ? "Instagram wants a security check. Approve the login in the Instagram app, then reconnect."
           : "Instagram signed this session out. Sign in again to reconnect.";
-      if (this.running || this.connected) {
-        this.connected = false;
-        this.running = false;
-        this.setStatus("error", this.selfId, this.displayName, message);
-      }
-      return new UnauthorizedError(message);
+      return this.failInstagramAuth(message);
     }
     const response = asRecord(asRecord(error)?.["response"]);
     const statusCode = asNumber(response?.["statusCode"]);

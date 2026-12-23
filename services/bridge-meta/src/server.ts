@@ -32,6 +32,8 @@ import {
   parseDirectChatRequest,
   parseDirectorySearchQuery,
   parseEditRequest,
+  parseInstagramMediaLikeRequest,
+  parseInstagramMediaSaveRequest,
   parseLoginBody,
   parseLeaveRequest,
   parseMuteRequest,
@@ -371,6 +373,32 @@ export function buildServer(
     const item = await manager.instagramMedia(accountId, shortcode);
     return { items: [item] };
   });
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/instagram/media/like",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseInstagramMediaLikeRequest(request.body);
+      return manager.likeInstagramMedia(
+        accountId,
+        body.media_id,
+        body.liked,
+      );
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/instagram/media/save",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseInstagramMediaSaveRequest(request.body);
+      return manager.saveInstagramMedia(
+        accountId,
+        body.media_id,
+        body.saved,
+      );
+    },
+  );
 
   app.get<{
     Params: AccountParams;

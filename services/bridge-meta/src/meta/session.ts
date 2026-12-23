@@ -28,6 +28,8 @@ import type {
   DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
+  InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
   LeaveRequest,
@@ -130,6 +132,10 @@ export interface MetaSession {
   instagramReels?(cursor: string | null): Promise<InstagramReelsPage>;
   /** Resolve one Instagram reel/post by its URL shortcode. */
   instagramMedia?(shortcode: string): Promise<InstagramReelItem>;
+  /** Like/unlike an Instagram post; only personal Instagram sessions have it. */
+  likeMedia?(mediaIdOrPk: string, liked: boolean): Promise<InstagramMediaLikeResult>;
+  /** Save/unsave an Instagram post; only personal Instagram sessions have it. */
+  saveMedia?(mediaIdOrPk: string, saved: boolean): Promise<InstagramMediaSaveResult>;
 }
 
 export interface MetaAdapter {

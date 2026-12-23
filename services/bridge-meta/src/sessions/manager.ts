@@ -7,6 +7,7 @@ import {
   NotFoundError,
   UnauthorizedError,
   UnsupportedCapabilityError,
+  UnsupportedSourceError,
   safeErrorMessage,
 } from "../errors.js";
 import {
@@ -24,6 +25,8 @@ import type {
   DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
+  InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
   LeaveRequest,
@@ -406,6 +409,53 @@ export class MetaSessionManager {
   ): Promise<InstagramReelItem> {
     const entry = this.requireBrowseEntry(accountId);
     return entry.session.instagramMedia!(shortcode);
+  }
+
+  async likeInstagramMedia(
+    accountId: string,
+    mediaIdOrPk: string,
+    liked: boolean,
+  ): Promise<InstagramMediaLikeResult> {
+    const entry = this.requireInstagramMediaActionEntry(accountId);
+    return entry.session.likeMedia!(mediaIdOrPk, liked);
+  }
+
+  async saveInstagramMedia(
+    accountId: string,
+    mediaIdOrPk: string,
+    saved: boolean,
+  ): Promise<InstagramMediaSaveResult> {
+    const entry = this.requireInstagramMediaActionEntry(accountId);
+    return entry.session.saveMedia!(mediaIdOrPk, saved);
+  }
+
+  private requireInstagramMediaActionEntry(accountId: string): SessionEntry & {
+    session: MetaSession & {
+      likeMedia: NonNullable<MetaSession["likeMedia"]>;
+      saveMedia: NonNullable<MetaSession["saveMedia"]>;
+    };
+  } {
+    const entry = this.sessions.get(accountId);
+    if (entry === undefined) {
+      throw new UnauthorizedError(
+        "Instagram account is not connected. Sign in again to browse.",
+      );
+    }
+    if (
+      entry.source !== "instagram" ||
+      typeof entry.session.likeMedia !== "function" ||
+      typeof entry.session.saveMedia !== "function"
+    ) {
+      throw new UnsupportedSourceError(
+        "Instagram feed actions require a personal Instagram session.",
+      );
+    }
+    return entry as SessionEntry & {
+      session: MetaSession & {
+        likeMedia: NonNullable<MetaSession["likeMedia"]>;
+        saveMedia: NonNullable<MetaSession["saveMedia"]>;
+      };
+    };
   }
 
   private requireBrowseEntry(accountId: string): SessionEntry & {

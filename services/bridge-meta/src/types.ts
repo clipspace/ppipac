@@ -530,6 +530,34 @@ export interface InstagramReelsPage {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Instagram feed media actions (personal Instagram sessions only)           */
+/* ------------------------------------------------------------------------- */
+
+export interface InstagramMediaLikeRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode. */
+  media_id: string;
+  liked: boolean;
+}
+
+export interface InstagramMediaLikeResult {
+  status: "ok";
+  /** Canonical numeric media pk sent to Instagram. */
+  media_id: string;
+  liked: boolean;
+}
+
+export interface InstagramMediaSaveRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode. */
+  media_id: string;
+  saved: boolean;
+}
+
+export interface InstagramMediaSaveResult {
+  status: "ok";
+  saved: boolean;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
 /* ------------------------------------------------------------------------- */
 

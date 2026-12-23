@@ -9,6 +9,8 @@ import type {
   DeleteRequest,
   DirectChatRequest,
   EditRequest,
+  InstagramMediaLikeRequest,
+  InstagramMediaSaveRequest,
   LeaveRequest,
   MetaSource,
   MuteMode,
@@ -26,6 +28,7 @@ import type {
   TypingRequest,
   VoteRequest,
 } from "./types.js";
+import { normalizeInstagramMediaId } from "./instagram-user/browse.js";
 import {
   assertAllowedOrigin,
   isRecord,
@@ -396,6 +399,36 @@ export function parseReactRequest(body: unknown): ReactRequest {
     message_remote_id: requireString(record, "message_remote_id", 256),
     emoji,
     remove,
+  };
+}
+
+function parseInstagramMediaId(record: Record<string, unknown>): string {
+  const mediaId = requireString(record, "media_id", 256).trim();
+  if (normalizeInstagramMediaId(mediaId) === null) {
+    throw new BadRequestError(
+      "media_id must be an Instagram media pk, id, or shortcode",
+    );
+  }
+  return mediaId;
+}
+
+export function parseInstagramMediaLikeRequest(
+  body: unknown,
+): InstagramMediaLikeRequest {
+  const record = requireRecord(body);
+  return {
+    media_id: parseInstagramMediaId(record),
+    liked: optionalBoolean(record, "liked", true),
+  };
+}
+
+export function parseInstagramMediaSaveRequest(
+  body: unknown,
+): InstagramMediaSaveRequest {
+  const record = requireRecord(body);
+  return {
+    media_id: parseInstagramMediaId(record),
+    saved: optionalBoolean(record, "saved", true),
   };
 }
 
