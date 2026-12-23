@@ -1,10 +1,11 @@
 # ppipac project status
 
-Last updated: 2026-12-23 (final deploy of `b654ed6` 12:01 CET + docs)
-Branch: `beta` at `b654ed6` + docs (after Dec 21–23 batch `511376d..a2a4670`,
+Last updated: 2026-12-23 afternoon (after `4500697`; commits `c2e4c9f`,
+`06867ea`, `794f6e3`, `e6a5fed` + docs)
+Branch: `beta` at `e6a5fed` + docs (after Dec 21–23 batch `511376d..a2a4670`,
 release `3f91812`, mobile smoothness `a313403`/`4c257db`, web/desktop parity
 `7570c3c..e802068` + `71a0032`, IG session persistence `e9ae751..b654ed6`,
-15 commits after `a2a4670..b654ed6` plus docs).
+afternoon WhatsApp HD fix + like animation + manifest cache-bust + docs).
 Shipped batches and test/deploy records live in
 [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
@@ -32,7 +33,41 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 
 ## Current state — active items
 
-1. **Live deploy complete — IG session persistence + web parity live.**
+1. **Afternoon hotfix + refinements (2026-12-23 ~13:18 CET, after
+   `4500697`).**
+   - **WhatsApp HD duplicate media fix `c2e4c9f`** (whatsapp-bridge ignores
+     8 media dual-upload companion types; 276 tests) deployed: only
+     whatsapp-bridge rebuilt/restarted ~13:18 via transient
+     `ppipac-bridge-whatsapp-hotfix.service`; stack supervisor PID frozen
+     (`SIGSTOP`) so other children will not auto-restart until next full stack
+     restart. WhatsApp state connected, vault stayed unlocked. Existing
+     duplicate DB rows are historical (optional cleanup remains).
+   - **Cleanup before next full deploy:** stop
+     `ppipac-bridge-whatsapp-hotfix` and restart the stack normally.
+   - **Like animation refinement `06867ea` + nits `794f6e3`** (bubble pulse,
+     chip spring pop, 520 ms burst anchored at bubble bottom by direction/chip
+     press, removed row-height timing, gated burst/haptic on accepted toggle,
+     sheet `onClosed`, pending-burst cleanup, `LayoutAnimationConfig` keyed
+     skip-exiting, dead `reactionBandLayout` removed; 174 files / 2287+ tests).
+   - **Update manifest cache-bust mobile `e6a5fed`** (unique `?t=` + no-cache
+     headers; 2299 tests) fixes false "Up to date" caused by `expo/fetch`
+     ignoring the `cache` option + OkHttp heuristic cache.
+   - **Caddy `/home/jachym/web/Caddyfile` fix** (outside repo, watermarked;
+     backup `/tmp/opencode/ppipac-caddy-20261223-134607/`): both `/downloads/*`
+     blocks send no-cache/no-store for `latest.json`/JSON + OTA manifests; APK
+     keeps 4 h cache; `solta-web` reloaded; public + loopback verified.
+     Existing cached phone entries need cache clear or heuristic expiry.
+   - **Final OTA runtime 0.7.0:** update id
+     `b829c3cc-d563-5aee-a0b9-2614447dcc97` (10,456,345 B bundle, 11.79 MB
+     total; includes `a313403`, `4c257db`, `06867ea`, `794f6e3`, `e6a5fed`);
+     0.6.0 OTA untouched. APK 0.7.0 / 58 unchanged (debug cert). OTA check is
+     WIFI_ONLY (on 5G, connect to Wi-Fi for the OTA JS update after installing
+     APK 58).
+   - **User state/actions:** on 0.6.28 / 57 until APK 58 is installed (clear
+     app cache → Check for updates / `/dl`); IG account empty in DB, vault
+     needs unlock, re-add IG after unlock; passkey spinner fixed in APK ≥57/58
+     (old ≤49 native patch).
+2. **Live deploy complete — IG session persistence + web parity live.**
    Deployed HEAD `b654ed6` at 2026-12-23 12:01:33 CET (backup
    `/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web
    (web parity live, `BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) + meta bridge (IG
@@ -45,9 +80,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    `IGT:2` header rebuild, authenticated inbox validation, 401 `login_required`
    vs 403/429/checkpoint/transient retry, sanitized logs, unlock resume skip
    permanent errors + `last_error_code` migration) and web parity (`7570c3c`,
-   `c131c43`, `fcaf88e`). **Remaining user actions:**
-   - vault is locked after restart — Jáchym must unlock it with the PIN
-     (WhatsApp live was disconnected pending unlock);
+   `c131c43`, `fcaf88e`). **Remaining user actions:** vault was unlocked
+   after restart (afternoon); WhatsApp connected.
    - `bridge_accounts` has 0 rows / `accounts/` empty (already empty in the
      pre-deploy backup) — after unlock Jáchym must re-add/re-login Instagram
      (Fix/Accounts); the new persistence fix then keeps the session across
@@ -57,7 +91,7 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      57/58 removed it. Install APK 0.7.0/58 (on 5G auto Wi-Fi update checks are
      skipped: manual Settings → This device → Check for updates or `/dl`). If
      APK 58 still spins, collect device logs.
-2. **Release 0.7.0 published (APK + OTA republished) — device QA remains.**
+3. **Release 0.7.0 published (APK + OTA republished) — device QA remains.**
    Release bump `3f91812` (0.7.0 / versionCode 58 / runtime 0.7.0) is
    published:
    - APK: GitHub release `mobile-v0.7.0-beta`, `ppipac-mobile-0.7.0-beta.apk`
@@ -69,24 +103,26 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      versionCode 58. Manual install required: old 0.6.28 cannot OTA onto the
      new runtime.
    - OTA for runtime 0.7.0: initially `247a3299-c2ee-5091-a087-edd72bc744d2`,
-     republished as `d0b7388c-328e-58a7-a76d-064c99e17124` and now
-     `195f7740-4b51-5000-ae9e-85d3962fc0fc` (includes search/avatar smoothness
-     `a313403` + `4c257db`). 0.6.0 OTA `96326b8b` intact. Passkey spinner:
+     republished as `d0b7388c-328e-58a7-a76d-064c99e17124`, then
+     `195f7740-4b51-5000-ae9e-85d3962fc0fc`, and finally
+     `b829c3cc-d563-5aee-a0b9-2614447dcc97` (includes search/avatar smoothness
+     `a313403` + `4c257db`, like animation `06867ea` + `794f6e3` and manifest
+     cache-bust `e6a5fed`). 0.6.0 OTA `96326b8b` intact. Passkey spinner:
      old APK ≤49 had the WebAuthn `FOR_APP` patch needing an impossible
      Instagram `assetlinks`; install APK 57/58, on 5G auto-check is skipped
      (manual Settings → This device → Check for updates or `/dl`). If APK 58
      still spins, collect device logs.
-   - Remaining: device-only checks in item 7 and a real release keystore
+   - Remaining: device-only checks in item 8 and a real release keystore
      (debug signing is still a caveat). New APK needed for SMS/camera/
      inline-reply work on a device.
-3. **Desktop 0.1.4 published — host update pending.** Release `71a0032` (tag
+4. **Desktop 0.1.4 published — host update pending.** Release `71a0032` (tag
    `desktop-v0.1.4`) published on GitHub with 5 platforms (linux x86_64/aarch64,
    macOS arm64/x86_64, windows x86_64 + `.sha256`). Tailscale host
    `jachym-desktop` was offline, so the installed desktop has not updated yet:
    next step `ppipac-desktop --self-update` when online. Tests: core 153 +
    app 26 + ffi 22. Remaining desktop parity gaps: avatars, IG carousel viewer,
    group partial Seen by, sync params.
-4. **Web parity shipped and live.** `7570c3c` + `c131c43` + `fcaf88e`:
+5. **Web parity shipped and live.** `7570c3c` + `c131c43` + `fcaf88e`:
    mute levels (picker/API/hints/sound gating/indicators), unified
    New chat (directory/start, SMS, ppipac), send resilience (`client_id` latch,
    retry/delete, `send_error`, reconcile, `deleted_chat_ids`/WS), poll
@@ -97,15 +133,15 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    web gaps: partial group Seen by, data-saver/sync params, IG carousel,
    mobile-only feeds/camera/native SMS, push actions n/a. Desktop parity
    (`bf5c65b`, `e802068`) shipped in 0.1.4 above.
-5. **Resend mail channel is broken.** Watchdog test notify got ntfy/inbox `ok`
+6. **Resend mail channel is broken.** Watchdog test notify got ntfy/inbox `ok`
    and mail `err` (Resend 550: API key domain not verified). Needs Jáchym to
    verify `bot.solta.tech` or issue a new key (or swap channel); watchdog
    tolerates the failure.
-6. **Native PNG icon/splash assets.** `3603396` synced native YORD canvas colors
+7. **Native PNG icon/splash assets.** `3603396` synced native YORD canvas colors
    for the Android splash/icon configuration, but the raster PNG assets under
    `apps/mobile/assets/` are still the old palette; regenerate and re-run
    `scripts/sync-android-icons.mjs` with the next APK.
-7. **Device-only checks for the Dec 21–23 batch.** SMS gateway setup/import/
+8. **Device-only checks for the Dec 21–23 batch.** SMS gateway setup/import/
    new SMS/send/receive (needs new APK), custom camera photo/video/permissions,
    notification inline reply (token/confirmation/empty action), per-chat mute
    propagation and hints, unified New chat across sources, search/avatar
@@ -120,29 +156,29 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    pinch/zoom/swipe, upload progress, leave group, admin sheet, Discord captcha,
    send-later, poll "sent a poll" notification and the first real clip pal coder
    job from a phone DM.
-8. **Raw Instagram cookie import.** A lone pasted `sessionid` cookie is still
+9. **Raw Instagram cookie import.** A lone pasted `sessionid` cookie is still
    not supported; the in-app browser sign-in imports the `ds_user_id` +
    `sessionid` web session and derives the `IGT:2` authorization header.
-9. **WhatsApp LID-only DM sends.** Private reply prefers the PN; a chat that
+10. **WhatsApp LID-only DM sends.** Private reply prefers the PN; a chat that
    only exposes a LID may fail to send, documented as a limitation.
-10. **Local room media limits.** Albums/multiple attachments and voice/stickers
+11. **Local room media limits.** Albums/multiple attachments and voice/stickers
    are unsupported in local rooms; local view-once is unsupported; the lobby
    stays text-only.
-11. **Provider "open DM" APIs for other bridges.** Directory/direct-start
+12. **Provider "open DM" APIs for other bridges.** Directory/direct-start
     endpoints now cover WhatsApp/meta/chat bridges, but `private_reply` stays
     WhatsApp-only until Telegram, Discord, Slack, Matrix and Instagram expose a
     safe provider-specific open-DM route.
-12. **Direct Discord password re-login.** Re-logging in an existing dead Discord
+13. **Direct Discord password re-login.** Re-logging in an existing dead Discord
     account with a password without deleting it first is not wired through the
     API.
-13. **Clippy baseline.** 177 pre-existing clippy lints remain (baseline from
+14. **Clippy baseline.** 177 pre-existing clippy lints remain (baseline from
     0.6.28; check for new lints each batch).
-14. **iOS/TestFlight blocked.** No macOS/signing pipeline; desktop-app crate
+15. **iOS/TestFlight blocked.** No macOS/signing pipeline; desktop-app crate
     tests are skipped here because of disk space.
-15. **Full WhatsApp protocol calls (`baileys-voip`).** The quick fallback
+16. **Full WhatsApp protocol calls (`baileys-voip`).** The quick fallback
     (Call button deep-link + call rows/notifications) is shipped; real protocol
     calls remain a future option awaiting Jáchym's decision.
-16. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
+17. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
     the rest of the list).
 
 ### Skipped platforms recorded (same-batch rule)
@@ -176,11 +212,17 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
   GitHub release `mobile-v0.7.0-beta`, debug cert matching prior releases).
   OTA for runtime 0.7.0 is
-  `195f7740-4b51-5000-ae9e-85d3962fc0fc` (includes `a313403` + `4c257db`
-  search/avatar smoothness; supersedes `d0b7388c`/`247a3299`). 0.6.0 OTA
+  `195f7740-4b51-5000-ae9e-85d3962fc0fc`, superseded by final runtime 0.7.0
+  OTA `b829c3cc-d563-5aee-a0b9-2614447dcc97`. WhatsApp HD fix `c2e4c9f`
+  deployed 13:18 via transient `ppipac-bridge-whatsapp-hotfix.service` with
+  the stack supervisor frozen (`SIGSTOP`) — stop the hotfix unit and restart
+  the stack normally on the next full deploy. Caddy `/downloads/*` no-cache
+  fix applied outside repo (backup
+  `/tmp/opencode/ppipac-caddy-20261223-134607/`). 0.6.0 OTA
   `96326b8b` remains intact. Devices on 0.6.28 need a manual APK install (old
   runtime cannot OTA onto 0.7.0); 5G skips auto Wi-Fi update checks, so use
-  Settings → This device → Check for updates or `/dl`. Stack last redeployed
+  Settings → This device → Check for updates or `/dl` (after installing APK
+  58, connect to Wi-Fi for the OTA JS update). Stack last full redeployed
   2026-12-23 12:01:33 CET from HEAD `b654ed6` (backup
   `/tmp/opencode/ppipac-deploy-20261223-115737/`); health 200 all ports;
   migrations `last_error_code` + `credentials_version`; internal credentials

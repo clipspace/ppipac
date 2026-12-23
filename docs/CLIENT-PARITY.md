@@ -49,7 +49,7 @@ Legend:
 | Data saver: compact/limit sync, size variants, Range/ETag, EXIF, cache GC, boot speed | **Yes** | **Partial** | **Partial** | Mostly server + mobile | Server `63f47eb`, `d334c83` (compact raw_metadata allowlist, sync cursor tie-break, size variants, conditional caching/range safety, EXIF orientation); mobile `e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4` wire compact/limit params, auto-download/save prefs, cache GC and faster boot. Web API supports `compact`/`limit`/`messages` flags and uses `messages:false` sync, but workspace does not opt into compact/size variants; desktop still uses full payloads. Both lack data-saver controls/avatar variants. |
 | Custom emoji palette preference key in web/desktop registries | **Yes** | **Yes** | **Yes** | Yes | `0c08a9b` key validation/registry; superseded by palette editor/apply on web and desktop (`7570c3c`, `bf5c65b`). |
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
-| Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`); web/desktop use their existing lightweight UI. No semantic gap. |
+| Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes); web/desktop use their existing lightweight UI. No semantic gap. |
 | License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.1.4 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`); cross-platform release/docs, not a chat parity item. |
 
 ## 2. Skipped-platform log (mobile-only rationale)
@@ -83,38 +83,51 @@ and Instagram poll voting. Remaining:
    notification inline reply stay mobile-only (web push actions n/a).
 4. **Ops/parity follow-ups:** user unlocks vault PIN after restart and
    re-adds/re-logs Instagram (0 rows, already empty pre-deploy; session
-   persistence fix now live); install APK 58 for passkey login (old APK ≤49
-   WebAuthn `FOR_APP` patch needed impossible Instagram `assetlinks`; on 5G
-   manual Settings → This device → Check for updates or `/dl`); desktop host
-   `jachym-desktop` update when online (`ppipac-desktop --self-update`).
+   persistence fix + `c2e4c9f` HD media fix live); install APK 58 for passkey
+   login (old APK ≤49 WebAuthn `FOR_APP` patch needed impossible Instagram
+   `assetlinks`; on 5G manual Settings → This device → Check for updates or
+   `/dl`, then Wi-Fi for OTA `b829c3cc-d563-5aee-a0b9-2614447dcc97`); desktop
+   host `jachym-desktop` update when online (`ppipac-desktop --self-update`);
+   stop `ppipac-bridge-whatsapp-hotfix` and restart the stack normally at the
+   next full deploy; optional cleanup of historical duplicate WhatsApp media
+   rows; device QA of the afternoon fixes remains.
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree at `b654ed6` and the
+- Client status was checked against the `beta` tree after `4500697` and the
   commits named in the matrix; parity batch `7570c3c..b654ed6` (web
   `7570c3c`/`c131c43`/`fcaf88e`, desktop `bf5c65b`/`e802068`/`71a0032`, mobile
-  `a313403`/`4c257db`, IG session `e9ae751`/`32f0032`/`0655ecb`/`b654ed6`).
-  Server 575 tests (1 ignored), bridge-meta 236 tests. Desktop
-  0.1.4 `71a0032` tag `desktop-v0.1.4` release published with 5 platform assets
-  (10 files incl. `.sha256`); host `jachym-desktop` offline so update pending.
+  `a313403`/`4c257db`, IG session `e9ae751`/`32f0032`/`0655ecb`/`b654ed6`) plus
+  afternoon mobile like polish `06867ea`/`794f6e3` and manifest cache-bust
+  `e6a5fed`. Server 575 tests (1 ignored), bridge-meta 236 tests,
+  whatsapp-bridge 276 tests. Desktop 0.1.4 `71a0032` tag `desktop-v0.1.4`
+  release published with 5 platform assets (10 files incl. `.sha256`); host
+  `jachym-desktop` offline so update pending.
 - Mobile release `3f91812` (0.7.0 / versionCode 58 / runtime 0.7.0) APK
   `ppipac-mobile-0.7.0-beta.apk`
   (SHA-256 `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
-  debug cert matching prior releases). OTA runtime 0.7.0 is
-  `195f7740-4b51-5000-ae9e-85d3962fc0fc` with search/avatar smoothness
-  (`a313403` + `4c257db`). Public `latest.json` serves 0.7.0 / 58; 0.6.0 OTA
-  `96326b8b` intact. Devices on 0.6.28 need manual APK install (no OTA across
-  runtime); 5G skips auto Wi-Fi update checks.
-- Stack last deployed 2026-12-23 12:01:33 CET from HEAD `b654ed6` (backup
+  debug cert matching prior releases). Final OTA runtime 0.7.0 is
+  `b829c3cc-d563-5aee-a0b9-2614447dcc97` (10,456,345 B bundle, 11.79 MB
+  total; includes `a313403`, `4c257db`, `06867ea`, `794f6e3`, `e6a5fed`),
+  superseding `195f7740`; 0.6.0 OTA `96326b8b` intact. Public `latest.json`
+  serves 0.7.0 / 58; Caddy `/downloads/*` now sends no-cache/no-store for
+  `latest.json`/JSON + OTA manifests (APK keeps 4 h cache), verified public +
+  loopback. Devices on 0.6.28 need manual APK install (no OTA across runtime);
+  5G skips auto Wi-Fi update checks (connect Wi-Fi for OTA JS after APK 58);
+  existing cached phone entries need cache clear/heuristic expiry.
+- Stack last full deployed 2026-12-23 12:01:33 CET from HEAD `b654ed6` (backup
   `/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web
   (`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) + meta bridge + other bridges; health
   200 all ports; migrations `last_error_code` + `credentials_version`; internal
   credentials routes auth-verified (401 without token, public `/internal` 404);
-  web root 200, `/i.ps1` 200. Vault is locked after restart awaiting Jáchym's
-  PIN unlock; Instagram account row is empty (0 rows, already empty pre-deploy)
-  so re-add/re-login IG (Fix) after unlock. Passkey spinner = old APK ≤49;
-  install APK 58 (if 58 still spins, collect device logs). See
-  [DONE.md](../DONE.md).
+  web root 200, `/i.ps1` 200. Afternoon `c2e4c9f` deployed only whatsapp-bridge
+  ~13:18 via transient `ppipac-bridge-whatsapp-hotfix.service` with supervisor
+  PID frozen (`SIGSTOP`); WhatsApp state connected, vault unlocked. Stop the
+  hotfix unit and restart stack normally at next full deploy. Vault needed
+  unlock after restart (now unlocked); Instagram account row still empty
+  (0 rows, already empty pre-deploy) so re-add/re-login IG (Fix) after unlock.
+  Passkey spinner = old APK ≤49 (native patch); install APK 58 (if 58 still
+  spins, collect device logs). See [DONE.md](../DONE.md).
 - Device-only checks (SMS module, camera, inline reply, mute propagation,
   New chat, search/avatar smoothness, experimental feed/WebView, YORD
   splash/icon) remain in [TODO.md](../TODO.md).

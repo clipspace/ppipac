@@ -6,6 +6,51 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Afternoon hotfix + like polish + cache-bust batch (`c2e4c9f`, `06867ea`, `794f6e3`, `e6a5fed`, 2026-12-23)
+
+Branch `beta` after `4500697`. Deployed only whatsapp-bridge for the HD media
+fix; mobile changes shipped as OTA `b829c3cc-d563-5aee-a0b9-2614447dcc97`.
+
+- **WhatsApp HD duplicate media fix (`c2e4c9f`).** whatsapp-bridge ignores the
+  8 media dual-upload companion types so HD uploads no longer create duplicate
+  messages; 276 bridge tests. Deployed 2026-12-23 ~13:18 CET via transient
+  `ppipac-bridge-whatsapp-hotfix.service` (only whatsapp-bridge rebuilt/
+  restarted; stack supervisor PID frozen with `SIGSTOP` so other children do
+  not auto-restart until the next full stack restart). WhatsApp state
+  connected, vault stayed unlocked. Existing duplicate DB rows are historical;
+  cleanup is optional. **Cleanup before next full deploy:** stop
+  `ppipac-bridge-whatsapp-hotfix` and restart the stack normally.
+- **Like animation refinement (`06867ea`, nits `794f6e3`).** Bubble pulse,
+  chip spring pop, 520 ms burst anchored at bubble bottom by direction/chip
+  press, removed row-height timing, burst/haptic gated on accepted toggle,
+  sheet `onClosed`, pending-burst cleanup, `LayoutAnimationConfig` keyed
+  skip-exiting, dead `reactionBandLayout` removed; stale burst and recycle
+  chip ghosts fixed. 174 files / 2287+ tests.
+- **Update manifest cache-bust (`e6a5fed`).** Mobile update check adds a unique
+  `?t=` query and no-cache headers; fixes false "Up to date" caused by
+  `expo/fetch` ignoring the `cache` option + OkHttp heuristic cache. 2299 tests.
+- **Caddy `/downloads/*` cache fix (outside repo, watermarked; backup
+  `/tmp/opencode/ppipac-caddy-20261223-134607/`).** Both `/downloads/*` blocks
+  now send no-cache/no-store for `latest.json`/JSON + OTA manifests; APK keeps
+  4 h cache. `solta-web` reloaded; public + loopback verified. Existing cached
+  phone entries need cache clear or heuristic expiry.
+- **Final OTA runtime 0.7.0 `b829c3cc-d563-5aee-a0b9-2614447dcc97`** (10,456,345
+  B bundle, 11.79 MB total; includes `a313403`, `4c257db`, `06867ea`,
+  `794f6e3`, `e6a5fed`); 0.6.0 OTA untouched. APK 0.7.0 / 58 unchanged (debug
+  cert). OTA check is WIFI_ONLY (user on 5G needs Wi-Fi for OTA JS after
+  installing APK 58).
+- **User state/actions:** still on 0.6.28 / 57 until APK 58 is installed
+  (clear app cache → Check for updates / `/dl`); IG account empty in DB, vault
+  needs unlock, re-add IG after unlock; passkey spinner fixed in APK ≥57/58
+  (old ≤49 native patch).
+
+**Honest limits / pending after this batch:** historical duplicate WhatsApp
+media rows remain unless cleaned manually; frozen supervisor + hotfix service
+need cleanup at next full deploy; Resend mail fix, real release keystore, PNG
+icon/splash palette, desktop host offline self-update, device QA and remaining
+web/desktop parity gaps (avatars/IG carousel/partial Seen by/sync params etc.)
+remain open.
+
 ### Final parity, desktop 0.1.4 and IG session persistence batch (`7570c3c..b654ed6`, 2026-12-23)
 
 Branch `beta` at `b654ed6` + docs; 15 commits after the Dec 21–23 stack deploy
