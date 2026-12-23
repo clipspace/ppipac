@@ -247,3 +247,38 @@ export function prefetchValue<T>(
     },
   };
 }
+
+export interface PrefetchScope<T> {
+  /** Start the scope's prefetch, disposing any previous one first. */
+  start: (
+    load: () => Promise<T>,
+    dispose: (value: T) => void,
+  ) => PrefetchedValue<T>;
+  /**
+   * Abandon whatever the scope holds now. A ready value is zeroized
+   * immediately; a pending load is marked disposed so its late result is
+   * zeroized on arrival. Safe to call after the caller took the value.
+   */
+  dispose: () => void;
+}
+
+/**
+ * A restore generation's DEK prefetch slot. Unlike calling dispose only after
+ * `work` resumes, a timeout/unmount can zeroize the key right away even while
+ * `/auth/session` or the keystore read is still hanging, and a value that
+ * resolves later is disposed on arrival.
+ */
+export function createPrefetchScope<T>(): PrefetchScope<T> {
+  let active: PrefetchedValue<T> | null = null;
+  return {
+    start(load, dispose) {
+      active?.dispose();
+      active = prefetchValue(load, dispose);
+      return active;
+    },
+    dispose() {
+      active?.dispose();
+      active = null;
+    },
+  };
+}

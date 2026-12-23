@@ -63,15 +63,47 @@ export function I18nProvider({
   /** Keeps non-hook code (e.g. auth errors) on the locale being rendered. */
   setActiveLocale(locale);
 
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttempts = useRef(0);
+  const clearRetry = useCallback(() => {
+    if (retryTimer.current) {
+      clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+  }, []);
+
   const ensureLoaded = useCallback(
     (next: Locale, isActive: () => boolean = () => true) => {
-      if (isDictionaryLoaded(next)) return;
-      void loadDictionary(next).then((ok) => {
-        // Re-render so every `t()` call picks up the just-imported dictionary.
-        if (ok && isActive()) setDictionaryVersion((value) => value + 1);
-      });
+      if (isDictionaryLoaded(next)) {
+        retryAttempts.current = 0;
+        clearRetry();
+        return;
+      }
+      const attempt = () => {
+        void loadDictionary(next).then((ok) => {
+          // Re-render so every `t()` call picks up the just-imported dictionary.
+          if (ok) {
+            retryAttempts.current = 0;
+            clearRetry();
+            if (isActive()) setDictionaryVersion((value) => value + 1);
+            return;
+          }
+          // Offline or a missing chunk: keep English fallback and try again
+          // later with bounded backoff while this locale is still shown.
+          if (!isActive() || retryTimer.current) return;
+          const delay = Math.min(30_000, 2_000 * 2 ** retryAttempts.current);
+          retryAttempts.current = Math.min(retryAttempts.current + 1, 4);
+          retryTimer.current = setTimeout(() => {
+            retryTimer.current = null;
+            if (!isActive() || localeRef.current !== next) return;
+            if (isDictionaryLoaded(next)) return;
+            attempt();
+          }, delay);
+        });
+      };
+      attempt();
     },
-    [],
+    [clearRetry],
   );
 
   useEffect(() => {
@@ -92,8 +124,9 @@ export function I18nProvider({
     })();
     return () => {
       active = false;
+      clearRetry();
     };
-  }, [ensureLoaded]);
+  }, [clearRetry, ensureLoaded]);
 
   const setLocale = useCallback(
     (next: Locale) => {
@@ -101,16 +134,14 @@ export function I18nProvider({
       setActiveLocale(next);
       setLocaleState(next);
       void writeLocale(next);
+      retryAttempts.current = 0;
+      clearRetry();
       if (isDictionaryLoaded(next)) return;
       // The new locale's dictionary imports in the background; until it lands
       // `t()` uses English fallback copy instead of crashing or showing keys.
-      void loadDictionary(next).then((ok) => {
-        if (ok || localeRef.current === next) {
-          setDictionaryVersion((value) => value + 1);
-        }
-      });
+      ensureLoaded(next, () => localeRef.current === next);
     },
-    [],
+    [clearRetry, ensureLoaded],
   );
 
   const t = useCallback(

@@ -82,11 +82,13 @@ import {
   BIO_PROMPT_TIMEOUT_MS,
   RESTORE_DEADLINE_MS,
   advanceEpoch,
+  createPrefetchScope,
   epochIsCurrent,
   gatherBootAuth,
-  prefetchValue,
   resultWithin,
   settleWithin,
+  type PrefetchedValue,
+  type PrefetchScope,
 } from "./startup";
 
 export type { AuthStatus };
@@ -177,6 +179,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lifecycleEpoch = useRef(0);
   /** A late restore may not overwrite a newer one (or a retry). */
   const restoreToken = useRef(0);
+  /**
+   * The DEK prefetch slot of the current restore generation. Timeout, unmount
+   * and a newer restore dispose it immediately so a plaintext key is not kept
+   * alive while `/auth/session` or the keystore read is still hanging.
+   */
+  const restorePrefetch = useRef<PrefetchScope<Uint8Array | null> | null>(
+    null,
+  );
 
   const setAuthStatus = useCallback((next: AuthStatus) => {
     statusRef.current = next;
@@ -340,6 +350,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const apply = (next: AuthStatus) => {
       if (current()) setAuthStatus(next);
     };
+    // Invalidate the previous generation's prefetch first: its pending key is
+    // ours no longer, so it must be zeroized now rather than on late resume.
+    restorePrefetch.current?.dispose();
+    const scope = createPrefetchScope<Uint8Array | null>();
+    restorePrefetch.current = scope;
+    const releaseScope = () => {
+      if (restorePrefetch.current === scope) restorePrefetch.current = null;
+      scope.dispose();
+    };
 
     // A resume while locked should not flash the boot screen; a cold start and
     // a retry from the failure screen should.
@@ -347,9 +366,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setRestoreError(null);
 
     const work = (async () => {
-      let prefetchedKey: ReturnType<
-        typeof prefetchValue<Uint8Array | null>
-      > | null = null;
+      let prefetchedKey: PrefetchedValue<Uint8Array | null> | null = null;
       try {
         // The keystore, SQLite URL and SecureStore session are independent:
         // read all three at once instead of stacking their native RTTs.
@@ -384,7 +401,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // still has to accept it.
         const vault = stored.vault;
         if (hasEncryptedVault(vault)) {
-          prefetchedKey = prefetchValue(
+          prefetchedKey = scope.start(
             () => openQuickDevice(stored.user.username, vault),
             (key) => {
               if (key) zeroize(key);
@@ -473,16 +490,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setRestoreError(translateCurrent("auth.serverUnreachableDetail"));
         apply("restore_failed");
+      } finally {
+        // Every return path releases this generation's slot. The holder is
+        // either disposed already or "taken" (safe no-op), and a late-arriving
+        // value from a disposed load is zeroized by prefetchValue.
+        releaseScope();
       }
     })();
 
     const outcome = await settleWithin(work, RESTORE_DEADLINE_MS);
-    if (outcome === "timeout" && current()) {
-      // Invalidate the slow work so it cannot overwrite this screen if it
-      // happens to finish later.
-      restoreToken.current = advanceEpoch(restoreToken.current);
-      setRestoreError(translateCurrent("auth.deviceKeyNoAnswer"));
-      setAuthStatus("restore_failed");
+    if (outcome === "timeout") {
+      // Zeroize any prefetched DEK right now instead of keeping it alive until
+      // `/auth/session` (or a hung keystore read) settles. Only this restore
+      // may invalidate its own generation; a newer restore already owns the
+      // slot and its token.
+      const stillCurrent = current();
+      releaseScope();
+      if (stillCurrent) {
+        // Invalidate the slow work so it cannot overwrite this screen if it
+        // happens to finish later.
+        restoreToken.current = advanceEpoch(restoreToken.current);
+        setRestoreError(translateCurrent("auth.deviceKeyNoAnswer"));
+        setAuthStatus("restore_failed");
+      }
     }
   }, [
     dropSession,
@@ -497,6 +527,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void restore();
     return () => {
       mountedRef.current = false;
+      // Invalidate the in-flight restore and zeroize its prefetch now; the
+      // scope disposes a late-arriving key as soon as it resolves.
+      restoreToken.current = advanceEpoch(restoreToken.current);
+      restorePrefetch.current?.dispose();
+      restorePrefetch.current = null;
       zeroize(dekRef.current);
       dekRef.current = null;
     };

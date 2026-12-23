@@ -6,6 +6,7 @@ import {
   BOOT_FALLBACK_TEXT,
   RESTORE_DEADLINE_MS,
   advanceEpoch,
+  createPrefetchScope,
   epochIsCurrent,
   gatherBootAuth,
   prefetchValue,
@@ -259,6 +260,64 @@ describe("prefetched secret disposal", () => {
     await holder.promise;
     expect(holder.take()).toBeUndefined();
     expect(disposed).toEqual([]);
+  });
+});
+
+describe("restore prefetch scope", () => {
+  it("zeroizes a key that resolves after timeout disposal", async () => {
+    const disposed: string[] = [];
+    let resolveKey: (value: string) => void = () => {};
+    const scope = createPrefetchScope<string>();
+    const holder = scope.start(
+      () =>
+        new Promise<string>((done) => {
+          resolveKey = done;
+        }),
+      (value) => disposed.push(value),
+    );
+    // The restore deadline expired: the scope is abandoned before the hung
+    // keystore/session read settles.
+    scope.dispose();
+    // The prefetch promise resolves afterwards; the key must be zeroized on
+    // arrival and never handed to the caller.
+    resolveKey("late-dek");
+    await holder.promise;
+    expect(disposed).toEqual(["late-dek"]);
+    expect(holder.take()).toBeUndefined();
+  });
+
+  it("zeroizes an already-ready key when the restore is invalidated", async () => {
+    const disposed: string[] = [];
+    const scope = createPrefetchScope<string>();
+    const holder = scope.start(
+      async () => "ready-dek",
+      (value) => disposed.push(value),
+    );
+    await holder.promise;
+    scope.dispose();
+    expect(disposed).toEqual(["ready-dek"]);
+    expect(holder.take()).toBeUndefined();
+  });
+
+  it("disposes a previous pending prefetch when a new restore starts", async () => {
+    const disposed: string[] = [];
+    let resolveOld: (value: string) => void = () => {};
+    const scope = createPrefetchScope<string>();
+    const old = scope.start(
+      () =>
+        new Promise<string>((done) => {
+          resolveOld = done;
+        }),
+      (value) => disposed.push(value),
+    );
+    const next = scope.start(
+      async () => "new-dek",
+      (value) => disposed.push(value),
+    );
+    resolveOld("old-dek");
+    await Promise.all([old.promise, next.promise]);
+    expect(disposed).toEqual(["old-dek"]);
+    expect(next.take()).toBe("new-dek");
   });
 });
 
