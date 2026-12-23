@@ -1,10 +1,15 @@
 import WebSocket, { type RawData } from "ws";
 
-import { BadRequestError, UpstreamError } from "../errors.js";
+import { BadRequestError, NotFoundError, UnsupportedError, UpstreamError, rethrowIfRateLimited } from "../errors.js";
 import type {
   BridgeMessage,
   ChatKind,
   ChatRef,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   Mention,
   MediaKind,
   MuteRequest,
@@ -29,7 +34,7 @@ import {
   unixSeconds,
 } from "../util.js";
 import { emptyPoll, normalizePollInput } from "../polls.js";
-import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import { BaseChatSession, boundedLimit, chatRef, makeDirectChatInfo, makeDirectoryContact, type AdapterContext, type ChatAdapter } from "./base.js";
 
 const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg";
@@ -254,6 +259,38 @@ interface DiscordChannelInfo {
   recipients: string[];
 }
 
+interface DiscordDmPeer {
+  channelId: string;
+  userId: string;
+  title: string;
+  username: string | null;
+  avatarUrl: string | null;
+}
+
+interface DiscordMemberMatch {
+  userId: string;
+  title: string;
+  username: string | null;
+  avatarUrl: string | null;
+}
+
+const DISCORD_DM_CACHE_TTL_MS = 15_000;
+const DISCORD_DIRECTORY_MAX_GUILDS = 8;
+const DISCORD_DIRECTORY_BUDGET_MS = 8_000;
+
+function discordUserTitle(user: Record<string, unknown> | null): string | null {
+  return str(user, "global_name") ?? str(user, "username") ?? str(user, "display_name");
+}
+
+function discordAvatarUrl(user: Record<string, unknown> | null): string | null {
+  if (user === null) return null;
+  const id = firstNonNull(str(user, "id"), num(user, "id"));
+  const hash = str(user, "avatar");
+  if (id === null || !/^\d{1,32}$/.test(id)) return null;
+  if (hash === null || !/^[A-Za-z0-9_]+$/.test(hash)) return null;
+  return `https://cdn.discordapp.com/avatars/${id}/${hash}.png?size=128`;
+}
+
 interface DiscordApiOptions {
   /** Bot mode sends `Authorization: Bot <token>`; user mode sends the raw token. */
   bot?: boolean;
@@ -323,6 +360,9 @@ export class DiscordSession extends BaseChatSession {
   private readonly intents: number;
   private readonly mode: "bot" | "user";
   private readonly channels = new Map<string, DiscordChannelInfo>();
+  private readonly dmChannels = new Map<string, DiscordDmPeer>();
+  private readonly dmByUser = new Map<string, string>();
+  private dmChannelsFetchedAt = 0;
   private ws: WebSocket | null = null;
   private abort: AbortController | null = null;
   private loop: Promise<void> | null = null;
@@ -676,17 +716,354 @@ export class DiscordSession extends BaseChatSession {
     if (record === null) return;
     const id = firstNonNull(str(record, "id"), num(record, "id"));
     if (id === null) return;
+    const type = num(record, "type");
+    const recipientRecords = asArray(record["recipients"])
+      .map((item) => asRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null);
     this.channels.set(id, {
       name: str(record, "name"),
-      type: num(record, "type"),
+      type,
       parentId: str(record, "parent_id"),
-      recipients: asArray(record["recipients"])
-        .map((item) => {
-          const user = asRecord(item);
-          return str(user, "global_name") ?? str(user, "username") ?? str(user, "id");
-        })
+      recipients: recipientRecords
+        .map((user) => firstNonNull(
+          str(user, "global_name"),
+          str(user, "username"),
+          str(user, "id"),
+          num(user, "id"),
+        ))
         .filter((value): value is string => value !== null),
     });
+    // Type 1 is a 1:1 DM channel; cache the recipient so directory search and
+    // direct-chat resolution can map user id <-> channel id without extra calls.
+    if (type === 1 && recipientRecords.length > 0) {
+      const user = recipientRecords[0] ?? null;
+      const userId = firstNonNull(str(user, "id"), num(user, "id"));
+      if (user !== null && userId !== null) {
+        this.cacheDmPeer({
+          channelId: id,
+          userId,
+          title: discordUserTitle(user) ?? userId,
+          username: str(user, "username"),
+          avatarUrl: discordAvatarUrl(user),
+        });
+      }
+    }
+  }
+
+  private cacheDmPeer(peer: DiscordDmPeer): void {
+    this.dmChannels.set(peer.channelId, peer);
+    this.dmByUser.set(peer.userId, peer.channelId);
+  }
+
+  /** Refresh the DM channel cache from Discord; falls back to cached entries. */
+  private async refreshDmChannels(force = false): Promise<void> {
+    if (!force && Date.now() - this.dmChannelsFetchedAt < DISCORD_DM_CACHE_TTL_MS) {
+      return;
+    }
+    try {
+      const channels = await this.api.call<unknown>(
+        "GET",
+        "/users/@me/channels",
+        undefined,
+        AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+      );
+      for (const raw of asArray(channels)) {
+        const record = asRecord(raw);
+        const type = num(record, "type");
+        if (type === 1) this.cacheChannel(record);
+      }
+      this.dmChannelsFetchedAt = Date.now();
+    } catch (error) {
+      rethrowIfRateLimited(error, "discord");
+      // User sessions may lack access to the DM list; cached channels remain.
+      this.context.logger.debug(
+        {
+          accountId: this.context.accountId,
+          source: "discord",
+          error: error instanceof Error ? error.name : "unknown",
+        },
+        "discord DM channel listing failed",
+      );
+    }
+  }
+
+  private existingDmContacts(query: string, limit: number): DirectoryContact[] {
+    const needle = query.toLowerCase();
+    const contacts: DirectoryContact[] = [];
+    const seen = new Set<string>();
+    for (const peer of this.dmChannels.values()) {
+      if (contacts.length >= limit) break;
+      if (seen.has(peer.userId)) continue;
+      if (
+        needle !== "" &&
+        !peer.title.toLowerCase().includes(needle) &&
+        !(peer.username ?? "").toLowerCase().includes(needle) &&
+        peer.userId !== query
+      ) {
+        continue;
+      }
+      seen.add(peer.userId);
+      contacts.push(
+        makeDirectoryContact({
+          remote_id: peer.channelId,
+          user_id: peer.userId,
+          title: peer.title,
+          username: peer.username,
+          avatar_url: peer.avatarUrl,
+          existing_chat: true,
+        }),
+      );
+    }
+    return contacts;
+  }
+
+  private async searchGuildMembers(
+    query: string,
+    limit: number,
+    guilds: string[],
+    deadline: number,
+  ): Promise<DiscordMemberMatch[]> {
+    const matches: DiscordMemberMatch[] = [];
+    const seen = new Set<string>();
+    for (const guildId of guilds) {
+      if (matches.length >= limit || Date.now() >= deadline) break;
+      try {
+        const remaining = Math.max(1, Math.min(limit - matches.length, 25));
+        const result = await this.api.call<unknown>(
+          "GET",
+          `/guilds/${encodeURIComponent(guildId)}/members/search?query=${encodeURIComponent(query)}&limit=${remaining}`,
+          undefined,
+          AbortSignal.timeout(Math.max(1_000, deadline - Date.now())),
+        );
+        for (const raw of asArray(result)) {
+          if (matches.length >= limit) break;
+          const member = asRecord(raw);
+          const user = asRecord(member?.["user"]);
+          if (user === null) continue;
+          if (bool(user, "bot") === true) continue;
+          const userId = firstNonNull(str(user, "id"), num(user, "id"));
+          if (userId === null || userId === this.botId || seen.has(userId)) continue;
+          seen.add(userId);
+          matches.push({
+            userId,
+            title: discordUserTitle(user) ?? str(member, "nick") ?? userId,
+            username: str(user, "username"),
+            avatarUrl: discordAvatarUrl(user),
+          });
+        }
+      } catch (error) {
+        rethrowIfRateLimited(error, "discord");
+        if (error instanceof UpstreamError && (error.status === 403 || error.status === 401 || error.status === 404)) {
+          // Missing GUILD_MEMBERS intent/permission or a scope-limited user
+          // token: stop calling member search and keep existing DMs/results.
+          break;
+        }
+        // Other guild failures are skipped so one guild cannot break search.
+      }
+    }
+    return matches;
+  }
+
+  private async resolveGuildIds(): Promise<string[]> {
+    try {
+      const guilds = await this.api.call<unknown>(
+        "GET",
+        "/users/@me/guilds",
+        undefined,
+        AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+      );
+      const ids: string[] = [];
+      for (const raw of asArray(guilds)) {
+        const guild = asRecord(raw);
+        const id = firstNonNull(str(guild, "id"), num(guild, "id"));
+        if (id !== null) ids.push(id);
+        if (ids.length >= DISCORD_DIRECTORY_MAX_GUILDS) break;
+      }
+      return ids;
+    } catch (error) {
+      rethrowIfRateLimited(error, "discord");
+      return [];
+    }
+  }
+
+  private async searchGuildMembersForQuery(
+    query: string,
+    limit: number,
+  ): Promise<DiscordMemberMatch[]> {
+    const guilds = await this.resolveGuildIds();
+    if (guilds.length === 0) return [];
+    return await this.searchGuildMembers(
+      query,
+      limit,
+      guilds,
+      Date.now() + DISCORD_DIRECTORY_BUDGET_MS,
+    );
+  }
+
+  override async searchDirectory(
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResult> {
+    const limit = boundedLimit(request.limit);
+    await this.refreshDmChannels();
+    const query = request.q.trim();
+    if (query === "") {
+      return { contacts: this.existingDmContacts("", limit) };
+    }
+    const contacts = this.existingDmContacts(query, limit);
+    const seen = new Set(
+      contacts.map((contact) => contact.user_id).filter((id): id is string => id !== undefined),
+    );
+    const matches = await this.searchGuildMembersForQuery(query, limit - contacts.length);
+    for (const match of matches) {
+      if (contacts.length >= limit) break;
+      if (seen.has(match.userId)) continue;
+      seen.add(match.userId);
+      const channelId = this.dmByUser.get(match.userId);
+      const existing = channelId === undefined ? undefined : this.dmChannels.get(channelId);
+      contacts.push(
+        makeDirectoryContact({
+          remote_id: existing?.channelId ?? null,
+          user_id: match.userId,
+          title: existing?.title ?? match.title,
+          username: existing?.username ?? match.username,
+          avatar_url: existing?.avatarUrl ?? match.avatarUrl,
+          existing_chat: existing !== undefined,
+        }),
+      );
+    }
+    return { contacts };
+  }
+
+  override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    if (
+      request.phone !== undefined &&
+      request.remote_id === undefined &&
+      request.user_id === undefined &&
+      request.username === undefined
+    ) {
+      throw new UnsupportedError("discord does not support phone number lookup");
+    }
+    await this.refreshDmChannels();
+
+    const existingResult = (peer: DiscordDmPeer): DirectChatResult => ({
+      chat: makeDirectChatInfo({
+        remote_id: peer.channelId,
+        title: peer.title,
+        username: peer.username,
+        avatar_url: peer.avatarUrl,
+      }),
+      created: false,
+    });
+
+    let userId: string | null = null;
+    let pendingTitle: string | null = request.title ?? null;
+    let pendingUsername: string | null = null;
+    let pendingAvatar: string | null = null;
+
+    if (request.remote_id !== undefined) {
+      const byChannel = this.dmChannels.get(request.remote_id);
+      if (byChannel !== undefined) return existingResult(byChannel);
+      const byUserChannel = this.dmByUser.get(request.remote_id);
+      const byUser =
+        byUserChannel === undefined ? undefined : this.dmChannels.get(byUserChannel);
+      if (byUser !== undefined) return existingResult(byUser);
+      // The caller may hold an existing DM channel id from before this bridge
+      // session's cache was populated. Resolve it directly without creating.
+      try {
+        const channel = await this.api.call<unknown>(
+          "GET",
+          `/channels/${encodeURIComponent(request.remote_id)}`,
+          undefined,
+          AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+        );
+        const record = asRecord(channel);
+        if (record !== null && num(record, "type") === 1) {
+          this.cacheChannel(record);
+          const peer = this.dmChannels.get(request.remote_id);
+          if (peer !== undefined) return existingResult(peer);
+        }
+      } catch (error) {
+        rethrowIfRateLimited(error, "discord");
+      }
+      userId = request.remote_id;
+    }
+    if (request.user_id !== undefined) userId = request.user_id;
+
+    if (userId !== null) {
+      const channelId = this.dmByUser.get(userId);
+      const existing = channelId === undefined ? undefined : this.dmChannels.get(channelId);
+      if (existing !== undefined) return existingResult(existing);
+    }
+
+    if (userId === null && request.username !== undefined) {
+      const username = request.username.trim().replace(/^@/, "");
+      const lower = username.toLowerCase();
+      for (const peer of this.dmChannels.values()) {
+        if (
+          (peer.username ?? "").toLowerCase() === lower ||
+          peer.title.toLowerCase() === lower
+        ) {
+          return existingResult(peer);
+        }
+      }
+      // Discord usernames are unique under the new system; resolve through
+      // shared-guild member search and require an exact username match.
+      const matches = await this.searchGuildMembersForQuery(username, 25);
+      const match =
+        matches.find((item) => (item.username ?? "").toLowerCase() === lower) ??
+        matches.find((item) => item.title.toLowerCase() === lower);
+      if (match === undefined) {
+        throw new NotFoundError("discord user not found");
+      }
+      userId = match.userId;
+      pendingTitle = match.title;
+      pendingUsername = match.username;
+      pendingAvatar = match.avatarUrl;
+      const channelId = this.dmByUser.get(userId);
+      const existing = channelId === undefined ? undefined : this.dmChannels.get(channelId);
+      if (existing !== undefined) return existingResult(existing);
+    }
+
+    if (userId === null) {
+      if (request.phone !== undefined) {
+        throw new UnsupportedError("discord does not support phone number lookup");
+      }
+      throw new UnsupportedError("discord direct chat requires a user id or username");
+    }
+
+    // POST /users/@me/channels is idempotent on Discord and returns the
+    // existing DM channel when one already exists. No message is sent.
+    let result: unknown;
+    try {
+      result = await this.api.call<unknown>(
+        "POST",
+        "/users/@me/channels",
+        { recipient_id: userId },
+        AbortSignal.timeout(DISCORD_DIRECTORY_BUDGET_MS),
+      );
+    } catch (error) {
+      rethrowIfRateLimited(error, "discord");
+      if (error instanceof UpstreamError && (error.status === 400 || error.status === 404)) {
+        throw new NotFoundError("discord user not found");
+      }
+      throw error;
+    }
+    const record = asRecord(result);
+    const channelId = firstNonNull(str(record, "id"), num(record, "id"));
+    if (channelId === null) {
+      throw new UpstreamError("discord", 200, "missing_channel_id");
+    }
+    this.cacheChannel(record);
+    const peer = this.dmChannels.get(channelId);
+    return {
+      chat: makeDirectChatInfo({
+        remote_id: channelId,
+        title: peer?.title ?? pendingTitle ?? request.username ?? userId,
+        username: peer?.username ?? pendingUsername,
+        avatar_url: peer?.avatarUrl ?? pendingAvatar,
+      }),
+      created: true,
+    };
   }
 
   private async channelInfo(channelId: string): Promise<DiscordChannelInfo> {

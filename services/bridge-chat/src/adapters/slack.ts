@@ -1,10 +1,15 @@
 import WebSocket, { type RawData } from "ws";
 
-import { UpstreamError } from "../errors.js";
+import { NotFoundError, UnsupportedError, UpstreamError, rethrowIfRateLimited } from "../errors.js";
 import type {
   BridgeMessage,
   ChatKind,
   ChatRef,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   Mention,
   MediaKind,
   MuteRequest,
@@ -19,6 +24,7 @@ import {
   asRecord,
   asString,
   Backoff,
+  bool,
   cleanEmoji,
   isoFromUnix,
   mediaKindFromMime,
@@ -35,7 +41,7 @@ import {
   emptyPoll,
   normalizePollInput,
 } from "../polls.js";
-import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import { BaseChatSession, boundedLimit, chatRef, makeDirectChatInfo, makeDirectoryContact, type AdapterContext, type ChatAdapter } from "./base.js";
 
 const SLACK_API_BASE = "https://slack.com/api";
 
@@ -161,6 +167,29 @@ interface SlackChannelInfo {
   isIm: boolean;
   userId: string | null;
 }
+
+interface SlackUserEntry {
+  id: string;
+  title: string;
+  username: string | null;
+  email: string | null;
+  avatarUrl: string | null;
+}
+
+interface SlackImEntry {
+  channelId: string;
+  userId: string;
+}
+
+interface SlackCacheEntry<T> {
+  at: number;
+  value: T;
+}
+
+const SLACK_USERS_CACHE_TTL_MS = 60_000;
+const SLACK_IM_CACHE_TTL_MS = 30_000;
+const SLACK_USERS_MAX_PAGES = 5;
+const SLACK_IM_MAX_PAGES = 3;
 
 interface SlackPollEntry {
   poll: Poll;
@@ -294,6 +323,8 @@ export class SlackSession extends BaseChatSession {
   private pollChannelOffset = 0;
   private readonly userCache = new Map<string, string>();
   private readonly channelCache = new Map<string, SlackChannelInfo>();
+  private slackUsersCache: SlackCacheEntry<SlackUserEntry[]> | null = null;
+  private slackImCache: SlackCacheEntry<Map<string, SlackImEntry>> | null = null;
   private readonly polls = new Map<string, SlackPollEntry>();
   private readonly pollByMessage = new Map<string, string>();
   private abort: AbortController | null = null;
@@ -948,6 +979,404 @@ export class SlackSession extends BaseChatSession {
       this.channelCache.set(channelId, fallback);
       return fallback;
     }
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Directory search and direct chats                                       */
+  /* ----------------------------------------------------------------------- */
+
+  private parseSlackUser(raw: unknown): SlackUserEntry | null {
+    const member = asRecord(raw);
+    if (member === null) return null;
+    const id = str(member, "id");
+    if (id === null) return null;
+    if (bool(member, "deleted") === true) return null;
+    if (bool(member, "is_bot") === true || str(member, "bot_id") !== null) return null;
+    if (id === this.botUserId || id === "USLACKBOT") return null;
+    const profile = asRecord(member["profile"]);
+    const username = str(member, "name") ?? str(profile, "display_name_normalized");
+    const title =
+      str(profile, "display_name") ??
+      str(profile, "real_name") ??
+      str(member, "real_name") ??
+      username ??
+      id;
+    const email = str(profile, "email");
+    const avatarUrl =
+      str(profile, "image_192") ??
+      str(profile, "image_72") ??
+      str(profile, "image_48") ??
+      null;
+    return { id, title, username, email, avatarUrl };
+  }
+
+  private async loadSlackUsers(force = false): Promise<SlackUserEntry[]> {
+    if (
+      !force &&
+      this.slackUsersCache !== null &&
+      Date.now() - this.slackUsersCache.at < SLACK_USERS_CACHE_TTL_MS
+    ) {
+      return this.slackUsersCache.value;
+    }
+    const users: SlackUserEntry[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < SLACK_USERS_MAX_PAGES; page += 1) {
+      const result = await this.api.call<unknown>("users.list", {
+        limit: 200,
+        ...(cursor === null ? {} : { cursor }),
+      });
+      for (const raw of asArray(asRecord(result)?.["members"])) {
+        const user = this.parseSlackUser(raw);
+        if (user === null || seen.has(user.id)) continue;
+        seen.add(user.id);
+        users.push(user);
+      }
+      const next = str(asRecord(result)?.["response_metadata"], "next_cursor");
+      if (next === null || next === "") break;
+      cursor = next;
+    }
+    users.sort((left, right) => left.title.localeCompare(right.title));
+    this.slackUsersCache = { at: Date.now(), value: users };
+    return users;
+  }
+
+  private parseSlackImChannels(result: unknown): SlackImEntry[] {
+    const entries: SlackImEntry[] = [];
+    for (const raw of asArray(asRecord(result)?.["channels"])) {
+      const channel = asRecord(raw);
+      if (channel === null) continue;
+      if (channel["is_im"] === false) continue;
+      const channelId = str(channel, "id");
+      const userId = str(channel, "user");
+      if (channelId === null || userId === null) continue;
+      entries.push({ channelId, userId });
+    }
+    return entries;
+  }
+
+  private async loadSlackImMap(force = false): Promise<Map<string, SlackImEntry>> {
+    if (
+      !force &&
+      this.slackImCache !== null &&
+      Date.now() - this.slackImCache.at < SLACK_IM_CACHE_TTL_MS
+    ) {
+      return this.slackImCache.value;
+    }
+    const map = new Map<string, SlackImEntry>();
+    let cursor: string | null = null;
+    for (let page = 0; page < SLACK_IM_MAX_PAGES; page += 1) {
+      const result = await this.api.call<unknown>("conversations.list", {
+        types: "im",
+        limit: 200,
+        exclude_archived: true,
+        ...(cursor === null ? {} : { cursor }),
+      });
+      for (const entry of this.parseSlackImChannels(result)) {
+        map.set(entry.userId, entry);
+        this.channelCache.set(entry.channelId, {
+          name: entry.userId,
+          isIm: true,
+          userId: entry.userId,
+        });
+      }
+      const next = str(asRecord(result)?.["response_metadata"], "next_cursor");
+      if (next === null || next === "") break;
+      cursor = next;
+    }
+    this.slackImCache = { at: Date.now(), value: map };
+    return map;
+  }
+
+  private async loadSlackImMapBestEffort(): Promise<Map<string, SlackImEntry>> {
+    try {
+      return await this.loadSlackImMap();
+    } catch (error) {
+      rethrowIfRateLimited(error, "slack");
+      if (this.slackImCache !== null) return this.slackImCache.value;
+      this.context.logger.debug(
+        {
+          accountId: this.context.accountId,
+          source: "slack",
+          error: error instanceof Error ? error.name : "unknown",
+        },
+        "slack IM channel listing failed",
+      );
+      return new Map();
+    }
+  }
+
+  private slackContact(user: SlackUserEntry, im: SlackImEntry | undefined): DirectoryContact {
+    return makeDirectoryContact({
+      remote_id: im?.channelId ?? null,
+      user_id: user.id,
+      title: user.title,
+      username: user.username,
+      avatar_url: user.avatarUrl,
+      existing_chat: im !== undefined,
+    });
+  }
+
+  private slackUserMatches(user: SlackUserEntry, needle: string): boolean {
+    if (needle === "") return true;
+    const lowered = needle.toLowerCase();
+    return (
+      user.title.toLowerCase().includes(lowered) ||
+      (user.username ?? "").toLowerCase().includes(lowered) ||
+      (user.email ?? "").toLowerCase().includes(lowered) ||
+      user.id.toLowerCase().includes(lowered)
+    );
+  }
+
+  private async lookupSlackUserProfile(userId: string): Promise<SlackUserEntry | null> {
+    if (this.slackUsersCache !== null) {
+      const cached = this.slackUsersCache.value.find((user) => user.id === userId);
+      if (cached !== undefined) return cached;
+    }
+    try {
+      const result = await this.api.call<unknown>("users.info", { user: userId });
+      return this.parseSlackUser(asRecord(result)?.["user"]);
+    } catch (error) {
+      rethrowIfRateLimited(error, "slack");
+      return null;
+    }
+  }
+
+  override async searchDirectory(
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResult> {
+    const limit = boundedLimit(request.limit);
+    const imMap = await this.loadSlackImMapBestEffort();
+    const query = request.q.trim();
+
+    if (query === "") {
+      // Empty query: only recent/existing DM peers, never the whole workspace.
+      const contacts: DirectoryContact[] = [];
+      const entries = [...imMap.values()];
+      if (entries.length === 0) return { contacts };
+      let users: SlackUserEntry[] = [];
+      if (this.slackUsersCache !== null) {
+        users = this.slackUsersCache.value;
+      } else {
+        try {
+          users = await this.loadSlackUsers();
+        } catch (error) {
+          rethrowIfRateLimited(error, "slack");
+        }
+      }
+      const byId = new Map(users.map((user) => [user.id, user]));
+      for (const entry of entries) {
+        if (contacts.length >= limit) break;
+        const user =
+          byId.get(entry.userId) ??
+          ({
+            id: entry.userId,
+            title: entry.userId,
+            username: null,
+            email: null,
+            avatarUrl: null,
+          } satisfies SlackUserEntry);
+        contacts.push(this.slackContact(user, entry));
+      }
+      return { contacts };
+    }
+
+    let users: SlackUserEntry[] = [];
+    try {
+      users = await this.loadSlackUsers();
+    } catch (error) {
+      rethrowIfRateLimited(error, "slack");
+      if (error instanceof UpstreamError) {
+        // Missing users:read scope or user-token restriction: still return
+        // existing DM peers resolved from the IM list.
+        this.context.logger.warn(
+          {
+            accountId: this.context.accountId,
+            source: "slack",
+            code: error.upstreamCode,
+          },
+          "slack user directory unavailable; falling back to DM peers",
+        );
+      } else {
+        throw error;
+      }
+    }
+    const byId = new Map(users.map((user) => [user.id, user]));
+    for (const entry of imMap.values()) {
+      if (!byId.has(entry.userId)) {
+        byId.set(entry.userId, {
+          id: entry.userId,
+          title: entry.userId,
+          username: null,
+          email: null,
+          avatarUrl: null,
+        });
+      }
+    }
+    const contacts: DirectoryContact[] = [];
+    for (const user of byId.values()) {
+      if (contacts.length >= limit) break;
+      if (!this.slackUserMatches(user, query)) continue;
+      contacts.push(this.slackContact(user, imMap.get(user.id)));
+    }
+    // Existing DM peers first so the UI shows chats that already exist.
+    contacts.sort((left, right) =>
+      Number(right.existing_chat === true) - Number(left.existing_chat === true),
+    );
+    return { contacts: contacts.slice(0, limit) };
+  }
+
+  private async resolveSlackUserIdForDirect(
+    request: DirectChatRequest,
+    users: SlackUserEntry[],
+    imMap: Map<string, SlackImEntry>,
+  ): Promise<string | null> {
+    if (request.user_id !== undefined) return request.user_id;
+    if (request.remote_id !== undefined) {
+      for (const entry of imMap.values()) {
+        if (entry.channelId === request.remote_id) return entry.userId;
+      }
+      if (/^[UW][A-Z0-9]+$/.test(request.remote_id)) return request.remote_id;
+    }
+    if (request.username === undefined) return null;
+    const raw = request.username.trim();
+    const lowered = raw.toLowerCase().replace(/^@/, "");
+    const exact = users.find(
+      (user) =>
+        (user.username ?? "").toLowerCase() === lowered ||
+        (user.email ?? "").toLowerCase() === lowered ||
+        user.id.toLowerCase() === lowered,
+    );
+    if (exact !== undefined) return exact.id;
+    if (lowered.includes("@")) {
+      try {
+        const result = await this.api.call<unknown>("users.lookupByEmail", { email: lowered });
+        const user = this.parseSlackUser(asRecord(result)?.["user"]);
+        if (user !== null) return user.id;
+      } catch (error) {
+        rethrowIfRateLimited(error, "slack");
+        if (error instanceof UpstreamError) {
+          if (error.upstreamCode === "users_not_found" || error.upstreamCode === "user_not_found") {
+            return null;
+          }
+          throw error;
+        }
+        throw error;
+      }
+    }
+    return null;
+  }
+
+  override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    if (
+      request.phone !== undefined &&
+      request.remote_id === undefined &&
+      request.user_id === undefined &&
+      request.username === undefined
+    ) {
+      throw new UnsupportedError("slack does not support phone number lookup");
+    }
+    const imMap = await this.loadSlackImMapBestEffort();
+    let users: SlackUserEntry[] = [];
+    try {
+      users = await this.loadSlackUsers();
+    } catch (error) {
+      rethrowIfRateLimited(error, "slack");
+      if (!(error instanceof UpstreamError)) throw error;
+      // Directory scope may be missing; resolution by user id can still work.
+    }
+
+    const userId = await this.resolveSlackUserIdForDirect(request, users, imMap);
+    if (userId === null) {
+      // An existing IM channel id passed directly is already a send target.
+      if (request.remote_id !== undefined && /^D[A-Z0-9]+$/.test(request.remote_id)) {
+        const entry = [...imMap.values()].find((item) => item.channelId === request.remote_id);
+        const user = entry === undefined ? null : await this.lookupSlackUserProfile(entry.userId);
+        return {
+          chat: makeDirectChatInfo({
+            remote_id: request.remote_id,
+            title: user?.title ?? request.title ?? request.username ?? request.remote_id,
+            username: user?.username,
+            avatar_url: user?.avatarUrl,
+          }),
+          created: false,
+        };
+      }
+      if (request.phone !== undefined) {
+        throw new UnsupportedError("slack does not support phone number lookup");
+      }
+      throw new NotFoundError("slack user not found");
+    }
+
+    const profile =
+      users.find((user) => user.id === userId) ??
+      (await this.lookupSlackUserProfile(userId));
+    const existing = imMap.get(userId);
+    if (existing !== undefined) {
+      this.channelCache.set(existing.channelId, {
+        name: userId,
+        isIm: true,
+        userId,
+      });
+      return {
+        chat: makeDirectChatInfo({
+          remote_id: existing.channelId,
+          title: profile?.title ?? request.title ?? request.username ?? userId,
+          username: profile?.username,
+          avatar_url: profile?.avatarUrl,
+        }),
+        created: false,
+      };
+    }
+    if (request.remote_id !== undefined && /^D[A-Z0-9]+$/.test(request.remote_id)) {
+      return {
+        chat: makeDirectChatInfo({
+          remote_id: request.remote_id,
+          title: profile?.title ?? request.title ?? request.username ?? userId,
+          username: profile?.username,
+          avatar_url: profile?.avatarUrl,
+        }),
+        created: false,
+      };
+    }
+
+    let opened: unknown;
+    try {
+      opened = await this.api.call<unknown>("conversations.open", { users: [userId] });
+    } catch (error) {
+      rethrowIfRateLimited(error, "slack");
+      if (
+        error instanceof UpstreamError &&
+        (error.upstreamCode === "user_not_found" ||
+          error.upstreamCode === "invalid_user" ||
+          error.upstreamCode === "users_not_found" ||
+          error.status === 404)
+      ) {
+        throw new NotFoundError("slack user not found");
+      }
+      throw error;
+    }
+    const channel = asRecord(asRecord(opened)?.["channel"]);
+    const channelId = str(channel, "id");
+    if (channelId === null) throw new UpstreamError("slack", 200, "missing_channel_id");
+    // Remember the opened DM briefly so repeated resolve calls dedupe.
+    const cachedIm = this.slackImCache;
+    if (cachedIm !== null) {
+      cachedIm.value.set(userId, { channelId, userId });
+    } else {
+      const map = new Map<string, SlackImEntry>();
+      map.set(userId, { channelId, userId });
+      this.slackImCache = { at: Date.now(), value: map };
+    }
+    return {
+      chat: makeDirectChatInfo({
+        remote_id: channelId,
+        title: profile?.title ?? request.title ?? request.username ?? userId,
+        username: profile?.username,
+        avatar_url: profile?.avatarUrl,
+      }),
+      created: true,
+    };
   }
 
   override async send(request: SendRequest): Promise<SendResult> {

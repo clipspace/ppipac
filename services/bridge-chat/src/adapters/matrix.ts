@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 
-import { UpstreamError } from "../errors.js";
+import { NotFoundError, UnsupportedError, UpstreamError, rethrowIfRateLimited } from "../errors.js";
 import type {
   BridgeMessage,
   ChatKind,
   ChatRef,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   Mention,
   MediaKind,
   MuteRequest,
@@ -18,6 +23,7 @@ import {
   asArray,
   asRecord,
   asString,
+  bool,
   isoFromMs,
   nowRfc3339,
   num,
@@ -30,7 +36,7 @@ import {
   emptyPoll,
   normalizePollInput,
 } from "../polls.js";
-import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import { BaseChatSession, boundedLimit, chatRef, makeDirectChatInfo, makeDirectoryContact, type AdapterContext, type ChatAdapter } from "./base.js";
 
 const MATRIX_CLIENT_PREFIX = "/_matrix/client/v3";
 const MATRIX_MEDIA_PREFIX = "/_matrix/media/v3";
@@ -397,6 +403,9 @@ export class MatrixSession extends BaseChatSession {
   private readonly username: string | null;
   private readonly roomNames = new Map<string, string>();
   private readonly userNames = new Map<string, string>();
+  /** Direct room lookup from `m.direct` account data and is_direct member state. */
+  private readonly directRoomByUser = new Map<string, string>();
+  private readonly directUserByRoom = new Map<string, string>();
   private readonly polls = new Map<string, Poll>();
   private readonly reactionEvents = new Map<
     string,
@@ -553,6 +562,23 @@ export class MatrixSession extends BaseChatSession {
       });
     }
 
+    for (const rawAccountEvent of asArray(
+      asRecord(asRecord(sync)?.["account_data"])?.["events"],
+    )) {
+      const accountEvent = asRecord(rawAccountEvent);
+      if (str(accountEvent, "type") !== "m.direct") continue;
+      const content = asRecord(accountEvent?.["content"]);
+      if (content === null) continue;
+      for (const [userId, rawRooms] of Object.entries(content)) {
+        if (!userId.startsWith("@")) continue;
+        for (const roomId of asArray(rawRooms)) {
+          if (typeof roomId === "string" && roomId.startsWith("!")) {
+            this.recordDirectRoom(userId, roomId);
+          }
+        }
+      }
+    }
+
     const joined = asRecord(asRecord(asRecord(sync)?.["rooms"])?.["join"]);
     if (joined === null) return;
     for (const [roomId, rawRoom] of Object.entries(joined)) {
@@ -560,9 +586,21 @@ export class MatrixSession extends BaseChatSession {
       if (room === null) continue;
       for (const rawState of asArray(asRecord(room["state"])?.["events"])) {
         const stateEvent = asRecord(rawState);
-        if (str(stateEvent, "type") === "m.room.name") {
+        const stateType = str(stateEvent, "type");
+        if (stateType === "m.room.name") {
           const name = str(stateEvent, "content", "name");
           if (name !== null) this.roomNames.set(roomId, name);
+        } else if (stateType === "m.room.member") {
+          const userId = str(stateEvent, "state_key");
+          if (
+            userId !== null &&
+            userId.startsWith("@") &&
+            userId !== this.ownUserId &&
+            str(stateEvent, "content", "membership") === "join" &&
+            bool(stateEvent, "content", "is_direct") === true
+          ) {
+            this.recordDirectRoom(userId, roomId);
+          }
         }
       }
       for (const rawEvent of asArray(asRecord(room["timeline"])?.["events"])) {
@@ -840,6 +878,305 @@ export class MatrixSession extends BaseChatSession {
       this.userNames.set(userId, userId);
       return userId;
     }
+  }
+
+  private recordDirectRoom(userId: string, roomId: string): void {
+    if (!this.directRoomByUser.has(userId)) this.directRoomByUser.set(userId, roomId);
+    if (!this.directUserByRoom.has(roomId)) this.directUserByRoom.set(roomId, userId);
+  }
+
+  private async refreshDirectAccountData(): Promise<void> {
+    if (this.ownUserId === null) return;
+    try {
+      const content = await this.api.call<unknown>(
+        "GET",
+        `${MATRIX_CLIENT_PREFIX}/user/${encodeURIComponent(this.ownUserId)}/account_data/m.direct`,
+        undefined,
+        AbortSignal.timeout(5_000),
+      );
+      const record = asRecord(content);
+      if (record === null) return;
+      for (const [userId, rawRooms] of Object.entries(record)) {
+        if (!userId.startsWith("@")) continue;
+        for (const roomId of asArray(rawRooms)) {
+          if (typeof roomId === "string" && roomId.startsWith("!")) {
+            this.recordDirectRoom(userId, roomId);
+          }
+        }
+      }
+    } catch (error) {
+      rethrowIfRateLimited(error, "matrix");
+    }
+  }
+
+  private directContact(userId: string, fallbackTitle?: string | null): DirectoryContact {
+    const roomId = this.directRoomByUser.get(userId);
+    return makeDirectoryContact({
+      remote_id: roomId ?? null,
+      user_id: userId,
+      title: this.userNames.get(userId) ?? fallbackTitle ?? userId,
+      username: userId,
+      existing_chat: roomId !== undefined,
+    });
+  }
+
+  private async profileFor(userId: string): Promise<{ displayName: string | null }> {
+    const cached = this.userNames.get(userId);
+    if (cached !== undefined) return { displayName: cached };
+    try {
+      const profile = await this.api.call<unknown>(
+        "GET",
+        `${MATRIX_CLIENT_PREFIX}/profile/${encodeURIComponent(userId)}`,
+        undefined,
+        AbortSignal.timeout(5_000),
+      );
+      const name = str(profile, "displayname");
+      if (name !== null && name !== "") {
+        this.userNames.set(userId, name);
+        return { displayName: name };
+      }
+    } catch (error) {
+      rethrowIfRateLimited(error, "matrix");
+    }
+    return { displayName: null };
+  }
+
+  override async searchDirectory(
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResult> {
+    const limit = boundedLimit(request.limit);
+    const query = request.q.trim();
+    if (query === "") {
+      const contacts: DirectoryContact[] = [];
+      const entries = [...this.directRoomByUser.keys()]
+        .filter((userId) => userId !== this.ownUserId)
+        .slice(0, limit);
+      const profiles = await Promise.all(entries.map((userId) => this.profileFor(userId)));
+      for (const [index, userId] of entries.entries()) {
+        contacts.push(this.directContact(userId, profiles[index]?.displayName ?? null));
+      }
+      return { contacts };
+    }
+
+    const contacts: DirectoryContact[] = [];
+    const seen = new Set<string>();
+    const existingMatches = [...this.directRoomByUser.keys()].filter((userId) => {
+      if (userId === this.ownUserId) return false;
+      const title = this.userNames.get(userId) ?? "";
+      return (
+        title.toLowerCase().includes(query.toLowerCase()) ||
+        userId.toLowerCase().includes(query.toLowerCase())
+      );
+    });
+    const existingProfiles = await Promise.all(
+      existingMatches.slice(0, limit).map((userId) => this.profileFor(userId)),
+    );
+    for (const [index, userId] of existingMatches.entries()) {
+      if (contacts.length >= limit) break;
+      seen.add(userId);
+      contacts.push(
+        this.directContact(userId, existingProfiles[index]?.displayName ?? null),
+      );
+    }
+
+    let results: unknown[] | null = null;
+    try {
+      const response = await this.api.call<unknown>(
+        "POST",
+        `${MATRIX_CLIENT_PREFIX}/user_directory/search`,
+        { search_term: query, limit: Math.max(1, limit - contacts.length) },
+        AbortSignal.timeout(8_000),
+      );
+      results = asArray(asRecord(response)?.["results"]);
+    } catch (error) {
+      rethrowIfRateLimited(error, "matrix");
+      // User directory may be disabled by the homeserver; fall back to local
+      // direct-chat peers and cached profile names.
+      if (error instanceof UpstreamError) {
+        this.context.logger.debug(
+          {
+            accountId: this.context.accountId,
+            source: "matrix",
+            code: error.upstreamCode,
+          },
+          "matrix user directory unavailable; falling back to local results",
+        );
+      } else {
+        throw error;
+      }
+    }
+
+    if (results !== null) {
+      for (const raw of results) {
+        if (contacts.length >= limit) break;
+        const item = asRecord(raw);
+        const userId = str(item, "user_id");
+        if (userId === null || userId === this.ownUserId || seen.has(userId)) continue;
+        seen.add(userId);
+        const displayName = str(item, "display_name");
+        if (displayName !== null && displayName !== "") {
+          this.userNames.set(userId, displayName);
+        }
+        contacts.push(this.directContact(userId, displayName));
+      }
+    } else {
+      // Local fallback: match cached profile names.
+      const lowered = query.toLowerCase();
+      for (const [userId, name] of this.userNames) {
+        if (contacts.length >= limit) break;
+        if (userId === this.ownUserId || seen.has(userId)) continue;
+        if (!name.toLowerCase().includes(lowered) && !userId.toLowerCase().includes(lowered)) {
+          continue;
+        }
+        seen.add(userId);
+        contacts.push(this.directContact(userId, name));
+      }
+    }
+    return { contacts };
+  }
+
+  private async resolveMatrixUserId(request: DirectChatRequest): Promise<string | null> {
+    const isMatrixUserId = (value: string): boolean =>
+      value.startsWith("@") && value.includes(":");
+    if (request.user_id !== undefined && isMatrixUserId(request.user_id)) {
+      return request.user_id;
+    }
+    const remote = request.remote_id ?? "";
+    if (isMatrixUserId(remote)) return remote;
+    if (request.username !== undefined) {
+      const raw = request.username.trim();
+      if (isMatrixUserId(raw)) return raw;
+      const searchTerm = raw.startsWith("@") ? raw : `@${raw}`;
+      try {
+        const response = await this.api.call<unknown>(
+          "POST",
+          `${MATRIX_CLIENT_PREFIX}/user_directory/search`,
+          { search_term: searchTerm, limit: 10 },
+          AbortSignal.timeout(8_000),
+        );
+        for (const item of asArray(asRecord(response)?.["results"])) {
+          const userId = str(item, "user_id");
+          if (userId === null) continue;
+          const localpart = userId.slice(1).split(":")[0] ?? "";
+          if (
+            userId.toLowerCase() === searchTerm.toLowerCase() ||
+            localpart.toLowerCase() === raw.replace(/^@/, "").toLowerCase()
+          ) {
+            const displayName = str(item, "display_name");
+            if (displayName !== null && displayName !== "") {
+              this.userNames.set(userId, displayName);
+            }
+            return userId;
+          }
+        }
+      } catch (error) {
+        rethrowIfRateLimited(error, "matrix");
+        if (!(error instanceof UpstreamError)) throw error;
+      }
+      return null;
+    }
+    if (request.user_id !== undefined) return request.user_id;
+    return null;
+  }
+
+  override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    // Existing room id: return it directly without creating anything.
+    if (request.remote_id !== undefined && request.remote_id.startsWith("!")) {
+      const roomId = request.remote_id;
+      const peerId = this.directUserByRoom.get(roomId);
+      let peerName: string | null = null;
+      if (peerId !== undefined) peerName = (await this.profileFor(peerId)).displayName;
+      let roomName = this.roomNames.get(roomId) ?? null;
+      if (roomName === null && peerId === undefined) {
+        try {
+          const result = await this.api.call<unknown>(
+            "GET",
+            `${MATRIX_CLIENT_PREFIX}/rooms/${encodeURIComponent(roomId)}/state/m.room.name`,
+            undefined,
+            AbortSignal.timeout(8_000),
+          );
+          roomName = str(result, "name");
+        } catch (error) {
+          rethrowIfRateLimited(error, "matrix");
+        }
+      }
+      return {
+        chat: makeDirectChatInfo({
+          remote_id: roomId,
+          title: peerName ?? roomName ?? this.userNames.get(roomId) ?? request.title ?? roomId,
+          username: peerId,
+        }),
+        created: false,
+      };
+    }
+
+    if (
+      request.phone !== undefined &&
+      request.remote_id === undefined &&
+      request.user_id === undefined &&
+      request.username === undefined
+    ) {
+      throw new UnsupportedError("matrix does not support phone number lookup");
+    }
+
+    const userId = await this.resolveMatrixUserId(request);
+    if (userId === null) {
+      if (request.phone !== undefined) {
+        throw new UnsupportedError("matrix does not support phone number lookup");
+      }
+      throw new NotFoundError("matrix user not found");
+    }
+
+    const profile = await this.profileFor(userId);
+    const titleFallback = profile.displayName ?? request.title ?? userId;
+    if (!this.directRoomByUser.has(userId)) {
+      await this.refreshDirectAccountData();
+    }
+    const existingRoomId = this.directRoomByUser.get(userId);
+    if (existingRoomId !== undefined) {
+      this.recordDirectRoom(userId, existingRoomId);
+      return {
+        chat: makeDirectChatInfo({
+          remote_id: existingRoomId,
+          title:
+            profile.displayName ??
+            this.roomNames.get(existingRoomId) ??
+            request.title ??
+            userId,
+          username: userId,
+        }),
+        created: false,
+      };
+    }
+
+    let result: unknown;
+    try {
+      result = await this.api.call<unknown>(
+        "POST",
+        `${MATRIX_CLIENT_PREFIX}/createRoom`,
+        {
+          is_direct: true,
+          invite: [userId],
+          preset: "trusted_private_chat",
+        },
+        AbortSignal.timeout(8_000),
+      );
+    } catch (error) {
+      rethrowIfRateLimited(error, "matrix");
+      throw error;
+    }
+    const roomId = str(result, "room_id");
+    if (roomId === null) throw new UpstreamError("matrix", 200, "missing_room_id");
+    this.recordDirectRoom(userId, roomId);
+    this.roomNames.set(roomId, titleFallback);
+    return {
+      chat: makeDirectChatInfo({
+        remote_id: roomId,
+        title: titleFallback,
+        username: userId,
+      }),
+      created: true,
+    };
   }
 
   private async downloadAndUpload(

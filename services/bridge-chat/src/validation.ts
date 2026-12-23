@@ -1,6 +1,8 @@
-import { BadRequestError } from "./errors.js";
+import { BadRequestError, InvalidRequestError } from "./errors.js";
 import type {
   DeleteRequest,
+  DirectChatRequest,
+  DirectorySearchRequest,
   EditRequest,
   LeaveRequest,
   MediaKind,
@@ -517,6 +519,85 @@ export function parsePollCloseRequest(body: unknown): PollCloseRequest {
     remote_id: requireString(record, "remote_id", 512),
     message_remote_id: requireString(record, "message_remote_id", 512),
   };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directory search and direct chats                                         */
+/* ------------------------------------------------------------------------- */
+
+function optionalTrimmedString(
+  record: Record<string, unknown>,
+  field: string,
+  maxLength: number,
+): string | undefined {
+  const value = record[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    throw new InvalidRequestError(`${field} must be a string`);
+  }
+  if (value.length > maxLength) {
+    throw new InvalidRequestError(`${field} is too long`);
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+/** Parse `GET /accounts/:accountId/directory/search?q=&limit=`. */
+export function parseDirectorySearchQuery(query: unknown): DirectorySearchRequest {
+  const record = isRecord(query) ? query : {};
+  const rawQ = record["q"];
+  let q = "";
+  if (rawQ !== undefined && rawQ !== null) {
+    if (typeof rawQ !== "string") {
+      throw new InvalidRequestError("q must be a string");
+    }
+    if (rawQ.length > 256) {
+      throw new InvalidRequestError("q is too long");
+    }
+    q = rawQ.trim();
+  }
+  const rawLimit = record["limit"];
+  let limit = 20;
+  if (rawLimit !== undefined && rawLimit !== null && rawLimit !== "") {
+    if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+      throw new InvalidRequestError("limit must be an integer between 1 and 50");
+    }
+    limit = Number.parseInt(rawLimit, 10);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+      throw new InvalidRequestError("limit must be an integer between 1 and 50");
+    }
+  }
+  return { q, limit };
+}
+
+/** Parse `POST /accounts/:accountId/chats/direct`. */
+export function parseDirectChatRequest(body: unknown): DirectChatRequest {
+  if (!isRecord(body)) {
+    throw new InvalidRequestError("request body must be a JSON object");
+  }
+  const record = body;
+  const remoteId = optionalTrimmedString(record, "remote_id", 512);
+  const userId = optionalTrimmedString(record, "user_id", 512);
+  const username = optionalTrimmedString(record, "username", 256);
+  const phone = optionalTrimmedString(record, "phone", 64);
+  const title = optionalTrimmedString(record, "title", 512);
+  if (
+    remoteId === undefined &&
+    userId === undefined &&
+    username === undefined &&
+    phone === undefined
+  ) {
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
+  }
+  const request: DirectChatRequest = {};
+  if (remoteId !== undefined) request.remote_id = remoteId;
+  if (userId !== undefined) request.user_id = userId;
+  if (username !== undefined) request.username = username;
+  if (phone !== undefined) request.phone = phone;
+  if (title !== undefined) request.title = title;
+  return request;
 }
 
 /* ------------------------------------------------------------------------- */

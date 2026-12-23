@@ -15,6 +15,10 @@ import type {
   BridgeEventType,
   Capabilities,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResponse,
+  DirectorySearchRequest,
+  DirectorySearchResponse,
   EditRequest,
   LeaveRequest,
   MuteRequest,
@@ -397,6 +401,22 @@ export class AccountManager {
 
   async mute(accountId: string, request: MuteRequest): Promise<MuteResult> {
     return this.requireActive(accountId).session.mute(request);
+  }
+
+  async directorySearch(
+    accountId: string,
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResponse> {
+    const result = await this.requireActive(accountId).session.searchDirectory(request);
+    return { status: "ok", contacts: result.contacts };
+  }
+
+  async directChat(
+    accountId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResponse> {
+    const result = await this.requireActive(accountId).session.resolveDirectChat(request);
+    return { status: "ok", chat: result.chat, created: result.created };
   }
 
   /**

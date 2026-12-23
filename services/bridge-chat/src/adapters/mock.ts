@@ -1,8 +1,13 @@
-import { BadRequestError } from "../errors.js";
+import { BadRequestError, NotFoundError, UnsupportedError } from "../errors.js";
 import type {
   BridgeMessage,
   BridgeEventDataMap,
   ChatRef,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   MediaKind,
   MediaRef,
   MuteRequest,
@@ -20,7 +25,7 @@ import {
   normalizePollInput,
 } from "../polls.js";
 import { nowRfc3339 } from "../util.js";
-import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import { BaseChatSession, boundedLimit, chatRef, makeDirectChatInfo, makeDirectoryContact, type AdapterContext, type ChatAdapter } from "./base.js";
 
 /**
  * Deterministic in-process adapter used when MOCK_BRIDGES=1.
@@ -238,6 +243,68 @@ export class MockSession extends BaseChatSession {
 
   override async mute(request: MuteRequest): Promise<MuteResult> {
     return { applied: true, platform_mode: request.mode };
+  }
+
+  override async searchDirectory(
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResult> {
+    const limit = boundedLimit(request.limit);
+    const source = this.context.source;
+    const all: DirectoryContact[] = [
+      makeDirectoryContact({
+        remote_id: `mock-${source}-direct-alice`,
+        user_id: `mock-${source}-alice`,
+        title: "Mock Alice",
+        username: "alice",
+        existing_chat: true,
+      }),
+      makeDirectoryContact({
+        user_id: `mock-${source}-bob`,
+        title: "Mock Bob",
+        username: "bob",
+      }),
+    ];
+    const needle = request.q.trim().toLowerCase();
+    const contacts = all.filter(
+      (contact) =>
+        needle === "" ||
+        contact.title.toLowerCase().includes(needle) ||
+        (contact.username ?? "").toLowerCase().includes(needle) ||
+        (contact.user_id ?? "").toLowerCase().includes(needle),
+    );
+    return { contacts: contacts.slice(0, limit) };
+  }
+
+  override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    if (request.remote_id !== undefined) {
+      return {
+        chat: makeDirectChatInfo({
+          remote_id: request.remote_id,
+          title: request.title ?? request.username ?? "Mock Direct",
+          username: request.username,
+          phone: request.phone,
+        }),
+        created: false,
+      };
+    }
+    const raw = request.username ?? request.user_id ?? request.phone;
+    if (raw === undefined) {
+      if (request.phone !== undefined) {
+        throw new UnsupportedError("mock direct chat requires an identifier");
+      }
+      throw new NotFoundError("mock contact not found");
+    }
+    const safe = raw.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 64);
+    const remoteId = request.remote_id ?? `mock-${this.context.source}-direct-${safe}`;
+    return {
+      chat: makeDirectChatInfo({
+        remote_id: remoteId,
+        title: request.title ?? request.username ?? `Mock ${this.context.source} ${raw}`,
+        username: request.username,
+        phone: request.phone,
+      }),
+      created: true,
+    };
   }
 
   private outgoing(

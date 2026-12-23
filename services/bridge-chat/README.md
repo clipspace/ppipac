@@ -101,6 +101,8 @@ the shared-token risk and SSRF controls.
 | `POST` | `/accounts/:accountId/typing` | `{remote_id, is_typing}` | `{status:"ok"}` |
 | `POST` | `/accounts/:accountId/react` | `{remote_id, message_remote_id, emoji, remove?}` | `{status:"ok"}` |
 | `POST` | `/accounts/:accountId/vote` | `{remote_id, message_remote_id, option_ids, poll_id?}` | `{status:"ok"}` |
+| `GET` | `/accounts/:accountId/directory/search?q=&limit=` | — | `{status:"ok", contacts:[DirectoryContact]}` |
+| `POST` | `/accounts/:accountId/chats/direct` | `{remote_id?, user_id?, username?, phone?, title?}` | `{status:"ok", chat, created}` |
 | `POST` | `/accounts/:accountId/poll/close` | `{remote_id, message_remote_id}` | `{status:"ok"}` |
 | `POST` | `/accounts/:accountId/logout` | `{}` | `{status:"ok"}` |
 
@@ -204,13 +206,73 @@ Poll:
 
 `state` is `disconnected | connecting | connected | error`.
 
+### Directory search and direct chats
+
+`GET /accounts/:accountId/directory/search?q=<text>&limit=<1..50>` returns up
+to `limit` contacts (default 20, max 50; an empty `q` returns limited recent or
+existing direct peers). Each contact has:
+
+```json
+{
+  "remote_id": "send-ready chat target, when known",
+  "user_id": "platform user id",
+  "title": "Alice",
+  "username": "alice",
+  "phone": "+15551234567",
+  "avatar_url": "provider CDN URL",
+  "existing_chat": true
+}
+```
+
+`remote_id` is present only when the contact already maps to a send-ready chat
+target for the source (`remote_id` is the value the server stores and passes to
+`/send`). `user_id` is the provider user id used to create a new direct chat.
+Sources differ as follows:
+
+- **Discord**: directory search lists existing DM channels (`remote_id` =
+  channel id) and searches members of the account's guilds (up to 8 guilds,
+  8 s budget); user-mode member search that returns 403 falls back to existing
+  DMs. Direct chat resolves an existing DM or creates one with
+  `POST /users/@me/channels {recipient_id}`; `remote_id` is always the DM
+  channel id. Phone lookup is unsupported.
+- **Slack**: directory search lists users with a 60 s cache (bounded pages,
+  filters bots/deleted) and maps existing IMs from `conversations.list`
+  (`remote_id` = IM channel id). Direct chat opens a DM with
+  `conversations.open {users:[user_id]}`; `remote_id` is always the channel id.
+  Username lookup also accepts an email via `users.lookupByEmail`. Phone lookup
+  is unsupported.
+- **Matrix**: directory search calls `POST /user_directory/search` (with local
+  `m.direct`/profile fallback if disabled) and attaches an existing room from
+  `m.direct` or `is_direct` member state. Direct chat returns an existing room
+  or calls `POST /createRoom {is_direct:true, invite:[userId],
+  preset:"trusted_private_chat"}`; `remote_id` is always the room id. Phone
+  lookup is unsupported.
+- **Telegram user (MTProto)**: directory search merges cached direct dialogs
+  with `contacts.Search`; bots/groups are skipped and phone/username are
+  returned only when known. Direct chat resolves a cached dialog or resolves a
+  username/phone/user id via GramJS without sending a message; `remote_id` is
+  the numeric user id accepted by `/send`.
+- **Telegram bot**: the Bot API cannot list users or create private chats.
+  Directory search returns direct chats observed in updates since the session
+  started; direct chat succeeds only for such a known chat id (or matching
+  username) and otherwise returns `unsupported_source`.
+- `phone` lookup is only supported by Telegram user sessions; other sources
+  return `unsupported`. No message is ever sent by `/chats/direct`.
+
+`POST /accounts/:accountId/chats/direct` accepts at least one of `remote_id`,
+`user_id`, `username`, or `phone`, plus an optional `title` hint, and returns
+`{status:"ok", chat:{remote_id,title,username?,phone?,avatar_url?}, created}`.
+`created` is true when a new channel/room/chat target was resolved or created;
+no message is sent.
+
 ### Errors
 
 ```json
 { "error": { "code": "unsupported_capability", "message": "telegram bots cannot vote in native polls; only humans can" } }
 ```
 
-Codes: `unauthorized`, `bad_request`, `not_found`, `unsupported_capability`,
+Codes: `unauthorized`, `bad_request`, `invalid_request`, `not_found`,
+`unsupported_capability`, `unsupported_source`, `unsupported`, `rate_limited`,
 `bridge_unavailable`, `internal_error`.
 
 ---

@@ -13,12 +13,17 @@ import { Raw } from "telegram/events/index.js";
 import { NewMessage } from "telegram/events/index.js";
 import { StringSession } from "telegram/sessions/index.js";
 
-import { BadRequestError, UpstreamError, UnsupportedCapabilityError } from "../errors.js";
+import { BadRequestError, NotFoundError, UnsupportedError, UpstreamError, UnsupportedCapabilityError, rethrowIfRateLimited } from "../errors.js";
 import { pollUuid } from "../polls.js";
 import type {
   BridgeMessage,
   ChatKind,
   ChatRef,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   Mention,
   MediaKind,
   MediaRef,
@@ -42,7 +47,7 @@ import {
   str,
   telegramMentionIds,
 } from "../util.js";
-import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import { BaseChatSession, boundedLimit, chatRef, makeDirectChatInfo, makeDirectoryContact, type AdapterContext, type ChatAdapter } from "./base.js";
 
 /** How many dialogs and historical messages are replayed right after login. */
 const DIALOG_LIMIT = 100;
@@ -112,6 +117,19 @@ export interface TelegramUserDialog {
   unreadCount: number;
   lastMessage: unknown | null;
   lastMessageAt: string | null;
+  /** Known profile fields for direct peers; optional for test doubles. */
+  username?: string;
+  phone?: string;
+  bot?: boolean;
+}
+
+/** One human user returned by a Telegram directory lookup. */
+export interface TelegramUserLookup {
+  id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  bot?: boolean;
 }
 
 export interface TelegramUserHandlers {
@@ -160,6 +178,14 @@ export interface TelegramUserClient {
   sendCode(phone: string): Promise<{ phoneCodeHash: string }>;
   signIn(phone: string, phoneCodeHash: string, code: string): Promise<void>;
   checkPassword(password: string): Promise<void>;
+
+  /* Directory search and direct-chat lookup (MTProto user sessions). */
+  searchDirectory?(query: string, limit: number): Promise<TelegramUserLookup[]>;
+  resolveDirectoryUser?(input: {
+    id?: string;
+    username?: string;
+    phone?: string;
+  }): Promise<TelegramUserLookup | null>;
 
   /* Actions. */
   sendText(
@@ -549,6 +575,10 @@ class GramJsUserClient implements TelegramUserClient {
     return dialogs.map((dialog) => {
       const record = asRecord(dialog) ?? {};
       const lastMessage = record["message"] ?? null;
+      const entity = asRecord(record["entity"]);
+      const username = str(entity, "username");
+      const phone = str(entity, "phone");
+      const bot = bool(entity, "bot") === true;
       return {
         id: idString(record["id"]) ?? "unknown",
         title: entityTitle(record["entity"]) ?? str(record, "title") ?? str(record, "name") ?? "Telegram chat",
@@ -567,6 +597,9 @@ class GramJsUserClient implements TelegramUserClient {
           asNumber(asRecord(lastMessage)?.["date"]) === null
             ? null
             : isoFromUnix(asNumber(asRecord(lastMessage)?.["date"]) ?? undefined),
+        ...(username !== null && username !== "" ? { username } : {}),
+        ...(phone !== null && phone !== "" ? { phone } : {}),
+        ...(bot ? { bot: true } : {}),
       };
     });
   }
@@ -865,6 +898,116 @@ class GramJsUserClient implements TelegramUserClient {
     if (!Buffer.isBuffer(downloaded)) return null;
     return { ...descriptor, buffer: downloaded };
   }
+
+  private lookupFromUser(raw: unknown): TelegramUserLookup | null {
+    const user = asRecord(raw);
+    if (user === null) return null;
+    const id = idString(user["id"]);
+    if (id === null) return null;
+    if (bool(user, "bot") === true || bool(user, "deleted") === true) return null;
+    const username = str(user, "username");
+    const phone = str(user, "phone");
+    return {
+      id,
+      title: entityTitle(user) ?? id,
+      ...(username !== null && username !== "" ? { username } : {}),
+      ...(phone !== null && phone !== "" ? { phone } : {}),
+    };
+  }
+
+  private resolvedPeerUser(result: unknown): TelegramUserLookup | null {
+    const record = asRecord(result);
+    if (record === null) return null;
+    const peer = asRecord(record["peer"]);
+    const peerUserId = idString(peer?.["userId"]);
+    const users = asArray(record["users"])
+      .map((user) => this.lookupFromUser(user))
+      .filter((user): user is TelegramUserLookup => user !== null);
+    if (peerUserId !== null) {
+      const match = users.find((user) => user.id === peerUserId);
+      if (match !== undefined) return match;
+      const rawMatch = asArray(record["users"])
+        .map((user) => asRecord(user))
+        .find((user) => idString(user?.["id"]) === peerUserId);
+      if (
+        rawMatch === undefined ||
+        bool(rawMatch, "bot") === true ||
+        bool(rawMatch, "deleted") === true
+      ) {
+        return null;
+      }
+      return { id: peerUserId, title: entityTitle(rawMatch) ?? peerUserId };
+    }
+    if (peer !== null && (peer["channelId"] !== undefined || peer["chatId"] !== undefined)) {
+      return null;
+    }
+    return users[0] ?? null;
+  }
+
+  async searchDirectory(query: string, limit: number): Promise<TelegramUserLookup[]> {
+    const bounded = Math.max(1, Math.min(limit, 50));
+    const result = await this.client.invoke(
+      new Api.contacts.Search({ q: query, limit: bounded }),
+    );
+    const record = asRecord(result);
+    const users = asArray(record?.["users"])
+      .map((user) => this.lookupFromUser(user))
+      .filter((user): user is TelegramUserLookup => user !== null);
+    return users.slice(0, bounded);
+  }
+
+  async resolveDirectoryUser(input: {
+    id?: string;
+    username?: string;
+    phone?: string;
+  }): Promise<TelegramUserLookup | null> {
+    try {
+      if (input.username !== undefined) {
+        const username = input.username.trim().replace(/^@/, "");
+        if (username === "") return null;
+        const resolved = await this.client.invoke(
+          new Api.contacts.ResolveUsername({ username }),
+        );
+        return this.resolvedPeerUser(resolved);
+      }
+      if (input.phone !== undefined) {
+        const phone = input.phone.trim();
+        if (phone === "") return null;
+        const resolved = await this.client.invoke(
+          new Api.contacts.ResolvePhone({ phone }),
+        );
+        return this.resolvedPeerUser(resolved);
+      }
+      if (input.id !== undefined) {
+        const id = input.id.trim();
+        if (id === "" || !/^-?\d+$/.test(id)) return null;
+        const entity = await this.client.getEntity(id);
+        const found = this.lookupFromUser(entity);
+        if (found !== null) return found;
+        const klass = asString(asRecord(entity)?.["className"]);
+        if (klass !== null && klass !== "User") return null;
+        return { id, title: entityTitle(entity) ?? id };
+      }
+    } catch (error) {
+      rethrowIfRateLimited(error, "telegram");
+      const message =
+        asString(asRecord(error)?.["errorMessage"]) ??
+        (error instanceof Error ? error.message : "");
+      // Unknown user/phone RPC errors are a normal "not found", not a bridge
+      // failure. Other failures propagate as upstream errors.
+      const lowered = message.toLowerCase();
+      if (
+        /^[A-Z][A-Z0-9_]+/.test(message) ||
+        lowered.includes("could not find") ||
+        lowered.includes("cannot find") ||
+        lowered.includes("no user has")
+      ) {
+        return null;
+      }
+      throw new UpstreamError("telegram", null);
+    }
+    return null;
+  }
 }
 
 export const defaultTelegramUserClientFactory: TelegramUserClientFactory = (options) =>
@@ -883,6 +1026,7 @@ export class TelegramUserSession extends BaseChatSession {
   private readonly factory: TelegramUserClientFactory;
   private client: TelegramUserClient | null = null;
   private readonly chatIdsByMessage = new Map<string, string>();
+  private readonly cachedDialogs = new Map<string, TelegramUserDialog>();
 
   constructor(context: AdapterContext, options: TelegramUserAdapterOptions = {}) {
     super(context);
@@ -937,6 +1081,7 @@ export class TelegramUserSession extends BaseChatSession {
     const client = this.client;
     this.client = null;
     this.chatIdsByMessage.clear();
+    this.cachedDialogs.clear();
     if (client !== null) await client.disconnect().catch(() => undefined);
     if (this.state !== "error") this.setDisconnected();
   }
@@ -969,6 +1114,9 @@ export class TelegramUserSession extends BaseChatSession {
       return;
     }
     for (const [index, dialog] of dialogs.entries()) {
+      if (dialog.kind === "direct" && dialog.id !== this.remoteAccountId) {
+        this.cachedDialogs.set(dialog.id, dialog);
+      }
       this.context.emit("chat", {
         remote_id: dialog.id,
         title: dialog.title,
@@ -998,6 +1146,20 @@ export class TelegramUserSession extends BaseChatSession {
     raw: unknown,
   ): Promise<void> {
     this.chatIdsByMessage.set(normalized.message.remote_id, normalized.chat.remote_id);
+    if (
+      normalized.chat.kind === "direct" &&
+      normalized.chat.remote_id !== this.remoteAccountId &&
+      !this.cachedDialogs.has(normalized.chat.remote_id)
+    ) {
+      this.cachedDialogs.set(normalized.chat.remote_id, {
+        id: normalized.chat.remote_id,
+        title: normalized.chat.title,
+        kind: "direct",
+        unreadCount: 0,
+        lastMessage: null,
+        lastMessageAt: null,
+      });
+    }
     if (normalized.media !== null && this.client !== null) {
       try {
         const downloaded = await this.client.downloadMedia(raw);
@@ -1229,6 +1391,181 @@ export class TelegramUserSession extends BaseChatSession {
     throw new UnsupportedCapabilityError(
       "telegram user sessions cannot close native polls",
     );
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Directory search and direct chats                                       */
+  /* ----------------------------------------------------------------------- */
+
+  private cachedDialogContact(dialog: TelegramUserDialog): DirectoryContact {
+    return makeDirectoryContact({
+      remote_id: dialog.id,
+      user_id: dialog.id,
+      title: dialog.title,
+      username: dialog.username,
+      phone: dialog.phone,
+      existing_chat: true,
+    });
+  }
+
+  private lookupContact(
+    lookup: TelegramUserLookup,
+    existing: TelegramUserDialog | undefined,
+  ): DirectoryContact {
+    return makeDirectoryContact({
+      remote_id: lookup.id,
+      user_id: lookup.id,
+      title: existing?.title ?? lookup.title,
+      username: lookup.username ?? existing?.username,
+      phone: lookup.phone ?? existing?.phone,
+      existing_chat: existing !== undefined,
+    });
+  }
+
+  private dialogMatches(dialog: TelegramUserDialog, query: string): boolean {
+    const needle = query.toLowerCase().replace(/^@/, "");
+    const fields = [
+      dialog.id,
+      dialog.title,
+      dialog.username ?? "",
+      dialog.phone ?? "",
+    ];
+    return fields.some((field) => field.toLowerCase().includes(needle) || field.toLowerCase() === needle);
+  }
+
+  override async searchDirectory(
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResult> {
+    const client = this.requireClient();
+    const limit = boundedLimit(request.limit);
+    const query = request.q.trim();
+    const contacts: DirectoryContact[] = [];
+    const seen = new Set<string>();
+
+    if (query === "") {
+      const dialogs = [...this.cachedDialogs.values()].reverse();
+      for (const dialog of dialogs) {
+        if (contacts.length >= limit) break;
+        if (dialog.bot === true) continue;
+        if (seen.has(dialog.id)) continue;
+        seen.add(dialog.id);
+        contacts.push(this.cachedDialogContact(dialog));
+      }
+      return { contacts };
+    }
+
+    for (const dialog of this.cachedDialogs.values()) {
+      if (contacts.length >= limit) break;
+      if (dialog.bot === true || !this.dialogMatches(dialog, query)) continue;
+      seen.add(dialog.id);
+      contacts.push(this.cachedDialogContact(dialog));
+    }
+
+    if (contacts.length < limit && typeof client.searchDirectory === "function") {
+      let results: TelegramUserLookup[] = [];
+      try {
+        results = await client.searchDirectory(query, Math.max(1, limit - contacts.length));
+      } catch (error) {
+        rethrowIfRateLimited(error, "telegram");
+        if (error instanceof UpstreamError || error instanceof BadRequestError) throw error;
+        throw new UpstreamError("telegram", null);
+      }
+      for (const lookup of results) {
+        if (contacts.length >= limit) break;
+        if (lookup.id === this.remoteAccountId || lookup.bot === true) continue;
+        if (seen.has(lookup.id)) continue;
+        seen.add(lookup.id);
+        contacts.push(this.lookupContact(lookup, this.cachedDialogs.get(lookup.id)));
+      }
+    }
+    return { contacts };
+  }
+
+  private async resolveTelegramLookup(
+    client: TelegramUserClient,
+    request: DirectChatRequest,
+  ): Promise<{ lookup: TelegramUserLookup | null; cached: TelegramUserDialog | null }> {
+    const rawRemote = request.user_id ?? request.remote_id ?? null;
+    const remoteIsId = rawRemote !== null && /^-?\d+$/.test(rawRemote);
+    const cachedById =
+      rawRemote === null ? undefined : this.cachedDialogs.get(rawRemote);
+    const cachedByUsername =
+      request.username === undefined
+        ? undefined
+        : [...this.cachedDialogs.values()].find((dialog) => {
+            const lowered = request.username?.trim().replace(/^@/, "").toLowerCase();
+            return (
+              (dialog.username ?? "").toLowerCase() === lowered ||
+              dialog.title.toLowerCase() === lowered
+            );
+          });
+    const cachedByPhone =
+      request.phone === undefined
+        ? undefined
+        : [...this.cachedDialogs.values()].find(
+            (dialog) => (dialog.phone ?? "").replace(/\s+/g, "") === request.phone?.replace(/\s+/g, ""),
+          );
+    const cached = cachedById ?? cachedByUsername ?? cachedByPhone ?? null;
+
+    // Existing dialog id: no network lookup needed, and the cached entity is
+    // already what the send path resolves.
+    if (rawRemote !== null && remoteIsId && cachedById !== undefined) {
+      return { lookup: null, cached: cachedById };
+    }
+
+    if (typeof client.resolveDirectoryUser === "function") {
+      const input: { id?: string; username?: string; phone?: string } = {};
+      if (rawRemote !== null && remoteIsId) input.id = rawRemote;
+      else if (request.username !== undefined) input.username = request.username;
+      else if (rawRemote !== null && !remoteIsId) input.username = rawRemote;
+      else if (request.phone !== undefined) input.phone = request.phone;
+      if (Object.keys(input).length > 0) {
+        try {
+          const lookup = await client.resolveDirectoryUser(input);
+          if (lookup !== null) return { lookup, cached: this.cachedDialogs.get(lookup.id) ?? cached };
+          if (cached !== null) return { lookup: null, cached };
+          throw new NotFoundError("telegram user not found");
+        } catch (error) {
+          rethrowIfRateLimited(error, "telegram");
+          if (error instanceof NotFoundError) throw error;
+          if (error instanceof UpstreamError) throw error;
+          throw new UpstreamError("telegram", null);
+        }
+      }
+    }
+
+    if (cached !== null) return { lookup: null, cached };
+    if (rawRemote !== null && remoteIsId) {
+      // Without an explicit lookup seam (test doubles), a directory-provided
+      // numeric user id is already the send target.
+      return {
+        lookup: { id: rawRemote, title: request.title ?? rawRemote },
+        cached: null,
+      };
+    }
+    if (request.username !== undefined || request.phone !== undefined) {
+      throw new NotFoundError("telegram user not found");
+    }
+    throw new UnsupportedError("telegram direct chat requires a user id or username");
+  }
+
+  override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    const client = this.requireClient();
+    const { lookup, cached } = await this.resolveTelegramLookup(client, request);
+    const userId = lookup?.id ?? cached?.id ?? null;
+    if (userId === null) throw new NotFoundError("telegram user not found");
+    const existing =
+      this.cachedDialogs.get(userId) ?? (cached?.id === userId ? cached : null);
+    const title = existing?.title ?? lookup?.title ?? request.title ?? userId;
+    return {
+      chat: makeDirectChatInfo({
+        remote_id: userId,
+        title,
+        username: lookup?.username ?? existing?.username,
+        phone: lookup?.phone ?? existing?.phone,
+      }),
+      created: existing === null,
+    };
   }
 
   private requireClient(): TelegramUserClient {

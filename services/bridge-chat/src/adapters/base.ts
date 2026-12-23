@@ -7,6 +7,12 @@ import type {
   ChatRef,
   ConnectionState,
   DeleteRequest,
+  DirectChatInfo,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   EditRequest,
   LeaveRequest,
   MediaKind,
@@ -25,7 +31,7 @@ import type {
 import { CAPABILITIES } from "../types.js";
 import type { BridgeConfig } from "../config.js";
 import type { MediaClient } from "../media.js";
-import { UnsupportedCapabilityError } from "../errors.js";
+import { UnsupportedCapabilityError, UnsupportedSourceError } from "../errors.js";
 import { nowRfc3339 } from "../util.js";
 
 export type EmitFn = <T extends BridgeEventType>(
@@ -62,6 +68,10 @@ export interface ChatSession {
   closePoll(request: PollCloseRequest): Promise<void>;
   /** Apply a per-chat notification level where the source allows, else report local fallback. */
   mute(request: MuteRequest): Promise<MuteResult>;
+  /** Search the source's directory for people to start a direct chat with. */
+  searchDirectory(request: DirectorySearchRequest): Promise<DirectorySearchResult>;
+  /** Resolve or create a direct chat without sending any message. */
+  resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult>;
 }
 
 export interface ChatAdapter {
@@ -71,6 +81,74 @@ export interface ChatAdapter {
 
 export function chatRef(remoteId: string, title: string, kind: ChatKind): ChatRef {
   return { remote_id: remoteId, title, kind };
+}
+
+/** Clamp a directory limit defensively even when called outside HTTP validation. */
+export function boundedLimit(limit: number, fallback = 20): number {
+  if (!Number.isFinite(limit)) return fallback;
+  return Math.max(1, Math.min(50, Math.floor(limit)));
+}
+
+/** Build a contact object with only the fields that are actually present. */
+export function makeDirectoryContact(fields: {
+  remote_id?: string | null | undefined;
+  user_id?: string | null | undefined;
+  title: string;
+  username?: string | null | undefined;
+  phone?: string | null | undefined;
+  avatar_url?: string | null | undefined;
+  existing_chat?: boolean;
+}): DirectoryContact {
+  const contact: DirectoryContact = { title: fields.title.slice(0, 512) };
+  if (fields.remote_id !== undefined && fields.remote_id !== null && fields.remote_id !== "") {
+    contact.remote_id = fields.remote_id;
+  }
+  if (fields.user_id !== undefined && fields.user_id !== null && fields.user_id !== "") {
+    contact.user_id = fields.user_id;
+  }
+  if (fields.username !== undefined && fields.username !== null && fields.username !== "") {
+    contact.username = fields.username;
+  }
+  if (fields.phone !== undefined && fields.phone !== null && fields.phone !== "") {
+    contact.phone = fields.phone;
+  }
+  if (
+    fields.avatar_url !== undefined &&
+    fields.avatar_url !== null &&
+    fields.avatar_url !== ""
+  ) {
+    contact.avatar_url = fields.avatar_url;
+  }
+  if (fields.existing_chat === true) contact.existing_chat = true;
+  return contact;
+}
+
+/** Build a direct-chat descriptor with only the fields that are present. */
+export function makeDirectChatInfo(fields: {
+  remote_id: string;
+  title: string;
+  username?: string | null | undefined;
+  phone?: string | null | undefined;
+  avatar_url?: string | null | undefined;
+}): DirectChatInfo {
+  const chat: DirectChatInfo = {
+    remote_id: fields.remote_id,
+    title: fields.title.slice(0, 512),
+  };
+  if (fields.username !== undefined && fields.username !== null && fields.username !== "") {
+    chat.username = fields.username;
+  }
+  if (fields.phone !== undefined && fields.phone !== null && fields.phone !== "") {
+    chat.phone = fields.phone;
+  }
+  if (
+    fields.avatar_url !== undefined &&
+    fields.avatar_url !== null &&
+    fields.avatar_url !== ""
+  ) {
+    chat.avatar_url = fields.avatar_url;
+  }
+  return chat;
 }
 
 export abstract class BaseChatSession implements ChatSession {
@@ -144,6 +222,18 @@ export abstract class BaseChatSession implements ChatSession {
 
   async mute(_request: MuteRequest): Promise<MuteResult> {
     return { applied: false, reason: "unsupported_source" };
+  }
+
+  async searchDirectory(_request: DirectorySearchRequest): Promise<DirectorySearchResult> {
+    throw new UnsupportedSourceError(
+      `${this.context.source} does not support directory search`,
+    );
+  }
+
+  async resolveDirectChat(_request: DirectChatRequest): Promise<DirectChatResult> {
+    throw new UnsupportedSourceError(
+      `${this.context.source} does not support direct chats`,
+    );
   }
 
   /* ----------------------------------------------------------------------- */

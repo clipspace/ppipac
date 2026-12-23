@@ -1,9 +1,14 @@
-import { UpstreamError, UnsupportedCapabilityError } from "../errors.js";
+import { UnsupportedSourceError, UpstreamError, UnsupportedCapabilityError } from "../errors.js";
 import { pollUuid } from "../polls.js";
 import type {
   BridgeMessage,
   ChatKind,
   ChatRef,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
+  DirectorySearchRequest,
+  DirectorySearchResult,
   Mention,
   MediaKind,
   MuteRequest,
@@ -29,7 +34,7 @@ import {
   withTimeoutSignal,
 } from "../util.js";
 import { applyVote, normalizePollInput } from "../polls.js";
-import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import { BaseChatSession, boundedLimit, chatRef, makeDirectChatInfo, makeDirectoryContact, type AdapterContext, type ChatAdapter } from "./base.js";
 import {
   TelegramUserSession,
   type TelegramUserClientFactory,
@@ -359,6 +364,8 @@ export class TelegramAdapter implements ChatAdapter {
 export class TelegramSession extends BaseChatSession {
   private readonly api: TelegramApi;
   private readonly pollCache = new Map<string, PollCacheEntry>();
+  /** Direct chats observed from updates; the Bot API cannot enumerate users. */
+  private readonly recentDirectChats = new Map<string, { title: string; username: string | null }>();
   private abort: AbortController | null = null;
   private loop: Promise<void> | null = null;
   private offset = 0;
@@ -487,6 +494,14 @@ export class TelegramSession extends BaseChatSession {
     const normalized = normalizeTelegramMessage(rawMessage);
     if (normalized === null) return;
     const { chat, message, media } = normalized;
+    if (chat.kind === "direct") {
+      const username = str(rawMessage, "chat", "username");
+      this.recentDirectChats.set(chat.remote_id, { title: chat.title, username });
+      if (this.recentDirectChats.size > 200) {
+        const oldest = this.recentDirectChats.keys().next().value;
+        if (oldest !== undefined) this.recentDirectChats.delete(oldest);
+      }
+    }
 
     if (media !== null) {
       const file = await this.api.download(media.fileId).catch(() => null);
@@ -780,6 +795,80 @@ export class TelegramSession extends BaseChatSession {
   override async mute(_request: MuteRequest): Promise<MuteResult> {
     // The Bot API has no notify-settings method; the server keeps local state.
     return { applied: false, reason: "unsupported_bot_api" };
+  }
+
+  override async searchDirectory(
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResult> {
+    const limit = boundedLimit(request.limit);
+    const needle = request.q.trim().toLowerCase();
+    const entries = [...this.recentDirectChats.entries()].reverse();
+    const contacts: DirectoryContact[] = [];
+    for (const [chatId, info] of entries) {
+      if (contacts.length >= limit) break;
+      if (
+        needle !== "" &&
+        !info.title.toLowerCase().includes(needle) &&
+        !(info.username ?? "").toLowerCase().includes(needle) &&
+        !chatId.toLowerCase().includes(needle)
+      ) {
+        continue;
+      }
+      contacts.push(
+        makeDirectoryContact({
+          remote_id: chatId,
+          user_id: chatId,
+          title: info.title,
+          username: info.username,
+          existing_chat: true,
+        }),
+      );
+    }
+    return { contacts };
+  }
+
+  override async resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult> {
+    // The Bot API cannot resolve usernames, phone numbers, or arbitrary users
+    // and cannot create a private chat. Only chats already observed in updates
+    // are usable as direct targets.
+    const knownIds = [
+      request.user_id,
+      request.remote_id,
+    ].filter((value): value is string => value !== undefined);
+    for (const chatId of knownIds) {
+      const known = this.recentDirectChats.get(chatId);
+      if (known !== undefined) {
+        return {
+          chat: makeDirectChatInfo({
+            remote_id: chatId,
+            title: known.title,
+            username: known.username ?? request.username,
+          }),
+          created: false,
+        };
+      }
+    }
+    if (request.username !== undefined) {
+      const lowered = request.username.trim().replace(/^@/, "").toLowerCase();
+      for (const [chatId, info] of this.recentDirectChats) {
+        if (
+          (info.username ?? "").toLowerCase() === lowered ||
+          info.title.toLowerCase() === lowered
+        ) {
+          return {
+            chat: makeDirectChatInfo({
+              remote_id: chatId,
+              title: info.title,
+              username: info.username,
+            }),
+            created: false,
+          };
+        }
+      }
+    }
+    throw new UnsupportedSourceError(
+      "telegram bots cannot resolve or start a new direct chat",
+    );
   }
 
   private replyParams(replyTo: string | null | undefined): Record<string, unknown> {

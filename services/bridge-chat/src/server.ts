@@ -20,6 +20,8 @@ import {
 } from "./types.js";
 import {
   parseDeleteRequest,
+  parseDirectChatRequest,
+  parseDirectorySearchQuery,
   parseEditRequest,
   parseLeaveRequest,
   parseLoginQrStartRequest,
@@ -267,6 +269,24 @@ export function buildServer(
       const accountId = requireUuid(request.params.accountId, "accountId");
       await manager.closePoll(accountId, parsePollCloseRequest(request.body));
       await reply.send({ status: "ok" });
+    },
+  );
+
+  app.get<{ Params: AccountParams }>(
+    "/accounts/:accountId/directory/search",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const query = parseDirectorySearchQuery(request.query);
+      return manager.directorySearch(accountId, query);
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/chats/direct",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseDirectChatRequest(request.body);
+      return manager.directChat(accountId, body);
     },
   );
 
