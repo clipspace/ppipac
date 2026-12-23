@@ -253,6 +253,20 @@ describe("reaction chip geometry and pulse registry", () => {
     }
   });
 
+  it("keeps the newest chip rect when an older chip instance unmounts", () => {
+    const ownerA = {};
+    const ownerB = {};
+    const rectA = { x: 1, y: 2, width: 30, height: 20 };
+    const rectB = { x: 50, y: 60, width: 30, height: 20 };
+    rememberReactionChipRect("m1", "❤️", rectA, ownerA);
+    rememberReactionChipRect("m1", "❤️", rectB, ownerB);
+    expect(reactionChipRect("m1", "❤️")).toEqual(rectB);
+    forgetReactionChipRect("m1", "❤️", ownerA);
+    expect(reactionChipRect("m1", "❤️")).toEqual(rectB);
+    forgetReactionChipRect("m1", "❤️", ownerB);
+    expect(reactionChipRect("m1", "❤️")).toBeNull();
+  });
+
   it("pulses all handlers for one chip only", () => {
     const first = vi.fn();
     const second = vi.fn();

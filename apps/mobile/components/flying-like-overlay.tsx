@@ -19,6 +19,7 @@ import {
   defaultFlyingLikeTarget,
   FLYING_LIKE_APPEAR_MS,
   FLYING_LIKE_ARRIVE_MS,
+  FLYING_LIKE_MAX_CONCURRENT,
   FLYING_LIKE_MS,
   FLYING_LIKE_SIZE,
   FLYING_LIKE_TAIL_MS,
@@ -305,6 +306,7 @@ function FlightGlyph({
   return (
     <Animated.View
       accessible={false}
+      accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={[
         styles.glyph,
@@ -313,6 +315,7 @@ function FlightGlyph({
       ]}
     >
       <Text
+        accessible={false}
         allowFontScaling={false}
         style={[
           styles.emoji,
@@ -346,6 +349,8 @@ export function FlyingLikeOverlay({
   } | null>(null);
   const nextId = useRef(0);
   const [flights, setFlights] = useState<LiveFlight[]>([]);
+  const flightsRef = useRef<LiveFlight[]>([]);
+  const arrivedIdsRef = useRef<Set<number>>(new Set());
 
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -387,21 +392,38 @@ export function FlyingLikeOverlay({
       durationMs: normalizeFlyingLikeDuration(request.duration),
       onArrive: request.onArrive,
     };
-    setFlights((current) => appendFlyingLike(current, flight));
+    const current = flightsRef.current;
+    const next = appendFlyingLike(current, flight);
+    const evicted =
+      current.length >= FLYING_LIKE_MAX_CONCURRENT ? current[0] : undefined;
+    flightsRef.current = next;
+    setFlights(next);
+    if (evicted) {
+      // An evicted flight will never reach its Reanimated callback; still
+      // pulse its target once so rapid taps never swallow the landing cue.
+      if (!arrivedIdsRef.current.has(evicted.id)) {
+        arrivedIdsRef.current.add(evicted.id);
+        evicted.onArrive?.();
+      }
+    }
   }, []);
 
   useEffect(() => subscribeFlyingLikes(handleRequest), [handleRequest]);
 
   useEffect(() => {
-    if (reducedMotion) setFlights([]);
+    if (!reducedMotion) return;
+    flightsRef.current = [];
+    arrivedIdsRef.current.clear();
+    setFlights([]);
   }, [reducedMotion]);
 
   const dismiss = useCallback((id: number) => {
-    setFlights((current) =>
-      current.some((flight) => flight.id === id)
-        ? current.filter((flight) => flight.id !== id)
-        : current,
-    );
+    arrivedIdsRef.current.delete(id);
+    const current = flightsRef.current;
+    if (!current.some((flight) => flight.id === id)) return;
+    const next = current.filter((flight) => flight.id !== id);
+    flightsRef.current = next;
+    setFlights(next);
   }, []);
 
   return (
@@ -410,6 +432,7 @@ export function FlyingLikeOverlay({
       onLayout={onLayout}
       pointerEvents="none"
       accessible={false}
+      accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={StyleSheet.absoluteFill}
     >
@@ -421,7 +444,11 @@ export function FlyingLikeOverlay({
           to={flight.to}
           durationMs={flight.durationMs}
           size={size}
-          onArrive={flight.onArrive}
+          onArrive={() => {
+            if (arrivedIdsRef.current.has(flight.id)) return;
+            arrivedIdsRef.current.add(flight.id);
+            flight.onArrive?.();
+          }}
           onDone={() => dismiss(flight.id)}
         />
       ))}

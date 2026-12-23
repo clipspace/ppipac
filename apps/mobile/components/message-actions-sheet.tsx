@@ -41,6 +41,8 @@ import {
 import {
   centerOfFlyingLikeRect,
   fireFlyingLike,
+  flyingLikeDistance,
+  FLYING_LIKE_MIN_DISTANCE,
   pulseReactionChip,
   reactionChipRect,
 } from "@/lib/flying-like";
@@ -446,6 +448,10 @@ export function MessageActionsSheet({
         const corner = anchorFromRect(pending.anchor, pending.side);
         const to = chip ? centerOfFlyingLikeRect(chip) : corner;
         const origin = chip ? corner : centerOfFlyingLikeRect(pending.anchor);
+        if (flyingLikeDistance(origin, to) < FLYING_LIKE_MIN_DISTANCE) {
+          pulseReactionChip(pending.messageId, emojiKey);
+          return;
+        }
         const reached = fireFlyingLike({
           from: origin,
           to,

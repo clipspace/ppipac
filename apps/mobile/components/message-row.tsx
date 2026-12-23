@@ -755,12 +755,21 @@ function ReactionChip({
   const chipRef = useRef<ComponentRef<typeof View>>(null);
   const ownerRef = useRef({ messageId, emojiKey });
   ownerRef.current = { messageId, emojiKey };
+  /** Identifies this chip instance in the shared rect registry. */
+  const rectOwner = useRef<object>({}).current;
+  const aliveRef = useRef(true);
+  const measureGenerationRef = useRef(0);
   const measureChip = useCallback(() => {
     if (!messageId || !emojiKey) return;
     const ownerId = messageId;
     const ownerKey = emojiKey;
+    measureGenerationRef.current += 1;
+    const generation = measureGenerationRef.current;
     measureViewInWindow(chipRef.current, (rect) => {
       if (!rect) return;
+      if (!aliveRef.current || measureGenerationRef.current !== generation) {
+        return;
+      }
       // Ignore a late measure from a recycled row's previous message.
       if (
         ownerRef.current.messageId !== ownerId ||
@@ -768,9 +777,9 @@ function ReactionChip({
       ) {
         return;
       }
-      rememberReactionChipRect(ownerId, ownerKey, rect);
+      rememberReactionChipRect(ownerId, ownerKey, rect, rectOwner);
     });
-  }, [emojiKey, messageId]);
+  }, [emojiKey, messageId, rectOwner]);
   useEffect(() => {
     if (!pop || reduced) {
       scale.value = 1;
@@ -794,14 +803,18 @@ function ReactionChip({
   // Report the chip's window rect whenever it mounts or its contents change
   // (count/mine), so a flying heart aimed at this chip can land on it.
   useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      measureGenerationRef.current += 1;
+      if (messageId && emojiKey) {
+        forgetReactionChipRect(messageId, emojiKey, rectOwner);
+      }
+    };
+  }, [emojiKey, messageId, rectOwner]);
+  useEffect(() => {
     measureChip();
   }, [count, glyph, measureChip, mine]);
-  useEffect(() => {
-    if (!messageId || !emojiKey) return;
-    return () => {
-      forgetReactionChipRect(messageId, emojiKey);
-    };
-  }, [emojiKey, messageId]);
   // The overlay calls this when a flying heart reaches the chip.
   useEffect(() => {
     if (!messageId || !emojiKey) return;

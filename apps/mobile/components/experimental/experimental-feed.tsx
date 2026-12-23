@@ -702,17 +702,14 @@ function FeedPostCard({
   const likeButtonRef = useRef<ComponentRef<typeof View>>(null);
   const mediaRef = useRef<ComponentRef<typeof View>>(null);
   const pulseHeartNow = useCallback(() => {
-    if (reducedMotion) {
-      cancelAnimation(heartScale);
-      heartScale.value = 1;
-      return;
-    }
+    // Reduced motion still keeps the short landing pulse: it replaces the
+    // flight, so the like tap never goes unacknowledged.
     cancelAnimation(heartScale);
     heartScale.value = withSequence(
       withTiming(1.26, { duration: motion.duration.press }),
       withSpring(1, motion.spring.press),
     );
-  }, [heartScale, reducedMotion]);
+  }, [heartScale]);
   const pulseForPost = useCallback(
     (targetKey: string) => {
       if (!mountedRef.current || activeKeyRef.current !== targetKey) return;
@@ -2321,10 +2318,12 @@ export function ExperimentalFeedView({
     const key = feedPostKey(post);
     const targets = cardTargetsRef.current.get(key);
     if (!targets || !targets.likeButton) return;
+    const stillCurrent = () => cardTargetsRef.current.get(key) === targets;
     measureViewInWindow(targets.likeButton, (buttonRect) => {
-      if (!buttonRect) return;
+      if (!buttonRect || !stillCurrent()) return;
       const to = centerOfFlyingLikeRect(buttonRect);
       const launch = (origin: FlyingLikePoint | null) => {
+        if (!stillCurrent()) return;
         if (
           !origin ||
           flyingLikeDistance(origin, to) < FLYING_LIKE_MIN_DISTANCE
@@ -2341,6 +2340,7 @@ export function ExperimentalFeedView({
         if (!reached) targets.pulse();
       };
       measureViewInWindow(targets.media, (mediaRect) => {
+        if (!stillCurrent()) return;
         launch(
           mediaRect
             ? centerOfFlyingLikeRect(mediaRect)

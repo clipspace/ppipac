@@ -387,7 +387,10 @@ export function fireFlyingLike(request: FlyingLikeRequest): number {
 }
 
 /** Window rects of reaction chips, keyed by message + emoji, for sheet flights. */
-const chipRects = new Map<string, FlyingLikeRect>();
+const chipRects = new Map<string, Map<object, FlyingLikeRect>>();
+
+/** Key used when a caller does not identify the chip instance that measured. */
+const DEFAULT_RECT_OWNER: object = {};
 
 function chipKey(messageId: string, emojiKey: string): string {
   return `${messageId}\u0000${emojiKey}`;
@@ -409,10 +412,19 @@ export function rememberReactionChipRect(
   messageId: string,
   emojiKey: string,
   rect: FlyingLikeRect | null | undefined,
+  owner: object = DEFAULT_RECT_OWNER,
 ): void {
   if (!messageId || !emojiKey || !isValidFlyingLikeRect(rect)) return;
   const copy = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-  chipRects.set(chipKey(messageId, emojiKey), copy);
+  const key = chipKey(messageId, emojiKey);
+  let owners = chipRects.get(key);
+  if (!owners) {
+    owners = new Map();
+    chipRects.set(key, owners);
+  }
+  // Re-insert so this owner's rect becomes the latest one for the key.
+  owners.delete(owner);
+  owners.set(owner, copy);
   for (const listener of [...chipRectListeners]) {
     listener(messageId, emojiKey, { ...copy });
   }
@@ -421,8 +433,13 @@ export function rememberReactionChipRect(
 export function forgetReactionChipRect(
   messageId: string,
   emojiKey: string,
+  owner: object = DEFAULT_RECT_OWNER,
 ): void {
-  chipRects.delete(chipKey(messageId, emojiKey));
+  const key = chipKey(messageId, emojiKey);
+  const owners = chipRects.get(key);
+  if (!owners) return;
+  owners.delete(owner);
+  if (owners.size === 0) chipRects.delete(key);
 }
 
 export function forgetReactionChipRects(messageId: string): void {
@@ -436,8 +453,11 @@ export function reactionChipRect(
   messageId: string,
   emojiKey: string,
 ): FlyingLikeRect | null {
-  const rect = chipRects.get(chipKey(messageId, emojiKey));
-  return rect ? { ...rect } : null;
+  const owners = chipRects.get(chipKey(messageId, emojiKey));
+  if (!owners || owners.size === 0) return null;
+  let latest: FlyingLikeRect | null = null;
+  for (const rect of owners.values()) latest = rect;
+  return latest ? { ...latest } : null;
 }
 
 /** Landing pulses for chips, keyed by message + emoji. */
