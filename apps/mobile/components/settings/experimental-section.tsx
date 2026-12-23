@@ -14,6 +14,7 @@ import {
 import { FEED_DOWNLOAD_POLICIES } from "@/lib/device-prefs";
 import { instagramFeatureGate } from "@/lib/experimental-instagram";
 import { clearFeedCache } from "@/lib/feed-cache";
+import { clearFeedMediaCache } from "@/lib/feed-media-store";
 import { useI18n } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { colors, radius, space } from "@/lib/theme";
@@ -86,8 +87,9 @@ export function ExperimentalSection() {
   ];
 
   const clearCache = async () => {
-    const ok = await clearFeedCache();
-    setCacheStatus(ok ? "done" : "failed");
+    const cacheOk = await clearFeedCache();
+    const mediaOk = await clearFeedMediaCache();
+    setCacheStatus(cacheOk && mediaOk ? "done" : "failed");
   };
 
   const showAccountNotice =

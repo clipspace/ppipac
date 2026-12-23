@@ -90,7 +90,7 @@ export default function ExperimentalFeedScreen() {
   }
 
   return (
-    <TabSwipe current="experimental">
+    <TabSwipe current="experimental" swipeEnabled={false}>
       <Screen edges={["top"]}>
         <View style={styles.header}>
         <IconButton icon="back" label={t("common.back")} onPress={goBack} />

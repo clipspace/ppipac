@@ -570,6 +570,9 @@ export interface InstagramFeedItem {
   like_count: number;
   comment_count: number;
   media: InstagramFeedMedia[];
+  /** Optional public fields; older servers omit them. */
+  shortcode?: string | null;
+  permalink?: string | null;
 }
 
 export interface InstagramReelItem {
@@ -584,6 +587,10 @@ export interface InstagramReelItem {
   width: number | null;
   height: number | null;
   duration_ms: number | null;
+  /** Optional public fields; older bridges omit them. */
+  shortcode?: string | null;
+  permalink?: string | null;
+  media_id?: string | null;
 }
 
 export interface InstagramFeedPage {
@@ -594,4 +601,10 @@ export interface InstagramFeedPage {
 export interface InstagramReelsPage {
   items: InstagramReelItem[];
   next_cursor: string | null;
+}
+
+export interface InstagramMediaLikeResult {
+  status: "ok";
+  mediaId: string;
+  liked: boolean;
 }

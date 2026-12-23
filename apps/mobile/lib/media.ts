@@ -441,7 +441,11 @@ export async function purgeMediaCache(): Promise<void> {
   if (Platform.OS === "web") return;
   const root = FileSystem.cacheDirectory;
   if (!root) return;
-  for (const dir of [`${root}${MEDIA_CACHE_DIR}`, `${root}${ONE_SHOT_CACHE_DIR}`]) {
+  for (const dir of [
+    `${root}${MEDIA_CACHE_DIR}`,
+    `${root}${ONE_SHOT_CACHE_DIR}`,
+    `${root}ppipac-feed/`,
+  ]) {
     try {
       await FileSystem.deleteAsync(dir, { idempotent: true });
     } catch {

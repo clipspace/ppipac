@@ -2,15 +2,18 @@
  * Experimental mixed feed view: Instagram (first real source) and the TikTok
  * stub share one FlashList, one cache path and one mixing algorithm.
  *
- * Read-only for now: likes, sending, gestures and downloads arrive in later
- * phases. Video opens in the existing FullscreenVideo (shared playback
- * arbiter), so only one clip can ever play across the app.
+ * Actions: like/unlike with optimistic updates and local overrides, send the
+ * post link to a chat, save media to the phone, open in Instagram and hide a
+ * post. Gestures: swipe right likes, swipe left advances to the next card,
+ * double-tap media likes, long-press opens the post action sheet. Every
+ * action is also an always-visible accessibility button on the card.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -22,12 +25,30 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { Image } from "expo-image";
-import { FlashList, useRecyclingState } from "@shopify/flash-list";
+import {
+  FlashList,
+  useRecyclingState,
+  type FlashListRef,
+} from "@shopify/flash-list";
 import { useIsFocused, useRouter } from "expo-router";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { useReducedMotion } from "react-native-reanimated";
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from "react-native-gesture-handler";
+import Animated, {
+  runOnJS,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { PostActionsSheet, type PostActionItem } from "@/components/feed/post-actions-sheet";
+import { SendToChatSheet } from "@/components/feed/send-to-chat-sheet";
 import { FullscreenVideo } from "@/components/video-player";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
@@ -35,6 +56,26 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Segmented } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { api } from "@/lib/api";
+import type { FeedDownloadPolicy } from "@/lib/device-prefs";
+import {
+  applyLikeIntent,
+  beginLikeRequest,
+  classifyFeedActionError,
+  createLikeRequestState,
+  effectiveLikeState,
+  feedActionErrorKey,
+  feedLikeMediaId,
+  feedPermalink,
+  feedSendText,
+  isRetryableFeedActionError,
+  putFeedLikeOverride,
+  settleLikeRequest,
+  type FeedLikeMap,
+  type FeedLikeOverride,
+  type LikeRequestOutcome,
+  type LikeRequestState,
+} from "@/lib/feed-actions";
 import {
   feedMediaAspect,
   feedPlatformLabelKey,
@@ -59,16 +100,37 @@ import {
 import {
   getFeedCacheGeneration,
   readFeedFeedbackState,
+  readFeedLikes,
   subscribeFeedCacheCleared,
   writeFeedFeedbackState,
+  writeFeedLikes,
 } from "@/lib/feed-cache";
+import {
+  FEED_DOUBLE_TAP_WINDOW_MS,
+  FEED_SWIPE_ACTIVE_X,
+  FEED_SWIPE_FAIL_Y,
+  FEED_SWIPE_LIKE_DISTANCE,
+  FEED_SWIPE_SKIP_DISTANCE,
+  FEED_TAP_OPEN_DELAY_MS,
+  feedSwipeStrength,
+  resolveFeedSwipe,
+} from "@/lib/feed-gestures";
+import {
+  prefetchFeedPostMedia,
+  saveFeedPostMedia,
+  useFeedMediaUri,
+} from "@/lib/feed-media-store";
+import { shouldCacheFeedMedia } from "@/lib/feed-media-cache";
 import {
   createFeedSessionSeed,
   mergeRefreshedMix,
   mixFeedPosts,
   type FeedMode,
 } from "@/lib/feed-mix";
+import { createDoubleTapDetector } from "@/lib/double-tap";
 import { formatDuration, initials } from "@/lib/format";
+import { tapLight, tapMedium, success, warn } from "@/lib/haptics";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { motion } from "@/lib/motion";
@@ -80,6 +142,8 @@ import {
   space,
   type as scale,
 } from "@/lib/theme";
+import type { UpdateNetwork } from "@/lib/update-network";
+import { useNetworkSnapshot } from "@/lib/use-auto-download";
 
 interface FeedViewerSelection {
   post: FeedPost;
@@ -93,6 +157,75 @@ interface FeedViewToken {
 
 const IMPRESSION_VIEW_MS = 2000;
 const FEED_VIEWABILITY = { itemVisiblePercentThreshold: 50 };
+const ACTION_TOAST_MS = 3500;
+const ACTION_ERROR_TOAST_MS = 6500;
+
+interface FeedToast {
+  message: string;
+  tone: "ok" | "error" | "plain";
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+function useFeedMediaPress({
+  onOpen,
+  onLike,
+  onLongPress,
+}: {
+  onOpen: () => void;
+  onLike: () => void;
+  onLongPress: () => void;
+}): {
+  onPress: () => void;
+  onPressIn: () => void;
+  onLongPress: () => void;
+} {
+  const detectorRef = useRef(createDoubleTapDetector(FEED_DOUBLE_TAP_WINDOW_MS));
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const consumedRef = useRef(false);
+  const callbacksRef = useRef({ onOpen, onLike, onLongPress });
+  callbacksRef.current = { onOpen, onLike, onLongPress };
+
+  const cancelPending = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelPending(), [cancelPending]);
+
+  const onPressIn = useCallback(() => {
+    consumedRef.current = false;
+  }, []);
+
+  const onPress = useCallback(() => {
+    if (consumedRef.current) {
+      consumedRef.current = false;
+      detectorRef.current.reset();
+      return;
+    }
+    if (detectorRef.current.register(Date.now())) {
+      cancelPending();
+      callbacksRef.current.onLike();
+      return;
+    }
+    cancelPending();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      callbacksRef.current.onOpen();
+    }, FEED_TAP_OPEN_DELAY_MS);
+  }, [cancelPending]);
+
+  const handleLongPress = useCallback(() => {
+    consumedRef.current = true;
+    cancelPending();
+    detectorRef.current.reset();
+    callbacksRef.current.onLongPress();
+  }, [cancelPending]);
+
+  return { onPress, onPressIn, onLongPress: handleLongPress };
+}
 
 function mediaAccessibilityLabel(
   post: FeedPost,
@@ -121,10 +254,29 @@ function mediaAccessibilityLabel(
   });
 }
 
-function MediaArtwork({ media }: { media: FeedPostMedia }) {
+function MediaArtwork({
+  media,
+  downloadPolicy,
+  network,
+  visible,
+}: {
+  media: FeedPostMedia;
+  downloadPolicy: FeedDownloadPolicy;
+  network: UpdateNetwork;
+  visible: boolean;
+}) {
   const reducedMotion = useReducedMotion();
   const isVideo = media.kind === "video";
-  const posterUri = media.url;
+  const autoCache =
+    visible &&
+    shouldCacheFeedMedia({
+      policy: downloadPolicy,
+      network,
+      kind: "photo",
+      visible,
+    });
+  const localUri = useFeedMediaUri(media.url, "photo", { autoCache });
+  const posterUri = localUri ?? media.url;
   const duration = isVideo ? formatDuration(media.durationMs) : "";
 
   if (!posterUri) {
@@ -179,17 +331,41 @@ function SingleMedia({
   post,
   media,
   cardWidth,
+  visible,
+  downloadPolicy,
+  network,
   onOpenMedia,
+  onOpenActions,
+  onLike,
 }: {
   post: FeedPost;
   media: FeedPostMedia;
   cardWidth: number;
+  visible: boolean;
+  downloadPolicy: FeedDownloadPolicy;
+  network: UpdateNetwork;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
+  onOpenActions: (post: FeedPost) => void;
+  onLike: (post: FeedPost, desired: boolean) => void;
 }) {
   const aspect = feedMediaAspect(media);
+  const press = useFeedMediaPress({
+    onOpen: () => onOpenMedia(post, media),
+    onLike: () => {
+      tapMedium();
+      onLike(post, true);
+    },
+    onLongPress: () => {
+      tapMedium();
+      onOpenActions(post);
+    },
+  });
   return (
     <Pressable
-      onPress={() => onOpenMedia(post, media)}
+      onPress={press.onPress}
+      onPressIn={press.onPressIn}
+      onLongPress={press.onLongPress}
+      delayLongPress={350}
       accessibilityRole="button"
       accessibilityLabel={mediaAccessibilityLabel(post, media, 0, 1)}
       accessibilityHint={translateCurrent("a11y.opensFullScreen")}
@@ -199,7 +375,12 @@ function SingleMedia({
         pressed ? styles.mediaPressed : null,
       ]}
     >
-      <MediaArtwork media={media} />
+      <MediaArtwork
+        media={media}
+        downloadPolicy={downloadPolicy}
+        network={network}
+        visible={visible}
+      />
     </Pressable>
   );
 }
@@ -208,16 +389,42 @@ function MediaCarousel({
   post,
   media,
   cardWidth,
+  visible,
+  downloadPolicy,
+  network,
   onOpenMedia,
+  onOpenActions,
+  onLike,
 }: {
   post: FeedPost;
   media: readonly FeedPostMedia[];
   cardWidth: number;
+  visible: boolean;
+  downloadPolicy: FeedDownloadPolicy;
+  network: UpdateNetwork;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
+  onOpenActions: (post: FeedPost) => void;
+  onLike: (post: FeedPost, desired: boolean) => void;
 }) {
   const key = feedPostKey(post);
   const [page, setPage] = useRecyclingState(0, [key]);
   const first = media[0];
+  const activeMediaRef = useRef<FeedPostMedia | null>(first ?? null);
+  activeMediaRef.current = first ?? null;
+  const press = useFeedMediaPress({
+    onOpen: () => {
+      const current = activeMediaRef.current;
+      if (current) onOpenMedia(post, current);
+    },
+    onLike: () => {
+      tapMedium();
+      onLike(post, true);
+    },
+    onLongPress: () => {
+      tapMedium();
+      onOpenActions(post);
+    },
+  });
   if (!first) return null;
 
   const count = media.length;
@@ -225,8 +432,6 @@ function MediaCarousel({
     1,
     Math.round(cardWidth / feedMediaAspect(first)),
   );
-  const safePage = Math.min(page, count - 1);
-
   const handleScroll = (
     event: NativeSyntheticEvent<NativeScrollEvent>,
   ): void => {
@@ -237,6 +442,8 @@ function MediaCarousel({
     );
     setPage((current) => (current === next ? current : next));
   };
+  const safePage = Math.min(page, count - 1);
+  activeMediaRef.current = media[safePage] ?? first;
 
   return (
     <View
@@ -258,7 +465,10 @@ function MediaCarousel({
         {media.map((entry, index) => (
           <Pressable
             key={entry.id}
-            onPress={() => onOpenMedia(post, entry)}
+            onPress={press.onPress}
+            onPressIn={press.onPressIn}
+            onLongPress={press.onLongPress}
+            delayLongPress={350}
             accessibilityRole="button"
             accessibilityLabel={mediaAccessibilityLabel(
               post,
@@ -273,7 +483,12 @@ function MediaCarousel({
               pressed ? styles.mediaPressed : null,
             ]}
           >
-            <MediaArtwork media={entry} />
+            <MediaArtwork
+              media={entry}
+              downloadPolicy={downloadPolicy}
+              network={network}
+              visible={visible}
+            />
           </Pressable>
         ))}
       </ScrollView>
@@ -307,11 +522,33 @@ function MediaCarousel({
 function FeedPostCard({
   post,
   cardWidth,
+  visible,
+  downloadPolicy,
+  network,
+  likeOverride,
+  likeSupported,
+  saving,
   onOpenMedia,
+  onLike,
+  onOpenActions,
+  onSend,
+  onSave,
+  onSkip,
 }: {
   post: FeedPost;
   cardWidth: number;
+  visible: boolean;
+  downloadPolicy: FeedDownloadPolicy;
+  network: UpdateNetwork;
+  likeOverride?: FeedLikeOverride;
+  likeSupported: boolean;
+  saving: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
+  onLike: (post: FeedPost, desired: boolean) => void;
+  onOpenActions: (post: FeedPost) => void;
+  onSend: (post: FeedPost) => void;
+  onSave: (post: FeedPost) => void;
+  onSkip: (post: FeedPost) => void;
 }) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
@@ -327,118 +564,385 @@ function FeedPostCard({
   const authorName = post.author.displayName || post.author.username;
   const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = post.media[0];
-  const likes = compactInstagramCount(post.likeCount ?? 0);
+  const likeView = effectiveLikeState(post.likeCount, likeOverride);
+  const liked = likeView.liked;
+  const likes = compactInstagramCount(likeView.likeCount);
   const comments = compactInstagramCount(post.commentCount ?? 0);
   const commentWord =
     post.commentCount === 1
       ? t("experimental.feed.commentOne")
       : t("experimental.feed.commentMany");
 
+  useEffect(() => {
+    if (!visible) return;
+    prefetchFeedPostMedia(post, {
+      policy: downloadPolicy,
+      network,
+      visible: true,
+    });
+  }, [downloadPolicy, network, post, visible]);
+
+  const heartScale = useSharedValue(1);
+  useEffect(() => {
+    if (!liked) return;
+    heartScale.value = reducedMotion
+      ? 1
+      : withSequence(
+          withTiming(1.26, { duration: motion.duration.press }),
+          withSpring(1, motion.spring.press),
+        );
+  }, [heartScale, liked, reducedMotion]);
+  const heartStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: heartScale.value }],
+  }));
+
+  const swipedAtRef = useRef(0);
+  const callbacksRef = useRef({ post, onLike, onSkip });
+  callbacksRef.current = { post, onLike, onSkip };
+  const translateX = useSharedValue(0);
+  const likeIndicator = useSharedValue(0);
+  const skipIndicator = useSharedValue(0);
+  const swipeEnabled = post.media.length <= 1;
+  const handleSwipeLike = useCallback(() => {
+    swipedAtRef.current = Date.now();
+    tapMedium();
+    const current = callbacksRef.current;
+    current.onLike(current.post, true);
+  }, []);
+  const handleSwipeSkip = useCallback(() => {
+    swipedAtRef.current = Date.now();
+    tapLight();
+    const current = callbacksRef.current;
+    current.onSkip(current.post);
+  }, []);
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(swipeEnabled)
+        .activeOffsetX([-FEED_SWIPE_ACTIVE_X, FEED_SWIPE_ACTIVE_X])
+        .failOffsetY([-FEED_SWIPE_FAIL_Y, FEED_SWIPE_FAIL_Y])
+        .onUpdate((event) => {
+          "worklet";
+          translateX.value = reducedMotion ? 0 : event.translationX;
+          likeIndicator.value =
+            event.translationX > 0
+              ? feedSwipeStrength(event.translationX, FEED_SWIPE_LIKE_DISTANCE)
+              : 0;
+          skipIndicator.value =
+            event.translationX < 0
+              ? feedSwipeStrength(event.translationX, FEED_SWIPE_SKIP_DISTANCE)
+              : 0;
+        })
+        .onEnd((event) => {
+          "worklet";
+          const intent = resolveFeedSwipe({
+            translationX: event.translationX,
+            translationY: event.translationY,
+            velocityX: event.velocityX,
+            velocityY: event.velocityY,
+          });
+          translateX.value = reducedMotion ? 0 : withSpring(0, motion.spring.snap);
+          likeIndicator.value = withTiming(0, {
+            duration: motion.duration.quick,
+          });
+          skipIndicator.value = withTiming(0, {
+            duration: motion.duration.quick,
+          });
+          if (intent === "like") runOnJS(handleSwipeLike)();
+          else if (intent === "skip") runOnJS(handleSwipeSkip)();
+        })
+        .onFinalize((_event, accepted) => {
+          "worklet";
+          if (!accepted) {
+            translateX.value = reducedMotion
+              ? 0
+              : withSpring(0, motion.spring.snap);
+            likeIndicator.value = withTiming(0, {
+              duration: motion.duration.quick,
+            });
+            skipIndicator.value = withTiming(0, {
+              duration: motion.duration.quick,
+            });
+          }
+        }),
+    [
+      handleSwipeLike,
+      handleSwipeSkip,
+      likeIndicator,
+      reducedMotion,
+      skipIndicator,
+      swipeEnabled,
+      translateX,
+    ],
+  );
+  const cardStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: translateX.value }],
+  }));
+  const likeBadgeStyle = useAnimatedStyle(() => ({
+    opacity: likeIndicator.value,
+    transform: [{ scale: 0.82 + likeIndicator.value * 0.18 }],
+  }));
+  const skipBadgeStyle = useAnimatedStyle(() => ({
+    opacity: skipIndicator.value,
+    transform: [{ scale: 0.82 + skipIndicator.value * 0.18 }],
+  }));
+
+  const safeOpenMedia = useCallback(
+    (targetPost: FeedPost, media: FeedPostMedia) => {
+      if (Date.now() - swipedAtRef.current < 400) return;
+      onOpenMedia(targetPost, media);
+    },
+    [onOpenMedia],
+  );
+  const handleLongPress = useCallback(() => {
+    tapMedium();
+    onOpenActions(post);
+  }, [onOpenActions, post]);
+  const handleLikePress = useCallback(() => {
+    if (!likeSupported) return;
+    tapLight();
+    onLike(post, !liked);
+  }, [likeSupported, liked, onLike, post]);
+  const handleSendPress = useCallback(() => {
+    tapLight();
+    onSend(post);
+  }, [onSend, post]);
+  const handleSavePress = useCallback(() => {
+    if (saving) return;
+    tapLight();
+    onSave(post);
+  }, [onSave, post, saving]);
+  const handleMorePress = useCallback(() => {
+    tapLight();
+    onOpenActions(post);
+  }, [onOpenActions, post]);
+
   return (
-    <View style={styles.card}>
-      <View style={styles.cardHeader}>
-        {showAvatar && avatarUri ? (
-          <Image
-            source={{ uri: avatarUri }}
-            style={styles.avatar}
-            contentFit="cover"
-            transition={reducedMotion ? 0 : motion.duration.quick}
-            onError={() => setAvatarFailed(true)}
-            accessibilityIgnoresInvertColors
-          />
-        ) : (
-          <View style={[styles.avatar, styles.avatarFallback]}>
+    <GestureDetector gesture={panGesture}>
+      <Animated.View style={[styles.card, cardStyle]}>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.swipeBadge, styles.swipeLikeBadge, likeBadgeStyle]}
+        >
+          <Icon name="heart" size={24} color={colors.danger} filled />
+        </Animated.View>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.swipeBadge, styles.swipeSkipBadge, skipBadgeStyle]}
+        >
+          <Icon name="chevronRight" size={24} color={colors.ink} />
+        </Animated.View>
+
+        <Pressable
+          onLongPress={handleLongPress}
+          delayLongPress={350}
+          style={styles.cardHeader}
+        >
+          {showAvatar && avatarUri ? (
+            <Image
+              source={{ uri: avatarUri }}
+              style={styles.avatar}
+              contentFit="cover"
+              transition={reducedMotion ? 0 : motion.duration.quick}
+              onError={() => setAvatarFailed(true)}
+              accessibilityIgnoresInvertColors
+            />
+          ) : (
+            <View style={[styles.avatar, styles.avatarFallback]}>
+              <AppText
+                variant="micro"
+                color={colors.muted}
+                style={styles.avatarInitials}
+              >
+                {initials(authorName)}
+              </AppText>
+            </View>
+          )}
+
+          <View style={styles.authorCopy}>
+            <AppText
+              variant="label"
+              style={styles.authorName}
+              numberOfLines={1}
+            >
+              {post.author.username}
+            </AppText>
+            {post.author.displayName &&
+            post.author.displayName !== post.author.username ? (
+              <AppText variant="micro" color={colors.muted} numberOfLines={1}>
+                {post.author.displayName}
+              </AppText>
+            ) : null}
+          </View>
+
+          <View style={styles.platformPill}>
+            <AppText variant="micro" color={colors.moss} numberOfLines={1}>
+              {t(feedPlatformLabelKey(post.platform))}
+            </AppText>
+          </View>
+
+          {timestamp ? (
             <AppText
               variant="micro"
               color={colors.muted}
-              style={styles.avatarInitials}
+              style={styles.timestamp}
+              numberOfLines={1}
             >
-              {initials(authorName)}
-            </AppText>
-          </View>
-        )}
-
-        <View style={styles.authorCopy}>
-          <AppText
-            variant="label"
-            style={styles.authorName}
-            numberOfLines={1}
-          >
-            {post.author.username}
-          </AppText>
-          {post.author.displayName &&
-          post.author.displayName !== post.author.username ? (
-            <AppText variant="micro" color={colors.muted} numberOfLines={1}>
-              {post.author.displayName}
+              {timestamp}
             </AppText>
           ) : null}
-        </View>
+        </Pressable>
 
-        <View style={styles.platformPill}>
-          <AppText variant="micro" color={colors.moss} numberOfLines={1}>
-            {t(feedPlatformLabelKey(post.platform))}
-          </AppText>
-        </View>
-
-        {timestamp ? (
-          <AppText
-            variant="micro"
-            color={colors.muted}
-            style={styles.timestamp}
-            numberOfLines={1}
-          >
-            {timestamp}
-          </AppText>
-        ) : null}
-      </View>
-
-      {firstMedia ? (
-        post.media.length > 1 ? (
-          <MediaCarousel
-            post={post}
-            media={post.media}
-            cardWidth={cardWidth}
-            onOpenMedia={onOpenMedia}
-          />
-        ) : (
-          <SingleMedia
-            post={post}
-            media={firstMedia}
-            cardWidth={cardWidth}
-            onOpenMedia={onOpenMedia}
-          />
-        )
-      ) : null}
-
-      <View style={styles.cardBody}>
-        {caption ? (
-          <AppText variant="reading" color={colors.ink} style={styles.caption}>
-            {post.caption}
-          </AppText>
+        {firstMedia ? (
+          post.media.length > 1 ? (
+            <MediaCarousel
+              post={post}
+              media={post.media}
+              cardWidth={cardWidth}
+              visible={visible}
+              downloadPolicy={downloadPolicy}
+              network={network}
+              onOpenMedia={safeOpenMedia}
+              onOpenActions={onOpenActions}
+              onLike={onLike}
+            />
+          ) : (
+            <SingleMedia
+              post={post}
+              media={firstMedia}
+              cardWidth={cardWidth}
+              visible={visible}
+              downloadPolicy={downloadPolicy}
+              network={network}
+              onOpenMedia={safeOpenMedia}
+              onOpenActions={onOpenActions}
+              onLike={onLike}
+            />
+          )
         ) : null}
 
-        {(post.likeCount !== undefined ||
-          post.commentCount !== undefined) ? (
-          <View style={styles.metaRow}>
-            <View style={styles.metaItem}>
-              <Icon name="star" size={14} color={colors.muted} />
-              <AppText variant="meta" color={colors.muted}>
-                {likes}
+        <View style={styles.cardBody}>
+          {caption ? (
+            <Pressable onLongPress={handleLongPress} delayLongPress={350}>
+              <AppText
+                variant="reading"
+                color={colors.ink}
+                style={styles.caption}
+              >
+                {post.caption}
               </AppText>
+            </Pressable>
+          ) : null}
+
+          {post.commentCount !== undefined ? (
+            <View style={styles.metaRow}>
+              <View style={styles.metaItem}>
+                <Icon name="chat" size={14} color={colors.muted} />
+                <AppText variant="meta" color={colors.muted}>
+                  {`${comments} ${commentWord}`}
+                </AppText>
+              </View>
             </View>
-            <AppText variant="meta" color={colors.muted}>
-              ·
-            </AppText>
-            <View style={styles.metaItem}>
-              <Icon name="chat" size={14} color={colors.muted} />
+          ) : null}
+
+          <View style={styles.actionsRow}>
+            {likeSupported ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t(
+                  liked
+                    ? "experimental.actions.unlikeA11y"
+                    : "experimental.actions.likeA11y",
+                  { count: likes },
+                )}
+                accessibilityState={{ selected: liked }}
+                onPress={handleLikePress}
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  pressed ? styles.actionPressed : null,
+                ]}
+              >
+                <Animated.View style={heartStyle}>
+                  <Icon
+                    name="heart"
+                    size={20}
+                    color={liked ? colors.danger : colors.ink}
+                    filled={liked}
+                  />
+                </Animated.View>
+                <AppText
+                  variant="meta"
+                  color={liked ? colors.danger : colors.ink}
+                >
+                  {likes}
+                </AppText>
+              </Pressable>
+            ) : (
+              <View style={styles.actionButton}>
+                <Icon name="heart" size={20} color={colors.muted} />
+                <AppText variant="meta" color={colors.muted}>
+                  {likes}
+                </AppText>
+              </View>
+            )}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("experimental.actions.send")}
+              onPress={handleSendPress}
+              style={({ pressed }) => [
+                styles.actionButton,
+                pressed ? styles.actionPressed : null,
+              ]}
+            >
+              <Icon name="send" size={18} color={colors.muted} />
               <AppText variant="meta" color={colors.muted}>
-                {`${comments} ${commentWord}`}
+                {t("experimental.actions.send")}
               </AppText>
-            </View>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("experimental.actions.save")}
+              accessibilityState={{ disabled: saving, busy: saving }}
+              disabled={saving}
+              onPress={handleSavePress}
+              style={({ pressed }) => [
+                styles.actionButton,
+                pressed ? styles.actionPressed : null,
+                saving ? styles.actionBusy : null,
+              ]}
+            >
+              {saving ? (
+                <ActivityIndicator size="small" color={colors.muted} />
+              ) : (
+                <Icon name="download" size={18} color={colors.muted} />
+              )}
+              <AppText variant="meta" color={colors.muted}>
+                {saving
+                  ? t("experimental.actions.saving")
+                  : t("experimental.actions.save")}
+              </AppText>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("experimental.actions.more")}
+              onPress={handleMorePress}
+              style={({ pressed }) => [
+                styles.actionButton,
+                pressed ? styles.actionPressed : null,
+              ]}
+            >
+              <Icon name="more" size={18} color={colors.muted} />
+              <AppText variant="meta" color={colors.muted}>
+                {t("experimental.actions.more")}
+              </AppText>
+            </Pressable>
           </View>
-        ) : null}
-      </View>
-    </View>
+        </View>
+      </Animated.View>
+    </GestureDetector>
   );
 }
 
@@ -460,11 +964,17 @@ function FeedViewer({
   const animationType = reducedMotion ? ("none" as const) : ("fade" as const);
   const post = viewer?.post ?? null;
   const media = viewer?.media ?? null;
-  const poster = media?.url ? { uri: media.url } : null;
-  const videoUri =
+  // Viewer media only reads an already cached copy; background downloads run
+  // from visible cards so playback never swaps its URI mid-stream.
+  const posterLocal = useFeedMediaUri(media?.url ?? null, "photo");
+  const rawVideoUri =
     media && media.kind === "video" && media.videoUrl
       ? media.videoUrl
       : null;
+  const videoLocal = useFeedMediaUri(rawVideoUri, "video");
+  const posterUri = posterLocal ?? media?.url ?? null;
+  const poster = posterUri ? { uri: posterUri } : null;
+  const videoUri = videoLocal ?? rawVideoUri;
   const label =
     post && media
       ? mediaAccessibilityLabel(post, media, 0, 1)
@@ -601,14 +1111,26 @@ export function ExperimentalFeedView({
   );
   const [viewer, setViewer] = useState<FeedViewerSelection | null>(null);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [likes, setLikes] = useState<FeedLikeMap>({});
+  const [likeUnsupported, setLikeUnsupported] = useState(false);
+  const [savingKeys, setSavingKeys] = useState<Set<string>>(() => new Set());
+  const [visibleKeys, setVisibleKeys] = useState<Set<string>>(() => new Set());
+  const [sendTarget, setSendTarget] = useState<FeedPost | null>(null);
+  const [actionsPost, setActionsPost] = useState<FeedPost | null>(null);
+  const [toast, setToast] = useState<FeedToast | null>(null);
+  const devicePrefs = useDevicePrefs();
+  const downloadPolicy = devicePrefs.experimentalFeedDownloadPolicy;
+  const network = useNetworkSnapshot();
 
   const seedRef = useRef(createFeedSessionSeed());
   const sourcesRef = useRef<FeedSource[]>([]);
   const poolByPlatformRef = useRef(new Map<FeedPlatform, FeedPost[]>());
   const cursorsRef = useRef(new Map<FeedPlatform, string | null>());
   const displayRef = useRef<FeedPost[]>([]);
+  const listRef = useRef<FlashListRef<FeedPost>>(null);
   const seenRef = useRef<Set<string>>(new Set());
   const impressionsRef = useRef<Set<string>>(new Set());
+  const hiddenKeysRef = useRef<Set<string>>(new Set());
   const feedbackLoadedRef = useRef(false);
   const feedbackDirtyRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -617,6 +1139,27 @@ export function ExperimentalFeedView({
   const impressionTimersRef = useRef<
     Map<string, ReturnType<typeof setTimeout>>
   >(new Map());
+  const likesRef = useRef<FeedLikeMap>({});
+  const likeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const likesDirtyRef = useRef(false);
+  const likeRequestsRef = useRef(new Map<string, LikeRequestState>());
+  const likeUnsupportedRef = useRef(false);
+  const likeGenerationRef = useRef(0);
+  const savingRef = useRef<Set<string>>(new Set());
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sheetSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyLikeRef = useRef<(post: FeedPost, desired: boolean) => void>(
+    () => {},
+  );
+  const sendLikeRef = useRef<
+    (
+      key: string,
+      post: FeedPost,
+      mediaId: string,
+      target: boolean,
+      generation: number,
+    ) => void
+  >(() => {});
   const requestRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
@@ -705,6 +1248,240 @@ export function ExperimentalFeedView({
     }
   }, []);
 
+  const clearToastTimer = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+  }, []);
+
+  const showToast = useCallback(
+    (next: FeedToast, durationMs: number = ACTION_TOAST_MS) => {
+      clearToastTimer();
+      setToast(next);
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        setToast(null);
+      }, durationMs);
+    },
+    [clearToastTimer],
+  );
+
+  useEffect(
+    () => () => {
+      clearToastTimer();
+      if (sheetSwitchTimerRef.current) {
+        clearTimeout(sheetSwitchTimerRef.current);
+        sheetSwitchTimerRef.current = null;
+      }
+    },
+    [clearToastTimer],
+  );
+
+  const scheduleLikesSave = useCallback(() => {
+    likesDirtyRef.current = true;
+    if (likeSaveTimerRef.current) return;
+    const generation = getFeedCacheGeneration();
+    likeSaveTimerRef.current = setTimeout(() => {
+      likeSaveTimerRef.current = null;
+      if (!likesDirtyRef.current) return;
+      if (getFeedCacheGeneration() !== generation) return;
+      likesDirtyRef.current = false;
+      void writeFeedLikes(likesRef.current, undefined, { generation });
+    }, 400);
+  }, []);
+
+  const flushLikes = useCallback(() => {
+    if (likeSaveTimerRef.current) {
+      clearTimeout(likeSaveTimerRef.current);
+      likeSaveTimerRef.current = null;
+    }
+    if (!likesDirtyRef.current) return;
+    const generation = getFeedCacheGeneration();
+    likesDirtyRef.current = false;
+    void writeFeedLikes(likesRef.current, undefined, { generation });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const generation = getFeedCacheGeneration();
+    void readFeedLikes()
+      .then((map) => {
+        if (cancelled || getFeedCacheGeneration() !== generation) return;
+        likesRef.current = map;
+        setLikes(map);
+      })
+      .catch(() => {
+        // Missing/corrupt likes start clean; never block the feed.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      flushLikes();
+    },
+    [flushLikes],
+  );
+
+  const setLikeOverride = useCallback(
+    (key: string, override: FeedLikeOverride | null) => {
+      let next: FeedLikeMap;
+      if (override) {
+        next = putFeedLikeOverride(likesRef.current, key, override);
+      } else {
+        next = { ...likesRef.current };
+        delete next[key];
+      }
+      likesRef.current = next;
+      setLikes(next);
+      scheduleLikesSave();
+    },
+    [scheduleLikesSave],
+  );
+
+  const finishLike = useCallback(
+    (
+      key: string,
+      post: FeedPost,
+      mediaId: string,
+      outcome: LikeRequestOutcome,
+      generation: number,
+    ) => {
+      const latest = likeRequestsRef.current.get(key);
+      if (!latest) return;
+      const settled = settleLikeRequest(latest, outcome);
+      const current = effectiveLikeState(post.likeCount, likesRef.current[key]);
+      if (settled.state.liked !== settled.previousLiked) {
+        const intent = applyLikeIntent(
+          current.likeCount,
+          settled.previousLiked,
+          settled.state.liked,
+          Date.now(),
+        );
+        setLikeOverride(key, intent.override);
+      }
+      if (settled.state.pending === null) {
+        likeRequestsRef.current.delete(key);
+      } else {
+        likeRequestsRef.current.set(key, settled.state);
+      }
+      if (settled.next !== null) {
+        sendLikeRef.current(key, post, mediaId, settled.next, generation);
+      }
+    },
+    [setLikeOverride],
+  );
+
+  const sendLike = useCallback(
+    (
+      key: string,
+      post: FeedPost,
+      mediaId: string,
+      target: boolean,
+      generation: number,
+    ) => {
+      if (!accountId) return;
+      void api
+        .instagramMediaLike(accountId, mediaId, target)
+        .then((result) => {
+          if (generation !== likeGenerationRef.current) return;
+          finishLike(
+            key,
+            post,
+            mediaId,
+            { ok: true, confirmedLiked: result.liked },
+            generation,
+          );
+        })
+        .catch((cause) => {
+          if (generation !== likeGenerationRef.current) return;
+          finishLike(key, post, mediaId, { ok: false }, generation);
+          const kind = classifyFeedActionError(cause);
+          if (kind === "unsupported") {
+            likeUnsupportedRef.current = true;
+            setLikeUnsupported(true);
+          }
+          warn();
+          const message = t(feedActionErrorKey(kind));
+          if (kind === "session-expired" || kind === "session-required") {
+            showToast(
+              {
+                message,
+                tone: "error",
+                actionLabel: t("settings.experimental.reconnect"),
+                onAction: () => router.push("/(app)/accounts"),
+              },
+              ACTION_ERROR_TOAST_MS,
+            );
+          } else if (isRetryableFeedActionError(kind)) {
+            showToast(
+              {
+                message,
+                tone: "error",
+                actionLabel: t("common.retry"),
+                onAction: () => applyLikeRef.current(post, target),
+              },
+              ACTION_ERROR_TOAST_MS,
+            );
+          } else {
+            showToast({ message, tone: "error" }, ACTION_ERROR_TOAST_MS);
+          }
+        });
+    },
+    [accountId, finishLike, router, showToast, t],
+  );
+
+  const applyLike = useCallback(
+    (post: FeedPost, desired: boolean) => {
+      if (
+        !accountId ||
+        post.platform !== "instagram" ||
+        likeUnsupportedRef.current
+      ) {
+        return;
+      }
+      const mediaId = feedLikeMediaId(post);
+      if (!mediaId) return;
+      const key = feedPostKey(post);
+      const current = effectiveLikeState(post.likeCount, likesRef.current[key]);
+      let state = likeRequestsRef.current.get(key);
+      if (!state) {
+        state = createLikeRequestState(current.liked);
+        likeRequestsRef.current.set(key, state);
+      } else if (state.pending === null && state.confirmed !== current.liked) {
+        state = { ...state, confirmed: current.liked, liked: current.liked };
+        likeRequestsRef.current.set(key, state);
+      }
+      const step = beginLikeRequest(state, desired);
+      if (!step.changed) return;
+      likeRequestsRef.current.set(key, step.state);
+      if (step.state.liked !== current.liked) {
+        const intent = applyLikeIntent(
+          current.likeCount,
+          current.liked,
+          step.state.liked,
+          Date.now(),
+        );
+        setLikeOverride(key, intent.override);
+      }
+      if (step.send) {
+        sendLikeRef.current(
+          key,
+          post,
+          mediaId,
+          step.state.liked,
+          likeGenerationRef.current,
+        );
+      }
+    },
+    [accountId, setLikeOverride],
+  );
+  sendLikeRef.current = sendLike;
+  applyLikeRef.current = applyLike;
+
   const allPoolPosts = useCallback((): FeedPost[] => {
     const posts: FeedPost[] = [];
     for (const source of sourcesRef.current) {
@@ -724,13 +1501,17 @@ export function ExperimentalFeedView({
   );
 
   const mixNow = useCallback((nextMode: FeedMode): FeedPost[] => {
-    return mixFeedPosts(allPoolPosts(), {
+    const mixed = mixFeedPosts(allPoolPosts(), {
       seed: seedRef.current,
       nowMs: Date.now(),
       mode: nextMode,
       seenKeys: seenRef.current,
       impressionKeys: impressionsRef.current,
     });
+    if (hiddenKeysRef.current.size === 0) return mixed;
+    return mixed.filter(
+      (post) => !hiddenKeysRef.current.has(feedPostKey(post)),
+    );
   }, [allPoolPosts]);
 
   const publish = useCallback(
@@ -943,10 +1724,14 @@ export function ExperimentalFeedView({
     displayRef.current = [];
     firstViewableKeyRef.current = null;
     viewableRef.current = new Set();
+    hiddenKeysRef.current = new Set();
+    setVisibleKeys(new Set());
     setItems([]);
     setHasMore(false);
     setViewer(null);
     setChromeVisible(true);
+    setActionsPost(null);
+    setSendTarget(null);
     void loadFirst(false);
     return () => {
       requestRef.current += 1;
@@ -961,6 +1746,7 @@ export function ExperimentalFeedView({
     return subscribeFeedCacheCleared(() => {
       seenRef.current = new Set();
       impressionsRef.current = new Set();
+      hiddenKeysRef.current = new Set();
       feedbackDirtyRef.current = false;
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -972,6 +1758,24 @@ export function ExperimentalFeedView({
       impressionTimersRef.current.clear();
       viewableRef.current = new Set();
       firstViewableKeyRef.current = null;
+      likeGenerationRef.current += 1;
+      likeRequestsRef.current.clear();
+      likesRef.current = {};
+      likesDirtyRef.current = false;
+      if (likeSaveTimerRef.current) {
+        clearTimeout(likeSaveTimerRef.current);
+        likeSaveTimerRef.current = null;
+      }
+      setLikes({});
+      setVisibleKeys(new Set());
+      setActionsPost(null);
+      setSendTarget(null);
+      if (sheetSwitchTimerRef.current) {
+        clearTimeout(sheetSwitchTimerRef.current);
+        sheetSwitchTimerRef.current = null;
+      }
+      savingRef.current.clear();
+      setSavingKeys(new Set());
     });
   }, []);
 
@@ -1070,9 +1874,213 @@ export function ExperimentalFeedView({
         impressionTimersRef.current.delete(key);
       }
       viewableRef.current = next;
+      setVisibleKeys((previous) => {
+        if (previous.size === next.size) {
+          let same = true;
+          for (const key of next) {
+            if (!previous.has(key)) {
+              same = false;
+              break;
+            }
+          }
+          if (same) return previous;
+        }
+        return next;
+      });
       scheduleImpressionTimers();
     },
   ).current;
+
+  const openActions = useCallback((post: FeedPost) => {
+    setActionsPost(post);
+  }, []);
+  const closeActions = useCallback(() => setActionsPost(null), []);
+  const closeSend = useCallback(() => setSendTarget(null), []);
+
+  const handleSendPost = useCallback(
+    (post: FeedPost) => {
+      const fromActions = actionsPost !== null;
+      setActionsPost(null);
+      const text = feedSendText(post);
+      if (!text) {
+        warn();
+        showToast({
+          message: t("experimental.actions.sendNoLink"),
+          tone: "error",
+        });
+        return;
+      }
+      if (fromActions) {
+        if (sheetSwitchTimerRef.current) {
+          clearTimeout(sheetSwitchTimerRef.current);
+        }
+        sheetSwitchTimerRef.current = setTimeout(() => {
+          sheetSwitchTimerRef.current = null;
+          setSendTarget(post);
+        }, motion.duration.base);
+      } else {
+        setSendTarget(post);
+      }
+    },
+    [actionsPost, showToast, t],
+  );
+
+  const handleSent = useCallback(
+    (title: string | null) => {
+      success();
+      showToast({
+        message: title
+          ? t("experimental.actions.sentTo", { title })
+          : t("experimental.actions.sent"),
+        tone: "ok",
+      });
+    },
+    [showToast, t],
+  );
+
+  const handleSavePost = useCallback(
+    (post: FeedPost) => {
+      setActionsPost(null);
+      const key = feedPostKey(post);
+      if (savingRef.current.has(key)) return;
+      savingRef.current.add(key);
+      setSavingKeys(new Set(savingRef.current));
+      void (async () => {
+        try {
+          const summary = await saveFeedPostMedia(post);
+          if (summary.status === "saved") {
+            success();
+            showToast({
+              message:
+                summary.total > 1
+                  ? t("experimental.actions.saveSavedMany", {
+                      count: summary.total,
+                    })
+                  : t("experimental.actions.saveSaved"),
+              tone: "ok",
+            });
+          } else if (summary.status === "partial") {
+            success();
+            showToast({
+              message: t("experimental.actions.savePartial", {
+                saved: summary.savedCount,
+                total: summary.total,
+              }),
+              tone: "ok",
+            });
+          } else if (summary.status === "shared") {
+            tapLight();
+            showToast({
+              message: t("experimental.actions.saveShared"),
+              tone: "ok",
+            });
+          } else if (summary.status === "denied") {
+            warn();
+            showToast(
+              {
+                message: t("experimental.actions.savePermissionDenied"),
+                tone: "error",
+                actionLabel: t("experimental.actions.openSettings"),
+                onAction: () => {
+                  void Linking.openSettings().catch(() => {});
+                },
+              },
+              ACTION_ERROR_TOAST_MS,
+            );
+          } else {
+            warn();
+            showToast(
+              {
+                message: t("experimental.actions.saveFailed"),
+                tone: "error",
+              },
+              ACTION_ERROR_TOAST_MS,
+            );
+          }
+        } catch {
+          warn();
+          showToast(
+            {
+              message: t("experimental.actions.saveFailed"),
+              tone: "error",
+            },
+            ACTION_ERROR_TOAST_MS,
+          );
+        } finally {
+          savingRef.current.delete(key);
+          setSavingKeys(new Set(savingRef.current));
+        }
+      })();
+    },
+    [showToast, t],
+  );
+
+  const handleOpenInstagram = useCallback(
+    (post: FeedPost) => {
+      setActionsPost(null);
+      const url = feedPermalink(post);
+      if (!url) {
+        warn();
+        showToast({
+          message: t("experimental.actions.sendNoLink"),
+          tone: "error",
+        });
+        return;
+      }
+      void Linking.openURL(url).catch(() => {
+        warn();
+        showToast({
+          message: t("experimental.actions.openFailed"),
+          tone: "error",
+        });
+      });
+    },
+    [showToast, t],
+  );
+
+  const handleHidePost = useCallback(
+    (post: FeedPost) => {
+      setActionsPost(null);
+      const key = feedPostKey(post);
+      hiddenKeysRef.current.add(key);
+      impressionsRef.current.add(key);
+      scheduleFeedbackSave();
+      publish(modeRef.current, false);
+      showToast({
+        message: t("experimental.actions.hidden"),
+        tone: "plain",
+      });
+    },
+    [publish, scheduleFeedbackSave, showToast, t],
+  );
+
+  const skipPost = useCallback(
+    (post: FeedPost) => {
+      const key = feedPostKey(post);
+      const index = displayRef.current.findIndex(
+        (entry) => feedPostKey(entry) === key,
+      );
+      if (index < 0) return;
+      const next = index + 1;
+      if (next < displayRef.current.length) {
+        listRef.current?.scrollToIndex({
+          index: next,
+          animated: true,
+          viewPosition: 0,
+        });
+        return;
+      }
+      if (hasMore && !loadingMoreRef.current && !loading && !refreshing) {
+        void loadMore();
+        return;
+      }
+      showToast({
+        message: t("experimental.actions.noNextPost"),
+        tone: "plain",
+      });
+    },
+    [hasMore, loadMore, loading, refreshing, showToast, t],
+  );
 
   const openMedia = useCallback(
     (post: FeedPost, media: FeedPostMedia) => {
@@ -1086,10 +2094,47 @@ export function ExperimentalFeedView({
   const toggleChrome = useCallback(() => setChromeVisible((v) => !v), []);
 
   const renderItem = useCallback(
-    ({ item }: { item: FeedPost }) => (
-      <FeedPostCard post={item} cardWidth={cardWidth} onOpenMedia={openMedia} />
-    ),
-    [cardWidth, openMedia],
+    ({ item }: { item: FeedPost }) => {
+      const key = feedPostKey(item);
+      return (
+        <FeedPostCard
+          post={item}
+          cardWidth={cardWidth}
+          visible={visibleKeys.has(key)}
+          downloadPolicy={downloadPolicy}
+          network={network}
+          likeOverride={likes[key]}
+          likeSupported={
+            Boolean(accountId) &&
+            item.platform === "instagram" &&
+            !likeUnsupported
+          }
+          saving={savingKeys.has(key)}
+          onOpenMedia={openMedia}
+          onLike={applyLike}
+          onOpenActions={openActions}
+          onSend={handleSendPost}
+          onSave={handleSavePost}
+          onSkip={skipPost}
+        />
+      );
+    },
+    [
+      accountId,
+      applyLike,
+      cardWidth,
+      downloadPolicy,
+      handleSavePost,
+      handleSendPost,
+      likeUnsupported,
+      likes,
+      network,
+      openActions,
+      openMedia,
+      savingKeys,
+      skipPost,
+      visibleKeys,
+    ],
   );
 
   const refreshControl = (
@@ -1200,6 +2245,67 @@ export function ExperimentalFeedView({
     );
   }
 
+  const actionPost = actionsPost;
+  const actionPostKey = actionPost ? feedPostKey(actionPost) : null;
+  const actionLiked = actionPost
+    ? effectiveLikeState(
+        actionPost.likeCount,
+        actionPostKey ? likes[actionPostKey] : undefined,
+      ).liked
+    : false;
+  const actionSaving = actionPostKey ? savingKeys.has(actionPostKey) : false;
+  const actionLikeSupported = Boolean(accountId) && !likeUnsupported;
+  const postActions: PostActionItem[] = [];
+  if (actionPost) {
+    if (
+      actionLikeSupported &&
+      actionPost.platform === "instagram"
+    ) {
+      postActions.push({
+        key: "like",
+        icon: "heart",
+        label: actionLiked
+          ? t("experimental.actions.unlike")
+          : t("experimental.actions.like"),
+        onPress: () => {
+          setActionsPost(null);
+          applyLike(actionPost, !actionLiked);
+        },
+      });
+    }
+    postActions.push(
+      {
+        key: "send",
+        icon: "send",
+        label: t("experimental.actions.send"),
+        onPress: () => handleSendPost(actionPost),
+      },
+      {
+        key: "save",
+        icon: "download",
+        label: actionSaving
+          ? t("experimental.actions.saving")
+          : t("experimental.actions.save"),
+        busy: actionSaving,
+        onPress: () => handleSavePost(actionPost),
+      },
+      {
+        key: "open",
+        icon: "link",
+        label: t("experimental.actions.openInstagram"),
+        disabled: !feedPermalink(actionPost),
+        onPress: () => handleOpenInstagram(actionPost),
+      },
+      {
+        key: "hide",
+        icon: "close",
+        label: t("experimental.actions.notInterested"),
+        tone: "danger",
+        onPress: () => handleHidePost(actionPost),
+      },
+    );
+  }
+
   return (
     <View style={styles.root}>
       <View style={styles.modeBar}>
@@ -1221,6 +2327,7 @@ export function ExperimentalFeedView({
         ) : null}
       </View>
       <FlashList
+        ref={listRef}
         data={items}
         keyExtractor={(item) => feedPostKey(item)}
         renderItem={renderItem}
@@ -1294,6 +2401,50 @@ export function ExperimentalFeedView({
         onToggleChrome={toggleChrome}
         onClose={closeViewer}
       />
+      <PostActionsSheet
+        visible={actionsPost !== null}
+        title={t("experimental.actions.actionsTitle")}
+        subtitle={actionsPost ? `@${actionsPost.author.username}` : undefined}
+        actions={postActions}
+        onClose={closeActions}
+      />
+      <SendToChatSheet
+        visible={sendTarget !== null}
+        onClose={closeSend}
+        text={sendTarget ? feedSendText(sendTarget) : null}
+        onSent={handleSent}
+      />
+      {toast ? (
+        <View
+          style={[
+            styles.toastWrap,
+            { paddingBottom: insets.bottom + space.md },
+          ]}
+          pointerEvents="box-none"
+        >
+          <View style={styles.toastCard}>
+            <Notice
+              tone={toast.tone === "error" ? "danger" : "plain"}
+              action={
+                toast.actionLabel && toast.onAction ? (
+                  <TextButton
+                    onPress={() => {
+                      const action = toast.onAction;
+                      clearToastTimer();
+                      setToast(null);
+                      action?.();
+                    }}
+                  >
+                    {toast.actionLabel}
+                  </TextButton>
+                ) : undefined
+              }
+            >
+              {toast.message}
+            </Notice>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1392,6 +2543,65 @@ const styles = StyleSheet.create({
   caption: { color: colors.ink },
   metaRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
   metaItem: { flexDirection: "row", alignItems: "center", gap: space.xs },
+  actionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingTop: space.xs,
+    borderTopWidth: rules.line,
+    borderTopColor: colors.rule,
+  },
+  actionButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    minHeight: 36,
+    paddingHorizontal: space.xs,
+    borderRadius: radius.control,
+  },
+  actionPressed: { opacity: 0.55 },
+  actionBusy: { opacity: 0.6 },
+  swipeBadge: {
+    position: "absolute",
+    top: 110,
+    zIndex: 5,
+    width: 52,
+    height: 52,
+    borderRadius: radius.pill,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.paper,
+    borderWidth: rules.line,
+    borderColor: colors.rule,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.18,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 5,
+  },
+  swipeLikeBadge: { left: space.lg },
+  swipeSkipBadge: { right: space.lg },
+  toastWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: space.md,
+    zIndex: 20,
+  },
+  toastCard: {
+    backgroundColor: colors.paper,
+    borderRadius: radius.card,
+    borderWidth: rules.line,
+    borderColor: colors.rule,
+    paddingVertical: space.xs,
+    paddingHorizontal: space.xs,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 8,
+  },
 
   mediaFrame: { backgroundColor: colors.skeleton, overflow: "hidden" },
   mediaPressed: { opacity: 0.92 },

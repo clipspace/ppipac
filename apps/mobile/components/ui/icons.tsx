@@ -55,6 +55,7 @@ export type IconName =
   | "bellOff"
   | "pin"
   | "star"
+  | "heart"
   | "fingerprint"
   | "link"
   | "flip"
@@ -67,11 +68,14 @@ export function Icon({
   size = 20,
   color = colors.ink,
   strokeWidth = 1.6,
+  filled = false,
 }: {
   name: IconName;
   size?: number;
   color?: string;
   strokeWidth?: number;
+  /** Fill the glyph where a filled state exists (currently the heart). */
+  filled?: boolean;
 }) {
   const stroke = {
     stroke: color,
@@ -347,6 +351,13 @@ export function Icon({
       ) : null}
       {name === "star" ? (
         <Path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z" {...stroke} />
+      ) : null}
+      {name === "heart" ? (
+        <Path
+          d="M12 20.5S4.5 16 4.5 9.8A3.8 3.8 0 0 1 12 7.4a3.8 3.8 0 0 1 7.5 2.4C19.5 16 12 20.5 12 20.5Z"
+          {...stroke}
+          fill={filled ? color : "none"}
+        />
       ) : null}
       {name === "clock" ? (
         <>

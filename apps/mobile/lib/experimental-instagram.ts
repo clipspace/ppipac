@@ -173,7 +173,7 @@ export function normalizeInstagramFeedItem(
     media.push(normalized);
   });
   if (media.length === 0) return null;
-  return {
+  const item: InstagramFeedItem = {
     id,
     kind: feedKind(record.kind, media),
     caption: optionalText(record.caption) ?? "",
@@ -183,6 +183,11 @@ export function normalizeInstagramFeedItem(
     comment_count: instagramCount(record.comment_count),
     media,
   };
+  const shortcode = optionalText(record.shortcode);
+  if (shortcode) item.shortcode = shortcode;
+  const permalink = httpUrl(record.permalink);
+  if (permalink) item.permalink = permalink;
+  return item;
 }
 
 export function normalizeInstagramReelItem(
@@ -199,7 +204,7 @@ export function normalizeInstagramReelItem(
   const id =
     cleanString(record.id) ||
     `reel-${author.username}-${takenAt ?? "unknown"}-${index}`;
-  return {
+  const item: InstagramReelItem = {
     id,
     caption: optionalText(record.caption) ?? "",
     author,
@@ -213,6 +218,13 @@ export function normalizeInstagramReelItem(
     height: positiveNumber(record.height),
     duration_ms: optionalCount(record.duration_ms),
   };
+  const shortcode = optionalText(record.shortcode);
+  if (shortcode) item.shortcode = shortcode;
+  const permalink = httpUrl(record.permalink);
+  if (permalink) item.permalink = permalink;
+  const mediaId = optionalText(record.media_id);
+  if (mediaId) item.media_id = mediaId;
+  return item;
 }
 
 /**

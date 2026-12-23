@@ -114,6 +114,7 @@ import type {
   DirectStartRequest,
   DirectStartResult,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
   InstagramReelsPage,
   MessageContext,
   Poll,
@@ -1755,6 +1756,45 @@ export const api = {
       );
     }
     return media;
+  },
+
+  /**
+   * Like or unlike one Instagram feed/reel post. The bridge accepts the
+   * media pk, full `pk_authorid` id or a URL shortcode as `media_id`.
+   */
+  instagramMediaLike: async (
+    accountId: string,
+    mediaId: string,
+    liked = true,
+  ): Promise<InstagramMediaLikeResult> => {
+    if (!accountId) {
+      throw new ApiError(
+        409,
+        "instagram_account_missing",
+        translateCurrent("reels.unavailable"),
+      );
+    }
+    const raw = await guardedInstagram(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media/like`,
+        { media_id: mediaId, liked },
+      ),
+    );
+    const record =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : null;
+    const resolvedId =
+      record && typeof record.media_id === "string" && record.media_id.trim()
+        ? record.media_id.trim()
+        : mediaId;
+    const resolvedLiked =
+      record && typeof record.liked === "boolean" ? record.liked : liked;
+    return {
+      status: "ok",
+      mediaId: resolvedId,
+      liked: resolvedLiked,
+    };
   },
 
   /* ----------------------------------------------------------- bootstrap/sync */

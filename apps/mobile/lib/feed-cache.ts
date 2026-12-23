@@ -8,6 +8,12 @@
  */
 
 import {
+  FEED_LIKES_KEY,
+  parseFeedLikeMap,
+  serializeFeedLikeMap,
+  type FeedLikeMap,
+} from "./feed-actions";
+import {
   normalizeStoredFeedPage,
   type FeedPage,
   type FeedPlatform,
@@ -18,6 +24,7 @@ export const FEED_CACHE_TTL_MS = 15 * 60 * 1000;
 export const FEED_CACHE_STORAGE_KEY = "ppipac.feedCache.v1";
 export const FEED_SEEN_KEY = "feed.seen.v1";
 export const FEED_IMPRESSIONS_KEY = "feed.impressions.v1";
+export { FEED_LIKES_KEY };
 export const FEED_CACHE_MAX_ENTRIES = 24;
 export const FEED_SEEN_LIMIT = 2000;
 export const FEED_IMPRESSIONS_LIMIT = 2000;
@@ -49,6 +56,21 @@ export interface FeedCacheStore {
 let feedCacheWriteQueue: Promise<void> = Promise.resolve();
 let feedCacheGeneration = 0;
 const feedCacheClearListeners = new Set<() => void>();
+const feedCacheClearHooks = new Set<() => Promise<void> | void>();
+
+/**
+ * Register an extra on-disk cleanup (e.g. feed media cache files) that must
+ * run whenever the feed cache is cleared. Kept as a hook so this pure module
+ * does not import native filesystem modules in unit tests.
+ */
+export function registerFeedCacheClearHook(
+  hook: () => Promise<void> | void,
+): () => void {
+  feedCacheClearHooks.add(hook);
+  return () => {
+    feedCacheClearHooks.delete(hook);
+  };
+}
 
 function enqueueFeedCacheWrite<T>(task: () => Promise<T>): Promise<T> {
   const run = feedCacheWriteQueue.then(task, task);
@@ -364,7 +386,43 @@ export async function writeFeedFeedbackState(
   });
 }
 
-/** Clear cached posts plus seen and impression history from this device. */
+export async function readFeedLikes(
+  store?: FeedCacheStore,
+): Promise<FeedLikeMap> {
+  const resolved = await resolveStore(store);
+  const raw = await resolved.getItem(FEED_LIKES_KEY).catch(() => null);
+  return parseFeedLikeMap(raw);
+}
+
+export async function writeFeedLikes(
+  map: FeedLikeMap,
+  store?: FeedCacheStore,
+  options: { generation?: number } = {},
+): Promise<boolean> {
+  if (
+    options.generation !== undefined &&
+    !isFeedCacheGenerationCurrent(options.generation)
+  ) {
+    return false;
+  }
+  const resolved = await resolveStore(store);
+  return enqueueFeedCacheWrite(async () => {
+    if (
+      options.generation !== undefined &&
+      !isFeedCacheGenerationCurrent(options.generation)
+    ) {
+      return false;
+    }
+    try {
+      await resolved.setItem(FEED_LIKES_KEY, serializeFeedLikeMap(map));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Clear cached posts plus seen, impression and like history from this device. */
 export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
   feedCacheGeneration += 1;
   for (const listener of [...feedCacheClearListeners]) {
@@ -375,19 +433,29 @@ export async function clearFeedCache(store?: FeedCacheStore): Promise<boolean> {
     }
   }
   const resolved = await resolveStore(store);
-  return enqueueFeedCacheWrite(async () => {
-    let ok = true;
+  const ok = await enqueueFeedCacheWrite(async () => {
+    let result = true;
     for (const key of [
       FEED_CACHE_STORAGE_KEY,
       FEED_SEEN_KEY,
       FEED_IMPRESSIONS_KEY,
+      FEED_LIKES_KEY,
     ]) {
       try {
         await resolved.removeItem(key);
       } catch {
-        ok = false;
+        result = false;
       }
     }
-    return ok;
+    return result;
   });
+  let hooksOk = true;
+  for (const hook of [...feedCacheClearHooks]) {
+    try {
+      await hook();
+    } catch {
+      hooksOk = false;
+    }
+  }
+  return ok && hooksOk;
 }

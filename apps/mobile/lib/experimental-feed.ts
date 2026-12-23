@@ -49,6 +49,10 @@ export interface FeedPost {
   /** Original timestamp text (seconds or ISO), kept for relative display. */
   takenAt?: string;
   permalink?: string;
+  /** Public URL shortcode when the source supplies it. */
+  shortcode?: string;
+  /** True for reels, so a missing permalink can use `/reel/<shortcode>/`. */
+  isReel?: boolean;
   /** Stable id inside the source platform; part of the dedupe key. */
   sourceRef?: string;
 }
@@ -205,6 +209,8 @@ export function feedPostFromInstagramFeedItem(
   if (item.like_count !== undefined) post.likeCount = item.like_count;
   if (item.comment_count !== undefined) post.commentCount = item.comment_count;
   if (item.taken_at) post.takenAt = item.taken_at;
+  if (item.permalink) post.permalink = item.permalink;
+  if (item.shortcode) post.shortcode = item.shortcode;
   return post;
 }
 
@@ -233,8 +239,11 @@ export function feedPostFromInstagramReel(item: InstagramReelItem): FeedPost {
     likeCount: item.like_count,
     viewCount: item.play_count,
     sourceRef: item.id,
+    isReel: true,
   };
   if (item.taken_at) post.takenAt = item.taken_at;
+  if (item.permalink) post.permalink = item.permalink;
+  if (item.shortcode) post.shortcode = item.shortcode;
   return post;
 }
 
@@ -297,6 +306,9 @@ export function normalizeStoredFeedPost(
   if (takenAt !== undefined) post.takenAt = takenAt;
   const permalink = httpUrl(record.permalink);
   if (permalink !== null) post.permalink = permalink;
+  const shortcode = optionalText(record.shortcode);
+  if (shortcode !== null) post.shortcode = shortcode;
+  if (record.isReel === true) post.isReel = true;
   return post;
 }
 

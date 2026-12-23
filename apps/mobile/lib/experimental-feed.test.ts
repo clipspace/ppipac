@@ -117,6 +117,19 @@ describe("experimental feed normalizers", () => {
     ]);
     expect(post.viewCount).toBe(500);
     expect(post.likeCount).toBe(40);
+    expect(post.isReel).toBe(true);
+
+    const withShortcode = feedPostFromInstagramReel(
+      reelItem({
+        id: "3996242083173720380_7",
+        shortcode: "Dd1gQBsCWE8",
+        permalink: "https://www.instagram.com/reel/Dd1gQBsCWE8/",
+      }),
+    );
+    expect(withShortcode.shortcode).toBe("Dd1gQBsCWE8");
+    expect(withShortcode.permalink).toBe(
+      "https://www.instagram.com/reel/Dd1gQBsCWE8/",
+    );
   });
 
   it("maps pages and preserves order", () => {
@@ -158,6 +171,13 @@ describe("experimental feed normalizers", () => {
     expect(post?.likeCount).toBe(7);
     expect(post?.media[0]?.kind).toBe("video");
     expect(post?.takenAt).toBe("1700000000");
+    const cachedReel = normalizeStoredFeedPost({
+      ...valid,
+      shortcode: "Dd1gQBsCWE8",
+      isReel: true,
+    });
+    expect(cachedReel?.shortcode).toBe("Dd1gQBsCWE8");
+    expect(cachedReel?.isReel).toBe(true);
     expect(normalizeStoredFeedPost({ ...valid, platform: "facebook" })).toBeNull();
     expect(
       normalizeStoredFeedPost({ ...valid, media: [{ id: "x", kind: "photo" }] }),

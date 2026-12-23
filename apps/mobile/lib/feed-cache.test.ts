@@ -4,6 +4,7 @@ import type { FeedPost } from "./experimental-feed";
 import {
   FEED_CACHE_STORAGE_KEY,
   FEED_IMPRESSIONS_KEY,
+  FEED_LIKES_KEY,
   FEED_SEEN_KEY,
   FEED_CACHE_TTL_MS,
   clearFeedCache,
@@ -15,10 +16,13 @@ import {
   putFeedCacheEntry,
   readFeedCacheEntry,
   readFeedFeedbackState,
+  readFeedLikes,
+  registerFeedCacheClearHook,
   selectFeedCacheEntry,
   subscribeFeedCacheCleared,
   writeFeedCacheEntry,
   writeFeedFeedbackState,
+  writeFeedLikes,
   type FeedCacheEntry,
   type FeedCacheStore,
 } from "./feed-cache";
@@ -268,5 +272,40 @@ describe("feed cache TTL and pure helpers", () => {
       }),
     ).toBe(false);
     expect(store.data.size).toBe(0);
+  });
+
+  it("persists like overrides and clears them with the cache", async () => {
+    const store = memoryStore();
+    const map = {
+      "instagram:p1": { liked: true, likeCount: 4, updatedAt: 10 },
+    };
+    expect(await writeFeedLikes(map, store)).toBe(true);
+    expect(store.data.has(FEED_LIKES_KEY)).toBe(true);
+    expect(await readFeedLikes(store)).toEqual(map);
+
+    const generation = getFeedCacheGeneration();
+    await clearFeedCache(store);
+    expect(store.data.has(FEED_LIKES_KEY)).toBe(false);
+    expect(await readFeedLikes(store)).toEqual({});
+    expect(
+      await writeFeedLikes(map, store, { generation }),
+    ).toBe(false);
+  });
+
+  it("runs registered clear hooks (e.g. feed media files) when clearing", async () => {
+    const store = memoryStore();
+    let calls = 0;
+    const unregister = registerFeedCacheClearHook(async () => {
+      calls += 1;
+    });
+    try {
+      expect(await clearFeedCache(store)).toBe(true);
+      expect(calls).toBe(1);
+      unregister();
+      expect(await clearFeedCache(store)).toBe(true);
+      expect(calls).toBe(1);
+    } finally {
+      unregister();
+    }
   });
 });

@@ -86,9 +86,12 @@ export function TabSwipe({
   current,
   slop = SWIPE_SLOP,
   children,
+  swipeEnabled = true,
 }: {
   current: DockItemId | null;
   slop?: number;
+  /** Let a screen own horizontal drags (e.g. feed card like/skip swipes). */
+  swipeEnabled?: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
@@ -142,7 +145,9 @@ export function TabSwipe({
 
   const dragX = useSharedValue(0);
   const widthSV = useSharedValue(0);
-  const enabledSV = useSharedValue(current !== null && index >= 0);
+  const enabledSV = useSharedValue(
+    swipeEnabled && current !== null && index >= 0,
+  );
   const indexSV = useSharedValue(index);
   const orderSV = useSharedValue<DockItemId[]>(order);
   const reducedSV = useSharedValue(reduced);
@@ -156,7 +161,7 @@ export function TabSwipe({
   const panActive = useSharedValue(false);
 
   useEffect(() => {
-    enabledSV.value = current !== null && index >= 0;
+    enabledSV.value = swipeEnabled && current !== null && index >= 0;
     indexSV.value = index;
     orderSV.value = order;
     reducedSV.value = reduced;
@@ -167,11 +172,8 @@ export function TabSwipe({
     order,
     reduced,
     clipPalId,
-    enabledSV,
-    indexSV,
-    orderSV,
-    reducedSV,
     clipPalReadySV,
+    swipeEnabled,
   ]);
 
   const onLayout = useCallback(
