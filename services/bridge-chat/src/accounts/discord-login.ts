@@ -15,7 +15,20 @@ const DISCORD_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const CAPTCHA_DETAIL = "Discord wants a captcha; solve it to finish signing in.";
 const CAPTCHA_REJECTED_DETAIL = "Discord rejected that captcha; try again";
+const LOGIN_REJECTED_DETAIL =
+  "Discord rejected the login details or requires verification — check email/password or verify in Discord";
+const VERIFICATION_DETAIL =
+  "Discord requires verification — check your email or verify in Discord";
 const TWO_FACTOR_DETAIL = "Discord wants your 6-digit 2FA code.";
+
+/** One sanitized nested validation error from Discord's `errors` object. */
+interface DiscordFieldError {
+  path: string;
+  code?: string;
+}
+
+/** Discord's error code for malformed or missing form fields. */
+const DISCORD_INVALID_FORM_BODY = 50035;
 
 /**
  * A half-finished password sign-in. Either Discord asked for a 2FA code, or it
@@ -51,7 +64,12 @@ type AuthOutcome =
       /** Discord's `captcha_key` errors, for logs and rejection wording. */
       errors: string[];
     }
-  | { kind: "rejected" }
+  | {
+      kind: "rejected";
+      /** Honest outcome for a non-captcha refusal. */
+      code: "login_rejected" | "verification_required";
+      detail: string;
+    }
   | { kind: "unreachable" };
 
 /**
@@ -120,7 +138,7 @@ export class DiscordPasswordLoginManager {
       case "unreachable":
         return loginErrorResult("Discord did not answer the sign-in request");
       case "rejected":
-        return loginErrorResult("Discord rejected that username or password");
+        return loginErrorResult(outcome.detail, outcome.code);
     }
   }
 
@@ -174,8 +192,8 @@ export class DiscordPasswordLoginManager {
 
   /**
    * Retry the password sign-in with the token the captcha widget produced.
-   * Discord reads it from the `X-Captcha-*` headers; the deprecated body
-   * fields are not sent. The token, rqdata and rqtoken are never logged.
+   * Discord reads it from the `X-Captcha-*` headers plus the null body field;
+   * the token, rqdata and rqtoken are never placed in the body or logged.
    */
   private async verifyCaptcha(
     accountId: string,
@@ -204,6 +222,7 @@ export class DiscordPasswordLoginManager {
       {
         login,
         password,
+        captcha_key: null,
         undeclared: true,
         login_source: null,
         gift_code_sku_id: null,
@@ -235,19 +254,16 @@ export class DiscordPasswordLoginManager {
         return {
           state: "captcha_required",
           detail: CAPTCHA_REJECTED_DETAIL,
+          code: "captcha_rejected",
           captcha: nextChallenge,
         };
       }
       case "unreachable":
         return loginErrorResult("Discord did not answer the sign-in request");
       case "rejected":
-        // Keep the challenge open so a mistyped password or a stale token can
-        // be retried without starting over.
-        return {
-          state: "captcha_required",
-          detail: CAPTCHA_REJECTED_DETAIL,
-          captcha: challenge,
-        };
+        // Keep the challenge open so corrected credentials can be retried
+        // without starting over, but report the real login problem honestly.
+        return loginErrorResult(outcome.detail, outcome.code);
     }
   }
 
@@ -303,23 +319,39 @@ export class DiscordPasswordLoginManager {
       payload = null;
     }
     const record = asRecord(payload);
-    const challenge = record === null ? null : captchaChallenge(record);
-    const errors = record === null ? [] : captchaErrors(record);
+    const fieldErrors = record === null ? [] : nestedFieldErrors(record);
+    const nestedCaptchaErrors = fieldErrors.filter(
+      (entry) => entry.path === "captcha_key" || entry.path.startsWith("captcha_key."),
+    );
+    let challenge = record === null ? null : captchaChallenge(record);
+    const topCaptchaErrors = record === null ? [] : captchaErrors(record);
+    const errors = [
+      ...topCaptchaErrors,
+      ...nestedCaptchaErrors.map((entry) => (entry.code ?? entry.path).slice(0, 120)),
+    ];
+    const discordCode = discordErrorCode(record);
+    const message = record === null ? null : str(record, "message");
     if (!response.ok) {
-      // Log only Discord's error codes: captcha_rqdata/rqtoken and the
-      // solution stay out of the logs.
-      const message = str(record, "message");
+      // Log only Discord's error codes and nested field paths/codes:
+      // captcha_rqdata/rqtoken, the solution, and field values stay out.
       this.logger.warn(
         {
           path,
           status: response.status,
+          ...(discordCode !== null ? { discordCode } : {}),
           ...(errors.length > 0 ? { captchaErrors: errors } : {}),
+          ...(fieldErrors.length > 0 ? { fieldErrors } : {}),
           ...(message !== null ? { discordMessage: message.slice(0, 200) } : {}),
         },
         "discord auth request refused",
       );
     }
 
+    // A nested `errors.captcha_key` refusal still means the solved captcha was
+    // rejected, even when the fresh challenge fields are absent.
+    if (challenge === null && nestedCaptchaErrors.length > 0) {
+      challenge = captchaChallengeFromFields(record ?? {});
+    }
     // Discord answers with `captcha_key` and no token when it wants a captcha.
     if (challenge !== null) return { kind: "captcha", challenge, errors };
 
@@ -337,7 +369,30 @@ export class DiscordPasswordLoginManager {
         ...(destination !== undefined ? { destination } : {}),
       };
     }
-    return { kind: "rejected" };
+
+    if (verificationRequired(message, fieldErrors)) {
+      return {
+        kind: "rejected",
+        code: "verification_required",
+        detail: VERIFICATION_DETAIL,
+      };
+    }
+    if (
+      fieldErrors.length > 0 ||
+      discordCode === DISCORD_INVALID_FORM_BODY ||
+      (message !== null && /invalid form body/i.test(message))
+    ) {
+      return {
+        kind: "rejected",
+        code: "login_rejected",
+        detail: LOGIN_REJECTED_DETAIL,
+      };
+    }
+    return {
+      kind: "rejected",
+      code: "login_rejected",
+      detail: "Discord rejected that username or password",
+    };
   }
 }
 
@@ -433,6 +488,12 @@ function codeSentResult(outcome: {
 function captchaChallenge(record: Record<string, unknown>): LoginCaptchaChallenge | null {
   const key = record["captcha_key"];
   if (key === undefined || key === null) return null;
+  return captchaChallengeFromFields(record);
+}
+
+function captchaChallengeFromFields(
+  record: Record<string, unknown>,
+): LoginCaptchaChallenge {
   const challenge: LoginCaptchaChallenge = {
     sitekey: str(record, "captcha_sitekey") ?? "",
     service: str(record, "captcha_service") ?? "hcaptcha",
@@ -453,6 +514,90 @@ function captchaErrors(record: Record<string, unknown>): string[] {
     .filter((value): value is string => typeof value === "string")
     .map((value) => value.slice(0, 120))
     .slice(0, 10);
+}
+
+/** Keep only safe path-shaped keys; never include field values or messages. */
+function sanitizeFieldPath(path: string): string {
+  const cleaned = path.replace(/[^A-Za-z0-9_.\-]/g, "?").slice(0, 80);
+  return cleaned === "" ? "?" : cleaned;
+}
+
+function sanitizeErrorCode(value: unknown): string | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  const cleaned = String(value).replace(/[^A-Za-z0-9_]/g, "").slice(0, 48);
+  return cleaned === "" ? undefined : cleaned;
+}
+
+/**
+ * Walk Discord's nested `errors` tree and keep only sanitized paths plus
+ * error codes (for example `login._errors[0].code`). Nested messages are
+ * deliberately dropped because they can echo submitted values.
+ */
+function nestedFieldErrors(record: Record<string, unknown>): DiscordFieldError[] {
+  const root = asRecord(record["errors"]);
+  if (root === null) return [];
+  const collected: DiscordFieldError[] = [];
+  const maxEntries = 20;
+
+  const add = (path: string, code: string | undefined): void => {
+    if (collected.length >= maxEntries) return;
+    const safePath = sanitizeFieldPath(path);
+    collected.push(code !== undefined ? { path: safePath, code } : { path: safePath });
+  };
+
+  const walk = (node: Record<string, unknown>, prefix: string, depth: number): void => {
+    if (depth > 6 || collected.length >= maxEntries) return;
+    for (const [key, value] of Object.entries(node)) {
+      if (collected.length >= maxEntries) return;
+      const path = prefix === "" ? key : `${prefix}.${key}`;
+      if (key === "_errors") {
+        const entries = Array.isArray(value) ? value : [];
+        for (const entry of entries) {
+          if (collected.length >= maxEntries) return;
+          const entryRecord = asRecord(entry);
+          add(prefix === "" ? "root" : prefix, sanitizeErrorCode(entryRecord?.["code"]));
+        }
+        continue;
+      }
+      const child = asRecord(value);
+      if (child !== null) {
+        walk(child, path, depth + 1);
+      } else if (Array.isArray(value)) {
+        for (const entry of value.slice(0, 5)) {
+          if (collected.length >= maxEntries) return;
+          const entryRecord = asRecord(entry);
+          add(path, sanitizeErrorCode(entryRecord?.["code"]));
+        }
+      }
+    }
+  };
+
+  walk(root, "", 0);
+  return collected;
+}
+
+function discordErrorCode(record: Record<string, unknown> | null): string | number | null {
+  if (record === null) return null;
+  const code = record["code"];
+  if (typeof code === "number" && Number.isFinite(code)) return code;
+  if (typeof code === "string" && code.trim() !== "") return code.trim().slice(0, 48);
+  return null;
+}
+
+function verificationRequired(
+  message: string | null,
+  fieldErrors: DiscordFieldError[],
+): boolean {
+  if (message !== null && /verif|e-?mail|phone|new login|location|challenge|approv/i.test(message)) {
+    return true;
+  }
+  return fieldErrors.some((entry) => {
+    if (/verif|verify|challenge|new_login|location/i.test(entry.path)) return true;
+    if (entry.code !== undefined && /VERIF|CHALLENGE|EMAIL_VERIFICATION/i.test(entry.code)) {
+      return true;
+    }
+    return false;
+  });
 }
 
 /** Headers Discord reads on the retry; the body form is deprecated. */
