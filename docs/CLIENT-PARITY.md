@@ -85,8 +85,9 @@ and Instagram poll voting. Remaining:
    surfaces; web experimental feed/TikTok chats, native SMS gateway, camera and
    notification inline reply stay mobile-only (web push actions n/a).
 4. **Ops/parity follow-ups:** unlock vault PIN after the 16:55 restart and
-   re-add/re-log Instagram (0 rows, already empty pre-deploy; session
-   persistence fix + `c2e4c9f` HD media fix live); APK 58 installed (0.7.0/58/
+   verify/re-add/re-log Instagram (noon DB was empty; 16:55 backup has 1
+   connected `instagram` row, `credentials_version` 31; session persistence fix
+   + `c2e4c9f` HD media fix live); APK 58 installed (0.7.0/58/
    runtime 0.7.0, Play Protect workaround documented); desktop host
    `jachym-desktop` offline for 0.1.4 self-update (`ppipac-desktop
    --self-update`); Resend mail domain/key; PNG icon/splash assets + YORD logo
@@ -115,8 +116,8 @@ and Instagram poll voting. Remaining:
   `89610273-d564-57cb-ad13-f0c5cffa0f91` (10.53 MB bundle, 11.85 MB total;
   republished after `c0ead41`; includes `4a20988`, `ce32b05`, `c0ead41`,
   `882a5bf`), superseding `202c4c43` and `56abe4f9` (and earlier `b829c3cc`);
-  0.6.0 OTA `96326b8b` intact. Public `latest.json` serves 0.7.0 / 58; Caddy
-  `/downloads/*` now sends no-cache/no-store for `latest.json`/JSON + OTA
+  0.6.0 OTA `0b4343ed` intact. Public `latest.json` serves 0.7.0 / 58; Caddy
+  `/downloads/*` now sends no-store for `latest.json` and no-cache for OTA
   manifests (APK keeps 4 h cache), verified public + loopback. Devices on
   0.6.28 need manual APK install (no OTA across runtime); 5G skips auto Wi-Fi
   update checks (connect Wi-Fi for OTA JS after APK 58); existing cached phone
@@ -135,8 +136,10 @@ and Instagram poll voting. Remaining:
   migrations `last_error_code` + `credentials_version`; internal credentials
   routes auth-verified (401 without token, public `/internal` 404); web root
   200, `/i.ps1` 200. Vault is locked after the 16:55 restart pending PIN
-  unlock; Instagram account row still empty (0 rows, already empty pre-deploy)
-  so re-add/re-login IG after unlock. Passkey spinner = old APK ≤49 native
+  unlock; the 16:55 deploy backup has 1 connected `instagram` row
+  (`credentials_version` 31) + credentials file (noon DB was empty), so after
+  unlock verify/re-add/re-login IG if the session does not resume. Passkey
+  spinner = old APK ≤49 native
   patch; APK 58 installed (if 58 still spins, collect device logs). See
   [DONE.md](../DONE.md).
 - Device-only checks (SMS module, camera, inline reply, mute propagation,

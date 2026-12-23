@@ -61,9 +61,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - **Avatars always load regardless of data-saver policy** (`f251b68`:
      ChatAvatar/SenderAvatar/directory contact avatars; fixes missing avatars
      on cellular after cache clear) + update check fixed (`e6a5fed` mobile
-     cache-bust + Caddy no-store for `latest.json`/OTA manifests, outside repo,
-     backup `/tmp/opencode/ppipac-caddy-20261223-134607/`, `solta-web`
-     reloaded; APK cache kept 4 h).
+     cache-bust + Caddy no-store for `latest.json`, no-cache for OTA manifests,
+     outside repo, backup `/tmp/opencode/ppipac-caddy-20261223-134607/`,
+     `solta-web` reloaded; APK cache kept 4 h).
    - **Clip pal stale notification avatar fixed** (`8b30d7d`: assistant avatar
      checked before cached avatar + cache refresh; notification avatar URLs
      `?v=<sha256-16hex>`; 575 tests / 1 ignored). Deployed 16:55:57 CET
@@ -84,13 +84,16 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - **Android user state:** APK 58 installed (user confirmed 0.7.0/58/runtime
      0.7.0/JS `56abe4f9`, then newer OTA); Play Protect workaround documented
      (SMS permissions trigger block; disable scan or `adb install -r`); update
-     check fixed (Caddy no-store + mobile cache-bust `e6a5fed`); avatars on
-     cellular fixed `f251b68`. The 0.6.28 false "Up to date" was OkHttp
-     heuristic cache + missing Caddy Cache-Control.
-   - **Remaining TODO:** user unlock vault + re-add IG; desktop host offline
-     self-update 0.1.4; Resend mail; PNG assets/branding pending logo choice;
-     release keystore; device QA; optional view-once archive setting/UI note;
-     remaining parity gaps ([docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) §3).
+     check fixed (Caddy no-store for `latest.json` + no-cache for OTA manifests,
+     mobile cache-bust `e6a5fed`); avatars on cellular fixed `f251b68`. The
+     0.6.28 false "Up to date" was OkHttp heuristic cache + missing Caddy
+     Cache-Control.
+   - **Remaining TODO:** user unlock vault + verify/re-add IG (16:55 deploy
+     backup has 1 connected IG row, `credentials_version` 31); desktop host
+     offline self-update 0.1.4; Resend mail; PNG assets/branding pending logo
+     choice; release keystore; device QA; optional view-once archive
+     setting/UI note; remaining parity gaps
+     ([docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) §3).
 2. **Live deploy complete — IG session persistence + web parity live.**
    Deployed HEAD `b654ed6` at 2026-12-23 12:01:33 CET (backup
    `/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web
@@ -107,10 +110,11 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    `c131c43`, `fcaf88e`). **Remaining user actions:** vault was unlocked
    after restart (afternoon; locked again after the 16:55 restart pending PIN
    unlock, see item 1); WhatsApp connected.
-   - `bridge_accounts` has 0 rows / `accounts/` empty (already empty in the
-     pre-deploy backup) — after unlock Jáchym must re-add/re-login Instagram
-     (Fix/Accounts); the new persistence fix then keeps the session across
-     restarts;
+   - `bridge_accounts` was empty at the noon deploy (pre-deploy backup 0
+     rows), but the 16:55 deploy backup has 1 `instagram` row (`connected`,
+     `credentials_version` 31) + credentials file — after unlock Jáchym must
+     verify/re-add/re-login Instagram (Fix/Accounts) if the session does not
+     resume; the persistence fix keeps it across restarts;
    - **passkey spinner finding:** old native APK ≤49 had the WebAuthn
      `FOR_APP` patch which needed an impossible Instagram `assetlinks`; APK
      57/58 removed it. Install APK 0.7.0/58 (on 5G auto Wi-Fi update checks are
@@ -135,7 +139,7 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      cache-bust `e6a5fed`), later `56abe4f9-d7c1-5b03-a90c-0afe6937ad19` and
      `202c4c43-bd5a-546f-ae50-f426749ab04c`, and finally
      `89610273-d564-57cb-ad13-f0c5cffa0f91` (includes Reels
-     `4a20988`/`ce32b05`/`c0ead41` + i18n `882a5bf`). 0.6.0 OTA `96326b8b`
+     `4a20988`/`ce32b05`/`c0ead41` + i18n `882a5bf`). 0.6.0 OTA `0b4343ed`
      intact. Passkey spinner:
      old APK ≤49 had the WebAuthn `FOR_APP` patch needing an impossible
      Instagram `assetlinks`; install APK 57/58, on 5G auto-check is skipped
@@ -248,9 +252,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `89610273-d564-57cb-ad13-f0c5cffa0f91` (10.53 MB bundle, 11.85 MB total;
   includes Reels `4a20988`/`ce32b05`/`c0ead41` + i18n `882a5bf`), after
   `202c4c43`, `56abe4f9`, `b829c3cc` and `195f7740`. Caddy `/downloads/*`
-  no-cache fix applied outside repo (backup
-  `/tmp/opencode/ppipac-caddy-20261223-134607/`). 0.6.0 OTA `96326b8b` remains
-  intact. Devices on 0.6.28 need a manual APK install (old runtime cannot OTA
+  cache fix applied outside repo (no-store for `latest.json`, no-cache for OTA
+  manifests; backup `/tmp/opencode/ppipac-caddy-20261223-134607/`). 0.6.0 OTA
+  `0b4343ed` remains intact. Devices on 0.6.28 need a manual APK install (old runtime cannot OTA
   onto 0.7.0); 5G skips auto Wi-Fi update checks, so use Settings → This
   device → Check for updates or `/dl` (after installing APK 58, connect to
   Wi-Fi for the OTA JS update). Stack cleanly restarted 16:55 CET under
@@ -261,10 +265,11 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   ports; migrations `last_error_code` + `credentials_version`; internal
   credentials routes auth-verified (401 without token, public `/internal` 404);
   web parity live (`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`), `/i.ps1` 200. Vault is
-  locked after the 16:55 restart awaiting Jáchym's PIN unlock; Instagram
-  account DB is empty (0 rows, already empty pre-deploy) so Jáchym must
-  re-add/re-login IG after unlock (session persistence fix now live). Passkey
-  spinner = old APK ≤49 WebAuthn `FOR_APP` patch; APK 58 installed.
+  locked after the 16:55 restart awaiting Jáchym's PIN unlock; the 16:55
+  deploy backup has 1 connected `instagram` row (`credentials_version` 31) +
+  credentials file (noon DB was empty), so after unlock verify/re-add/re-login
+  IG if the session does not resume (session persistence fix now live).
+  Passkey spinner = old APK ≤49 WebAuthn `FOR_APP` patch; APK 58 installed.
 - Desktop releases: version 0.1.4 (`71a0032`, tag `desktop-v0.1.4`, GitHub
   release 5 platforms with `.sha256`); `desktop-v0.1.1` was the first
   tag built entirely by `.github/workflows/desktop-release.yml`

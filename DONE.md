@@ -35,15 +35,16 @@ Branch `beta` at `c0ead41` + docs; mobile 2328 tests.
 - **Android user state:** APK 58 installed (user confirmed 0.7.0/58/runtime
   0.7.0/JS `56abe4f9`, then newer OTA); Play Protect workaround documented (SMS
   permissions trigger block; disable scan or `adb install -r`); update check
-  fixed (Caddy no-store + mobile cache-bust `e6a5fed`); avatars on cellular
-  fixed `f251b68`.
+  fixed (Caddy no-store for `latest.json`, no-cache for OTA manifests + mobile
+  cache-bust `e6a5fed`); avatars on cellular fixed `f251b68`.
 - **YORD logo concepts:** 16 SVG + PNG previews + `index.html` under untracked
   `docs/branding/yord/` (awaiting user choice; image-generation credits
   unavailable, SVGs hand-coded).
-- **Remaining TODO:** user unlock vault + re-add IG; desktop host offline
-  self-update 0.1.4; Resend mail; PNG assets/branding pending logo choice;
-  release keystore; device QA; optional view-once archive setting/UI note;
-  remaining parity gaps ([TODO.md](TODO.md)).
+- **Remaining TODO:** user unlock vault + verify/re-add IG (16:55 deploy
+  backup has 1 connected IG row, `credentials_version` 31); desktop host
+  offline self-update 0.1.4; Resend mail; PNG assets/branding pending logo
+  choice; release keystore; device QA; optional view-once archive setting/UI
+  note; remaining parity gaps ([TODO.md](TODO.md)).
 
 ### Evening final state: flying heart, avatars, Clip pal avatar, 0.7.0 OTA (`8b30d7d`, `044e36d`, 2026-12-23)
 
@@ -110,9 +111,9 @@ fix; mobile changes shipped as OTA `b829c3cc-d563-5aee-a0b9-2614447dcc97`.
   `?t=` query and no-cache headers; fixes false "Up to date" caused by
   `expo/fetch` ignoring the `cache` option + OkHttp heuristic cache. 2299 tests.
 - **Caddy `/downloads/*` cache fix (outside repo, watermarked; backup
-  `/tmp/opencode/ppipac-caddy-20261223-134607/`).** Both `/downloads/*` blocks
-  now send no-cache/no-store for `latest.json`/JSON + OTA manifests; APK keeps
-  4 h cache. `solta-web` reloaded; public + loopback verified. Existing cached
+  `/tmp/opencode/ppipac-caddy-20261223-134607/`).** `/downloads/*` sends
+  no-store for `latest.json` and no-cache for OTA manifests (APK keeps 4 h
+  cache); `solta-web` reloaded; public + loopback verified. Existing cached
   phone entries need cache clear or heuristic expiry.
 - **OTA runtime 0.7.0 `b829c3cc-d563-5aee-a0b9-2614447dcc97` (superseded)**
   (10,456,345 B bundle, 11.79 MB total; includes `a313403`, `4c257db`,
@@ -143,17 +144,19 @@ persistence/CAS/pending session) + other bridges rebuilt/restarted; health 200
 on all ports; migrations `last_error_code` + `credentials_version`; internal
 credentials routes auth-verified (401 without token, public `/internal` 404);
 web root 200, `/i.ps1` 200, `latest.json` 0.7.0. Vault is locked after restart
-awaiting Jáchym's PIN unlock; `bridge_accounts` has 0 rows / `accounts/` empty
-(already empty in the pre-deploy backup), so Jáchym must re-add/re-login
-Instagram after unlock — the new persistence fix keeps the session across
-restarts after that.
+awaiting Jáchym's PIN unlock; at this noon deploy `bridge_accounts` had 0 rows
+(`accounts/` empty in the pre-deploy backup). The later 16:55 deploy backup
+shows 1 connected `instagram` row (`credentials_version` 31) + credentials file,
+so after unlock verify/re-add/re-login Instagram if the session does not resume
+— the new persistence fix keeps the session across restarts after that.
 
 - **Mobile search/avatar smoothness (`a313403`, `4c257db`).** Stale-while-refresh
   New chat results, stable keys/memo rows, `InitialsAvatar` under photo, `?s=`
   avatar variants, stale label gating, variant failure keys and token-keyed
-  avatar headers. OTA runtime 0.7.0 is
+  avatar headers. OTA runtime 0.7.0 at that point was
   `195f7740-4b51-5000-ae9e-85d3962fc0fc` including `a313403` + `4c257db`
-  (superseding `d0b7388c-328e-58a7-a76d-064c99e17124` and `247a3299`). APK
+  (superseding `d0b7388c-328e-58a7-a76d-064c99e17124` and `247a3299`; later
+  superseded by `89610273-d564-57cb-ad13-f0c5cffa0f91`). APK
   remains 0.7.0 / versionCode 58. Passkey spinner root cause: old native APK
   ≤49 had the WebAuthn `FOR_APP` patch needing an impossible Instagram
   `assetlinks`; APK 57/58 removed it, so the user must install APK 58 (5G skips
@@ -190,10 +193,12 @@ restarts after that.
   (`last_error_code` migration), manager guard version semantics, checkpoint
   recovery, login validation header sync, and server-managed
   `credentials_version` / `error_type` auth classification (`b654ed6`). Server
-  575 tests (1 ignored), bridge-meta 236 tests. After deploy the vault is
-  locked and the IG account row is empty (0 rows, already empty pre-deploy);
-  Jáchym must unlock the vault PIN and re-login Instagram once (Fix); session
-  should then survive restarts.
+  575 tests (1 ignored), bridge-meta 236 tests. After the noon deploy the vault
+  is locked and the IG account row was empty (0 rows, already empty pre-deploy);
+  the 16:55 deploy backup has 1 connected `instagram` row
+  (`credentials_version` 31) + credentials file, so after unlocking the vault
+  PIN verify/re-login Instagram once (Fix) if the session does not resume;
+  session should then survive restarts.
 - **Docs.** TODO/DONE/CLIENT-PARITY updated for parity, 0.1.4, final deploy
   state, OTA `195f7740`, IG re-login requirement, passkey/APK 58 finding and
   remaining items; README refreshed; `docs/API.md` credential endpoint
