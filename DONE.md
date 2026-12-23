@@ -6,29 +6,42 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
-### Final parity, desktop 0.1.4 and IG session persistence batch (`7570c3c..0655ecb`, 2026-12-23)
+### Final parity, desktop 0.1.4 and IG session persistence batch (`7570c3c..b654ed6`, 2026-12-23)
 
-Branch `beta` at `0655ecb` + docs; 11 commits after the Dec 21–23 stack deploy
+Branch `beta` at `b654ed6` + docs; 15 commits after the Dec 21–23 stack deploy
 docs (`738eb8e`). Per-client status and remaining gaps are in
-[CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **Stack deploy for the IG fix and
-web parity is still pending**; last live deploy remains 2026-12-23 08:03 CET
-from `a2a4670` + docs with the vault locked awaiting the user PIN.
+[CLIENT-PARITY.md](docs/CLIENT-PARITY.md). **Live deploy of `b654ed6` completed
+2026-12-23 12:01:33 CET** (backup
+`/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web (web
+parity live, `BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) + meta bridge (IG session
+persistence/CAS/pending session) + other bridges rebuilt/restarted; health 200
+on all ports; migrations `last_error_code` + `credentials_version`; internal
+credentials routes auth-verified (401 without token, public `/internal` 404);
+web root 200, `/i.ps1` 200, `latest.json` 0.7.0. Vault is locked after restart
+awaiting Jáchym's PIN unlock; `bridge_accounts` has 0 rows / `accounts/` empty
+(already empty in the pre-deploy backup), so Jáchym must re-add/re-login
+Instagram after unlock — the new persistence fix keeps the session across
+restarts after that.
 
 - **Mobile search/avatar smoothness (`a313403`, `4c257db`).** Stale-while-refresh
   New chat results, stable keys/memo rows, `InitialsAvatar` under photo, `?s=`
   avatar variants, stale label gating, variant failure keys and token-keyed
-  avatar headers. OTA runtime 0.7.0 was republished as
-  `d0b7388c-328e-58a7-a76d-064c99e17124` including `a313403` (superseding
-  `247a3299-c2ee-5091-a087-edd72bc744d2`); republish carrying `4c257db` is
-  pending/verify. APK remains 0.7.0 / versionCode 58.
+  avatar headers. OTA runtime 0.7.0 is
+  `195f7740-4b51-5000-ae9e-85d3962fc0fc` including `a313403` + `4c257db`
+  (superseding `d0b7388c-328e-58a7-a76d-064c99e17124` and `247a3299`). APK
+  remains 0.7.0 / versionCode 58. Passkey spinner root cause: old native APK
+  ≤49 had the WebAuthn `FOR_APP` patch needing an impossible Instagram
+  `assetlinks`; APK 57/58 removed it, so the user must install APK 58 (5G skips
+  auto Wi-Fi update checks; manual Settings → This device → Check for updates
+  or `/dl`; if 58 still spins, collect device logs).
 - **Web parity (`7570c3c`, `c131c43`, `fcaf88e`).** Mute levels
   (picker/API/hints/sound gating/indicators), unified New chat (directory/start,
   SMS, ppipac), send resilience (`client_id` latch, retry/delete, `send_error`,
   reconcile, `deleted_chat_ids`/WS), poll capability gating + Instagram voting,
   media+caption grouping and thread pairing/per-half retry, mentions
   picker/`@all` + global mentions mode gating, custom emoji palette + quick
-  emojis + settings editor, and i18n for 68 keys × 19 locales. Not deployed to
-  live web yet; ships with the IG fix.
+  emojis + settings editor, and i18n for 68 keys × 19 locales. Live in the
+  12:01 CET deploy (`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`).
 - **Desktop parity (`bf5c65b`, `e802068`) + release 0.1.4 (`71a0032`).**
   `deleted_chat_ids`/`chat.deleted` cleanup + canonical follow, send
   `client_id`/latch/reconcile + Retry/Delete + `send_error`, mute levels
@@ -42,26 +55,32 @@ from `a2a4670` + docs with the vault locked awaiting the user PIN.
   Tailscale host `jachym-desktop` was offline so host update is pending:
   `ppipac-desktop --self-update` when online. Remaining desktop gaps: avatars,
   IG carousel viewer, group partial Seen by, sync params.
-- **Instagram session persistence (`e9ae751`, `32f0032`, `0655ecb`, deploy
-  pending).** Rotated cookie/session state persisted via new internal
+- **Instagram session persistence (`e9ae751`, `32f0032`, `0655ecb`, `b654ed6`,
+  deployed 12:01:33 CET).** Rotated cookie/session state persisted via new internal
   bridge→server credentials endpoint (`GET`/`PUT`, monotonic
   `credentials_version`, compare-and-swap + vault lock handling), pending 0600
   local file for locked-vault stop flush, `IGT:2` header rebuild, authenticated
   inbox validation, 401 `login_required` vs 403/429/checkpoint/transient retry
   classification with sanitized logs, unlock resume skips permanent errors
   (`last_error_code` migration), manager guard version semantics, checkpoint
-  recovery and login validation header sync. After deploy the user must
-  re-login Instagram once (Fix); session should then survive restarts.
-- **Docs.** TODO/DONE/CLIENT-PARITY updated for parity, 0.1.4, OTA republish,
-  IG session fix and pending deploy; README refreshed; `docs/API.md` credential
-  endpoint paragraph placement fixed; `docs/legal/THIRD-PARTY.md` desktop
-  entries bumped to 0.1.4 with desktop lockfile fingerprint.
+  recovery, login validation header sync, and server-managed
+  `credentials_version` / `error_type` auth classification (`b654ed6`). Server
+  575 tests (1 ignored), bridge-meta 236 tests. After deploy the vault is
+  locked and the IG account row is empty (0 rows, already empty pre-deploy);
+  Jáchym must unlock the vault PIN and re-login Instagram once (Fix); session
+  should then survive restarts.
+- **Docs.** TODO/DONE/CLIENT-PARITY updated for parity, 0.1.4, final deploy
+  state, OTA `195f7740`, IG re-login requirement, passkey/APK 58 finding and
+  remaining items; README refreshed; `docs/API.md` credential endpoint
+  paragraph placement fixed; `docs/legal/THIRD-PARTY.md` desktop entries
+  bumped to 0.1.4 with desktop lockfile fingerprint.
 
-**Honest limits / pending after this batch:** live deploy of IG session fix +
-web parity is pending; vault unlock and one-time IG re-login (Fix) required
-after deploy; desktop host update pending (offline); OTA republish for
-`4c257db` pending/verify; desktop avatars/IG carousel/partial Seen by/sync
-params and web partial Seen by/sync params/IG carousel remain; mobile-only
+**Honest limits / pending after this batch:** live deploy is done, but the
+vault is locked after restart (user PIN unlock required) and the IG account
+must be re-added/re-logged in (Fix) after unlock; passkey spinner needs APK 58
+installation (old APK ≤49); desktop host update pending (`jachym-desktop`
+offline); desktop avatars/IG carousel/partial Seen by/sync params and web
+partial Seen by/sync params/IG carousel remain; mobile-only
 feeds/camera/native SMS/inline reply stay mobile-only; Resend mail still 550;
 PNG icon/splash assets still old palette; release APK still debug-signed;
 device-only QA remains in TODO.md.

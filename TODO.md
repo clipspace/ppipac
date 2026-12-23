@@ -1,10 +1,10 @@
 # ppipac project status
 
-Last updated: 2026-12-23 (parity/final batch `7570c3c..0655ecb` + docs)
-Branch: `beta` at `0655ecb` + docs (after Dec 21–23 batch `511376d..a2a4670`,
+Last updated: 2026-12-23 (final deploy of `b654ed6` 12:01 CET + docs)
+Branch: `beta` at `b654ed6` + docs (after Dec 21–23 batch `511376d..a2a4670`,
 release `3f91812`, mobile smoothness `a313403`/`4c257db`, web/desktop parity
-`7570c3c..e802068` + `71a0032`, IG session persistence `e9ae751..0655ecb`,
-15 commits after `a2a4670..0655ecb` plus docs).
+`7570c3c..e802068` + `71a0032`, IG session persistence `e9ae751..b654ed6`,
+15 commits after `a2a4670..b654ed6` plus docs).
 Shipped batches and test/deploy records live in
 [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
@@ -32,18 +32,31 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 
 ## Current state — active items
 
-1. **Live deploy pending — IG session persistence + web parity.** Commits
-   `e9ae751`, `32f0032`, `0655ecb` (IG rotated cookie/session persistence via
-   internal bridge→server credentials endpoint with version CAS/lock, pending
-   locked-vault file, `IGT:2` header rebuild, authenticated inbox validation,
-   401 `login_required` vs 403/429/checkpoint/transient retry, sanitized logs,
-   unlock resume skip permanent errors + `last_error_code` migration, checkpoint
-   recovery, login validation header sync) and web parity (`7570c3c`,
-   `c131c43`, `fcaf88e`) are **not deployed yet**. Deploy stack (server +
-   bridge-meta + web + contracts), then:
-   - if the vault is locked after restart, Jáchym unlocks it with the PIN;
-   - **user must re-login Instagram once (Fix)**; after that the session should
-     survive restarts. Verify restart persistence and logs.
+1. **Live deploy complete — IG session persistence + web parity live.**
+   Deployed HEAD `b654ed6` at 2026-12-23 12:01:33 CET (backup
+   `/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web
+   (web parity live, `BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) + meta bridge (IG
+   session persistence/CAS/pending session) + other bridges rebuilt/restarted;
+   health 200 on all ports; migrations `last_error_code` +
+   `credentials_version`; internal credentials routes auth-verified (401
+   without token, public `/internal` 404); web root 200, `/i.ps1` 200,
+   `latest.json` 0.7.0. Commits `e9ae751`, `32f0032`, `0655ecb`, `b654ed6`
+   (server-managed `credentials_version`, CAS/lock, pending locked-vault file,
+   `IGT:2` header rebuild, authenticated inbox validation, 401 `login_required`
+   vs 403/429/checkpoint/transient retry, sanitized logs, unlock resume skip
+   permanent errors + `last_error_code` migration) and web parity (`7570c3c`,
+   `c131c43`, `fcaf88e`). **Remaining user actions:**
+   - vault is locked after restart — Jáchym must unlock it with the PIN
+     (WhatsApp live was disconnected pending unlock);
+   - `bridge_accounts` has 0 rows / `accounts/` empty (already empty in the
+     pre-deploy backup) — after unlock Jáchym must re-add/re-login Instagram
+     (Fix/Accounts); the new persistence fix then keeps the session across
+     restarts;
+   - **passkey spinner finding:** old native APK ≤49 had the WebAuthn
+     `FOR_APP` patch which needed an impossible Instagram `assetlinks`; APK
+     57/58 removed it. Install APK 0.7.0/58 (on 5G auto Wi-Fi update checks are
+     skipped: manual Settings → This device → Check for updates or `/dl`). If
+     APK 58 still spins, collect device logs.
 2. **Release 0.7.0 published (APK + OTA republished) — device QA remains.**
    Release bump `3f91812` (0.7.0 / versionCode 58 / runtime 0.7.0) is
    published:
@@ -56,10 +69,13 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      versionCode 58. Manual install required: old 0.6.28 cannot OTA onto the
      new runtime.
    - OTA for runtime 0.7.0: initially `247a3299-c2ee-5091-a087-edd72bc744d2`,
-     republished as `d0b7388c-328e-58a7-a76d-064c99e17124` to include search/
-     avatar smoothness (`a313403`); a newer republish carrying `4c257db` is
-     pending/being published (verify current manifest id). 0.6.0 OTA
-     `96326b8b` intact.
+     republished as `d0b7388c-328e-58a7-a76d-064c99e17124` and now
+     `195f7740-4b51-5000-ae9e-85d3962fc0fc` (includes search/avatar smoothness
+     `a313403` + `4c257db`). 0.6.0 OTA `96326b8b` intact. Passkey spinner:
+     old APK ≤49 had the WebAuthn `FOR_APP` patch needing an impossible
+     Instagram `assetlinks`; install APK 57/58, on 5G auto-check is skipped
+     (manual Settings → This device → Check for updates or `/dl`). If APK 58
+     still spins, collect device logs.
    - Remaining: device-only checks in item 7 and a real release keystore
      (debug signing is still a caveat). New APK needed for SMS/camera/
      inline-reply work on a device.
@@ -70,17 +86,17 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    next step `ppipac-desktop --self-update` when online. Tests: core 153 +
    app 26 + ffi 22. Remaining desktop parity gaps: avatars, IG carousel viewer,
    group partial Seen by, sync params.
-4. **Web parity shipped on `beta`, deploy pending.** `7570c3c` + `c131c43` +
-   `fcaf88e`: mute levels (picker/API/hints/sound gating/indicators), unified
+4. **Web parity shipped and live.** `7570c3c` + `c131c43` + `fcaf88e`:
+   mute levels (picker/API/hints/sound gating/indicators), unified
    New chat (directory/start, SMS, ppipac), send resilience (`client_id` latch,
    retry/delete, `send_error`, reconcile, `deleted_chat_ids`/WS), poll
    capability gating + IG voting, media+caption grouping + thread pairing/
    per-half retry, mentions picker/`@all` + global mentions mode gating, custom
    emoji palette + quick emojis + settings editor, i18n 68 keys × 19 locales.
-   Will be deployed with the IG fix. Remaining web gaps: partial group Seen by,
-   data-saver/sync params, IG carousel, mobile-only feeds/camera/native SMS,
-   push actions n/a. Desktop parity (`bf5c65b`, `e802068`) shipped in 0.1.4
-   above.
+   Live in the 12:01 CET deploy (`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`). Remaining
+   web gaps: partial group Seen by, data-saver/sync params, IG carousel,
+   mobile-only feeds/camera/native SMS, push actions n/a. Desktop parity
+   (`bf5c65b`, `e802068`) shipped in 0.1.4 above.
 5. **Resend mail channel is broken.** Watchdog test notify got ntfy/inbox `ok`
    and mail `err` (Resend 550: API key domain not verified). Needs Jáchym to
    verify `bot.solta.tech` or issue a new key (or swap channel); watchdog
@@ -159,16 +175,21 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `ppipac-mobile-0.7.0-beta.apk` (51,881,331 bytes, SHA-256
   `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
   GitHub release `mobile-v0.7.0-beta`, debug cert matching prior releases).
-  OTA for runtime 0.7.0 was initially
-  `247a3299-c2ee-5091-a087-edd72bc744d2` and republished as
-  `d0b7388c-328e-58a7-a76d-064c99e17124` with search/avatar smoothness
-  (`a313403`); republish carrying `4c257db` pending/verify. 0.6.0 OTA
+  OTA for runtime 0.7.0 is
+  `195f7740-4b51-5000-ae9e-85d3962fc0fc` (includes `a313403` + `4c257db`
+  search/avatar smoothness; supersedes `d0b7388c`/`247a3299`). 0.6.0 OTA
   `96326b8b` remains intact. Devices on 0.6.28 need a manual APK install (old
-  runtime cannot OTA onto 0.7.0). Stack last redeployed 2026-12-23 08:03 CET
-  from HEAD before the docs commits (`a2a4670` + docs); vault locked after
-  restart awaiting Jáchym's PIN unlock. **Next deploy pending:** IG session
-  persistence (`e9ae751..0655ecb`) + web parity (`7570c3c..fcaf88e`), then
-  re-login Instagram once (Fix).
+  runtime cannot OTA onto 0.7.0); 5G skips auto Wi-Fi update checks, so use
+  Settings → This device → Check for updates or `/dl`. Stack last redeployed
+  2026-12-23 12:01:33 CET from HEAD `b654ed6` (backup
+  `/tmp/opencode/ppipac-deploy-20261223-115737/`); health 200 all ports;
+  migrations `last_error_code` + `credentials_version`; internal credentials
+  routes auth-verified (401 without token, public `/internal` 404); web parity
+  live (`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`), `/i.ps1` 200. Vault is locked
+  after restart awaiting Jáchym's PIN unlock; Instagram account DB is empty
+  (0 rows, already empty pre-deploy) so Jáchym must re-add/re-login IG after
+  unlock (session persistence fix now live). Passkey spinner = old APK ≤49
+  WebAuthn `FOR_APP` patch; install APK 58.
 - Desktop releases: version 0.1.4 (`71a0032`, tag `desktop-v0.1.4`, GitHub
   release 5 platforms with `.sha256`); `desktop-v0.1.1` was the first
   tag built entirely by `.github/workflows/desktop-release.yml`

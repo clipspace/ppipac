@@ -1,8 +1,9 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-23 on `beta` @ `0655ecb` (parity/final batch
-`7570c3c..0655ecb`, desktop 0.1.4 `71a0032`, IG session persistence
-`e9ae751..0655ecb`; earlier batch `511376d..a2a4670`). Policy lives in
+Status: refreshed 2026-12-23 on `beta` @ `b654ed6` + docs (parity/final batch
+`7570c3c..b654ed6`, desktop 0.1.4 `71a0032`, IG session persistence
+`e9ae751..b654ed6`, deployed live 12:01 CET; earlier batch `511376d..a2a4670`).
+Policy lives in
 [AGENTS.md](../AGENTS.md#repo-conventions):
 **mobile is primary until the current app release is done; every chat-facing
 change must be mirrored to web and desktop where sensible; skipped platforms
@@ -67,9 +68,10 @@ These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
 
 ## 3. Web/desktop parity backlog (remaining)
 
-Desktop 0.1.4 and the web parity commits shipped mute levels, unified New chat,
+Desktop 0.1.4 and the web parity commits (live since 2026-12-23 12:01 CET,
+`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) shipped mute levels, unified New chat,
 send resilience, `@all`/mentions picker, custom emoji palette, caption pairing
-and Instagram poll voting (web pending live deploy with the IG fix). Remaining:
+and Instagram poll voting. Remaining:
 
 1. **Desktop:** profile photos/avatars, inline Instagram carousel viewer,
    partial group "Seen by" reader names, data-saver sync params/size variants
@@ -79,29 +81,40 @@ and Instagram poll voting (web pending live deploy with the IG fix). Remaining:
 3. **Both:** post/reel carousel viewer polish, device/UI QA of the new parity
    surfaces; web experimental feed/TikTok chats, native SMS gateway, camera and
    notification inline reply stay mobile-only (web push actions n/a).
-4. **Ops/parity release:** deploy IG session fix + web parity; desktop host
+4. **Ops/parity follow-ups:** user unlocks vault PIN after restart and
+   re-adds/re-logs Instagram (0 rows, already empty pre-deploy; session
+   persistence fix now live); install APK 58 for passkey login (old APK ≤49
+   WebAuthn `FOR_APP` patch needed impossible Instagram `assetlinks`; on 5G
+   manual Settings → This device → Check for updates or `/dl`); desktop host
    `jachym-desktop` update when online (`ppipac-desktop --self-update`).
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree at `0655ecb` and the
-  commits named in the matrix; parity batch `7570c3c..0655ecb` (web
+- Client status was checked against the `beta` tree at `b654ed6` and the
+  commits named in the matrix; parity batch `7570c3c..b654ed6` (web
   `7570c3c`/`c131c43`/`fcaf88e`, desktop `bf5c65b`/`e802068`/`71a0032`, mobile
-  `a313403`/`4c257db`, IG session `e9ae751`/`32f0032`/`0655ecb`). Desktop
+  `a313403`/`4c257db`, IG session `e9ae751`/`32f0032`/`0655ecb`/`b654ed6`).
+  Server 575 tests (1 ignored), bridge-meta 236 tests. Desktop
   0.1.4 `71a0032` tag `desktop-v0.1.4` release published with 5 platform assets
   (10 files incl. `.sha256`); host `jachym-desktop` offline so update pending.
 - Mobile release `3f91812` (0.7.0 / versionCode 58 / runtime 0.7.0) APK
   `ppipac-mobile-0.7.0-beta.apk`
   (SHA-256 `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
-  debug cert matching prior releases). OTA runtime 0.7.0 republished as
-  `d0b7388c-328e-58a7-a76d-064c99e17124` with search/avatar smoothness
-  (`a313403`); republish carrying `4c257db` pending/verify. Public
-  `latest.json` serves 0.7.0 / 58; 0.6.0 OTA `96326b8b` intact. Devices on
-  0.6.28 need manual APK install (no OTA across runtime).
-- Stack last deployed 2026-12-23 08:03 CET from HEAD before docs (`a2a4670` +
-  docs), vault locked awaiting user PIN unlock. **IG session persistence +
-  web parity deploy is pending**; after deploy user must re-login Instagram
-  once (Fix) and the session should survive restarts. See [DONE.md](../DONE.md).
+  debug cert matching prior releases). OTA runtime 0.7.0 is
+  `195f7740-4b51-5000-ae9e-85d3962fc0fc` with search/avatar smoothness
+  (`a313403` + `4c257db`). Public `latest.json` serves 0.7.0 / 58; 0.6.0 OTA
+  `96326b8b` intact. Devices on 0.6.28 need manual APK install (no OTA across
+  runtime); 5G skips auto Wi-Fi update checks.
+- Stack last deployed 2026-12-23 12:01:33 CET from HEAD `b654ed6` (backup
+  `/tmp/opencode/ppipac-deploy-20261223-115737/`): server + contracts + web
+  (`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) + meta bridge + other bridges; health
+  200 all ports; migrations `last_error_code` + `credentials_version`; internal
+  credentials routes auth-verified (401 without token, public `/internal` 404);
+  web root 200, `/i.ps1` 200. Vault is locked after restart awaiting Jáchym's
+  PIN unlock; Instagram account row is empty (0 rows, already empty pre-deploy)
+  so re-add/re-login IG (Fix) after unlock. Passkey spinner = old APK ≤49;
+  install APK 58 (if 58 still spins, collect device logs). See
+  [DONE.md](../DONE.md).
 - Device-only checks (SMS module, camera, inline reply, mute propagation,
   New chat, search/avatar smoothness, experimental feed/WebView, YORD
   splash/icon) remain in [TODO.md](../TODO.md).
