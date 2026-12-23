@@ -53,9 +53,16 @@ export function effectiveNotificationLevel(
 ): NotificationLevel {
   const level = notificationLevelOf(chat);
   if (level === "mentions") return "mentions";
-  if (level === "none") return "none";
-  if (chat.muted) return "none";
   const until = chat.muted_until ? Date.parse(chat.muted_until) : Number.NaN;
+  if (level === "none") {
+    // Mirror the server: a local `none` (`muted=true`) is indefinite, while a
+    // platform-derived `none` (`muted=false` plus `muted_until`) expires back
+    // to `all` even before a sync rewrites the row. A stored `none` without a
+    // deadline remains an explicit local choice for older rows.
+    if (!chat.muted && Number.isFinite(until) && until <= now) return "all";
+    return "none";
+  }
+  if (chat.muted) return "none";
   if (Number.isFinite(until) && until > now) return "none";
   return "all";
 }
@@ -102,6 +109,35 @@ export function notificationLevelHintKey(
 export interface MuteResultNotice {
   key: TranslationKey;
   mode?: NotificationLevel;
+}
+
+export interface ResolvedNotificationLevelResponse {
+  updated: Chat;
+  notice: MuteResultNotice | null;
+}
+
+/**
+ * Reconcile the PATCH response with the optimistic chat. Older servers omit
+ * `notification_level` and apply only the legacy `muted` boolean; when the
+ * user asked for `mentions` that silent downgrade must revert the cache to
+ * `all` and show an honest hint instead of pretending mentions stuck.
+ */
+export function resolveNotificationLevelResponse(
+  requested: NotificationLevel,
+  response: Chat & { mute_result?: MuteResult | null },
+): ResolvedNotificationLevelResponse {
+  const { mute_result, ...chatFields } = response;
+  const base = chatFields as Chat;
+  const hasStoredLevel = isNotificationLevel(response.notification_level);
+  let updated: Chat = hasStoredLevel
+    ? base
+    : { ...base, notification_level: response.muted ? "none" : "all" };
+  let notice = planMuteResultNotice(requested, mute_result ?? null);
+  if (requested === "mentions" && !hasStoredLevel && !mute_result) {
+    updated = { ...updated, notification_level: "all", muted: false };
+    notice = { key: "notifications.hint.mentionsOnlyLocal" };
+  }
+  return { updated, notice };
 }
 
 /** Honest, localized notice for the PATCH response's `mute_result`. */
@@ -313,7 +349,7 @@ function mentionRefIsSelf(
   return false;
 }
 
-type InAppNotifyMessage = {
+export type InAppNotifyMessage = {
   direction: Message["direction"];
   text?: string | null;
   mentions?: Message["mentions"];
@@ -337,7 +373,7 @@ function mentionTextParts(message: InAppNotifyMessage): string[] {
   return parts;
 }
 
-function messageMentionsSelf(
+function messageMentionsSelfWithIndex(
   index: IdentityIndex,
   message: InAppNotifyMessage,
 ): boolean {
@@ -355,6 +391,19 @@ function messageMentionsSelf(
     }
   }
   return false;
+}
+
+/**
+ * Shared self-mention check for messages: direct chats are handled by the
+ * caller, while this covers structured mention refs, bridge `mention_all`,
+ * provider group-wide tokens and boundary-safe `@self` text/poll matches.
+ */
+export function messageMentionsSelf(
+  identity: SelfMentionIdentity | null | undefined,
+  message: InAppNotifyMessage | null | undefined,
+): boolean {
+  if (!message) return false;
+  return messageMentionsSelfWithIndex(buildIdentity(identity), message);
 }
 
 /**
@@ -380,5 +429,5 @@ export function shouldNotifyInApp(
   if (level === "none") return false;
   if (level === "all") return true;
   if (chat.kind === "direct") return true;
-  return messageMentionsSelf(buildIdentity(identity), message);
+  return messageMentionsSelfWithIndex(buildIdentity(identity), message);
 }

@@ -5,6 +5,8 @@ import type {
   ReceiptEvent,
 } from "@ppipac/contracts";
 
+import { preserveLocalMediaCaption } from "@/lib/media-group";
+
 export const OPTIMISTIC_PREFIX = "local:";
 
 export function isOptimisticId(id: string): boolean {
@@ -39,7 +41,7 @@ export function upsertMessage(messages: Message[], message: Message): Message[] 
   }
   if (index === -1) return sortMessages([...messages, message]);
   const next = [...messages];
-  next[index] = message;
+  next[index] = preserveLocalMediaCaption(message, messages[index]);
   return next;
 }
 
@@ -56,6 +58,8 @@ export function replaceOptimistic(
 ): Message[] {
   const temp = messages.find((item) => item.id === temporaryId);
   const clientId = saved.client_id ?? temp?.client_id ?? null;
+  const prior = messages.find((item) => item.id === temporaryId);
+  const incoming = preserveLocalMediaCaption(saved, prior);
   const withoutTemp = messages.filter((item) => {
     if (item.id === temporaryId) return false;
     if (clientId && isOptimisticId(item.id) && item.client_id === clientId) {
@@ -63,8 +67,8 @@ export function replaceOptimistic(
     }
     return true;
   });
-  if (withoutTemp.some((item) => item.id === saved.id)) return withoutTemp;
-  return sortMessages([...withoutTemp, saved]);
+  if (withoutTemp.some((item) => item.id === incoming.id)) return withoutTemp;
+  return sortMessages([...withoutTemp, incoming]);
 }
 
 /** Remove chats the server tombstoned (merged LID aliases, deleted accounts). */

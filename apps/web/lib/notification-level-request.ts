@@ -68,7 +68,9 @@ function sameNotificationFields(
 
 /**
  * Roll back a failed optimistic update only while the cached chat still holds
- * this request's optimistic values; a newer realtime update wins.
+ * this request's optimistic notification fields; a newer realtime mute change
+ * wins. Restore only the notification fields so unread count, snooze, preview
+ * or last-message updates that landed during the failed PATCH are preserved.
  */
 export function rollbackNotificationLevel(
   current: Chat | null | undefined,
@@ -77,5 +79,10 @@ export function rollbackNotificationLevel(
 ): Chat | null {
   if (!current || current.id !== optimistic.id) return null;
   if (!sameNotificationFields(current, optimistic)) return null;
-  return original;
+  return {
+    ...current,
+    notification_level: original.notification_level,
+    muted: original.muted,
+    muted_until: original.muted_until ?? null,
+  };
 }

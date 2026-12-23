@@ -18,7 +18,7 @@ function input(
   patch: {
     preferences?: Partial<UserPreferences>;
     message?: Partial<NotificationSoundInput["message"]>;
-    chat?: { muted?: boolean } | null;
+    chat?: { muted?: boolean; kind?: "direct" | "group" | "channel" | "unknown" } | null;
     username?: string | null;
     activeChatId?: string | null;
   } = {},
@@ -144,6 +144,36 @@ describe("shouldPlayNotificationSound", () => {
         text,
       ).toBe(false);
     }
+  });
+
+  it("lets global mentions mode through direct chats, @all and mention refs", () => {
+    expect(
+      shouldPlayNotificationSound(
+        input({
+          preferences: { "notifications.mode": "mentions" },
+          chat: { muted: false, kind: "direct" },
+          message: { text: "hello" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound(
+        input({
+          preferences: { "notifications.mode": "mentions" },
+          chat: { muted: false, kind: "group" },
+          message: { text: "hey @all" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound(
+        input({
+          preferences: { "notifications.mode": "mentions" },
+          chat: { muted: false, kind: "group" },
+          message: { text: "hi @anna" },
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("stays quiet when mentions are requested without a username", () => {

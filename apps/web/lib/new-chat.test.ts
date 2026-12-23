@@ -60,6 +60,8 @@ describe("new chat pure helpers", () => {
     expect(looksLikePhoneQuery("alice")).toBe(false);
     expect(querySmsE164("+420 777 123 456")).toBe("+420777123456");
     expect(querySmsE164("00420777123456")).toBe("+420777123456");
+    expect(querySmsE164("+0123456789")).toBeNull();
+    expect(querySmsE164("000123456789")).toBeNull();
     expect(querySmsE164("1234")).toBeNull();
     expect(querySmsE164("alice")).toBeNull();
     expect(localUsernameForQuery("@alice")).toBe("alice");
@@ -71,6 +73,9 @@ describe("new chat pure helpers", () => {
     expect(newChatErrorKey({ status: 400 })).toBe("newChat.errInvalid");
     expect(newChatErrorKey({ status: 401 })).toBe("newChat.errUnauthorized");
     expect(newChatErrorKey({ status: 404 })).toBe("newChat.errNotFound");
+    expect(
+      newChatErrorKey({ status: 404, code: "http_404" }, { context: "directory" }),
+    ).toBe("newChat.errGeneric");
     expect(newChatErrorKey({ status: 422 })).toBe("newChat.errUnsupportedSource");
     expect(newChatErrorKey({ status: 423 })).toBe("newChat.errLocked");
     expect(newChatErrorKey({ status: 429 })).toBe("newChat.errRateLimited");

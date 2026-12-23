@@ -114,6 +114,45 @@ describe("message store", () => {
     expect(applyReceipt([failed], ["failed"], "delivered")[0]?.status).toBe("delivered");
   });
 
+  it("keeps the local caption on a failed split media row", () => {
+    const mediaRef = {
+      id: "media-1",
+      kind: "image" as const,
+      file_name: "photo.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 10,
+      width: 1,
+      height: 1,
+      duration_ms: null,
+      thumbnail_available: false,
+    };
+    const temp = message({
+      id: "local:1",
+      client_id: "cid-fail",
+      text: "caption text",
+      media: mediaRef,
+      status: "pending",
+    });
+    const failed = message({
+      id: "server-fail",
+      client_id: "cid-fail",
+      kind: "image",
+      text: null,
+      media: mediaRef,
+      status: "failed",
+      raw_metadata: {
+        media_group_id: "g1",
+        media_group_role: "media",
+      },
+    });
+    const replaced = replaceOptimistic([temp], temp.id, failed);
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]?.text).toBe("caption text");
+    expect(replaced[0]?.status).toBe("failed");
+    const upserted = upsertMessage([temp], failed);
+    expect(upserted[0]?.text).toBe("caption text");
+  });
+
   it("reconciles optimistic rows by client_id", () => {
     const temp = message({
       id: "local:abc",

@@ -32,6 +32,7 @@ import {
   type Poll,
   type PollCreateRequest,
 } from "@/lib/beta";
+import { SOURCE_LABELS } from "@/lib/capabilities";
 import { mediaKindForFile } from "@/lib/media";
 import {
   applyDeleted,
@@ -49,7 +50,7 @@ import { useI18n } from "@/lib/i18n";
 import {
   chatNotificationPatch,
   notificationLevelLabelKey,
-  planMuteResultNotice,
+  resolveNotificationLevelResponse,
   shouldNotifyInApp,
   withNotificationLevel,
 } from "@/lib/notification-level";
@@ -86,6 +87,9 @@ interface OutboxItem {
   body: BetaMessageCreate;
 }
 
+/** Upper bound for `/sync` cursor pagination so a broken cursor cannot loop. */
+const MAX_SYNC_PAGES = 50;
+
 function describeError(error: unknown): string {
   if (isApiError(error)) return error.displayMessage;
   if (error instanceof Error) return error.message;
@@ -113,7 +117,7 @@ export function Workspace({ chatId, messageId = null }: WorkspaceProps) {
 
 function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const { user, locked, lock } = useAuth();
-  const { subscribe, readyCount } = useRealtime();
+  const { subscribe, readyCount, bridgeStatus } = useRealtime();
   const { accountForChat, capabilitiesForChat } = useConnections();
   const { pushToast } = useToast();
   const router = useRouter();
@@ -185,10 +189,28 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     () => capabilitiesForChat(activeChat),
     [capabilitiesForChat, activeChat],
   );
-  const mainMessages = useMemo(
-    () => messages.filter((message) => !messageThreadId(message)),
-    [messages],
-  );
+  const mainMessages = useMemo(() => {
+    return messages.filter((message) => {
+      if (messageThreadId(message)) return false;
+      if (isLinkedCaptionMessage(message)) {
+        const media = findMediaForCaption(message, messages);
+        if (media && messageThreadId(media)) return false;
+      }
+      return true;
+    });
+  }, [messages]);
+  const threadPanelMessages = useMemo(() => {
+    const ids = new Set(threadMessages.map((entry) => entry.id));
+    const linkedCaptions = messages.filter(
+      (entry) =>
+        !ids.has(entry.id) &&
+        isLinkedCaptionMessage(entry) &&
+        findMediaForCaption(entry, threadMessages) !== null,
+    );
+    return linkedCaptions.length === 0
+      ? threadMessages
+      : sortMessages([...threadMessages, ...linkedCaptions]);
+  }, [messages, threadMessages]);
   const threadCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const message of messages) {
@@ -245,34 +267,39 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   }, []);
 
   const syncChats = useCallback(async () => {
-    const since = syncSinceRef.current;
-    if (!since) return;
+    let cursor: string = syncSinceRef.current ?? "";
+    if (!cursor) return;
     try {
-      const payload = await api.sync(since, { messages: false });
-      if (payload.cursor) syncSinceRef.current = payload.cursor;
-      const deleted = payload.deleted_chat_ids ?? [];
-      if (deleted.length > 0) {
-        setChats((current) => withoutDeletedChats(current, deleted));
-        setPreviews((current) => {
-          const next = { ...current };
-          for (const id of deleted) delete next[id];
-          return next;
-        });
-        if (activeChatIdRef.current && deleted.includes(activeChatIdRef.current)) {
-          router.replace("/app");
-        }
-      }
-      if (payload.chats && payload.chats.length > 0) {
-        setChats((current) => {
-          const byId = new Map(payload.chats.map((chat) => [chat.id, chat]));
-          const merged = current.map((chat) => {
-            const update = byId.get(chat.id);
-            if (!update) return chat;
-            byId.delete(chat.id);
-            return { ...chat, ...update };
+      for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
+        const payload = await api.sync(cursor, { messages: false });
+        const nextCursor: string = payload.cursor || cursor;
+        const deleted = payload.deleted_chat_ids ?? [];
+        if (deleted.length > 0) {
+          setChats((current) => withoutDeletedChats(current, deleted));
+          setPreviews((current) => {
+            const next = { ...current };
+            for (const id of deleted) delete next[id];
+            return next;
           });
-          return [...merged, ...byId.values()];
-        });
+          if (activeChatIdRef.current && deleted.includes(activeChatIdRef.current)) {
+            router.replace("/app");
+          }
+        }
+        if (payload.chats && payload.chats.length > 0) {
+          setChats((current) => {
+            const byId = new Map(payload.chats.map((chat) => [chat.id, chat]));
+            const merged = current.map((chat) => {
+              const update = byId.get(chat.id);
+              if (!update) return chat;
+              byId.delete(chat.id);
+              return { ...chat, ...update };
+            });
+            return [...merged, ...byId.values()];
+          });
+        }
+        syncSinceRef.current = nextCursor;
+        if (!payload.has_more || nextCursor === cursor) break;
+        cursor = nextCursor;
       }
     } catch (error) {
       if (isApiError(error) && [404, 405, 501].includes(error.status)) return;
@@ -1085,7 +1112,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     async (patch: ChatActionPatch) => {
       if (!chatId) return;
       try {
-        const updated = await api.updateChat(chatId, patch);
+        const raw = await api.updateChat(chatId, patch);
+        const { mute_result: ignoredMuteResult, ...updated } = raw;
+        void ignoredMuteResult;
         setChats((current) =>
           current.map((chat) =>
             chat.id === updated.id ? { ...chat, ...updated } : chat,
@@ -1117,13 +1146,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         const pending = muteRequestsRef.current.get(chat.id);
         if (!pending || pending.token !== token) return;
         muteRequestsRef.current.delete(chat.id);
-        const { mute_result, ...updated } = raw;
+        const { updated, notice } = resolveNotificationLevelResponse(level, raw);
         setChats((current) =>
           current.map((item) =>
             item.id === chat.id ? { ...item, ...updated } : item,
           ),
         );
-        const notice = planMuteResultNotice(level, mute_result ?? null);
         if (notice) {
           pushToast({
             message: t(
@@ -1254,18 +1282,36 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           if (!isActive && message.direction === "incoming") {
             const chat = chatsRef.current.find((entry) => entry.id === message.chat_id);
             if (chat) {
+              const account = accountForChat(chat);
+              const displayName = account?.display_name?.trim() ?? "";
+              const sourceLabel = account ? SOURCE_LABELS[account.source] : "";
+              // Best-effort parity with the server's self-mention identity: the
+              // bridge account's remote id/display name plus the WhatsApp phone.
+              // The server also resolves stored WhatsApp LID/PN/canonical aliases
+              // via `whatsapp_identity_for`, but the public API does not expose
+              // that alias map to the browser, so a mention addressed solely to
+              // an unknown own LID alias is still gated correctly for server
+              // push and only missed by this foreground notice.
               const identity = {
                 username: user?.username ?? null,
-                ids: [user?.id ?? null],
+                ids: [
+                  ...(account?.remote_account_id ? [account.remote_account_id] : []),
+                  ...(bridgeStatus?.phone_number ? [bridgeStatus.phone_number] : []),
+                ],
+                names:
+                  displayName &&
+                  displayName.toLowerCase() !== sourceLabel.toLowerCase()
+                    ? [displayName]
+                    : [],
               };
               if (
                 shouldNotifyInApp(chat, message, identity) &&
                 document.visibilityState === "visible" &&
-                shouldShowInAppNotification(
-                  preferences,
-                  message.text,
-                  user?.username,
-                )
+                shouldShowInAppNotification(preferences, message, {
+                  username: user?.username ?? null,
+                  identity,
+                  chat,
+                })
               ) {
                 pushToast({
                   message: `${chat.title}: ${messageSnippet(message)}`,
@@ -1443,6 +1489,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     loadChats,
     user?.id,
     user?.username,
+    accountForChat,
+    bridgeStatus,
     pushToast,
     updateMessage,
     applyPoll,
@@ -1560,7 +1608,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               <ThreadPanel
                 chat={chatForDetails}
                 parent={threadParent}
-                messages={threadMessages}
+                messages={threadPanelMessages}
                 loading={threadLoading}
                 error={threadError}
                 capabilities={activeCapabilities}

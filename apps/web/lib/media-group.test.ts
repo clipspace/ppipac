@@ -10,6 +10,7 @@ import {
   isLinkedMediaMessage,
   isReservedClientId,
   pairMediaCaptions,
+  preserveLocalMediaCaption,
 } from "./media-group";
 import {
   buildCaptionRetryBody,
@@ -171,5 +172,48 @@ describe("send retry bodies", () => {
         status: "failed",
       }),
     ).toBe(true);
+  });
+});
+
+
+describe("failed split media caption retry", () => {
+  it("keeps the optimistic caption text on a text-less failed media row", () => {
+    const optimistic = message({
+      id: "local:1",
+      client_id: "cid-fail",
+      text: "no caption row",
+      media: mediaRow.media,
+      raw_metadata: null,
+      status: "pending",
+    });
+    const failedMedia = message({
+      id: "server-fail",
+      client_id: "cid-fail",
+      kind: "image",
+      text: null,
+      media: mediaRow.media,
+      status: "failed",
+      raw_metadata: {
+        media_group_id: "group-fail",
+        media_group_role: "media",
+        send_error: {
+          code: "bridge_unavailable",
+          message: "Instagram rejected the photo.",
+          at: "2026-12-23T12:00:00.000Z",
+        },
+      },
+    });
+    expect(preserveLocalMediaCaption(failedMedia, optimistic).text).toBe(
+      "no caption row",
+    );
+    const body = buildRetryBody(
+      preserveLocalMediaCaption(failedMedia, optimistic),
+      {},
+    );
+    expect(body).toMatchObject({
+      client_id: "cid-fail",
+      media_ids: ["media-1"],
+      text: "no caption row",
+    });
   });
 });

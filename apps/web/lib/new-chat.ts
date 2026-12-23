@@ -85,7 +85,15 @@ export type NewChatErrorKey = TranslationKey;
  * Map a directory/start error to one localized sentence. Prefer the stable
  * server code, fall back to HTTP status, and never leak raw server text.
  */
-export function newChatErrorKey(error: unknown): NewChatErrorKey {
+export interface NewChatErrorContext {
+  /** Directory search failures use their own 404 meaning (endpoint absent). */
+  context?: "directory" | "start";
+}
+
+export function newChatErrorKey(
+  error: unknown,
+  options: NewChatErrorContext = {},
+): NewChatErrorKey {
   if (!error || typeof error !== "object") return "newChat.errGeneric";
   const record = error as { status?: unknown; code?: unknown; kind?: unknown };
   const status = typeof record.status === "number" ? record.status : 0;
@@ -130,6 +138,11 @@ export function newChatErrorKey(error: unknown): NewChatErrorKey {
   if (code === "invalid_request" || code === "bad_request" || status === 400) {
     return "newChat.errInvalid";
   }
+  if (status === 404 && options.context === "directory") {
+    // The directory endpoint does not use 404 for "no contact"; an old server
+    // without /directory/search answers 404. Do not claim the person is missing.
+    return "newChat.errGeneric";
+  }
   if (code === "not_found" || status === 404 || kind === "not_found") {
     return "newChat.errNotFound";
   }
@@ -158,6 +171,8 @@ export function querySmsE164(query: string): string | null {
   let digits = trimmed.replace(/\D/g, "");
   if (digits.startsWith("00")) digits = digits.slice(2);
   if (digits.length < 7 || digits.length > 15) return null;
+  // E.164 country codes never start with zero; the server rejects these too.
+  if (digits.startsWith("0")) return null;
   if (!trimmed.startsWith("+") && !trimmed.startsWith("00") && digits.length < 10) {
     return null;
   }

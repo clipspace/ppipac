@@ -464,7 +464,7 @@ export function MessageItem({
                 className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
               >
                 <RetryIcon className="h-3 w-3" />
-                Retry caption
+                {t("common.tryAgain")}
               </button>
             ) : null}
           </>

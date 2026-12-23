@@ -73,7 +73,11 @@ export function shouldPlayNotificationSound(
 
   const identity = input.identity ?? { username };
   if (!shouldNotifyInApp(chat, message, identity, now)) return false;
-  return shouldShowInAppNotification(preferences, message.text, username);
+  return shouldShowInAppNotification(preferences, message, {
+    username,
+    identity,
+    chat,
+  });
 }
 
 /** True when enough time has passed since the previous blip. */

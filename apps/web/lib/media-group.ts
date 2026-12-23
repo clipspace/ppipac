@@ -51,6 +51,23 @@ export function isLinkedCaptionMessage(
   return mediaGroupInfo(message)?.role === "caption";
 }
 
+/**
+ * Keep the optimistic caption text on a text-less linked media row. Split
+ * sends return only the media row first (and a failed media send never creates
+ * the caption row), so keeping the local caption prevents a flash and lets a
+ * retry POST media + caption text together.
+ */
+export function preserveLocalMediaCaption<T extends Message>(
+  incoming: T,
+  existing: Pick<Message, "text" | "raw_metadata" | "media"> | null | undefined,
+): T {
+  if (!isLinkedMediaMessage(incoming)) return incoming;
+  if (incoming.text != null && incoming.text.trim() !== "") return incoming;
+  const text = existing?.text;
+  if (typeof text !== "string" || text.trim() === "") return incoming;
+  return { ...incoming, text };
+}
+
 export function canPairMediaCaption(
   media: Message | null | undefined,
   caption: Message | null | undefined,

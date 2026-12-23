@@ -6,6 +6,7 @@ import {
   effectiveNotificationLevel,
   notificationLevelOf,
   planMuteResultNotice,
+  resolveNotificationLevelResponse,
   shouldNotifyInApp,
   withNotificationLevel,
 } from "./notification-level";
@@ -58,6 +59,60 @@ describe("notification levels", () => {
     ).toBe("all");
   });
 
+  it("expires a platform-derived none back to all but keeps local none and mentions", () => {
+    const now = Date.parse("2026-12-23T12:00:00Z");
+    expect(
+      effectiveNotificationLevel(
+        chat({
+          notification_level: "none",
+          muted: false,
+          muted_until: "2026-12-23T11:55:00Z",
+        }),
+        now,
+      ),
+    ).toBe("all");
+    expect(
+      effectiveNotificationLevel(
+        chat({
+          notification_level: "none",
+          muted: false,
+          muted_until: "2026-12-23T12:05:00Z",
+        }),
+        now,
+      ),
+    ).toBe("none");
+    expect(
+      effectiveNotificationLevel(
+        chat({
+          notification_level: "none",
+          muted: false,
+          muted_until: null,
+        }),
+        now,
+      ),
+    ).toBe("none");
+    expect(
+      effectiveNotificationLevel(
+        chat({
+          notification_level: "none",
+          muted: true,
+          muted_until: "2026-12-23T11:55:00Z",
+        }),
+        now,
+      ),
+    ).toBe("none");
+    expect(
+      effectiveNotificationLevel(
+        chat({
+          notification_level: "mentions",
+          muted: false,
+          muted_until: "2026-12-23T11:55:00Z",
+        }),
+        now,
+      ),
+    ).toBe("mentions");
+  });
+
   it("applies optimistic values without clobbering mentions", () => {
     const original = chat({ notification_level: "mentions", muted: false });
     expect(withNotificationLevel(original, "none")).toMatchObject({
@@ -105,6 +160,36 @@ describe("notification levels", () => {
     ).toEqual({ key: "notifications.hint.platformDiffers", mode: "none" });
   });
 
+  it("honestly reverts mentions on an older server without notification_level", () => {
+    const oldResponse = {
+      ...chat({ muted: false }),
+      notification_level: undefined,
+    };
+    const resolved = resolveNotificationLevelResponse("mentions", oldResponse);
+    expect(resolved.updated.notification_level).toBe("all");
+    expect(resolved.updated.muted).toBe(false);
+    expect(resolved.notice).toEqual({
+      key: "notifications.hint.mentionsOnlyLocal",
+    });
+
+    const noneResolved = resolveNotificationLevelResponse("none", {
+      ...chat({ muted: true }),
+      notification_level: undefined,
+    });
+    expect(noneResolved.updated.notification_level).toBe("none");
+    expect(noneResolved.notice).toBeNull();
+    expect(resolved.updated).not.toHaveProperty("mute_result");
+
+    const newResponse = {
+      ...chat({ notification_level: "mentions", muted: false }),
+      mute_result: null,
+    };
+    const nextResolved = resolveNotificationLevelResponse("mentions", newResponse);
+    expect(nextResolved.updated.notification_level).toBe("mentions");
+    expect(nextResolved.updated).not.toHaveProperty("mute_result");
+    expect(nextResolved.notice).toBeNull();
+  });
+
   it("rolls back only if the optimistic value is still current", () => {
     const original = chat();
     const optimistic = withNotificationLevel(original, "none");
@@ -113,6 +198,23 @@ describe("notification levels", () => {
     );
     const newer = withNotificationLevel(original, "mentions");
     expect(rollbackNotificationLevel(newer, optimistic, original)).toBeNull();
+  });
+
+  it("rolls back only notification fields so newer chat updates survive", () => {
+    const original = chat({ unread_count: 0, muted_until: null });
+    const optimistic = withNotificationLevel(original, "none");
+    const newer = {
+      ...optimistic,
+      unread_count: 4,
+      last_message_at: "2026-12-23T12:01:00Z",
+      snoozed_until: "2026-12-23T13:00:00Z",
+    };
+    expect(rollbackNotificationLevel(newer, optimistic, original)).toEqual({
+      ...newer,
+      notification_level: "all",
+      muted: false,
+      muted_until: null,
+    });
   });
 });
 

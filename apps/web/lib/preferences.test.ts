@@ -244,4 +244,55 @@ describe("notification mode", () => {
       ),
     ).toBe(false);
   });
+
+  it("uses shared mention-self rules with chat context for global mentions mode", () => {
+    const mentions = preferences({ "notifications.mode": "mentions" });
+    expect(
+      shouldShowInAppNotification(mentions, "hello", {
+        username: "ann",
+        chat: { kind: "direct" },
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowInAppNotification(mentions, "hello", {
+        username: "ann",
+        chat: { kind: "group" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowInAppNotification(mentions, "hey @all", {
+        username: "ann",
+        chat: { kind: "group" },
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowInAppNotification(mentions, { direction: "incoming", text: "hi" }, {
+        username: null,
+        identity: { ids: ["420777123456@s.whatsapp.net"] },
+        chat: { kind: "group" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowInAppNotification(
+        mentions,
+        {
+          direction: "incoming",
+          text: "hi",
+          mentions: [{ token: "420777123456", name: "Ann" }],
+        },
+        {
+          username: null,
+          identity: { ids: ["420777123456@s.whatsapp.net"] },
+          chat: { kind: "group" },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      shouldShowInAppNotification(mentions, "ask @ann", {
+        username: "ann",
+        identity: { names: ["Account display name"] },
+        chat: { kind: "group" },
+      }),
+    ).toBe(true);
+  });
 });

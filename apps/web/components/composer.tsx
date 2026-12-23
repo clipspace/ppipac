@@ -43,6 +43,11 @@ import {
 import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { mediaKindForFile } from "@/lib/media";
+import {
+  containsMentionToken,
+  insertMentionAtQuery,
+  usableMentionName,
+} from "@/lib/mentions";
 import { usePreferences } from "@/lib/use-preferences";
 
 export interface ComposerSendInput {
@@ -244,7 +249,9 @@ export function Composer({
     if (mentionQuery === null) return [];
     return participants
       .filter((participant) => {
-        const name = participant.name?.trim().toLowerCase() ?? "";
+        const label = usableMentionName(participant);
+        if (!label) return false;
+        const name = label.toLowerCase();
         const id = participant.id.toLowerCase();
         return (
           mentionQuery === "" ||
@@ -262,13 +269,10 @@ export function Composer({
     mentionQuery !== null && (mentionSuggestions.length > 0 || showMentionAll);
 
   function chooseMention(participant: ChatParticipant) {
-    const match = /(^|[^\w@])@([A-Za-z0-9_.-]*)$/.exec(text);
-    if (!match) return;
-    const prefix = match[1] ?? "";
-    const query = match[2] ?? "";
-    const start = text.length - query.length - 1;
-    const label = participant.name?.trim() || participant.id;
-    const nextText = `${text.slice(0, start)}${prefix}@${label} `;
+    const label = usableMentionName(participant);
+    if (!label) return;
+    const nextText = insertMentionAtQuery(text, label);
+    if (nextText === null) return;
     setText(nextText);
     setMentionRefs((current) => ({
       ...current,
@@ -278,19 +282,16 @@ export function Composer({
   }
 
   function chooseMentionAll() {
-    const match = /(^|[^\w@])@([A-Za-z0-9_.-]*)$/.exec(text);
-    if (!match) return;
-    const prefix = match[1] ?? "";
-    const query = match[2] ?? "";
-    const start = text.length - query.length - 1;
-    setText(`${text.slice(0, start)}${prefix}@all `);
+    const nextText = insertMentionAtQuery(text, "all");
+    if (nextText === null) return;
+    setText(nextText);
     setMentionAllSelected(true);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
   function activeMentions(): string[] {
     return Object.entries(mentionRefs)
-      .filter(([, name]) => text.includes(`@${name}`))
+      .filter(([, name]) => containsMentionToken(text, name))
       .map(([id]) => id);
   }
 
@@ -722,7 +723,7 @@ export function Composer({
                   className="flex min-h-9 w-full items-center justify-between gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk"
                 >
                   <span className="truncate">
-                    {participant.name?.trim() || participant.id}
+                    {usableMentionName(participant) ?? participant.id}
                   </span>
                   {participant.phone_number ? (
                     <span className="shrink-0 text-2xs text-moss">

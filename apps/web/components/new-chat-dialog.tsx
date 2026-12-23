@@ -90,6 +90,9 @@ export function NewChatDialog({
   } | null>(null);
   const [localOpen, setLocalOpen] = useState(false);
   const [localName, setLocalName] = useState("");
+  const [smsOpen, setSmsOpen] = useState(false);
+  const [smsInput, setSmsInput] = useState("");
+  const [smsFormError, setSmsFormError] = useState<NewChatErrorKey | null>(null);
   const sequenceRef = useRef(new RequestSequence());
   const abortRef = useRef<AbortController | null>(null);
   const retryNonce = useRef(0);
@@ -115,6 +118,9 @@ export function NewChatDialog({
     setBusyKey(null);
     setLocalOpen(false);
     setLocalName("");
+    setSmsOpen(false);
+    setSmsInput("");
+    setSmsFormError(null);
   }, [open]);
 
   useEffect(() => {
@@ -141,7 +147,7 @@ export function NewChatDialog({
       } catch (cause) {
         if (!sequence.isCurrent(token) || isAbortedRequest(cause)) return;
         setResponse(null);
-        setErrorKey(newChatErrorKey(cause));
+        setErrorKey(newChatErrorKey(cause, { context: "directory" }));
       } finally {
         if (sequence.isCurrent(token)) setLoading(false);
       }
@@ -495,6 +501,62 @@ export function NewChatDialog({
           <p className="pb-1 text-2xs font-semibold tracking-wide text-moss uppercase">
             {t("newChat.quickActions")}
           </p>
+          <div className="mb-1">
+            {smsOpen ? (
+              <form
+                className="flex items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const phone = querySmsE164(smsInput);
+                  if (!phone) {
+                    setSmsFormError("newChat.errInvalid");
+                    return;
+                  }
+                  setSmsFormError(null);
+                  void startSms(phone, "sms-form");
+                }}
+              >
+                <input
+                  autoFocus
+                  type="tel"
+                  inputMode="tel"
+                  value={smsInput}
+                  onChange={(event) => {
+                    setSmsInput(event.target.value);
+                    setSmsFormError(null);
+                    setRowError((current) =>
+                      current?.key === "sms-form" ? null : current,
+                    );
+                  }}
+                  placeholder="+420 777 123 456"
+                  aria-label={t("newChat.smsQuickAction")}
+                  maxLength={32}
+                  className="block min-w-0 flex-1 rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!smsInput.trim() || busyKey !== null}
+                >
+                  {t("newChat.actionCreate")}
+                </Button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSmsOpen(true)}
+                className="flex min-h-10 w-full items-center gap-2 rounded-control border border-dashed border-rule px-2.5 text-left text-xs text-moss hover:border-edge hover:text-ink"
+              >
+                <CheckIcon className="h-3.5 w-3.5" />
+                {t("newChat.smsQuickAction")}
+              </button>
+            )}
+            {smsFormError || rowErrorText("sms-form") ? (
+              <p role="alert" className="mt-1 text-2xs text-danger">
+                {t(smsFormError ?? rowError?.messageKey ?? "newChat.errGeneric")}
+              </p>
+            ) : null}
+          </div>
           {localOpen ? (
             <form
               className="flex items-center gap-2"

@@ -41,6 +41,7 @@ import {
   chatSource,
   formatFullTimestamp,
 } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 
 interface DetailsDrawerProps {
@@ -86,6 +87,7 @@ export function DetailsDrawer({
 }: DetailsDrawerProps) {
   const { user, locked, storageMode, logout } = useAuth();
   const { bridgeStatus } = useRealtime();
+  const { t } = useI18n();
   const router = useRouter();
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [chatPending, setChatPending] = useState<string | null>(null);
@@ -427,7 +429,9 @@ export function DetailsDrawer({
               ) : null}
             </div>
             <div className="mt-4 border-t border-rule pt-3">
-              <h4 className="text-2xs font-semibold text-ink">Notifications</h4>
+              <h4 className="text-2xs font-semibold text-ink">
+                {t("notifications.title")}
+              </h4>
               <NotificationLevelPicker
                 chat={chat}
                 busy={notifBusy}
@@ -440,8 +444,7 @@ export function DetailsDrawer({
                 </p>
               ) : null}
               <p className="mt-1 text-2xs leading-5 text-moss">
-                Mentions only keeps unread badges and previews visible, but only
-                notifies you for mentions, @all and direct messages.
+                {t("notifications.levelMentionsHint")}.
               </p>
             </div>
             <p className="mt-2 text-2xs leading-5 text-moss">

@@ -3,10 +3,17 @@
 import {
   PREFERENCE_DEFAULTS,
   PREFERENCE_KEYS,
+  type ChatKind,
   type PreferenceKey,
   type PreferenceValue,
   type UserPreferences,
 } from "@ppipac/contracts";
+
+import {
+  messageMentionsSelf,
+  type InAppNotifyMessage,
+  type SelfMentionIdentity,
+} from "@/lib/notification-level";
 
 /**
  * Pure helpers for the per-user preference map. The server owns the values;
@@ -160,19 +167,45 @@ export function mentionsUsername(
   return new RegExp(`(^|[^\\w@])@${escaped}(?![\\w])`, "i").test(text);
 }
 
+export interface InAppNotificationContext {
+  username?: string | null;
+  identity?: SelfMentionIdentity | null;
+  chat?: { kind?: ChatKind | null } | null;
+}
+
+export type InAppNotificationContent = string | InAppNotifyMessage | null | undefined;
+
 /**
  * Should an incoming message raise an in-app notification? Mirrors the server
- * side of `notifications.mode`, which gates ntfy push. `mentions` is matched
- * against this account's username; without a known username it stays quiet
- * rather than guessing.
+ * side of `notifications.mode`, which gates ntfy push. `mentions` uses the
+ * same shared self-mention rules as per-chat levels: direct chats always
+ * count, and group messages must mention the account (aliases, structured
+ * mention refs, `@all`/`@everyone`/`@here`/`@channel`, poll text included).
+ * The legacy three-argument call `(values, text, username)` remains supported.
  */
 export function shouldShowInAppNotification(
   values: UserPreferences,
-  text: string | null | undefined,
-  username: string | null | undefined,
+  content: InAppNotificationContent,
+  usernameOrContext: string | null | undefined | InAppNotificationContext,
+  extraContext?: InAppNotificationContext,
 ): boolean {
   const mode = values["notifications.mode"];
   if (mode === "none") return false;
-  if (mode === "mentions") return mentionsUsername(text, username);
-  return true;
+  if (mode !== "mentions") return true;
+
+  const context: InAppNotificationContext =
+    typeof usernameOrContext === "string" || usernameOrContext == null
+      ? { ...extraContext, username: extraContext?.username ?? usernameOrContext ?? null }
+      : { ...usernameOrContext, ...extraContext };
+  if (context.chat?.kind === "direct") return true;
+
+  const message: InAppNotifyMessage =
+    content && typeof content === "object"
+      ? content
+      : { direction: "incoming", text: typeof content === "string" ? content : null };
+  const identity: SelfMentionIdentity = {
+    ...(context.identity ?? {}),
+    username: context.identity?.username ?? context.username ?? null,
+  };
+  return messageMentionsSelf(identity, message);
 }
