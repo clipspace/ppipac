@@ -470,7 +470,7 @@ export const zh: Record<TranslationKey, string> = {
   "experimental.mixed.modeFollowing": "关注",
   "experimental.mixed.modeLabel": "动态排序",
   "experimental.mixed.filters": "Filters",
-  "experimental.mixed.seeMore": "See more",
+  "experimental.mixed.seeMore": "查看更多",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "TikTok 动态即将推出。",

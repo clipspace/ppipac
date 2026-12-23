@@ -527,7 +527,7 @@ export const nl: Record<TranslationKey, string> = {
   "experimental.mixed.modeFollowing": "Volgend",
   "experimental.mixed.modeLabel": "Sortering van de feed",
   "experimental.mixed.filters": "Filters",
-  "experimental.mixed.seeMore": "See more",
+  "experimental.mixed.seeMore": "Meer weergeven",
   "experimental.mixed.platformInstagram": "Instagram",
   "experimental.mixed.platformTiktok": "TikTok",
   "experimental.mixed.tiktokSoon": "De TikTok-feed komt binnenkort.",
