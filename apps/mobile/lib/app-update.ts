@@ -100,6 +100,35 @@ export async function checkForMobileUpdate(
 }
 
 /**
+ * The server URL without trailing slashes, query string or fragment. A path
+ * prefix is kept because a ppipac server can live behind one.
+ */
+function serverBaseUrl(serverUrl: string): string {
+  const withoutFragment = serverUrl.split("#", 1)[0] ?? serverUrl;
+  const queryIndex = withoutFragment.indexOf("?");
+  const path =
+    queryIndex === -1
+      ? withoutFragment
+      : withoutFragment.slice(0, queryIndex);
+  return path.replace(/\/+$/, "");
+}
+
+/**
+ * Per-check cache-busted manifest URL. Expo's `expo/fetch` ignores the WHATWG
+ * `cache` option and OkHttp may otherwise serve a heuristically cached
+ * `latest.json` (the static feed has no Cache-Control), leaving devices on an
+ * old release convinced they are up to date.
+ */
+function latestManifestUrl(serverUrl: string, stamp: number): string {
+  const withoutFragment = serverUrl.split("#", 1)[0] ?? serverUrl;
+  const queryIndex = withoutFragment.indexOf("?");
+  const query =
+    queryIndex === -1 ? "" : withoutFragment.slice(queryIndex + 1);
+  const separator = query ? "&" : "";
+  return `${serverBaseUrl(serverUrl)}/downloads/latest.json?${query}${separator}t=${stamp}`;
+}
+
+/**
  * The newest release the server advertises, even when this build already runs
  * it. `checkForMobileUpdate` filters this down to "strictly newer than me";
  * diagnostics need the unfiltered answer to tell a build on an old runtime
@@ -110,11 +139,15 @@ export async function latestApkRelease(
 ): Promise<MobileUpdate | null> {
   if (!isStandaloneAndroid()) return null;
 
-  const base = serverUrl.replace(/\/+$/, "");
+  const base = serverBaseUrl(serverUrl);
+  const manifestUrl = latestManifestUrl(serverUrl, Date.now());
   let response: Response;
   try {
-    response = await fetch(`${base}/downloads/latest.json`, {
-      headers: { accept: "application/json" },
+    response = await fetch(manifestUrl, {
+      headers: {
+        accept: "application/json",
+        "cache-control": "no-cache",
+      },
       cache: "no-store",
     });
   } catch (error) {
