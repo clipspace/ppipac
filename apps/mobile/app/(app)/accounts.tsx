@@ -808,19 +808,21 @@ export default function AccountsScreen() {
       });
       upsertAccountCache(account);
       setCredentials({});
+      const knownIds = Boolean(userId || account.remote_account_id);
       const duplicate = accounts.find(
         (existing) =>
           existing.id !== replacing?.id &&
           existing.id !== account.id &&
           existing.source === "discord" &&
           existing.mode !== "bot" &&
-          ((existing.remote_account_id !== null &&
-            (existing.remote_account_id === userId ||
-              (account.remote_account_id !== null &&
-                existing.remote_account_id === account.remote_account_id))) ||
-            (displayName.trim().toLowerCase() !== "discord" &&
+          (knownIds
+            ? existing.remote_account_id !== null &&
+              (existing.remote_account_id === userId ||
+                (account.remote_account_id !== null &&
+                  existing.remote_account_id === account.remote_account_id))
+            : displayName.trim().toLowerCase() !== "discord" &&
               existing.display_name.trim().toLowerCase() ===
-                displayName.trim().toLowerCase())),
+                displayName.trim().toLowerCase()),
       );
       if (duplicate) {
         const message = t("discord.alreadyConnected");

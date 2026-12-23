@@ -29,6 +29,7 @@ import {
   discordAccountFailure,
   discordAuthPath,
   discordExternalUrl,
+  discordFreshSessionScript,
   discordHostAllowed,
   discordIsAuthHost,
   discordIsCaptchaHost,
@@ -36,6 +37,7 @@ import {
   discordIssueLine,
   discordLoginCodeMessage,
   discordOriginWhitelist,
+  discordPageProbeScript,
   discordPageUrl,
   discordRecoveryLoadStarted,
   discordRecoveryProcessGone,
@@ -73,6 +75,7 @@ describe("Discord navigation allow-list", () => {
   it("allows Discord hosts, hCaptcha hosts and supported identity hosts", () => {
     for (const url of [
       "https://discord.com/login",
+      "https://discord.com:443/login",
       "https://discord.com/app",
       "https://canary.discord.com/channels/@me",
       "https://cdn.discordapp.com/avatars/x.png",
@@ -88,6 +91,7 @@ describe("Discord navigation allow-list", () => {
       "https://accounts.google.com/o/oauth2/auth",
       "https://www.gstatic.com/x.js",
       "about:blank",
+      "ABOUT:BLANK",
       "about:srcdoc",
     ]) {
       expect(discordHostAllowed(url), url).toBe(true);
@@ -376,6 +380,26 @@ describe("Discord injected probe and readiness", () => {
     expect(DISCORD_PAGE_PROBE_TYPE).toBe("discord-token");
   });
 
+  it("requires the per-open probe nonce when one is expected", () => {
+    const raw = JSON.stringify({
+      type: "discord-token",
+      token: TOKEN,
+      url: "https://discord.com/channels/@me",
+      nonce: "nonce-123",
+    });
+    expect(parseDiscordSessionProbe(raw, "nonce-123")).toEqual({
+      token: TOKEN,
+      url: "https://discord.com/channels/@me",
+    });
+    expect(parseDiscordSessionProbe(raw, "other")).toBeNull();
+    expect(
+      parseDiscordSessionProbe(
+        JSON.stringify({ type: "discord-token", token: TOKEN }),
+        "nonce-123",
+      ),
+    ).toBeNull();
+  });
+
   it("rejects wrong types, invalid tokens and invalid JSON", () => {
     for (const raw of [
       "",
@@ -401,8 +425,22 @@ describe("Discord injected probe and readiness", () => {
     expect(DISCORD_PAGE_PROBE_SCRIPT).not.toContain("document.cookie");
     expect(DISCORD_PAGE_PROBE_SCRIPT).not.toContain("console.");
     expect(DISCORD_PAGE_PROBE_SCRIPT).toContain("true;");
+    expect(DISCORD_PAGE_PROBE_SCRIPT).toContain("host !== \"discord.com\"");
+    expect(DISCORD_PAGE_PROBE_SCRIPT).toContain("MAX_VALUE = 65536");
+    const nonced = discordPageProbeScript("nonce-abc");
+    expect(nonced).toContain('nonce: "nonce-abc"');
+    expect(DISCORD_PAGE_PROBE_SCRIPT).not.toContain("nonce:");
     expect(DISCORD_CLEAR_STORAGE_SCRIPT).toContain("localStorage.clear()");
     expect(DISCORD_CLEAR_STORAGE_SCRIPT).toContain("sessionStorage.clear()");
+  });
+
+  it("clears old storage once per browser mount via a fresh-session script", () => {
+    const script = discordFreshSessionScript("abc123");
+    expect(script).toContain("localStorage.clear()");
+    expect(script).toContain("sessionStorage.clear()");
+    expect(script).toContain("ppipac-discord-fresh:abc123");
+    expect(script).toContain("__ppipac_discord_fresh");
+    expect(discordFreshSessionScript("other")).not.toBe(script);
   });
 
   it("builds readiness/session only with a token and a signed-in page", () => {
@@ -468,7 +506,9 @@ describe("Discord error copy and recovery", () => {
     expect(discordSessionError({ message: "Discord: discord authentication failed" })).toBe(
       DISCORD_SESSION_REJECTED,
     );
-    expect(discordSessionError({ message: "401: Unauthorized" })).toBe(
+    // A bare ppipac API 401 must not be misreported as a Discord session error.
+    expect(discordSessionError({ message: "401: Unauthorized" })).toBeNull();
+    expect(discordSessionError({ message: "Discord: 401 Unauthorized" })).toBe(
       DISCORD_SESSION_REJECTED,
     );
     expect(discordSessionError({ message: "token revoked" })).toBe(
@@ -513,6 +553,12 @@ describe("Discord error copy and recovery", () => {
     expect(discordAccountFailure({ status: "error", last_error: null })).toBe(
       DISCORD_SESSION_REJECTED,
     );
+    const leaked = discordAccountFailure({
+      status: "error",
+      last_error: `bridge said ${TOKEN} failed`,
+    });
+    expect(leaked).not.toContain(TOKEN);
+    expect(leaked).toContain("[redacted-token]");
   });
 
   it("redacts tokens and URLs before logging", () => {

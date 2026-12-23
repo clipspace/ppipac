@@ -125,7 +125,7 @@ function parseHttpUrl(
   url: string,
 ): { scheme: "http" | "https"; host: string; path: string } | null {
   if (url.includes("\\")) return null;
-  const match = /^(https?):\/\/([^/?#:@\\]+)(?:[/?#]|$)/i.exec(url);
+  const match = /^(https?):\/\/([^/?#:@\\]+)(?::\d+)?(?:[/?#]|$)/i.exec(url);
   if (!match) return null;
   const scheme = (match[1] ?? "").toLowerCase();
   if (scheme !== "http" && scheme !== "https") return null;
@@ -180,7 +180,8 @@ function isAllowedHost(host: string): boolean {
 export function discordHostAllowed(rawUrl: string): boolean {
   const url = cleanUrl(rawUrl);
   if (!url) return false;
-  if (url === "about:blank" || url === "about:srcdoc") return true;
+  const lower = url.toLowerCase();
+  if (lower === "about:blank" || lower === "about:srcdoc") return true;
   const parsed = parseHttpUrl(url);
   if (!parsed || parsed.scheme !== "https") return false;
   return isAllowedHost(parsed.host);
@@ -443,17 +444,29 @@ export function discordUserIdFromToken(raw: unknown): string | null {
 /**
  * Injected page probe. It only reads localStorage/sessionStorage for a
  * Discord token and posts it through `ReactNativeWebView` once per token/page
- * URL. It never posts cookies, passwords or page content.
+ * URL. It only runs on Discord's own app hosts, skips huge storage values and
+ * never posts cookies, passwords or page content. An optional per-session
+ * `nonce` is echoed in the message so another frame cannot spoof the probe.
  */
-export const DISCORD_PAGE_PROBE_SCRIPT = `(function () {
+export function discordPageProbeScript(nonce?: string): string {
+  const nonceField =
+    typeof nonce === "string" && nonce
+      ? `\n      nonce: ${JSON.stringify(nonce)},`
+      : "";
+  return `(function () {
   try {
     if (!window.ReactNativeWebView) return;
+    var host = "";
+    try { host = (location.hostname || "").toLowerCase(); } catch (e) {}
+    if (host !== "discord.com" && !/\.discord\.com$/.test(host) && host !== "discordapp.com" && !/\.discordapp\.com$/.test(host)) return;
     var TOKEN_RE = ${JSON.stringify(DISCORD_TOKEN_RE.source)};
     var ANY_RE = ${JSON.stringify(DISCORD_TOKEN_ANY_RE.source)};
     var tokenRe = new RegExp(TOKEN_RE);
     var anyRe = new RegExp(ANY_RE);
+    var MAX_VALUE = 65536;
     var clean = function (raw) {
       if (typeof raw !== "string") return "";
+      if (raw.length > MAX_VALUE) return "";
       var value = raw.trim();
       if (!value) return "";
       for (var d = 0; d < 3; d++) {
@@ -489,6 +502,7 @@ export const DISCORD_PAGE_PROBE_SCRIPT = `(function () {
           var key = storage.key(i);
           if (!key) continue;
           var value = storage.getItem(key);
+          if (!value || value.length > MAX_VALUE) continue;
           token = clean(value);
           if (token) return;
         }
@@ -505,13 +519,40 @@ export const DISCORD_PAGE_PROBE_SCRIPT = `(function () {
     window.__ppipacDiscordPostedToken = token;
     window.__ppipacDiscordPostedUrl = href;
     window.ReactNativeWebView.postMessage(JSON.stringify({
-      type: "${DISCORD_SESSION_PROBE_TYPE}",
+      type: "${DISCORD_SESSION_PROBE_TYPE}",${nonceField}
       token: token,
       url: href
     }));
   } catch (e) {}
 })();
 true;`;
+}
+
+/** Baseline probe script (no nonce); the sheet passes its own per-open nonce. */
+export const DISCORD_PAGE_PROBE_SCRIPT = discordPageProbeScript();
+
+/**
+ * Runs before content loads on the first document of each origin in a browser
+ * mount (reloads get a fresh nonce): wipes any session storage left behind by
+ * an app kill or an earlier Discord login so the sheet always starts signed
+ * out, while leaving later navigations after login (same nonce/marker) alone.
+ */
+export function discordFreshSessionScript(nonce: string): string {
+  return `(function () {
+  try {
+    var marker = ${JSON.stringify(`ppipac-discord-fresh:${nonce}`)};
+    var key = "__ppipac_discord_fresh";
+    var seen = "";
+    try { seen = window.sessionStorage.getItem(key) || ""; } catch (e) {}
+    if (seen !== marker) {
+      try { window.localStorage.clear(); } catch (e) {}
+      try { window.sessionStorage.clear(); } catch (e) {}
+      try { window.sessionStorage.setItem(key, marker); } catch (e) {}
+    }
+  } catch (e) {}
+})();
+true;`;
+}
 
 /**
  * Wipes the WebView's own page storage (localStorage/sessionStorage) when the
@@ -537,6 +578,7 @@ export interface DiscordSessionProbe {
  */
 export function parseDiscordSessionProbe(
   raw: string,
+  expectedNonce?: string,
 ): DiscordSessionProbe | null {
   let parsed: unknown;
   try {
@@ -547,6 +589,13 @@ export function parseDiscordSessionProbe(
   if (!parsed || typeof parsed !== "object") return null;
   const record = parsed as Record<string, unknown>;
   if (record.type !== DISCORD_SESSION_PROBE_TYPE) return null;
+  if (
+    typeof expectedNonce === "string" &&
+    expectedNonce.length > 0 &&
+    record.nonce !== expectedNonce
+  ) {
+    return null;
+  }
   const token = normalizeDiscordToken(record.token);
   if (!token) return null;
   const url =
@@ -671,7 +720,7 @@ export function discordSessionError(error: unknown): string | null {
     return translateCurrent("discord.loginRejected");
   }
   if (
-    /discord authentication failed|invalid token|unauthorized|\b401\b|token revoked|token expired|session rejected|rejected the session/.test(
+    /discord authentication failed|invalid token|token revoked|token expired|session rejected|rejected the session|discord[^.]*\b(?:401|unauthorized)\b/.test(
       text,
     )
   ) {
@@ -692,7 +741,7 @@ export function discordAccountFailure(account: {
   const mapped = discordSessionError(raw ? { message: raw } : null);
   if (mapped) return mapped;
   if (account.status !== "error") return null;
-  if (raw) return raw;
+  if (raw) return redactDiscordSecrets(raw, 300) || raw;
   return translateCurrent("discord.sessionRejected");
 }
 

@@ -29,12 +29,13 @@ import {
   DISCORD_LOGIN_RECOVERY_INITIAL,
   DISCORD_LOGIN_URL,
   DISCORD_MOBILE_USER_AGENT,
-  DISCORD_PAGE_PROBE_SCRIPT,
   buildDiscordWebSession,
   classifyDiscordNavigation,
   clearDiscordBrowserData,
+  discordFreshSessionScript,
   discordIssueLine,
   discordOriginWhitelist,
+  discordPageProbeScript,
   discordPageUrl,
   discordRecoveryLoadStarted,
   discordRecoveryProcessGone,
@@ -155,6 +156,10 @@ function noteIssue(stage: string, cause: unknown) {
   }
 }
 
+function makeNonce(): string {
+  return `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+}
+
 type DiscordLoginPhase = "signingIn" | "detected";
 
 const EMPTY_READINESS: DiscordSignInReadiness = {
@@ -197,6 +202,8 @@ export function DiscordLoginSheet({
   const [captured, setCaptured] = useState<DiscordWebSession | null>(null);
   const [readiness, setReadiness] =
     useState<DiscordSignInReadiness>(EMPTY_READINESS);
+  const [probeNonce, setProbeNonce] = useState(makeNonce);
+  const [storageNonce, setStorageNonce] = useState(makeNonce);
   const [recovery, setRecovery] = useState<DiscordLoginRecovery>(
     DISCORD_LOGIN_RECOVERY_INITIAL,
   );
@@ -243,10 +250,14 @@ export function DiscordLoginSheet({
     };
   }, []);
 
-  // Each opening starts at Discord's login page; closing clears everything the
-  // WebView kept. The captured session lives only in memory and one request.
+  // Each opening starts at Discord's login page with fresh probe/storage
+  // nonces; closing clears everything the WebView kept. The captured session
+  // lives only in memory and one request.
   useEffect(() => {
     if (!visible) {
+      resetCaptureState();
+      setProbeNonce(makeNonce());
+      setStorageNonce(makeNonce());
       updateRecovery(discordRecoveryReset);
       return;
     }
@@ -258,7 +269,7 @@ export function DiscordLoginSheet({
     resetCaptureState();
     updateRecovery(discordRecoveryReset);
     return () => {
-        clearBrowserData(webRef.current);
+      clearBrowserData(webRef.current);
     };
     // Only a visible/open transition resets the sheet.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -301,11 +312,18 @@ export function DiscordLoginSheet({
   // Poll the injected probe while signing in. It runs on Discord pages; the
   // page itself posts the token once per token/page URL.
   useEffect(() => {
-    if (!visible || phase !== "signingIn") return;
+    if (!visible || phase !== "signingIn" || recovery.stopped) return;
+    const pollScript = discordPageProbeScript(probeNonce);
     const tick = () => {
-      if (!visibleRef.current || phaseRef.current !== "signingIn") return;
+      if (
+        !visibleRef.current ||
+        phaseRef.current !== "signingIn" ||
+        recoveryRef.current.stopped
+      ) {
+        return;
+      }
       if (discordPageUrl(currentUrlRef.current)) {
-        injectScript("poll-probe", DISCORD_PAGE_PROBE_SCRIPT);
+        injectScript("poll-probe", pollScript);
       }
       checkSession();
     };
@@ -323,13 +341,15 @@ export function DiscordLoginSheet({
     // `checkSession`/`injectScript` read refs and current state; restarting on
     // generation changes is enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, phase, startUrl, recovery.generation]);
+  }, [visible, phase, startUrl, recovery.generation, recovery.stopped, probeNonce]);
 
   function handleMessage(event: WebViewMessageEvent) {
     try {
       const data = event?.nativeEvent?.data;
       if (typeof data !== "string") return;
-      const parsed = parseDiscordSessionProbe(data);
+      // The nonce proves the message came from our main-frame probe script;
+      // subframes (hCaptcha/Google) can call the bridge too but lack the nonce.
+      const parsed = parseDiscordSessionProbe(data, probeNonce);
       if (!parsed) return;
       probeRef.current = parsed;
       if (parsed.url) currentUrlRef.current = parsed.url;
@@ -352,6 +372,11 @@ export function DiscordLoginSheet({
   }
 
   function reloadBrowser() {
+    // "Sign in again" must drop the previous Discord session, not just reload
+    // the page into the same account.
+    clearBrowserData(webRef.current);
+    setProbeNonce(makeNonce());
+    setStorageNonce(makeNonce());
     resetCaptureState();
     currentUrlRef.current = DISCORD_LOGIN_URL;
     setStartUrl(DISCORD_LOGIN_URL);
@@ -397,6 +422,12 @@ export function DiscordLoginSheet({
         setError(t("discord.missingToken"));
         return;
       }
+      // Drop the token from the WebView before the server call closes this
+      // sheet: the WebView unmounts before passive cleanup can inject script.
+      clearBrowserData(webRef.current);
+      probeRef.current = null;
+      setCaptured(null);
+      setReadiness(EMPTY_READINESS);
       const outcome = await onDone(session);
       if (outcome && outcome.ok === false && mountedRef.current) {
         setError(
@@ -414,6 +445,8 @@ export function DiscordLoginSheet({
   if (!visible) return null;
 
   const Browser = discordBrowserAvailable ? WebView : null;
+  const probeScript = discordPageProbeScript(probeNonce);
+  const freshSessionScript = discordFreshSessionScript(storageNonce);
   const generation = recovery.generation;
   const collapsedError = recovery.stopped
     ? t("discord.browserStoppedHint")
@@ -503,7 +536,13 @@ export function DiscordLoginSheet({
               {t("discord.manualFallback")}
             </TextButton>
           </View>
-          {!Browser ? null : (
+          {!Browser ? null : recovery.stopped ? (
+            <View style={styles.stopped}>
+              <AppText variant="meta">
+                {t("discord.browserStoppedHint")}
+              </AppText>
+            </View>
+          ) : (
             <View style={styles.webWrap}>
               <Browser
                 key={`discord-browser-${generation}`}
@@ -511,8 +550,10 @@ export function DiscordLoginSheet({
                 style={styles.web}
                 source={{ uri: startUrl }}
                 userAgent={DISCORD_MOBILE_USER_AGENT}
-                injectedJavaScript={DISCORD_PAGE_PROBE_SCRIPT}
+                injectedJavaScript={probeScript}
                 injectedJavaScriptForMainFrameOnly
+                injectedJavaScriptBeforeContentLoaded={freshSessionScript}
+                injectedJavaScriptBeforeContentLoadedForMainFrameOnly
                 originWhitelist={ORIGIN_WHITELIST}
                 onShouldStartLoadWithRequest={(request) => {
                   try {
@@ -551,7 +592,9 @@ export function DiscordLoginSheet({
                     setLoading(false);
                     currentUrlRef.current =
                       event?.nativeEvent?.url || currentUrlRef.current;
-                    injectScript("page-probe", DISCORD_PAGE_PROBE_SCRIPT);
+                    if (discordPageUrl(currentUrlRef.current)) {
+                      injectScript("page-probe", probeScript);
+                    }
                     checkSession();
                   } catch (cause) {
                     noteIssue("load-end", cause);
@@ -564,7 +607,7 @@ export function DiscordLoginSheet({
                       currentUrlRef.current = state.url;
                     }
                     if (discordPageUrl(currentUrlRef.current)) {
-                      injectScript("nav-probe", DISCORD_PAGE_PROBE_SCRIPT);
+                      injectScript("nav-probe", probeScript);
                     }
                     checkSession();
                   } catch (cause) {
@@ -723,6 +766,12 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
     backgroundColor: colors.paper,
+  },
+  stopped: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
   },
   web: { flex: 1, backgroundColor: colors.paper },
   spinner: {
