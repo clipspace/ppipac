@@ -130,6 +130,7 @@ impl Database {
             sqlx::query(statement).execute(&self.pool).await?;
         }
         self.ensure_user_role_column().await?;
+        self.ensure_bridge_account_error_code_column().await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -150,6 +151,27 @@ impl Database {
         }
         if !has_role {
             sqlx::query("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing account rows predate the `last_error_code` column; add it in
+    /// place so resume can tell permanent logout from transient failures.
+    async fn ensure_bridge_account_error_code_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(bridge_accounts)")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut has_code = false;
+        for column in columns {
+            let name: String = column.try_get("name")?;
+            if name == "last_error_code" {
+                has_code = true;
+            }
+        }
+        if !has_code {
+            sqlx::query("ALTER TABLE bridge_accounts ADD COLUMN last_error_code TEXT")
                 .execute(&self.pool)
                 .await?;
         }
@@ -932,6 +954,7 @@ impl Database {
             remote_account_id: remote_account_id.map(str::to_owned),
             status,
             last_error: last_error.map(str::to_owned),
+            last_error_code: None,
             capabilities,
             created_at: from_ms(now),
             updated_at: from_ms(now),
@@ -944,7 +967,7 @@ impl Database {
     ) -> Result<Vec<BridgeAccount>, AppError> {
         let rows = sqlx::query(
             "SELECT id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, created_at, updated_at \
+             last_error, last_error_code, created_at, updated_at \
              FROM bridge_accounts WHERE user_id = ? ORDER BY created_at ASC, id ASC",
         )
         .bind(user_id.to_string())
@@ -960,7 +983,7 @@ impl Database {
     ) -> Result<Option<BridgeAccount>, AppError> {
         let row = sqlx::query(
             "SELECT id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, created_at, updated_at \
+             last_error, last_error_code, created_at, updated_at \
              FROM bridge_accounts WHERE user_id = ? AND id = ?",
         )
         .bind(user_id.to_string())
@@ -999,7 +1022,7 @@ impl Database {
     ) -> Result<Option<(Uuid, BridgeAccount)>, AppError> {
         let row = sqlx::query(
             "SELECT user_id, id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, created_at, updated_at \
+             last_error, last_error_code, created_at, updated_at \
              FROM bridge_accounts WHERE id = ?",
         )
         .bind(id.to_string())
@@ -1031,6 +1054,7 @@ impl Database {
             .unwrap_or(existing.remote_account_id);
         let status = update.status.unwrap_or(existing.status);
         let last_error = update.last_error.unwrap_or(existing.last_error);
+        let last_error_code = update.last_error_code.unwrap_or(existing.last_error_code);
         let capabilities = update.capabilities.unwrap_or(existing.capabilities);
         let capabilities_json = serde_json::to_string(&capabilities)
             .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
@@ -1038,13 +1062,15 @@ impl Database {
 
         let result = sqlx::query(
             "UPDATE bridge_accounts SET display_name = ?, remote_account_id = ?, status = ?, \
-             capabilities = ?, last_error = ?, updated_at = ? WHERE user_id = ? AND id = ?",
+             capabilities = ?, last_error = ?, last_error_code = ?, updated_at = ? \
+             WHERE user_id = ? AND id = ?",
         )
         .bind(&display_name)
         .bind(remote_account_id.as_deref())
         .bind(status.as_str())
         .bind(&capabilities_json)
         .bind(last_error.as_deref())
+        .bind(last_error_code.as_deref())
         .bind(now)
         .bind(user_id.to_string())
         .bind(id.to_string())
@@ -1061,6 +1087,7 @@ impl Database {
             remote_account_id,
             status,
             last_error,
+            last_error_code,
             capabilities,
             created_at: existing.created_at,
             updated_at: from_ms(now),
@@ -1946,6 +1973,8 @@ pub struct BridgeAccountUpdate {
     pub status: Option<AccountStatus>,
     #[allow(clippy::option_option)]
     pub last_error: Option<Option<String>>,
+    #[allow(clippy::option_option)]
+    pub last_error_code: Option<Option<String>>,
     pub capabilities: Option<Capabilities>,
 }
 
@@ -2032,6 +2061,7 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
         remote_account_id: row.try_get("remote_account_id")?,
         status,
         last_error: row.try_get("last_error")?,
+        last_error_code: row.try_get("last_error_code")?,
         capabilities,
         created_at: from_ms(created_at),
         updated_at: from_ms(updated_at),
@@ -2123,6 +2153,7 @@ const SERVER_SCHEMA: &[&str] = &[
         status TEXT NOT NULL,
         capabilities TEXT NOT NULL DEFAULT '{}',
         last_error TEXT,
+        last_error_code TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     )",

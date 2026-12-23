@@ -291,6 +291,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/accounts/{account_id}/media/{media_id}",
             get(internal_account_get_media),
         )
+        .route(
+            "/accounts/{account_id}/instagram/credentials",
+            put(internal_account_update_instagram_credentials),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_bridge_token,
@@ -927,6 +931,7 @@ async fn refresh_account_status(
             BridgeAccountUpdate {
                 status: Some(account_status),
                 last_error: Some(status.last_error.clone()),
+                last_error_code: Some(status.last_error_code.clone()),
                 remote_account_id: bridge_reported_remote_id(account, status),
                 display_name: bridge_reported_display_name(account, status.display_name.as_deref()),
                 capabilities,
@@ -7372,6 +7377,7 @@ async fn start_account_bridge(
                     BridgeAccountUpdate {
                         status: Some(AccountStatus::Error),
                         last_error: Some(Some(bridge_start_error_detail(account.source, &error))),
+                        last_error_code: Some(Some(bridge_error_code(&error).to_owned())),
                         ..BridgeAccountUpdate::default()
                     },
                 )
@@ -7408,6 +7414,31 @@ fn bridge_start_error_detail(source: Source, error: &crate::bridge::BridgeError)
     format!("{}: {}", source.label(), one_line_detail(&detail))
 }
 
+/// Stable machine classification for a failed bridge start. Transport/5xx are
+/// transient and may be retried on unlock; config/rejected failures need the
+/// user to fix or reconnect the account.
+fn bridge_error_code(error: &crate::bridge::BridgeError) -> &'static str {
+    match error {
+        crate::bridge::BridgeError::Transport(_) => "temporarily_unavailable",
+        crate::bridge::BridgeError::Status { status }
+            if *status >= 500 || *status == 429 || *status == 423 =>
+        {
+            "temporarily_unavailable"
+        }
+        crate::bridge::BridgeError::Config(_) => "config_error",
+        _ => "bridge_error",
+    }
+}
+
+/// True when a bridge start failure was transient (network/rate limit/5xx)
+/// rather than a permanent account/logout state.
+fn is_transient_account_error(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("temporarily_unavailable" | "rate_limited" | "network_error" | "transient")
+    )
+}
+
 /// Collapse a bridge message to one line and cap it at
 /// `BRIDGE_ERROR_DETAIL_MAX`, so a stack trace or a wrapped HTML error page
 /// cannot bloat the `last_error` column.
@@ -7435,6 +7466,14 @@ pub(crate) async fn resume_accounts(state: &AppState, user: &crate::models::User
     };
     for account in accounts {
         if account.status == AccountStatus::Disconnected {
+            continue;
+        }
+        // A permanent error (signed out, checkpoint required, bad config) must
+        // not be auto-resumed into a misleading connected->error cycle; only
+        // transient failures are worth retrying when the vault unlocks.
+        if account.status == AccountStatus::Error
+            && !is_transient_account_error(account.last_error_code.as_deref())
+        {
             continue;
         }
         if let Err(error) = start_account_bridge(state, user, &account).await {
@@ -7741,6 +7780,15 @@ async fn run_account_login(
                         BridgeAccountUpdate {
                             status: Some(AccountStatus::Error),
                             last_error: Some(Some(detail)),
+                            last_error_code: Some(Some(
+                                match error.code() {
+                                    "internal_error" | "bad_gateway" | "locked" => {
+                                        "temporarily_unavailable"
+                                    }
+                                    _ => "bridge_error",
+                                }
+                                .to_owned(),
+                            )),
                             ..BridgeAccountUpdate::default()
                         },
                     )
@@ -7774,6 +7822,7 @@ async fn run_account_login(
                 BridgeAccountUpdate {
                     status: Some(AccountStatus::Error),
                     last_error: Some(Some(one_line_detail(detail))),
+                    last_error_code: Some(Some("login_failed".to_owned())),
                     ..BridgeAccountUpdate::default()
                 },
             )
@@ -7956,6 +8005,7 @@ async fn stop_account(
             BridgeAccountUpdate {
                 status: Some(AccountStatus::Disconnected),
                 last_error: Some(None),
+                last_error_code: Some(None),
                 ..BridgeAccountUpdate::default()
             },
         )
@@ -7992,6 +8042,7 @@ async fn logout_account(
                 status: Some(AccountStatus::Disconnected),
                 remote_account_id: Some(None),
                 last_error: Some(None),
+                last_error_code: Some(None),
                 ..BridgeAccountUpdate::default()
             },
         )
@@ -13078,6 +13129,7 @@ async fn bridge_events(
                         BridgeAccountUpdate {
                             status: Some(status),
                             last_error: Some(data.last_error.clone()),
+                            last_error_code: Some(data.last_error_code.clone()),
                             remote_account_id: remote_account_id.clone().map(Some),
                             display_name: bridge_reported_display_name(
                                 &stored,
@@ -13097,6 +13149,7 @@ async fn bridge_events(
                             "source": context.source,
                             "status": status,
                             "last_error": data.last_error,
+                            "last_error_code": data.last_error_code,
                             "remote_account_id": remote_account_id,
                         }
                     }),
@@ -15227,6 +15280,61 @@ async fn internal_account_upload_media(
             media: media.to_ref(),
         }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct InstagramSessionUpdateInput {
+    session: String,
+}
+
+/// Persist rotated private-API state for an Instagram user-session account.
+/// The bridge owns the serialized blob; the server validates ownership/group,
+/// preserves every other credential field, encrypts atomically at 0600, and
+/// skips no-op rewrites. A locked vault answers 423 so the bridge retries later.
+async fn internal_account_update_instagram_credentials(
+    State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
+    Path(account_id): Path<Uuid>,
+    Json(input): Json<InstagramSessionUpdateInput>,
+) -> Result<Json<Value>, AppError> {
+    let (user_id, account) = state
+        .db
+        .find_bridge_account(account_id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    require_source_group(group, bridge_group_for_source(account.source))?;
+    if account.source != Source::Instagram {
+        return Err(AppError::bad_request(
+            "only Instagram accounts accept session updates",
+        ));
+    }
+    let session = input.session.trim();
+    if session.is_empty() {
+        return Err(AppError::bad_request("session cannot be empty"));
+    }
+    if session.len() >= CREDS_MAX_BYTES {
+        return Err(AppError::payload_too_large("session is too large"));
+    }
+    let user = internal_user(&state, user_id).await?;
+    let storage = state.storage_for(&user).await?;
+    let mut credentials = storage.read_account_credentials(account.id, account.source)?;
+    if credential_mode(&credentials)? != "user" {
+        return Err(AppError::bad_request(
+            "only Instagram user sessions accept session updates",
+        ));
+    }
+    if credentials.get("session").and_then(Value::as_str) == Some(session) {
+        return Ok(Json(json!({"updated": false})));
+    }
+    let object = credentials
+        .as_object_mut()
+        .ok_or_else(|| AppError::bad_request("credentials must be an object"))?;
+    object.insert("session".to_owned(), Value::String(session.to_owned()));
+    if credentials.to_string().len() >= CREDS_MAX_BYTES {
+        return Err(AppError::payload_too_large("credentials are too large"));
+    }
+    storage.write_account_credentials(account.id, account.source, &credentials)?;
+    Ok(Json(json!({"updated": true})))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -22974,6 +23082,270 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["creds"], creds);
+    }
+
+    #[tokio::test]
+    async fn internal_instagram_credentials_update_encrypts_and_checks_auth_locked_and_noop() {
+        let (bridge_url, _capture) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-update").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "me",
+                        "ig_user_id": "42",
+                        "session": "old-session"
+                    }
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id =
+            Uuid::parse_str(created["id"].as_str().expect("account id")).expect("uuid");
+        let meta_token = server.state.config.bridge_token_meta.clone();
+
+        // Missing/wrong token and the wrong bridge group are rejected.
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "new-session"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "new-session"}),
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "new-session"}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["updated"], true);
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Instagram)
+            .expect("stored credentials");
+        assert_eq!(stored["session"], "new-session");
+        assert_eq!(stored["mode"], "user");
+        assert_eq!(stored["username"], "me");
+        assert_eq!(stored["ig_user_id"], "42");
+
+        let paths = UserPaths::new(&server.state.config.data_dir, "ig-update").expect("user paths");
+        let raw = std::fs::read(paths.account_credentials(&account_id)).expect("creds file");
+        assert!(raw.starts_with(crypto::MEDIA_MAGIC));
+        assert!(!raw
+            .windows(b"new-session".len())
+            .any(|window| window == b"new-session"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(paths.account_credentials(&account_id))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Same session again is a no-op and does not rewrite the file.
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "new-session"}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["updated"], false);
+        let after_noop = std::fs::read(paths.account_credentials(&account_id)).expect("creds file");
+        assert_eq!(raw, after_noop);
+
+        // Empty session, unknown account and locked vault are rejected.
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "   "}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!(
+                    "/internal/accounts/{}/instagram/credentials",
+                    Uuid::new_v4()
+                ),
+                &json!({"session": "new-session"}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/accounts/{account_id}/instagram/credentials"),
+                &json!({"session": "locked-session"}),
+                Some(&meta_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert_eq!(body["error"]["code"], "locked");
+    }
+
+    #[tokio::test]
+    async fn resume_accounts_skips_permanent_errors_and_resumes_transient_ones() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (_token, user) = register_encrypted_unlocked(&server, "ig-resume").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        let permanent = server
+            .state
+            .db
+            .create_bridge_account(
+                user.id,
+                Source::Instagram,
+                "Signed out IG",
+                Some("ig-perm"),
+                AccountStatus::Error,
+                Capabilities::instagram_user(),
+                Some("Instagram signed this session out. Sign in again to reconnect."),
+            )
+            .await
+            .expect("permanent account");
+        server
+            .state
+            .db
+            .update_bridge_account(
+                user.id,
+                permanent.id,
+                BridgeAccountUpdate {
+                    last_error_code: Some(Some("login_required".to_owned())),
+                    ..BridgeAccountUpdate::default()
+                },
+            )
+            .await
+            .expect("set code");
+        storage
+            .write_account_credentials(
+                permanent.id,
+                Source::Instagram,
+                &json!({
+                    "mode": "user",
+                    "username": "me",
+                    "ig_user_id": "42",
+                    "session": "permanent-session"
+                }),
+            )
+            .expect("permanent creds");
+
+        resume_accounts(&server.state, &user).await;
+        assert!(
+            captured.lock().expect("capture").start.is_none(),
+            "permanent logged-out account must not be auto-resumed"
+        );
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, permanent.id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Error);
+
+        let transient = server
+            .state
+            .db
+            .create_bridge_account(
+                user.id,
+                Source::Instagram,
+                "Transient IG",
+                Some("ig-transient"),
+                AccountStatus::Error,
+                Capabilities::instagram_user(),
+                Some("Instagram is temporarily unavailable."),
+            )
+            .await
+            .expect("transient account");
+        server
+            .state
+            .db
+            .update_bridge_account(
+                user.id,
+                transient.id,
+                BridgeAccountUpdate {
+                    last_error_code: Some(Some("temporarily_unavailable".to_owned())),
+                    ..BridgeAccountUpdate::default()
+                },
+            )
+            .await
+            .expect("set code");
+        storage
+            .write_account_credentials(
+                transient.id,
+                Source::Instagram,
+                &json!({
+                    "mode": "user",
+                    "username": "me",
+                    "ig_user_id": "42",
+                    "session": "transient-session"
+                }),
+            )
+            .expect("transient creds");
+
+        resume_accounts(&server.state, &user).await;
+        assert!(
+            captured.lock().expect("capture").start.is_some(),
+            "transient error should be retried on unlock"
+        );
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, transient.id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Connected);
     }
 
     #[tokio::test]
