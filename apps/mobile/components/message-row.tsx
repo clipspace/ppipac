@@ -925,6 +925,9 @@ export const MessageRow = memo(function MessageRow({
   const captionId = caption?.id ?? null;
   const captionFailed = caption?.status === "failed";
   const captionPending = caption?.status === "pending";
+  const captionCanRetry =
+    caption !== null &&
+    (captionRetryable || captionRetryTarget(caption, message) !== null);
   const captionErrorDetail = caption ? sendErrorDetail(caption) : null;
   const failedDetail = sendErrorDetail(message);
   const hidden = message.deleted && !message.text && !message.media;
@@ -2080,7 +2083,7 @@ export const MessageRow = memo(function MessageRow({
                   <AppText variant="micro" color={colors.danger}>
                     {t("message.notSent")}
                   </AppText>
-                  {captionRetryTarget(caption, message) ? (
+                  {captionCanRetry ? (
                     <TextButton
                       disabled={captionRetrying}
                       onPress={() => onRetry(caption)}
@@ -2102,7 +2105,7 @@ export const MessageRow = memo(function MessageRow({
               ) : null}
               {captionFailed &&
               !captionRetrying &&
-              !captionRetryTarget(caption, message) &&
+              !captionCanRetry &&
               caption?.direction === "outgoing" ? (
                 <AppText
                   variant="micro"

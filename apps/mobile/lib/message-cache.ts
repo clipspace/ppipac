@@ -147,29 +147,31 @@ function sameNullable(left: unknown, right: unknown): boolean {
 }
 
 function messageRemoteId(
-  message: Pick<BetaMessage, "remote_id" | "raw_metadata">,
+  message: Pick<BetaMessage, "remote_id">,
 ): string | null {
-  const direct =
+  const value =
     typeof message.remote_id === "string" ? message.remote_id.trim() : "";
-  if (direct !== "") return direct;
-  const raw = message.raw_metadata;
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const value = (raw as Record<string, unknown>).remote_id;
-    if (typeof value === "string" && value.trim() !== "") {
-      return value.trim();
-    }
-  }
-  return null;
+  return value.length > 0 ? value : null;
 }
 
 function sameMessageRemote(
-  left: Pick<BetaMessage, "chat_id" | "remote_id" | "raw_metadata">,
-  right: Pick<BetaMessage, "chat_id" | "remote_id" | "raw_metadata">,
+  left: Pick<BetaMessage, "chat_id" | "remote_id">,
+  right: Pick<BetaMessage, "chat_id" | "remote_id">,
 ): boolean {
   if (left.chat_id !== right.chat_id) return false;
   const leftRemote = messageRemoteId(left);
   const rightRemote = messageRemoteId(right);
   return leftRemote !== null && leftRemote === rightRemote;
+}
+
+function sameMediaGroupRole(left: BetaMessage, right: BetaMessage): boolean {
+  if (left.chat_id !== right.chat_id) return false;
+  const leftInfo = mediaGroupInfo(left);
+  const rightInfo = mediaGroupInfo(right);
+  if (leftInfo === null || rightInfo === null) return false;
+  return (
+    leftInfo.groupId === rightInfo.groupId && leftInfo.role === rightInfo.role
+  );
 }
 
 function looksLikeOutgoingEcho(
@@ -410,11 +412,17 @@ function messageIdentityKeys(message: BetaMessage): string[] {
   return keys;
 }
 
+function duplicateStatusScore(status: DeliveryStatus): number {
+  if (status === "failed") return 1;
+  if (status === "pending") return 0;
+  return 2 + (STATUS_RANK[status] ?? 0);
+}
+
 function duplicateMessageScore(message: BetaMessage): number[] {
   return [
     isOptimisticId(message.id) ? 0 : 1,
     messageRemoteId(message) !== null ? 1 : 0,
-    STATUS_RANK[message.status] ?? 0,
+    duplicateStatusScore(message.status),
     message.media ? 1 : 0,
     timeValue(message.timestamp),
   ];
@@ -433,8 +441,10 @@ function preferredDuplicateStatus(
   right: DeliveryStatus,
 ): DeliveryStatus {
   if (left === right) return left;
-  if (left === "failed") return right;
-  if (right === "failed") return left;
+  // `failed` only loses to a delivered/sent/read acknowledgment; a stale
+  // pending echo must not hide a failure (same rule as promoteReceiptStatus).
+  if (left === "failed") return right === "pending" ? left : right;
+  if (right === "failed") return left === "pending" ? right : left;
   return (STATUS_RANK[left] ?? 0) >= (STATUS_RANK[right] ?? 0) ? left : right;
 }
 
@@ -486,7 +496,8 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
       : right;
   const loser = winner === left ? right : left;
   if (winner === loser) return winner;
-  const carried = carryLocalPending(winner, loser);
+  const layered: BetaMessage = { ...loser, ...winner };
+  const carried = carryLocalPending(layered, loser);
   const text =
     carried.text ?? (!carried.deleted && !loser.deleted ? loser.text : null);
   const media = carried.media ?? loser.media ?? null;
@@ -510,6 +521,18 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
     reactions: mergeSavedReactions(carried.reactions, loser.reactions) ?? [],
     reads: mergeSavedReads(carried.reads, loser.reads),
     raw_metadata: mergeDuplicateRawMetadata(carried, loser),
+    poll: carried.poll ?? loser.poll ?? null,
+    viewed_at: carried.viewed_at ?? loser.viewed_at ?? null,
+    revealed_at: carried.revealed_at ?? loser.revealed_at ?? null,
+    edited_at: carried.edited_at ?? loser.edited_at ?? null,
+    starred: carried.starred || loser.starred,
+    sender_name: carried.sender_name ?? loser.sender_name ?? null,
+    sender_avatar: carried.sender_avatar ?? loser.sender_avatar ?? null,
+    transcript: carried.transcript ?? loser.transcript ?? null,
+    source: carried.source ?? loser.source,
+    account_id: carried.account_id ?? loser.account_id ?? null,
+    expires_at: carried.expires_at ?? loser.expires_at ?? null,
+    ephemeral: carried.ephemeral || loser.ephemeral,
     view_once: carried.view_once || loser.view_once,
     deleted: carried.deleted || loser.deleted,
     deleted_at: carried.deleted_at ?? loser.deleted_at ?? null,
@@ -522,7 +545,21 @@ function collapseDuplicateMessages(messages: readonly BetaMessage[]): {
   changed: boolean;
 } {
   const count = messages.length;
-  if (count <= 1) return { result: [...messages], changed: false };
+  if (count <= 1) return { result: messages as (BetaMessage | null)[], changed: false };
+  // Fast path for the common case (no duplicates): one key scan without DSU
+  // arrays or merging, so normal history normalization stays cheap.
+  const quickOwners = new Map<string, number>();
+  let hasDuplicate = false;
+  for (let index = 0; index < count && !hasDuplicate; index += 1) {
+    for (const key of messageIdentityKeys(messages[index]!)) {
+      if (quickOwners.has(key)) {
+        hasDuplicate = true;
+        break;
+      }
+      quickOwners.set(key, index);
+    }
+  }
+  if (!hasDuplicate) return { result: messages as (BetaMessage | null)[], changed: false };
   const parent = Array.from({ length: count }, (_, index) => index);
   const find = (index: number): number => {
     let root = index;
@@ -556,7 +593,6 @@ function collapseDuplicateMessages(messages: readonly BetaMessage[]): {
     if (group) group.push(index);
     else groups.set(root, [index]);
   }
-  if (groups.size === count) return { result: [...messages], changed: false };
   const result: (BetaMessage | null)[] = [...messages];
   for (const indices of groups.values()) {
     if (indices.length <= 1) continue;
@@ -778,8 +814,12 @@ function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePag
     data,
     (item) => item.id !== incoming.id && sameMessageRemote(item, incoming),
   );
+  const byGroup = locateMessage(
+    data,
+    (item) => item.id !== incoming.id && sameMediaGroupRole(item, incoming),
+  );
   const optimisticMatch = findCompatibleOptimistic(data, incoming);
-  const primary = exact ?? byClient ?? byRemote ?? optimisticMatch;
+  const primary = exact ?? byClient ?? byRemote ?? byGroup ?? optimisticMatch;
   if (!primary) {
     const first = data.pages[0];
     if (!first) {
@@ -797,8 +837,9 @@ function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePag
   }
 
   // Remove every row that represents the same message: the primary row, a
-  // duplicate server id, a matching client id, a shared remote id, and any
-  // matched optimistic placeholder (only one survives, at the primary location).
+  // duplicate server id, a matching client id, a shared remote id, a matching
+  // linked media-group half, and any matched optimistic placeholder (only one
+  // survives, at the primary location).
   const removeIds = new Set<string>([primary.message.id]);
   if (incomingClient) {
     for (const item of allMessages(data)) {
@@ -806,9 +847,14 @@ function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePag
     }
   }
   for (const item of allMessages(data)) {
-    if (sameMessageRemote(item, incoming)) removeIds.add(item.id);
+    if (
+      sameMessageRemote(item, incoming) ||
+      sameMediaGroupRole(item, incoming)
+    ) {
+      removeIds.add(item.id);
+    }
   }
-  for (const row of [exact, byClient, byRemote, optimisticMatch]) {
+  for (const row of [exact, byClient, byRemote, byGroup, optimisticMatch]) {
     if (row) removeIds.add(row.message.id);
   }
 
@@ -853,11 +899,13 @@ function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePag
 }
 
 /**
- * Insert/reconcile one message and normalize any duplicate rows in the same
- * cache (for example a historical duplicate echo sharing the same client id).
+ * Insert/reconcile one message. Identity cleanup for the incoming message
+ * (id/client_id/remote_id/media group) happens inside the core; full-history
+ * duplicate normalization is only run on load/merge boundaries, not per WS
+ * event, so large chats stay cheap.
  */
 export function insertMessage(data: MessagePages, message: BetaMessage): MessagePages {
-  return dedupeMessagePages(insertMessageCore(data, message));
+  return insertMessageCore(data, message);
 }
 
 function stripCaptionResiduals(data: MessagePages): MessagePages {
@@ -907,6 +955,33 @@ export function patchMessage(
   return mapPages(data, (messages) =>
     messages.map((message) => (message.id === id ? { ...message, ...patch } : message)),
   );
+}
+
+/**
+ * Patch a row by id or idempotency key. Used by retry state transitions when
+ * an echo may have swapped the row id mid-request.
+ */
+export function patchMessageInPlace(
+  data: MessagePages,
+  target: Pick<BetaMessage, "id" | "client_id">,
+  patch: Partial<BetaMessage>,
+): MessagePages {
+  const clientId = messageClientId(target);
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    let pageChanged = false;
+    const messages = page.messages.map((message) => {
+      const matches =
+        message.id === target.id ||
+        (clientId !== null && messageClientId(message) === clientId);
+      if (!matches) return message;
+      changed = true;
+      pageChanged = true;
+      return { ...message, ...patch };
+    });
+    return pageChanged ? { ...page, messages } : page;
+  });
+  return changed ? { ...data, pages } : data;
 }
 
 export function removeMessage(data: MessagePages, id: string): MessagePages {

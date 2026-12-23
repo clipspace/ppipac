@@ -16,6 +16,7 @@ import {
   mergeMessages,
   messageKey,
   patchMessage,
+  patchMessageInPlace,
   preserveOptimisticOnPage,
   replaceOptimistic,
   shouldPulseStatusChange,
@@ -1215,6 +1216,87 @@ describe("duplicate reconciliation", () => {
     });
   });
 
+  it("keeps a failed duplicate failed instead of hiding it as pending", () => {
+    const pending = outgoing("server-pending", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "hello",
+    });
+    const failed = outgoing("server-failed", {
+      client_id: "cid-1",
+      status: "failed",
+      text: "hello",
+      raw_metadata: {
+        send_error: {
+          code: "unconfirmed",
+          message: "no send response from the bridge",
+          at: "2026-12-20T10:00:01.000Z",
+        },
+      },
+    });
+    const rows = dedupeMessages([pending, failed]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("failed");
+    expect(rows[0]!.raw_metadata?.send_error?.code).toBe("unconfirmed");
+  });
+
+  it("keeps loser-only visible state when merging duplicate rows", () => {
+    const winner = outgoing("server-1", {
+      client_id: "cid-1",
+      status: "sent",
+      text: "hello",
+      poll: null,
+      starred: false,
+    });
+    const loser = outgoing("server-2", {
+      client_id: "cid-1",
+      status: "pending",
+      text: "hello",
+      poll: {
+        id: "poll-1",
+        question: "Q?",
+        options: [],
+        multiple: false,
+        anonymous: false,
+        expires_at: null,
+        closed: false,
+        native: false,
+        counts_partial: false,
+        votes: [],
+        totals: [],
+      },
+      starred: true,
+      edited_at: "2026-12-20T10:00:05.000Z",
+      viewed_at: "2026-12-20T10:00:06.000Z",
+      transcript: "hello transcript",
+    });
+    const rows = dedupeMessages([winner, loser]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("sent");
+    expect(rows[0]!.poll?.id).toBe("poll-1");
+    expect(rows[0]!.starred).toBe(true);
+    expect(rows[0]!.edited_at).toBe("2026-12-20T10:00:05.000Z");
+    expect(rows[0]!.viewed_at).toBe("2026-12-20T10:00:06.000Z");
+    expect(rows[0]!.transcript).toBe("hello transcript");
+  });
+
+  it("patches a pending row by client_id after an echo swaps the id", () => {
+    const data = pages(
+      outgoing("server-new", {
+        client_id: "cid-1",
+        status: "pending",
+        text: "hello",
+      }),
+    );
+    const patched = patchMessageInPlace(
+      data,
+      { id: "server-old", client_id: "cid-1" },
+      { status: "failed" },
+    );
+    expect(patched.pages[0]!.messages[0]!.id).toBe("server-new");
+    expect(patched.pages[0]!.messages[0]!.status).toBe("failed");
+  });
+
   it("merges duplicate linked media rows by media group but keeps caption linked", () => {
     const firstMedia = outgoing("server-m1", {
       client_id: "cid-media",
@@ -1256,6 +1338,13 @@ describe("duplicate reconciliation", () => {
       "server-m2",
     ]);
     expect(rows.find((row) => row.id === "server-m2")?.status).toBe("sent");
+    const inserted = insertMessage(
+      insertMessage(pages(null), firstMedia),
+      duplicateMedia,
+    );
+    const insertedRows = inserted.pages.flatMap((page) => page.messages);
+    expect(insertedRows).toHaveLength(1);
+    expect(insertedRows[0]!.status).toBe("sent");
   });
 
   it("reconciles an echo with the same remote_id instead of appending", () => {

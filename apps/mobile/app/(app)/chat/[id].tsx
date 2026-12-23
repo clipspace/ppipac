@@ -121,6 +121,7 @@ import {
   messageClientId,
   messageKey,
   patchMessage,
+  patchMessageInPlace,
   preserveOptimisticOnPage,
   readMessagePages,
   replaceOptimistic,
@@ -1847,16 +1848,21 @@ export default function ConversationScreen() {
       setError(null);
       const latch = retryingRef.current;
       if (!latch) return;
-      const key = retryLatchKey(latest);
+      // A linked caption posts with the media row's idempotency key, so latch
+      // on that request identity while the UI keys stay on the caption row.
+      const latchKey = captionTarget
+        ? captionTarget.clientId
+        : retryLatchKey(latest);
+      const uiKeys = captionTarget
+        ? [retryLatchKey(latest), latest.id]
+        : [latchKey, latest.id];
       const markRetrying = (active: boolean) => {
         setRetryingKeys((current) => {
           const next = new Set(current);
           if (active) {
-            next.add(key);
-            next.add(latest.id);
+            for (const uiKey of uiKeys) next.add(uiKey);
           } else {
-            next.delete(key);
-            next.delete(latest.id);
+            for (const uiKey of uiKeys) next.delete(uiKey);
           }
           return next;
         });
@@ -1864,7 +1870,7 @@ export default function ConversationScreen() {
 
       void runLatchedRetry(
         latch,
-        key,
+        latchKey,
         async () => {
           markRetrying(true);
           try {
@@ -1884,7 +1890,7 @@ export default function ConversationScreen() {
             if (data) {
               queryClient.setQueryData(
                 queryKeys.messages(chatId),
-                patchMessage(data, latest.id, pendingPatch),
+                patchMessageInPlace(data, latest, pendingPatch),
               );
             }
             setJumpMessages((current) =>
@@ -1992,7 +1998,11 @@ export default function ConversationScreen() {
                   if (current) {
                     queryClient.setQueryData(
                       queryKeys.messages(chatId),
-                      patchMessage(current, captionId, { status: "sent" }),
+                      patchMessageInPlace(
+                        current,
+                        { id: captionId, client_id: latest.client_id },
+                        { status: "sent" },
+                      ),
                     );
                   }
                   setJumpMessages((existing) =>
@@ -2039,10 +2049,25 @@ export default function ConversationScreen() {
                 queryClient.getQueryData(queryKeys.messages(chatId)),
               );
               if (current) {
-                queryClient.setQueryData(
-                  queryKeys.messages(chatId),
-                  patchMessage(current, latest.id, { status: "failed" }),
-                );
+                // An echo may have swapped the row onto a new server id while
+                // the request was failing. Only mark a still-pending row
+                // failed; never downgrade an already sent/delivered row.
+                const pendingRow = current.pages
+                  .flatMap((page) => page.messages)
+                  .find(
+                    (item) =>
+                      (item.id === latest.id ||
+                        messageClientId(item) === clientId) &&
+                      item.status === "pending",
+                  );
+                if (pendingRow) {
+                  queryClient.setQueryData(
+                    queryKeys.messages(chatId),
+                    patchMessageInPlace(current, pendingRow, {
+                      status: "failed",
+                    }),
+                  );
+                }
               }
               setJumpMessages((existing) =>
                 existing.some((entry) => entry.id === latest.id)
@@ -2632,9 +2657,10 @@ export default function ConversationScreen() {
               phones: participantPhoneLabels,
             })}
             source={chat?.source ?? "local"}
-            quoteHighlighted={item.messages.some(
-              (message) => message.id === quoteFlashId,
-            )}
+            quoteHighlighted={
+              item.messages.some((message) => message.id === quoteFlashId) ||
+              item.messages.some((message) => message.id === highlightId)
+            }
             onViewed={markViewed}
             onActions={setActionMessage}
             onSenderPress={setProfileSender}
