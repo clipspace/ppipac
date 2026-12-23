@@ -25,7 +25,7 @@ use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
     now, BridgeAccount, Capabilities, Chat, DeliveryStatus, Direction, Message, MessageKind,
-    NewMessage, Source, StorageMode, User,
+    NewMessage, NotificationLevel, Source, StorageMode, User,
 };
 use crate::rules::{self, Action, ActionSet, ConditionSet, MatchContext, Rule, RuleRunInsert};
 use crate::search::{SearchDocument, SearchIndexRegistry};
@@ -360,28 +360,85 @@ impl RuleEngine {
                 let mut labels = chat.labels.clone();
                 labels.retain(|existing| existing != label);
                 storage
-                    .update_chat_meta(chat.id, None, None, None, None, None, Some(labels), None)
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(labels),
+                        None,
+                    )
                     .await
                     .map_err(|_| "label_failed")?;
                 Ok(HashSet::from([chat.id]))
             }
             Action::Archive => {
                 storage
-                    .update_chat_meta(chat.id, None, None, Some(true), None, None, None, None)
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        Some(true),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
                     .await
                     .map_err(|_| "chat_update_failed")?;
                 Ok(HashSet::from([chat.id]))
             }
             Action::Mute => {
-                storage
-                    .update_chat_meta(chat.id, None, None, None, Some(true), None, None, None)
+                let updated = storage
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        Some(true),
+                        Some(NotificationLevel::None),
+                        None,
+                        None,
+                        None,
+                    )
                     .await
                     .map_err(|_| "chat_update_failed")?;
+                // Best effort: the local level is already stored, and a bridge
+                // that cannot apply it keeps the rule action successful.
+                let result = crate::bridge::propagate_chat_mute(
+                    services.bridge,
+                    services.bridge_chat,
+                    services.bridge_meta,
+                    user.id,
+                    &updated,
+                    NotificationLevel::None,
+                )
+                .await;
+                if !result.applied {
+                    tracing::debug!(
+                        reason = result.reason.as_deref().unwrap_or("unknown"),
+                        "rule mute was kept locally only"
+                    );
+                }
                 Ok(HashSet::from([chat.id]))
             }
             Action::Pin => {
                 storage
-                    .update_chat_meta(chat.id, None, None, None, None, Some(true), None, None)
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(true),
+                        None,
+                        None,
+                    )
                     .await
                     .map_err(|_| "chat_update_failed")?;
                 Ok(HashSet::from([chat.id]))
@@ -433,6 +490,7 @@ impl RuleEngine {
                         None,
                         Some(true),
                         None,
+                        None,
                         Some(labels),
                         None,
                     )
@@ -454,7 +512,17 @@ impl RuleEngine {
             labels.push(label.to_owned());
         }
         storage
-            .update_chat_meta(chat.id, None, None, None, None, None, Some(labels), None)
+            .update_chat_meta(
+                chat.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(labels),
+                None,
+            )
             .await?;
         Ok(())
     }

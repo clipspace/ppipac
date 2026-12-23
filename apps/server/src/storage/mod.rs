@@ -36,12 +36,12 @@ use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
-    from_ms, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter, ChatMediaItem,
-    ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
+    from_ms, muted_at, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter,
+    ChatMediaItem, ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, Media, MediaKind, MediaRef, Message, MessageContext, MessageKind,
-    MessagePage, MessageRead, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand, Poll,
-    PollVote, Reaction, SearchChatHit, SmsCommand, SmsCommandStatus, SmsDevice, Source,
-    StorageMode, User, Vault,
+    MessagePage, MessageRead, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand,
+    NotificationLevel, Poll, PollVote, Reaction, SearchChatHit, SmsCommand, SmsCommandStatus,
+    SmsDevice, Source, StorageMode, User, Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -360,6 +360,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         unread_count INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
         muted INTEGER NOT NULL DEFAULT 0,
+        notification_level TEXT NOT NULL DEFAULT 'all',
         muted_until INTEGER,
         source TEXT NOT NULL DEFAULT 'whatsapp',
         account_id TEXT,
@@ -609,8 +610,8 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, 
     FROM messages m LEFT JOIN media md ON md.id = m.media_id";
 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
-    unread_count, archived, muted, muted_until, source, account_id, pinned, labels, draft, \
-    snoozed_until, left_at, updated_at";
+    unread_count, archived, muted, notification_level, muted_until, source, account_id, pinned, \
+    labels, draft, snoozed_until, left_at, updated_at";
 
 const SMS_COMMAND_COLUMNS: &str = "id, device_id, chat_id, message_id, client_id, \"to\", \
     body, body_enc, subscription_id, status, error, provider_id, created_at, claimed_at, \
@@ -1752,6 +1753,7 @@ impl UserStorage {
         avatar_url: Option<Option<&str>>,
         archived: Option<bool>,
         muted: Option<bool>,
+        notification_level: Option<NotificationLevel>,
         pinned: Option<bool>,
         labels: Option<Vec<String>>,
         draft: Option<Option<String>>,
@@ -1766,7 +1768,26 @@ impl UserStorage {
             None => chat.avatar_url,
         };
         let archived = archived.unwrap_or(chat.archived);
-        let muted = muted.unwrap_or(chat.muted);
+        let level = match (notification_level, muted) {
+            (Some(level), _) => level,
+            (None, Some(true)) => NotificationLevel::None,
+            // Legacy `muted: false` unmutes to `all` unless the chat is
+            // explicitly on the local `mentions` level (which is not muted
+            // anyway, so a stale boolean must not clobber it).
+            (None, Some(false)) => {
+                if chat.notification_level == NotificationLevel::Mentions {
+                    NotificationLevel::Mentions
+                } else {
+                    NotificationLevel::All
+                }
+            }
+            (None, None) => chat.notification_level,
+        };
+        let muted = if notification_level.is_some() {
+            level == NotificationLevel::None
+        } else {
+            muted.unwrap_or(chat.muted)
+        };
         let pinned = pinned.unwrap_or(chat.pinned);
         let labels = labels.unwrap_or(chat.labels);
         let draft = draft.unwrap_or(chat.draft);
@@ -1774,13 +1795,14 @@ impl UserStorage {
             .map_err(|error| AppError::internal(format_args!("invalid labels: {error}")))?;
 
         sqlx::query(
-            "UPDATE chats SET title = ?, avatar_url = ?, archived = ?, muted = ?, pinned = ?, \
-             labels = ?, draft = ?, updated_at = ? WHERE id = ?",
+            "UPDATE chats SET title = ?, avatar_url = ?, archived = ?, muted = ?, \
+             notification_level = ?, pinned = ?, labels = ?, draft = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&title)
         .bind(avatar_url.as_deref())
         .bind(i64::from(archived))
         .bind(i64::from(muted))
+        .bind(level.as_str())
         .bind(i64::from(pinned))
         .bind(&labels_json)
         .bind(draft.as_deref())
@@ -1792,6 +1814,35 @@ impl UserStorage {
         self.get_chat(chat_id)
             .await?
             .ok_or_else(|| AppError::internal("chat disappeared after update"))
+    }
+
+    /// Set the per-chat notification level. `muted` controls the local
+    /// ppipac mute flag: `Some(true)` for a local `none` choice,
+    /// `Some(false)` for `all`/`mentions`, or `None` to keep the flag as-is
+    /// (used when syncing a platform mute so phone unmute cannot clear a
+    /// local mute set in ppipac).
+    pub async fn set_chat_notification_level(
+        &self,
+        chat_id: Uuid,
+        level: NotificationLevel,
+        muted: Option<bool>,
+    ) -> Result<Chat, AppError> {
+        let result = sqlx::query(
+            "UPDATE chats SET notification_level = ?, muted = COALESCE(?, muted), \
+             updated_at = ? WHERE id = ?",
+        )
+        .bind(level.as_str())
+        .bind(muted.map(i64::from))
+        .bind(now_ms())
+        .bind(chat_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("chat not found"));
+        }
+        self.get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::internal("chat disappeared after notification update"))
     }
 
     /// Hide a chat until `until`; `None` clears the snooze. The chat remains
@@ -1836,20 +1887,48 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("chat disappeared after leave"))
     }
 
-    /// Write the network's mute deadline. Only bridge metadata and an explicit
-    /// `PATCH {muted: false}` call this; it never touches the ppipac-side
-    /// `muted` flag, so the two sources cannot clobber each other.
+    /// Write the network's mute deadline and keep `notification_level` in
+    /// sync with platform statements. A future instant maps to `none` unless
+    /// the chat is explicitly on local `mentions`; an expired/null instant
+    /// clears a platform-derived `none` back to `all` while preserving a local
+    /// mute (`muted == true`) and never overwriting `mentions`. Only bridge
+    /// metadata and an explicit unmute call this; it never writes the local
+    /// `muted` flag.
     pub async fn set_chat_muted_until(
         &self,
         chat_id: Uuid,
         until: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Chat, AppError> {
-        let result = sqlx::query("UPDATE chats SET muted_until = ?, updated_at = ? WHERE id = ?")
-            .bind(until.map(to_ms))
-            .bind(now_ms())
-            .bind(chat_id.to_string())
-            .execute(&self.pool)
-            .await?;
+        let chat = self
+            .get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("chat not found"))?;
+        let now = chrono::Utc::now();
+        let platform_muted = muted_at(false, until, now);
+        let level = if platform_muted {
+            if chat.notification_level == NotificationLevel::Mentions {
+                NotificationLevel::Mentions
+            } else {
+                NotificationLevel::None
+            }
+        } else if chat.notification_level == NotificationLevel::None && !chat.muted {
+            // The platform cleared a mute it had set; a local mute has
+            // `muted == true` and stays `none`, and `mentions` was already
+            // preserved above.
+            NotificationLevel::All
+        } else {
+            chat.notification_level
+        };
+        let result = sqlx::query(
+            "UPDATE chats SET muted_until = ?, notification_level = ?, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(until.map(to_ms))
+        .bind(level.as_str())
+        .bind(now_ms())
+        .bind(chat_id.to_string())
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("chat not found"));
         }
@@ -6367,6 +6446,13 @@ impl UserStorage {
         )
         .await?;
         let labels = merge_labels(&canon.labels, &alias.labels)?;
+        let notification_level = match (canon.notification_level, alias.notification_level) {
+            (NotificationLevel::None, _) | (_, NotificationLevel::None) => NotificationLevel::None,
+            (NotificationLevel::Mentions, _) | (_, NotificationLevel::Mentions) => {
+                NotificationLevel::Mentions
+            }
+            _ => NotificationLevel::All,
+        };
         let muted_until = max_optional(canon.muted_until, alias.muted_until);
         let snoozed_until = max_optional(canon.snoozed_until, alias.snoozed_until);
         let left_at = max_optional(canon.left_at, alias.left_at);
@@ -6379,13 +6465,15 @@ impl UserStorage {
         let draft = canon.draft.clone().or_else(|| alias.draft.clone());
 
         sqlx::query(
-            "UPDATE chats SET unread_count = ?, archived = ?, muted = ?, muted_until = ?, \
-             pinned = ?, snoozed_until = ?, left_at = ?, last_message_at = ?, avatar_url = ?, \
-             draft = ?, labels = ?, title = ?, created_at = ?, updated_at = ? WHERE id = ?",
+            "UPDATE chats SET unread_count = ?, archived = ?, muted = ?, notification_level = ?, \
+             muted_until = ?, pinned = ?, snoozed_until = ?, left_at = ?, last_message_at = ?, \
+             avatar_url = ?, draft = ?, labels = ?, title = ?, created_at = ?, updated_at = ? \
+             WHERE id = ?",
         )
         .bind(unread)
         .bind(canon.archived.max(alias.archived))
         .bind(canon.muted.max(alias.muted))
+        .bind(notification_level.as_str())
         .bind(muted_until)
         .bind(canon.pinned.max(alias.pinned))
         .bind(snoozed_until)
@@ -7331,6 +7419,7 @@ struct MergeChat {
     unread_count: i64,
     archived: i64,
     muted: i64,
+    notification_level: NotificationLevel,
     muted_until: Option<i64>,
     pinned: i64,
     labels: String,
@@ -7355,6 +7444,10 @@ impl MergeChat {
             unread_count: row.try_get("unread_count")?,
             archived: row.try_get("archived")?,
             muted: row.try_get("muted")?,
+            notification_level: row
+                .try_get::<Option<String>, _>("notification_level")?
+                .and_then(|value| NotificationLevel::parse(&value))
+                .unwrap_or_default(),
             muted_until: row.try_get("muted_until")?,
             pinned: row.try_get("pinned")?,
             labels: row.try_get("labels")?,
@@ -7453,8 +7546,8 @@ async fn load_merge_chat(
 ) -> Result<Option<MergeChat>, AppError> {
     let row = sqlx::query(
         "SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, \
-         archived, muted, muted_until, pinned, labels, draft, snoozed_until, left_at, \
-         created_at \
+         archived, muted, notification_level, muted_until, pinned, labels, draft, snoozed_until, \
+         left_at, created_at \
          FROM chats WHERE remote_id = ? AND COALESCE(account_id, '') = COALESCE(?, '')",
     )
     .bind(remote_id)
@@ -7655,6 +7748,10 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let unread_count: i64 = row.try_get("unread_count")?;
     let archived: i64 = row.try_get("archived")?;
     let muted: i64 = row.try_get("muted")?;
+    let notification_level = row
+        .try_get::<Option<String>, _>("notification_level")?
+        .and_then(|value| NotificationLevel::parse(&value))
+        .unwrap_or_default();
     let muted_until: Option<i64> = row.try_get("muted_until")?;
     let pinned: i64 = row.try_get("pinned")?;
     let source: String = row.try_get("source")?;
@@ -7680,6 +7777,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         last_message_at: last_message_at.map(from_ms),
         unread_count: u32::try_from(unread_count).unwrap_or(0),
         archived: archived != 0,
+        notification_level,
         muted: muted != 0,
         muted_until: muted_until.map(from_ms),
         pinned: pinned != 0,
@@ -8076,6 +8174,8 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("labels", "TEXT NOT NULL DEFAULT '[]'"),
         ("draft", "TEXT"),
         ("snoozed_until", "INTEGER"),
+        // Per-chat notification level (`all`|`mentions`|`none`), default all.
+        ("notification_level", "TEXT NOT NULL DEFAULT 'all'"),
         // The network's mute deadline. `muted` stays the ppipac-side flag so a
         // sync from the phone can never overwrite a mute set here.
         ("muted_until", "INTEGER"),
@@ -8084,6 +8184,18 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
     ] {
         ensure_column(pool, "chats", name, definition).await?;
     }
+
+    // Backfill legacy rows: a stored mute flag or an active network mute
+    // deadline means `none`. Idempotent: only rows still on the default `all`
+    // are touched, so a local `mentions` choice is never overwritten.
+    sqlx::query(
+        "UPDATE chats SET notification_level = 'none' \
+         WHERE notification_level = 'all' \
+           AND (muted != 0 OR (muted_until IS NOT NULL AND muted_until > ?))",
+    )
+    .bind(now_ms())
+    .execute(pool)
+    .await?;
 
     // Messages: sync column, polls, threads, source/account, reveal/star.
     for (name, definition) in [
@@ -8179,6 +8291,7 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
             unread_count INTEGER NOT NULL DEFAULT 0,
             archived INTEGER NOT NULL DEFAULT 0,
             muted INTEGER NOT NULL DEFAULT 0,
+            notification_level TEXT NOT NULL DEFAULT 'all',
             muted_until INTEGER,
             source TEXT NOT NULL DEFAULT 'whatsapp',
             account_id TEXT,
@@ -8196,11 +8309,11 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO chats_scoped \
          (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
-          muted, muted_until, source, account_id, pinned, labels, draft, snoozed_until, \
-          left_at, created_at, updated_at) \
+          muted, notification_level, muted_until, source, account_id, pinned, labels, draft, \
+          snoozed_until, left_at, created_at, updated_at) \
          SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
-          muted, muted_until, source, account_id, pinned, labels, draft, snoozed_until, \
-          left_at, created_at, updated_at \
+          muted, notification_level, muted_until, source, account_id, pinned, labels, draft, \
+          snoozed_until, left_at, created_at, updated_at \
          FROM chats",
     )
     .execute(&mut *conn)
@@ -9885,6 +9998,134 @@ mod tests {
         }));
     }
 
+    #[tokio::test]
+    async fn migrates_notification_level_and_backfills_legacy_mutes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("messages.db");
+        let future = now_ms() + 86_400_000;
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .expect("old db");
+            sqlx::query(
+                "CREATE TABLE chats (
+                    id TEXT PRIMARY KEY,
+                    remote_id TEXT,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    avatar_url TEXT,
+                    last_message_at INTEGER,
+                    unread_count INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    muted INTEGER NOT NULL DEFAULT 0,
+                    muted_until INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )",
+            )
+            .execute(&pool)
+            .await
+            .expect("old chats schema");
+            for (id, muted, muted_until) in [
+                ("c-local-mute", 1_i64, None),
+                ("c-network-mute", 0_i64, Some(future)),
+                ("c-all", 0_i64, None),
+                ("c-expired", 0_i64, Some(1_000_i64)),
+            ] {
+                sqlx::query(
+                    "INSERT INTO chats \
+                     (id, remote_id, title, kind, muted, muted_until, created_at, updated_at) \
+                     VALUES (?, ?, 'T', 'direct', ?, ?, 1, 1)",
+                )
+                .bind(id)
+                .bind(id)
+                .bind(muted)
+                .bind(muted_until)
+                .execute(&pool)
+                .await
+                .expect("old chat row");
+            }
+            pool.close().await;
+        }
+
+        let pool = open_messages_pool(&path).await.expect("migrated db");
+        for (id, expected) in [
+            ("c-local-mute", "none"),
+            ("c-network-mute", "none"),
+            ("c-all", "all"),
+            ("c-expired", "all"),
+        ] {
+            let level: String =
+                sqlx::query_scalar("SELECT notification_level FROM chats WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("level");
+            assert_eq!(level, expected, "chat {id}");
+        }
+        let muted: i64 = sqlx::query_scalar("SELECT muted FROM chats WHERE id = 'c-network-mute'")
+            .fetch_one(&pool)
+            .await
+            .expect("local flag");
+        assert_eq!(muted, 0, "platform mute must not become a local flag");
+    }
+
+    #[tokio::test]
+    async fn notification_level_and_network_mute_stay_synchronized() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "sync@example", "Sync").await;
+        assert_eq!(chat.notification_level, NotificationLevel::All);
+        let updated = storage
+            .set_chat_notification_level(chat.id, NotificationLevel::Mentions, Some(false))
+            .await
+            .expect("mentions");
+        assert_eq!(updated.notification_level, NotificationLevel::Mentions);
+        assert!(!updated.muted);
+        // A platform mute never overwrites local mentions.
+        let updated = storage
+            .set_chat_muted_until(chat.id, Some(now() + chrono::Duration::hours(2)))
+            .await
+            .expect("platform mute");
+        assert_eq!(updated.notification_level, NotificationLevel::Mentions);
+        assert!(!updated.muted);
+        assert!(!updated.is_muted());
+        // Platform unmute keeps mentions.
+        let updated = storage
+            .set_chat_muted_until(chat.id, None)
+            .await
+            .expect("platform unmute");
+        assert_eq!(updated.notification_level, NotificationLevel::Mentions);
+        // Local none survives a platform unmute; platform-derived none clears.
+        let updated = storage
+            .set_chat_notification_level(chat.id, NotificationLevel::None, Some(true))
+            .await
+            .expect("local none");
+        assert!(updated.muted);
+        let updated = storage
+            .set_chat_muted_until(chat.id, None)
+            .await
+            .expect("platform unmute");
+        assert_eq!(updated.notification_level, NotificationLevel::None);
+        assert!(updated.muted);
+        let other = make_chat(&storage, "sync2@example", "Sync2").await;
+        let updated = storage
+            .set_chat_muted_until(other.id, Some(now() + chrono::Duration::hours(2)))
+            .await
+            .expect("platform mute");
+        assert_eq!(updated.notification_level, NotificationLevel::None);
+        assert!(!updated.muted);
+        let updated = storage
+            .set_chat_muted_until(other.id, None)
+            .await
+            .expect("platform unmute");
+        assert_eq!(updated.notification_level, NotificationLevel::All);
+    }
+
     /* ------------------------------------------------------------------ */
     /* LID ↔ PN merge                                                      */
     /* ------------------------------------------------------------------ */
@@ -10089,11 +10330,21 @@ mod tests {
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
-            .update_chat_meta(pn.id, None, None, None, None, Some(true), None, None)
+            .update_chat_meta(pn.id, None, None, None, None, None, Some(true), None, None)
             .await
             .expect("pin canonical");
         storage
-            .update_chat_meta(lid.id, None, None, Some(true), Some(true), None, None, None)
+            .update_chat_meta(
+                lid.id,
+                None,
+                None,
+                Some(true),
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+            )
             .await
             .expect("archive and mute alias");
         storage

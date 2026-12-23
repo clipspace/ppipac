@@ -468,7 +468,7 @@ pub(crate) fn normalize_instagram_pk(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::ChatKind;
+    use crate::models::{ChatKind, NotificationLevel};
 
     fn test_chat() -> Chat {
         Chat {
@@ -479,6 +479,7 @@ mod tests {
             last_message_at: None,
             unread_count: 0,
             archived: false,
+            notification_level: NotificationLevel::All,
             muted: false,
             muted_until: None,
             remote_id: Some("ig-chat".to_owned()),

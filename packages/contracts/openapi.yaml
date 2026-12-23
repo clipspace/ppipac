@@ -1123,6 +1123,45 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+    patch:
+      tags: [chats]
+      operationId: patchChat
+      summary: Update chat metadata and notification level
+      description: |
+        Updates mutable product state. `notification_level` is `all`,
+        `mentions`, or `none`; legacy `muted: true` maps to `none` and
+        `muted: false` maps to `all` unless the chat is on `mentions` (which is
+        not clobbered). Changing the level updates the local chat immediately,
+        then propagates to the source bridge when the source supports it. The
+        response adds `mute_result` (`{applied, platform_mode?, reason?}` or
+        null when the request did not touch mute) so clients can show honest
+        partial propagation. A failed bridge call never fails the PATCH.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatPatch"
+      responses:
+        "200":
+          description: Updated chat with the bridge propagation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PatchChatResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/chats/{id}/media:
     get:
       tags: [chats]
@@ -4057,9 +4096,16 @@ components:
         muted:
           type: boolean
           description: |
-            Effective mute: true when the user muted the chat in ppipac **or**
-            the network (WhatsApp) still has a mute in force. Always derive the
-            Mute/Unmute button from this, never from `muted_until` alone.
+            Effective full mute: true when `notification_level` is `none` or the
+            network (WhatsApp) still has a mute in force. `mentions` is NOT
+            muted and keeps unread/previews visible.
+        notification_level:
+          $ref: "#/components/schemas/NotificationLevel"
+          description: |
+            Per-chat notification level. `none` is a full mute (`muted` true);
+            `mentions` only delivers pushes for self mentions, @all, or direct
+            messages while keeping unread/previews visible (`muted` false);
+            `all` delivers everything. Older servers omit it; treat as `all`.
         muted_until:
           type: [string, "null"]
           format: date-time
@@ -4282,6 +4328,61 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Reminder"
+
+    NotificationLevel:
+      type: string
+      enum: [all, mentions, none]
+      description: Per-chat notification level.
+
+    MuteResult:
+      type: object
+      required: [applied]
+      properties:
+        applied:
+          type: boolean
+          description: True when the source bridge applied the change upstream.
+        platform_mode:
+          $ref: "#/components/schemas/NotificationLevel"
+        reason:
+          type: string
+          description: Stable reason when `applied` is false (e.g. unsupported_source, mentions_only_unsupported, bridge_error).
+
+    ChatPatch:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        archived:
+          type: boolean
+        muted:
+          type: boolean
+          description: Legacy flag; true maps to none, false to all unless the chat is on mentions.
+        notification_level:
+          $ref: "#/components/schemas/NotificationLevel"
+        pinned:
+          type: boolean
+        labels:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 40
+        draft:
+          type: [string, "null"]
+
+    PatchChatResponse:
+      allOf:
+        - $ref: "#/components/schemas/Chat"
+        - type: object
+          required: [mute_result]
+          properties:
+            mute_result:
+              oneOf:
+                - $ref: "#/components/schemas/MuteResult"
+                - type: "null"
+              description: Bridge propagation result, or null when mute state was not changed.
 
     SnoozeChatRequest:
       type: object

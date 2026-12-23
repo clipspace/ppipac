@@ -35,9 +35,9 @@ use uuid::Uuid;
 
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
-    AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
+    propagate_chat_mute, AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
     AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeGroupMetadata,
-    BridgeMedia, BridgeStatus, SendMessageRequest,
+    BridgeMedia, BridgeStatus, MuteResult, SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
@@ -50,9 +50,9 @@ use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
     ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
     InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
-    NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, PollTotal, PollVoter, Reminder,
-    ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
-    WhatsAppConnectionState, WhatsAppStatus,
+    NewContact, NewMedia, NewMessage, NewPoll, NotificationLevel, Poll, PollOption, PollTotal,
+    PollVoter, Reminder, ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode,
+    User, UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -400,6 +400,15 @@ struct ChatDto {
     remote_id: Option<String>,
 }
 
+/// PATCH /chats/{id} response: the chat fields flattened plus the honest
+/// bridge propagation result (`null` when the request did not touch mute).
+#[derive(Debug, Serialize)]
+struct ChatPatchResponse {
+    #[serde(flatten)]
+    chat: ChatDto,
+    mute_result: Option<MuteResult>,
+}
+
 impl ChatDto {
     fn new(chat: Chat, last_message: Option<&Message>, native_polls: bool) -> Self {
         // Clients only get one boolean to render the mute button with, so it
@@ -407,7 +416,9 @@ impl ChatDto {
         // mute that has not expired yet. `muted_until` is exposed alongside so
         // a client can tell the two apart.
         let mut chat = chat;
-        chat.muted = chat.is_muted();
+        let effective_level = chat.effective_notification_level();
+        chat.notification_level = effective_level;
+        chat.muted = effective_level == NotificationLevel::None;
         // `local` is the wire label for server-local rooms. New local rows carry
         // Source::Local; legacy rows stored as legacy WhatsApp with no account and
         // no remote id still map to `local`.
@@ -1702,7 +1713,17 @@ async fn create_sms_chat(
                 .filter(|name| chat.title.trim() == phone && name.trim() != phone)
             {
                 storage
-                    .update_chat_meta(chat.id, Some(name), None, None, None, None, None, None)
+                    .update_chat_meta(
+                        chat.id,
+                        Some(name),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
                     .await?
             } else {
                 chat
@@ -1999,6 +2020,248 @@ fn supports_sender_avatar_notifications(chat: &Chat) -> bool {
     matches!(chat.source, Source::Whatsapp | Source::Instagram)
 }
 
+/// Identity spellings of the signed-in user for per-chat `mentions` gating.
+#[derive(Debug, Default)]
+struct SelfMentionIdentity {
+    /// Lowercased tokens/ids/usernames (bare and mention_token forms).
+    tokens: HashSet<String>,
+    /// Lowercased display names (username and bridge account name).
+    names: HashSet<String>,
+    /// Phone numbers as digits only.
+    digits: HashSet<String>,
+}
+
+impl SelfMentionIdentity {
+    fn add_identifier(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let bare = trimmed.trim_start_matches('@').trim();
+        for value in [trimmed, bare] {
+            let lower = value.to_lowercase();
+            if !lower.is_empty() {
+                self.tokens.insert(lower);
+            }
+            let token = mention_token(value).to_lowercase();
+            if !token.is_empty() {
+                self.tokens.insert(token);
+            }
+        }
+        let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+        if digits.len() >= 7 && digits.chars().all(|ch| ch.is_ascii_digit()) {
+            self.digits.insert(digits.to_owned());
+            self.tokens.insert(digits.to_owned());
+        } else if let Some(phone) = whatsapp_phone_digits(trimmed) {
+            self.digits.insert(phone.clone());
+            self.tokens.insert(phone);
+        }
+    }
+
+    fn add_name(&mut self, raw: &str) {
+        let name = raw.trim().trim_start_matches('@').trim().to_lowercase();
+        if !name.is_empty() {
+            self.names.insert(name);
+        }
+    }
+
+    fn extend_whatsapp(&mut self, identity: &WhatsappIdentity) {
+        for id in &identity.ids {
+            self.add_identifier(id);
+        }
+        for phone in &identity.phones {
+            if !phone.is_empty() {
+                self.digits.insert(phone.clone());
+                self.tokens.insert(phone.clone());
+            }
+        }
+    }
+}
+
+/// Whether `text` (already lowercased) contains standalone `@token`. Mirrors
+/// `mentions::contains_at_all` boundaries so `@ann` never matches `@anna`.
+fn contains_at_self_token(text_lower: &str, token_lower: &str) -> bool {
+    if token_lower.is_empty() {
+        return false;
+    }
+    let needle = format!("@{token_lower}");
+    text_lower.match_indices(&needle).any(|(at, _)| {
+        let before = text_lower[..at].chars().next_back();
+        let before_ok = before.is_none_or(|ch| {
+            !(ch.is_alphanumeric() || matches!(ch, '@' | '.' | '_' | '+' | '-' | '/' | '\\'))
+        });
+        let after = text_lower[at + needle.len()..].chars().next();
+        let after_ok = after.is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        before_ok && after_ok
+    })
+}
+
+const MENTION_ALL_TOKENS: [&str; 4] = ["all", "everyone", "here", "channel"];
+
+fn mention_ref_is_self(identity: &SelfMentionIdentity, mention: &MentionRef) -> bool {
+    let token = mention.token.trim().trim_start_matches('@');
+    let token_lower = token.to_lowercase();
+    if token_lower.is_empty() {
+        return false;
+    }
+    if MENTION_ALL_TOKENS.contains(&token_lower.as_str()) {
+        return true;
+    }
+    if identity.tokens.contains(&token_lower) {
+        return true;
+    }
+    let token_base = mention_token(token).to_lowercase();
+    if identity.tokens.contains(&token_base) {
+        return true;
+    }
+    // Numeric ids: compare against the account's phone/self digits, including
+    // LID/PN aliases resolved by `whatsapp_identity_for`.
+    let numeric = token
+        .strip_prefix('+')
+        .unwrap_or(token)
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '-' | '(' | ')' | '.'));
+    if numeric {
+        let digits: String = token.chars().filter(char::is_ascii_digit).collect();
+        if digits.len() >= 7 && identity.digits.contains(&digits) {
+            return true;
+        }
+    }
+    let name = mention
+        .name
+        .trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_lowercase();
+    if !name.is_empty() && (identity.names.contains(&name) || identity.tokens.contains(&name)) {
+        return true;
+    }
+    false
+}
+
+/// Combine the message text with poll question/options so a poll in a
+/// mentions-only chat notifies only when it explicitly mentions the user or
+/// `@all`; ordinary polls are suppressed.
+fn mention_text_parts(message: &Message) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(text) = message.text.as_deref() {
+        if !text.trim().is_empty() {
+            parts.push(text.to_owned());
+        }
+    }
+    if let Some(poll) = message.poll.as_ref() {
+        let mut poll_text = poll.question.clone();
+        for option in &poll.options {
+            poll_text.push(' ');
+            poll_text.push_str(&option.text);
+        }
+        parts.push(poll_text);
+    }
+    parts
+}
+
+fn message_mentions_self(identity: &SelfMentionIdentity, message: &Message) -> bool {
+    if message
+        .raw_metadata
+        .as_ref()
+        .and_then(|value| value.get("mention_all"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    let parts = mention_text_parts(message);
+    if parts.iter().any(|text| contains_at_all(text)) {
+        return true;
+    }
+    for mention in &message.mentions {
+        if mention_ref_is_self(identity, mention) {
+            return true;
+        }
+    }
+    for text in &parts {
+        let lower = text.to_lowercase();
+        if identity
+            .tokens
+            .iter()
+            .chain(identity.names.iter())
+            .any(|token| contains_at_self_token(&lower, token))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an inbound message counts as a mention of the signed-in user in a
+/// `mentions` chat. Direct (1:1) chats always count: every message there is
+/// addressed to the user. Groups/channels require a self mention (username,
+/// account id/name, phone/LID aliases via stored message mentions or text),
+/// `@all`, or a bridge-provided mention of self.
+async fn is_mentioned_self(
+    state: &AppState,
+    storage: &UserStorage,
+    user: &User,
+    chat: &Chat,
+    message: &Message,
+) -> Result<bool, AppError> {
+    if chat.kind == ChatKind::Direct {
+        return Ok(true);
+    }
+    let mut identity = SelfMentionIdentity::default();
+    identity.add_identifier(&user.username);
+    identity.add_name(&user.username);
+    let (_, account, _) = chat_capabilities(state, user.id, chat).await?;
+    let account_id = chat
+        .account_id
+        .or(account.as_ref().map(|account| account.id));
+    if let Some(account) = account.as_ref() {
+        if let Some(remote) = account.remote_account_id.as_deref() {
+            identity.add_identifier(remote);
+            if account.source == Source::Whatsapp {
+                if let Some(jid) = normalize_whatsapp_account_jid(remote) {
+                    identity.add_identifier(&jid);
+                    let resolved =
+                        whatsapp_identity_for(storage, &jid, Some(account.id), Some(remote))
+                            .await?;
+                    identity.extend_whatsapp(&resolved);
+                } else {
+                    let resolved =
+                        whatsapp_identity_for(storage, remote, Some(account.id), None).await?;
+                    identity.extend_whatsapp(&resolved);
+                }
+            }
+            if let Some(canonical) = storage
+                .canonical_remote_id(remote, Some(account.id))
+                .await?
+            {
+                identity.add_identifier(&canonical);
+                for alias in storage
+                    .aliased_remote_ids_for_canonical(&canonical, Some(account.id))
+                    .await?
+                {
+                    identity.add_identifier(&alias);
+                }
+            }
+        }
+        let display_name = account.display_name.trim();
+        if !display_name.is_empty() && !display_name.eq_ignore_ascii_case(account.source.label()) {
+            identity.add_name(display_name);
+        }
+    }
+    if chat.source == Source::Whatsapp {
+        let status = current_whatsapp_status(state, user.id).await?;
+        if let Some(phone) = status.phone_number.as_deref() {
+            identity.add_identifier(phone);
+            let jid =
+                normalize_whatsapp_account_jid(phone).unwrap_or_else(|| phone.trim().to_owned());
+            let resolved = whatsapp_identity_for(storage, &jid, account_id, Some(phone)).await?;
+            identity.extend_whatsapp(&resolved);
+        }
+    }
+    Ok(message_mentions_self(&identity, message))
+}
+
 /// Decide whether this account wants a push for an inbound message, then hand
 /// it to the relay without blocking message ingestion.
 pub(crate) async fn notify_incoming(
@@ -2025,12 +2288,8 @@ pub(crate) async fn notify_incoming(
             return;
         }
     };
-    let chat: Option<Chat> = match storage.get_chat(chat_id).await {
-        Ok(Some(found)) if found.is_muted() => {
-            tracing::debug!(%chat_id, "muted chat: notification suppressed");
-            return;
-        }
-        Ok(Some(found)) => Some(found),
+    let loaded_chat: Chat = match storage.get_chat(chat_id).await {
+        Ok(Some(found)) => found,
         Ok(None) => {
             tracing::debug!(%chat_id, "chat missing to check mute; notification suppressed");
             return;
@@ -2044,6 +2303,46 @@ pub(crate) async fn notify_incoming(
             return;
         }
     };
+    let gate_now = now();
+    // A snoozed chat is hidden from the inbox and stays quiet until it comes
+    // back; the user explicitly asked for no interruptions.
+    if loaded_chat
+        .snoozed_until
+        .is_some_and(|until| until > gate_now)
+    {
+        tracing::debug!(%chat_id, "snoozed chat: notification suppressed");
+        return;
+    }
+    // Per-chat notification level. `none` and an active network mute suppress
+    // everything; `mentions` only lets self mentions, @all or direct messages
+    // through. This runs before either transport is touched and is an
+    // additional restriction inside the account-wide `notifications.mode`
+    // cap checked in `deliver_push`, so it can only narrow, never widen.
+    let level = loaded_chat.effective_notification_level_at(gate_now);
+    if level == NotificationLevel::None {
+        tracing::debug!(%chat_id, "muted chat: notification suppressed");
+        return;
+    }
+    if level == NotificationLevel::Mentions {
+        match is_mentioned_self(state, &storage, user, &loaded_chat, message).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::debug!(%chat_id, "mentions-only chat without a self mention: notification suppressed");
+                return;
+            }
+            Err(error) => {
+                // Fail closed: if self identity cannot be resolved we cannot
+                // prove the message mentions the user, so stay silent.
+                tracing::debug!(
+                    code = error.code(),
+                    %chat_id,
+                    "could not resolve self identity for mentions-only chat; notification suppressed"
+                );
+                return;
+            }
+        }
+    }
+    let chat: Option<Chat> = Some(loaded_chat);
     // The saved address-book name from WhatsApp's contact sync reads better
     // than the push name stored on the message ("Kubík" vs "Jakub Sixta").
     // Fall back to the message's own sender name when no contact matches.
@@ -3314,6 +3613,8 @@ struct ChatPatch {
     title: Option<String>,
     archived: Option<bool>,
     muted: Option<bool>,
+    #[serde(default)]
+    notification_level: Option<Value>,
     pinned: Option<bool>,
     labels: Option<Vec<String>>,
     draft: Option<Option<String>>,
@@ -3324,8 +3625,23 @@ async fn patch_chat(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
     Json(input): Json<ChatPatch>,
-) -> Result<Json<ChatDto>, AppError> {
+) -> Result<Json<ChatPatchResponse>, AppError> {
     let storage = state.storage_for(&session.user).await?;
+    let explicit_level = match input.notification_level.as_ref() {
+        Some(Value::String(raw)) => Some(NotificationLevel::parse(raw).ok_or_else(|| {
+            AppError::bad_request("notification_level must be all, mentions, or none")
+        })?),
+        Some(_) => {
+            return Err(AppError::bad_request(
+                "notification_level must be all, mentions, or none",
+            ));
+        }
+        None => None,
+    };
+    let current = storage
+        .get_chat(id)
+        .await?
+        .ok_or_else(|| AppError::not_found("chat not found"))?;
     if let Some(title) = input.title.as_deref() {
         if title.trim().is_empty() || title.chars().count() > 200 {
             return Err(AppError::bad_request("chat title must be 1-200 characters"));
@@ -3336,6 +3652,19 @@ async fn patch_chat(
             return Err(AppError::bad_request("too many or too-long labels"));
         }
     }
+    // Legacy `muted` back-compat: `true` means `none`; `false` unmutes to
+    // `all` only when the chat is actually muted (none), so a stale legacy
+    // boolean does not clobber an explicit local `mentions` level. An
+    // explicit `notification_level` always wins when both are present.
+    let requested_level = match explicit_level {
+        Some(level) => Some(level),
+        None => match input.muted {
+            Some(true) => Some(NotificationLevel::None),
+            Some(false) if current.notification_level == NotificationLevel::Mentions => None,
+            Some(false) => Some(NotificationLevel::All),
+            None => None,
+        },
+    };
     let mut chat = storage
         .update_chat_meta(
             id,
@@ -3343,50 +3672,37 @@ async fn patch_chat(
             None,
             input.archived,
             input.muted,
+            requested_level,
             input.pinned,
             input.labels,
             input.draft,
         )
         .await?;
-    if input.muted == Some(false) && chat.muted_until.is_some() {
+    if requested_level == Some(NotificationLevel::All) && chat.muted_until.is_some() {
         // "Unmute" must clear the network's mute too, otherwise the effective
         // mute stays true and the button bounces straight back to "Muted".
         chat = storage.set_chat_muted_until(id, None).await?;
     }
-    if let Some(muted) = input.muted {
-        push_chat_mute(&state, &session.user, &chat, muted).await;
-    }
-    Ok(Json(
-        broadcast_chat(&state, &storage, session.user.id, chat).await?,
-    ))
-}
-
-/// Tell the network about a mute changed in ppipac. Best effort: the local flag
-/// is already stored, so a failed call only means the phone keeps notifying —
-/// it must never roll the mute back.
-async fn push_chat_mute(state: &AppState, user: &User, chat: &Chat, muted: bool) {
-    if chat.source != Source::Whatsapp {
-        return;
-    }
-    let Some(remote_id) = chat.remote_id.as_deref() else {
-        return;
-    };
-    // Same routing as `typing`/`read`: account chats go through the account
-    // route, legacy session chats through the user session. WhatsApp accounts
-    // are not served by the bridge yet, so an account chat logs a 404 here and
-    // keeps its local mute.
-    let result = if let Some(account_id) = chat.account_id {
-        state
-            .bridge_for(Source::Whatsapp)
-            .mute_account(account_id, remote_id, muted, None)
-            .await
+    let mute_result = if let Some(level) = requested_level {
+        Some(
+            propagate_chat_mute(
+                &state.bridge,
+                &state.bridge_chat,
+                &state.bridge_meta,
+                session.user.id,
+                &chat,
+                level,
+            )
+            .await,
+        )
     } else {
-        state.bridge.mute(user.id, remote_id, muted, None).await
+        None
     };
-    if let Err(error) = result {
-        let error: AppError = error.into();
-        tracing::debug!(code = error.code(), "bridge chat mute failed");
-    }
+    let dto = broadcast_chat(&state, &storage, session.user.id, chat).await?;
+    Ok(Json(ChatPatchResponse {
+        chat: dto,
+        mute_result,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -6473,7 +6789,17 @@ async fn finish_group_action(
     {
         if chat.title != subject {
             chat = storage
-                .update_chat_meta(chat.id, Some(subject), None, None, None, None, None, None)
+                .update_chat_meta(
+                    chat.id,
+                    Some(subject),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
                 .await?;
         }
     }
@@ -10066,6 +10392,16 @@ struct BridgeMessage {
     poll: Option<Poll>,
     #[serde(default)]
     thread_id: Option<String>,
+    /// Bridge-native mentions, when the source reports them (bridge-chat).
+    #[serde(default)]
+    mentions: Option<Vec<BridgeMention>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BridgeMention {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -10291,7 +10627,17 @@ async fn upsert_chat_event(
     if let Some(pinned) = event.pinned {
         if pinned != chat.pinned {
             chat = storage
-                .update_chat_meta(chat.id, None, None, None, None, Some(pinned), None, None)
+                .update_chat_meta(
+                    chat.id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(pinned),
+                    None,
+                    None,
+                )
                 .await?;
         }
     }
@@ -11013,9 +11359,32 @@ async fn handle_bridge_message(
     }
 
     // WhatsApp sends `@125413296730353`; ppipac stores what people read:
-    // `@Jakub Sixta`, and keeps the names with the message.
-    let (localized_text, mentions) =
+    // `@Jakub Sixta`, and keeps the names with the message. Bridge-chat
+    // sources also report structured mentions; merge them so mention gating
+    // uses real bridge identities where offered.
+    let (localized_text, mut mentions) =
         localize_mentions(storage, chat.id, event.message.text.clone()).await?;
+    for bridge_mention in event.message.mentions.iter().flatten() {
+        let token = bridge_mention.id.trim().trim_start_matches('@');
+        if token.is_empty()
+            || mentions
+                .iter()
+                .any(|existing| existing.token.eq_ignore_ascii_case(token))
+        {
+            continue;
+        }
+        let name = bridge_mention
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(token)
+            .to_owned();
+        mentions.push(MentionRef {
+            token: token.to_owned(),
+            name,
+        });
+    }
     let mut poll = event.message.poll;
     if let Some(poll) = poll.as_mut() {
         resolve_poll_voter_names(storage, chat.id, poll).await?;
@@ -15168,6 +15537,74 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// Bridge stub that records mute requests and answers with the shared
+    /// `{status, applied, platform_mode?/reason?}` envelope for each mode.
+    async fn mock_bridge_mute_modes() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in [
+            "/sessions/{user}/chats/mute",
+            "/accounts/{account}/chats/mute",
+        ] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture lock").push(body.clone());
+                        let mode =
+                            body["mode"]
+                                .as_str()
+                                .unwrap_or(if body["muted"] == json!(true) {
+                                    "none"
+                                } else {
+                                    "all"
+                                });
+                        Json(match mode {
+                            "mentions" => json!({
+                                "status": "ok",
+                                "applied": false,
+                                "reason": "mentions_only_unsupported",
+                            }),
+                            "none" => json!({
+                                "status": "ok",
+                                "applied": true,
+                                "platform_mode": "none",
+                            }),
+                            _ => json!({
+                                "status": "ok",
+                                "applied": true,
+                                "platform_mode": "all",
+                            }),
+                        })
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    async fn wait_for_ntfy(hits: &Arc<std::sync::atomic::AtomicUsize>, target: usize) {
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) >= target {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!(
+            "expected at least {target} pushes, got {}",
+            hits.load(std::sync::atomic::Ordering::SeqCst)
+        );
+    }
+
     /// Fake WhatsApp bridge for group admin calls. It answers every group route
     /// with metadata that includes the member the caller acts on, and records
     /// the bodies so the test can assert on the exact request.
@@ -17946,6 +18383,9 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["muted"], true);
+        assert_eq!(body["notification_level"], "none");
+        assert_eq!(body["mute_result"]["applied"], false);
+        assert_eq!(body["mute_result"]["reason"], "bridge_error");
     }
 
     /// The push gate: a muted chat must reach neither ntfy nor FCM. The
@@ -18140,6 +18580,764 @@ mod tests {
             hits.load(std::sync::atomic::Ordering::SeqCst) > 0,
             "an unmuted chat with readable storage still pushes"
         );
+    }
+
+    #[tokio::test]
+    async fn patch_notification_levels_validate_and_report_propagation() {
+        let (bridge_url, captured) = mock_bridge_mute_modes().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "levels").await;
+        let chat_remote = "120363-levels@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-levels-chat",
+                json!({"remote_id": chat_remote, "title": "Levels", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["notification_level"], "all");
+        assert_eq!(body["chats"][0]["muted"], false);
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "loud"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Mentions only: local level applies, bridge honestly reports partial
+        // support and `muted` stays false so the inbox keeps unread/previews.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "mentions"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["notification_level"], "mentions");
+        assert_eq!(body["muted"], false);
+        assert!(body["muted_until"].is_null());
+        assert_eq!(body["mute_result"]["applied"], false);
+        assert_eq!(body["mute_result"]["reason"], "mentions_only_unsupported");
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["mode"], "mentions");
+        assert_eq!(sent[0]["muted"], false);
+
+        // Legacy `muted: false` must not clobber an explicit mentions level.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"muted": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["notification_level"], "mentions");
+        assert_eq!(captured.lock().expect("capture lock").len(), 1);
+
+        // None: full mute, pushed as mode none.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "none"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["notification_level"], "none");
+        assert_eq!(body["muted"], true);
+        assert_eq!(body["mute_result"]["applied"], true);
+        assert_eq!(body["mute_result"]["platform_mode"], "none");
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["mode"], "none");
+        assert_eq!(sent[1]["muted"], true);
+
+        // Legacy `muted: false` unmutes to all and propagates mode all.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"muted": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["notification_level"], "all");
+        assert_eq!(body["muted"], false);
+        assert_eq!(body["mute_result"]["applied"], true);
+        assert_eq!(body["mute_result"]["platform_mode"], "all");
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2]["mode"], "all");
+        assert_eq!(sent[2]["muted"], false);
+        assert!(sent[2].get("seconds").is_none());
+    }
+
+    #[tokio::test]
+    async fn patch_local_chat_mute_reports_unsupported_source() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "localmute").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Local room").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{}", chat.id),
+                &json!({"notification_level": "none"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["notification_level"], "none");
+        assert_eq!(body["muted"], true);
+        assert_eq!(body["mute_result"]["applied"], false);
+        assert_eq!(body["mute_result"]["reason"], "unsupported_source");
+    }
+
+    #[tokio::test]
+    async fn mentions_level_push_gate_handles_self_all_dm_poll_and_bridge_mentions() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let (bridge_url, _captured) = mock_bridge_mute_modes().await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "+420111222333",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_chat_alias(
+                "133616499732656@lid",
+                "420111222333@s.whatsapp.net",
+                Some(account.id),
+            )
+            .await
+            .expect("alias");
+
+        // One chat per delivery case: the push dispatcher coalesces banners
+        // per conversation for 10 seconds, so reusing a chat would hide a
+        // second push in the test.
+        let group_chats = [
+            ("120363-m-plain@g.us", "Mentions plain"),
+            ("120363-m-self@g.us", "Mentions self"),
+            ("120363-m-all@g.us", "Mentions all"),
+            ("120363-m-poll-plain@g.us", "Poll plain"),
+            ("120363-m-poll-self@g.us", "Poll self"),
+            ("120363-m-lid@g.us", "Mentions lid"),
+            ("120363-m-bridge@g.us", "Mentions bridge"),
+        ];
+        for (index, (remote, title)) in group_chats.iter().enumerate() {
+            let (status, body) = server
+                .json(bridge_event(
+                    &server,
+                    "chat",
+                    user.id,
+                    &format!("evt-m-chat-{index}"),
+                    json!({"remote_id": remote, "title": title, "kind": "group"}),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let chat = storage
+                .get_chat_by_remote_id_scoped(remote, None)
+                .await
+                .expect("lookup")
+                .expect("group chat");
+            let (status, body) = server
+                .json(json_request(
+                    Method::PATCH,
+                    &format!("/api/v1/chats/{}", chat.id),
+                    &json!({"notification_level": "mentions"}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["notification_level"], "mentions");
+            assert_eq!(body["muted"], false);
+        }
+        let dm_remote = "alice-dm@s.whatsapp.net";
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-m-dm-chat",
+                json!({"remote_id": dm_remote, "title": "Alice", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let dm = storage
+            .get_chat_by_remote_id_scoped(dm_remote, None)
+            .await
+            .expect("lookup")
+            .expect("dm chat");
+        let (status, _) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{}", dm.id),
+                &json!({"notification_level": "mentions"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let send_text = |event_id: &'static str,
+                         remote_chat: &'static str,
+                         title: &'static str,
+                         kind: &'static str,
+                         remote_id: &'static str,
+                         text: &'static str| {
+            let server = &server;
+            let user_id = user.id;
+            async move {
+                server
+                    .json(bridge_event(
+                        server,
+                        "message",
+                        user_id,
+                        event_id,
+                        json!({
+                            "chat": {"remote_id": remote_chat, "title": title, "kind": kind},
+                            "message": {
+                                "remote_id": remote_id,
+                                "sender_remote_id": "bob@s.whatsapp.net",
+                                "sender_name": "Bob",
+                                "timestamp": recent_timestamp(),
+                                "direction": "incoming",
+                                "kind": "text",
+                                "text": text,
+                            }
+                        }),
+                    ))
+                    .await
+            }
+        };
+
+        // Plain group message is suppressed at mentions level.
+        let (status, _) = send_text(
+            "evt-m-plain",
+            "120363-m-plain@g.us",
+            "Mentions plain",
+            "group",
+            "remote-m-plain",
+            "hello there",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Username mention delivers.
+        let (status, _) = send_text(
+            "evt-m-self",
+            "120363-m-self@g.us",
+            "Mentions self",
+            "group",
+            "remote-m-self",
+            "@alice hello",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 1).await;
+
+        // @all delivers.
+        let (status, _) = send_text(
+            "evt-m-all",
+            "120363-m-all@g.us",
+            "Mentions all",
+            "group",
+            "remote-m-all",
+            "@all standup",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 2).await;
+
+        // Poll without a self mention is suppressed (same chat would coalesce;
+        // this is a fresh chat, so a push would have shown up).
+        let poll = |question: &str| {
+            json!({
+                "id": "11111111-1111-4111-8111-111111111111",
+                "question": question,
+                "options": [{"id": "a", "text": "Pizza"}, {"id": "b", "text": "Sushi"}],
+                "multiple": false,
+                "anonymous": false,
+                "expires_at": null,
+                "closed": false,
+                "native": true,
+                "votes": [],
+                "totals": []
+            })
+        };
+        let send_poll = |event_id: &'static str,
+                         remote_chat: &'static str,
+                         title: &'static str,
+                         remote_id: &'static str,
+                         question: &'static str| {
+            let server = &server;
+            let user_id = user.id;
+            let poll = poll(question);
+            async move {
+                server
+                    .json(bridge_event(
+                        server,
+                        "message",
+                        user_id,
+                        event_id,
+                        json!({
+                            "chat": {"remote_id": remote_chat, "title": title, "kind": "group"},
+                            "message": {
+                                "remote_id": remote_id,
+                                "sender_remote_id": "bob@s.whatsapp.net",
+                                "sender_name": "Bob",
+                                "timestamp": recent_timestamp(),
+                                "direction": "incoming",
+                                "kind": "poll",
+                                "view_once": false,
+                                "poll": poll,
+                            }
+                        }),
+                    ))
+                    .await
+            }
+        };
+        let (status, _) = send_poll(
+            "evt-m-poll-plain",
+            "120363-m-poll-plain@g.us",
+            "Poll plain",
+            "remote-m-poll-plain",
+            "Lunch?",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Poll with an explicit self mention in its question delivers.
+        let (status, _) = send_poll(
+            "evt-m-poll-self",
+            "120363-m-poll-self@g.us",
+            "Poll self",
+            "remote-m-poll-self",
+            "@alice lunch?",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 3).await;
+
+        // LID alias of the account's phone counts as a self mention.
+        let (status, _) = send_text(
+            "evt-m-lid",
+            "120363-m-lid@g.us",
+            "Mentions lid",
+            "group",
+            "remote-m-lid",
+            "@133616499732656 hi",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 4).await;
+
+        // Bridge-provided structured mentions are preserved and gate too.
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-m-bridge-mention",
+                json!({
+                    "chat": {"remote_id": "120363-m-bridge@g.us", "title": "Mentions bridge", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-m-bridge-mention",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "ping",
+                        "mentions": [{"id": "420111222333", "name": "Me"}],
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 5).await;
+        let stored_chat = storage
+            .get_chat_by_remote_id_scoped("120363-m-bridge@g.us", None)
+            .await
+            .expect("lookup")
+            .expect("chat");
+        let stored = storage
+            .find_message_by_remote_id(stored_chat.id, "remote-m-bridge-mention")
+            .await
+            .expect("lookup")
+            .expect("message");
+        assert_eq!(stored.mentions.len(), 1);
+        assert_eq!(stored.mentions[0].token, "420111222333");
+
+        // Direct chats treat every message as a mention.
+        let (status, _) = send_text(
+            "evt-m-dm-plain",
+            dm_remote,
+            "Alice",
+            "direct",
+            "remote-m-dm-plain",
+            "hey",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 6).await;
+    }
+
+    #[tokio::test]
+    async fn snoozed_chat_suppresses_push() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "snoozer").await;
+        let chat_remote = "120363-snooze@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-snooze-chat",
+                json!({"remote_id": chat_remote, "title": "Later", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let until = (now() + chrono::Duration::hours(2)).to_rfc3339();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/snooze"),
+                &json!({"until": until}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-snooze-msg",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Later", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-snooze-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "quiet while snoozed",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Control: after unsnooze the same chat pushes.
+        let (status, _) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/chats/{chat_id}/snooze"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-snooze-open",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Later", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-snooze-2",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "back now",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 1).await;
+    }
+
+    #[tokio::test]
+    async fn global_mentions_cap_and_chat_level_combine_without_widening() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let (bridge_url, _captured) = mock_bridge_mute_modes().await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "gina").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"notifications.mode": "mentions"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chat_remote = "120363-global@g.us";
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-global-chat",
+                json!({"remote_id": chat_remote, "title": "Global", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let send = |event_id: &'static str, remote: &'static str, text: &'static str| {
+            let server = &server;
+            let user_id = user.id;
+            async move {
+                server
+                    .json(bridge_event(
+                        server,
+                        "message",
+                        user_id,
+                        event_id,
+                        json!({
+                            "chat": {"remote_id": chat_remote, "title": "Global", "kind": "group"},
+                            "message": {
+                                "remote_id": remote,
+                                "sender_remote_id": "bob@s.whatsapp.net",
+                                "sender_name": "Bob",
+                                "timestamp": recent_timestamp(),
+                                "direction": "incoming",
+                                "kind": "text",
+                                "text": text,
+                            }
+                        }),
+                    ))
+                    .await
+            }
+        };
+
+        // Global mentions-only mode suppresses a plain message even with chat all.
+        let (status, _) = send("evt-g-plain", "remote-g-plain", "hello").await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let (status, _) = send("evt-g-self", "remote-g-self", "@gina hi").await;
+        assert_eq!(status, StatusCode::OK);
+        wait_for_ntfy(&hits, 1).await;
+
+        // A local none level still narrows an otherwise allowed mention.
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (status, _) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "none"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send("evt-g-muted", "remote-g-muted", "@gina again").await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn platform_mute_sync_maps_none_and_preserves_mentions_and_local_mute() {
+        let (bridge_url, _captured) = mock_bridge_mute_modes().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "synclevel").await;
+        let chat_remote = "120363-synclevel@g.us";
+        let send_chat = |event_id: &'static str, muted_until: Value| {
+            let server = &server;
+            let user_id = user.id;
+            async move {
+                server
+                    .json(bridge_event(
+                        server,
+                        "chat",
+                        user_id,
+                        event_id,
+                        json!({
+                            "remote_id": chat_remote,
+                            "title": "Sync levels",
+                            "kind": "group",
+                            "muted_until": muted_until,
+                        }),
+                    ))
+                    .await
+            }
+        };
+        let get_chat = || {
+            let server = &server;
+            let token = &token;
+            async move {
+                let (_, body) = server.json(get_request("/api/v1/chats", token)).await;
+                body["chats"][0].clone()
+            }
+        };
+
+        // Phone mutes -> level none; phone unmutes -> level all.
+        let (status, _) = send_chat("evt-sync-1", json!("2999-01-01T00:00:00Z")).await;
+        assert_eq!(status, StatusCode::OK);
+        let chat = get_chat().await;
+        assert_eq!(chat["notification_level"], "none");
+        assert_eq!(chat["muted"], true);
+        assert_eq!(chat["muted_until"], "2999-01-01T00:00:00Z");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let (status, _) = send_chat("evt-sync-2", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let chat = get_chat().await;
+        assert_eq!(chat["notification_level"], "all");
+        assert_eq!(chat["muted"], false);
+
+        // Local mentions is never overwritten by platform mute/unmute sync.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "mentions"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = send_chat("evt-sync-3", json!("2999-01-01T00:00:00Z")).await;
+        assert_eq!(status, StatusCode::OK);
+        let chat = get_chat().await;
+        assert_eq!(chat["notification_level"], "mentions");
+        assert_eq!(chat["muted"], false);
+        assert_eq!(chat["muted_until"], "2999-01-01T00:00:00Z");
+        let (status, _) = send_chat("evt-sync-4", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let chat = get_chat().await;
+        assert_eq!(chat["notification_level"], "mentions");
+        assert_eq!(chat["muted"], false);
+
+        // Local mute none from ppipac survives a platform unmute statement.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "none"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = send_chat("evt-sync-5", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let chat = get_chat().await;
+        assert_eq!(chat["notification_level"], "none");
+        assert_eq!(chat["muted"], true);
+    }
+
+    #[tokio::test]
+    async fn rule_mute_action_sets_none_and_propagates_to_bridge() {
+        let (bridge_url, captured) = mock_bridge_mute_modes().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "ruleuser").await;
+        let (status, created) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Quiet",
+                json!({"version": 1, "all": [
+                    {"field": "text", "op": "contains", "value": "shush"}
+                ]}),
+                json!({"version": 1, "actions": [{"type": "mute"}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+
+        let chat_remote = "120363-rule-mute@g.us";
+        let (status, _) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-rule-mute-msg",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Rule mute", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-rule-mute-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "shush this chat",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["notification_level"], "none");
+        assert_eq!(body["chats"][0]["muted"], true);
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["chat_id"], chat_remote);
+        assert_eq!(sent[0]["mode"], "none");
+        assert_eq!(sent[0]["muted"], true);
     }
 
     fn agent_notify_request(body: &Value, token: Option<&str>) -> Request<Body> {

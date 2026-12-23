@@ -41,6 +41,18 @@ macro_rules! wire_enum {
     };
 }
 
+wire_enum!(NotificationLevel {
+    All => "all",
+    Mentions => "mentions",
+    None => "none",
+});
+
+impl Default for NotificationLevel {
+    fn default() -> Self {
+        Self::All
+    }
+}
+
 wire_enum!(StorageMode {
     Encrypted => "encrypted",
     Plain => "plain",
@@ -337,9 +349,15 @@ pub struct Chat {
     pub last_message_at: Option<DateTime<Utc>>,
     pub unread_count: u32,
     pub archived: bool,
-    /// The user's own ppipac mute. Bridge metadata never writes this column:
-    /// a mute set on the phone lives in `muted_until` so the two cannot
-    /// clobber each other.
+    /// Per-chat notification level (`all`, `mentions`, `none`). `none` is a
+    /// full mute; `mentions` only delivers pushes for self mentions/@all/DMs
+    /// and must NOT set `muted`, so the inbox keeps unread/previews.
+    #[serde(default)]
+    pub notification_level: NotificationLevel,
+    /// The user's own ppipac mute flag. Kept in sync with
+    /// `notification_level == None` for changes made in ppipac; platform
+    /// mutes live in `muted_until` so unmuting on the phone cannot clear a
+    /// local mute (and vice versa).
     pub muted: bool,
     /// The network's mute, as the instant it expires. `None` means the network
     /// has no mute in force. Kept apart from `muted` on purpose: unmuting on
@@ -374,13 +392,37 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// The mute the user actually experiences: ppipac's own flag, or a network
-    /// mute whose end instant is still in the future. Everything that decides
-    /// whether to notify or which button to show must use this, never `muted`
-    /// alone.
+    /// The notification level the user actually experiences. `mentions` and
+    /// `none` are authoritative local choices; `all` is narrowed to `none`
+    /// while a network mute (`muted_until`) or the legacy mute flag is in
+    /// force. A network mute never overrides an explicit local `mentions`.
+    #[must_use]
+    pub fn effective_notification_level_at(&self, now: DateTime<Utc>) -> NotificationLevel {
+        match self.notification_level {
+            NotificationLevel::None => NotificationLevel::None,
+            NotificationLevel::Mentions => NotificationLevel::Mentions,
+            NotificationLevel::All => {
+                if muted_at(self.muted, self.muted_until, now) {
+                    NotificationLevel::None
+                } else {
+                    NotificationLevel::All
+                }
+            }
+        }
+    }
+
+    /// [`Self::effective_notification_level_at`] against the wall clock.
+    #[must_use]
+    pub fn effective_notification_level(&self) -> NotificationLevel {
+        self.effective_notification_level_at(Utc::now())
+    }
+
+    /// The mute the user actually experiences: `none`, or the legacy mute
+    /// flag / a network mute whose end instant is still in the future.
+    /// `mentions` is deliberately not muted.
     #[must_use]
     pub fn is_muted_at(&self, now: DateTime<Utc>) -> bool {
-        muted_at(self.muted, self.muted_until, now)
+        self.effective_notification_level_at(now) == NotificationLevel::None
     }
 
     /// [`Self::is_muted_at`] against the wall clock.
@@ -395,6 +437,28 @@ impl Chat {
 #[must_use]
 pub fn muted_at(muted: bool, muted_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
     muted || muted_until.is_some_and(|until| until > now)
+}
+
+/// Effective notification level as a free function, mirroring
+/// [`Chat::effective_notification_level_at`].
+#[must_use]
+pub fn effective_notification_level_at(
+    level: NotificationLevel,
+    muted: bool,
+    muted_until: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> NotificationLevel {
+    match level {
+        NotificationLevel::None => NotificationLevel::None,
+        NotificationLevel::Mentions => NotificationLevel::Mentions,
+        NotificationLevel::All => {
+            if muted_at(muted, muted_until, now) {
+                NotificationLevel::None
+            } else {
+                NotificationLevel::All
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1674,6 +1738,29 @@ mod tests {
         assert!(!muted_at(false, None, now));
         // An expired network mute never overrides the local flag.
         assert!(muted_at(true, Some(past), now));
+    }
+
+    #[test]
+    fn notification_levels_combine_with_network_mutes_and_keep_mentions_unmuted() {
+        let now = Utc::now();
+        let future = now + chrono::Duration::hours(8);
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::All, false, Some(future), now),
+            NotificationLevel::None
+        );
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::All, false, None, now),
+            NotificationLevel::All
+        );
+        // A network mute does not override an explicit local mentions level.
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::Mentions, false, Some(future), now),
+            NotificationLevel::Mentions
+        );
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, false, None, now),
+            NotificationLevel::None
+        );
     }
 
     #[test]

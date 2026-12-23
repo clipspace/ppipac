@@ -15,7 +15,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::models::Poll;
+use crate::models::{Chat, NotificationLevel, Poll, Source};
 
 /// Every bridge call is bounded so a hung sidecar cannot pin an API request.
 pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -386,13 +386,48 @@ struct TypingRequest<'a> {
 }
 
 /// The mute route names the conversation `chat_id` because that is the shared
-/// bridge contract; for WhatsApp it is the remote JID.
+/// bridge contract; for WhatsApp it is the remote JID. `mode` is the new
+/// three-way level and overrides `muted`; `muted` stays for compatibility with
+/// older bridges (`true` => none, `false` => all).
 #[derive(Debug, Serialize)]
 struct MuteRequest<'a> {
     chat_id: &'a str,
     muted: bool,
+    mode: NotificationLevel,
     #[serde(skip_serializing_if = "Option::is_none")]
     seconds: Option<u64>,
+}
+
+/// Structured result of propagating a mute to a bridge. Valid requests a
+/// source cannot perform still answer 200 with `applied: false` and a stable
+/// `reason`, so the server keeps its local level and reports partial support.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MuteResult {
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_mode: Option<NotificationLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl MuteResult {
+    fn local(reason: &str) -> Self {
+        Self {
+            applied: false,
+            platform_mode: None,
+            reason: Some(reason.to_owned()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MuteResponse {
+    #[serde(default)]
+    applied: bool,
+    #[serde(default)]
+    platform_mode: Option<NotificationLevel>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// Leave a group on an account-backed bridge. `remote_id` is the network
@@ -687,22 +722,25 @@ impl BridgeClient {
         .await
     }
 
-    /// Mute or unmute a chat on the network. `seconds` is the duration; `None`
-    /// leaves the bridge's own default for "until I say otherwise".
+    /// Set a chat's notification level on the network. `seconds` is the
+    /// duration; `None` leaves the bridge's own default for "until I say
+    /// otherwise". Returns the bridge's structured propagation result.
     pub async fn mute(
         &self,
         user_id: Uuid,
         remote_id: &str,
-        muted: bool,
+        mode: NotificationLevel,
         seconds: Option<u64>,
-    ) -> Result<(), BridgeError> {
-        self.post_empty(
+    ) -> Result<MuteResult, BridgeError> {
+        self.post_mute(
             &self.session_path(user_id, "chats/mute"),
             &MuteRequest {
                 chat_id: remote_id,
-                muted,
+                muted: mode == NotificationLevel::None,
+                mode,
                 seconds,
             },
+            mode,
         )
         .await
     }
@@ -974,20 +1012,23 @@ impl BridgeClient {
     }
 
     /// Account-scoped mute, mirroring the other `/accounts/:id/...` commands.
+    /// Returns the bridge's structured propagation result.
     pub async fn mute_account(
         &self,
         account_id: Uuid,
         remote_id: &str,
-        muted: bool,
+        mode: NotificationLevel,
         seconds: Option<u64>,
-    ) -> Result<(), BridgeError> {
-        self.post_empty(
+    ) -> Result<MuteResult, BridgeError> {
+        self.post_mute(
             &self.account_path(account_id, "chats/mute"),
             &MuteRequest {
                 chat_id: remote_id,
-                muted,
+                muted: mode == NotificationLevel::None,
+                mode,
                 seconds,
             },
+            mode,
         )
         .await
     }
@@ -1258,6 +1299,51 @@ impl BridgeClient {
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
 
+    /// POST a mute request and parse its `{status, applied, platform_mode?,
+    /// reason?}` body. Old bridges that answer an empty (or status-only)
+    /// 200 are treated as applied for all/none and unsupported for mentions.
+    async fn post_mute<B>(
+        &self,
+        url: &str,
+        body: &B,
+        mode: NotificationLevel,
+    ) -> Result<MuteResult, BridgeError>
+    where
+        B: Serialize + ?Sized,
+    {
+        let response = self.http.post(url).json(body).send().await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        let text = response.text().await.map_err(BridgeError::Transport)?;
+        let legacy = || {
+            if mode == NotificationLevel::Mentions {
+                MuteResult::local("mentions_only_unsupported")
+            } else {
+                MuteResult {
+                    applied: true,
+                    platform_mode: Some(mode),
+                    reason: None,
+                }
+            }
+        };
+        if text.trim().is_empty() {
+            return Ok(legacy());
+        }
+        let value: Value =
+            serde_json::from_str(&text).map_err(|_| BridgeError::Status { status: 502 })?;
+        if value.get("applied").is_none() {
+            return Ok(legacy());
+        }
+        let parsed: MuteResponse =
+            serde_json::from_value(value).map_err(|_| BridgeError::Status { status: 502 })?;
+        Ok(MuteResult {
+            applied: parsed.applied,
+            platform_mode: parsed.platform_mode,
+            reason: parsed.reason,
+        })
+    }
+
     async fn post_empty<B>(&self, url: &str, body: &B) -> Result<(), BridgeError>
     where
         B: Serialize + ?Sized,
@@ -1267,6 +1353,64 @@ impl BridgeClient {
             return Err(response_error(response).await);
         }
         Ok(())
+    }
+}
+
+/// Best-effort propagation of a chat's notification level to the bridge that
+/// owns it. Sources without a bridge mute API (SMS, local, Facebook Graph,
+/// and non-WhatsApp chats with no account) report `unsupported_source`
+/// immediately without any network call. Transport or HTTP failures return
+/// `applied: false, reason: "bridge_error"`; the local level is already stored
+/// by the caller and must never be rolled back.
+pub async fn propagate_chat_mute(
+    whatsapp: &BridgeClient,
+    bridge_chat: &BridgeClient,
+    bridge_meta: &BridgeClient,
+    user_id: Uuid,
+    chat: &Chat,
+    mode: NotificationLevel,
+) -> MuteResult {
+    let Some(remote_id) = chat.remote_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+        return MuteResult::local("unsupported_source");
+    };
+    let result = match chat.source {
+        Source::Sms | Source::Local | Source::Facebook => {
+            return MuteResult::local("unsupported_source")
+        }
+        Source::Whatsapp => match chat.account_id {
+            Some(account_id) => {
+                whatsapp
+                    .mute_account(account_id, remote_id, mode, None)
+                    .await
+            }
+            None => whatsapp.mute(user_id, remote_id, mode, None).await,
+        },
+        Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => {
+            match chat.account_id {
+                Some(account_id) => {
+                    bridge_chat
+                        .mute_account(account_id, remote_id, mode, None)
+                        .await
+                }
+                None => return MuteResult::local("unsupported_source"),
+            }
+        }
+        Source::Instagram => match chat.account_id {
+            Some(account_id) => {
+                bridge_meta
+                    .mute_account(account_id, remote_id, mode, None)
+                    .await
+            }
+            None => return MuteResult::local("unsupported_source"),
+        },
+    };
+    match result {
+        Ok(result) => result,
+        Err(error) => {
+            let error: AppError = error.into();
+            tracing::debug!(code = error.code(), "bridge chat mute failed");
+            MuteResult::local("bridge_error")
+        }
     }
 }
 

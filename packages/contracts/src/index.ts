@@ -691,6 +691,43 @@ export interface UpdateAccountRequest {
   display_name?: string;
 }
 
+/** Per-chat notification level: every message, mentions only, or nothing. */
+export type NotificationLevel = "all" | "mentions" | "none";
+
+/**
+ * Result of propagating a chat's notification level to its source bridge.
+ * `applied: false` means ppipac kept the level locally (the bridge could not
+ * apply it or was unreachable); `reason` is a stable machine-readable code
+ * such as `unsupported_source`, `mentions_only_unsupported`, or `bridge_error`.
+ */
+export interface MuteResult {
+  applied: boolean;
+  /** What the platform actually applied; `none` is muted, `all` is unmuted. */
+  platform_mode?: NotificationLevel;
+  reason?: string;
+}
+
+/** Body for PATCH /chats/{id}. `notification_level` wins over legacy `muted`. */
+export interface ChatPatch {
+  title?: string;
+  archived?: boolean;
+  /**
+   * Legacy ppipac mute flag: `true` means `none`, `false` unmutes to `all`
+   * unless the chat is on `mentions` (which is not clobbered). Prefer
+   * `notification_level`.
+   */
+  muted?: boolean;
+  notification_level?: NotificationLevel;
+  pinned?: boolean;
+  labels?: string[];
+  draft?: string | null;
+}
+
+/** Response of PATCH /chats/{id}: the updated chat plus propagation result. */
+export interface PatchChatResponse extends Chat {
+  mute_result: MuteResult | null;
+}
+
 /**
  * Public chat shape. The server tracks an internal `updated_at` column for
  * `/sync`, but it is not part of this payload; use the sync `cursor`.
@@ -704,6 +741,13 @@ export interface Chat {
   unread_count: number;
   archived: boolean;
   muted: boolean;
+  /**
+   * Per-chat notification level. `none` is a full mute (`muted` is true);
+   * `mentions` only delivers pushes when the message mentions you, DMs you,
+   * or @all (it does NOT set `muted`, so unread/previews stay visible); `all`
+   * delivers everything. Older servers omit it; treat it as `all`.
+   */
+  notification_level?: NotificationLevel;
   /**
    * The network's (WhatsApp) mute instant, or null when it has none. Separate
    * from `muted` on purpose: ppipac's own mute is the boolean above and the

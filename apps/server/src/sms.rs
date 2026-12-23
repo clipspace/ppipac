@@ -614,7 +614,17 @@ async fn ensure_sms_chat(storage: &UserStorage, phone: &str) -> Result<Chat, App
             .filter(|name| chat.title.trim() == phone && name.trim() != phone)
         {
             return storage
-                .update_chat_meta(chat.id, Some(name), None, None, None, None, None, None)
+                .update_chat_meta(
+                    chat.id,
+                    Some(name),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
                 .await;
         }
         return Ok(chat);
