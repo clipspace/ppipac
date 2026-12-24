@@ -17,6 +17,15 @@ export interface LoggerLike {
   child?(bindings: Record<string, unknown>): LoggerLike;
 }
 
+export interface EventDispatcherCloseOptions {
+  /**
+   * Abort HTTP requests already in flight. Used during process shutdown so no
+   * event POST outlives the closed listener; normal detach leaves an active
+   * explicit-stop event to finish.
+   */
+  abortInFlight?: boolean;
+}
+
 export interface EventDispatcherOptions {
   token: string;
   retryAttempts: number;
@@ -104,6 +113,7 @@ export class EventDispatcher {
 
   private readonly pending: DeliveryTask[] = [];
   private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly activeControllers = new Set<AbortController>();
   private active = 0;
   private closed = false;
 
@@ -146,11 +156,15 @@ export class EventDispatcher {
     return true;
   }
 
-  close(): void {
+  close(options: EventDispatcherCloseOptions = {}): void {
     this.closed = true;
     this.pending.length = 0;
     for (const timer of this.retryTimers) clearTimeout(timer);
     this.retryTimers.clear();
+    if (options.abortInFlight === true) {
+      for (const controller of this.activeControllers) controller.abort();
+      this.activeControllers.clear();
+    }
   }
 
   private pump(): void {
@@ -169,6 +183,8 @@ export class EventDispatcher {
   private async deliver(task: DeliveryTask): Promise<void> {
     let response: Response | null = null;
     let error: unknown = null;
+    const controller = new AbortController();
+    this.activeControllers.add(controller);
     try {
       response = await this.fetchImpl(task.url, {
         method: "POST",
@@ -178,11 +194,19 @@ export class EventDispatcher {
           "content-type": "application/json",
         },
         body: JSON.stringify(task.envelope),
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(this.requestTimeoutMs),
+          controller.signal,
+        ]),
       });
     } catch (caught) {
       error = caught;
+    } finally {
+      this.activeControllers.delete(controller);
     }
+    // Closed while this request was in flight: never log, retry, or requeue
+    // after shutdown started.
+    if (this.closed) return;
 
     if (response !== null && response.ok) {
       this.logger.debug(

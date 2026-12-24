@@ -3309,6 +3309,71 @@ describe("InstagramUserSession", () => {
     ).toBe(false);
   });
 
+  it("does not report a user disconnect on graceful stop", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    expect(session.status().state).toBe("connected");
+    events = [];
+
+    await session.stop({ reportConnection: false });
+    expect(session.status()).toMatchObject({
+      state: "disconnected",
+      connected: false,
+    });
+    await session.stop({ reportConnection: false });
+    expect(events.filter((event) => event.type === "connection")).toEqual([]);
+  });
+
+  it("still reports real disconnects and explicit user stops", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    events = [];
+
+    await session.stop();
+    const stopped = events.filter((event) => event.type === "connection");
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]?.data).toMatchObject({ state: "disconnected" });
+    // A repeated stop is not a second user-visible transition.
+    await session.stop();
+    expect(events.filter((event) => event.type === "connection")).toHaveLength(
+      1,
+    );
+
+    events = [];
+    const expiring = new FakeInstagram();
+    expiring.validateError = new IgResponseError(
+      fakeResponse(
+        { message: "login_required" },
+        {
+          statusCode: 401,
+          statusMessage: "Unauthorized",
+          path: "/api/v1/direct_v2/inbox/",
+        },
+      ),
+    );
+    const expiredSession = new InstagramUserSession(
+      context({}),
+      () => expiring.asClient(),
+    );
+    await startSynced(expiredSession);
+    expect(expiredSession.status()).toMatchObject({
+      state: "error",
+      last_error_code: "login_required",
+    });
+    const authEvents = events.filter((event) => event.type === "connection");
+    expect(authEvents.some((event) => event.data.state === "error")).toBe(true);
+    expect((authEvents.at(-1)?.data as { last_error_code?: string }).last_error_code).toBe(
+      "login_required",
+    );
+    await expiredSession.stop({ reportConnection: false });
+  });
+
   it("does not report a network failure as an expired session", async () => {
     events = [];
     const client = new FakeInstagram();

@@ -142,6 +142,7 @@ export class MetaSessionManager {
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly remoteIndex = new Map<string, string>();
   private shuttingDown = false;
+  private shutdownPromise: Promise<void> | null = null;
 
   constructor(options: MetaSessionManagerOptions) {
     this.config = options.config;
@@ -252,7 +253,8 @@ export class MetaSessionManager {
         existing.eventUrl = request.event_url;
         return status;
       }
-      await this.detach(existing, true);
+      // Replacing a session is an internal restart, not a user disconnect.
+      await this.detach(existing, true, false);
     }
 
     const adapter = this.adapterFor(request.source, request.credentials.mode);
@@ -304,14 +306,14 @@ export class MetaSessionManager {
     try {
       await session.start();
     } catch (error) {
-      await this.detach(entry, true);
+      await this.detach(entry, true, false);
       throw error;
     }
 
     try {
       this.indexEntry(entry);
     } catch (error) {
-      await this.detach(entry, true);
+      await this.detach(entry, true, false);
       throw error;
     }
     this.logger.info(
@@ -686,23 +688,28 @@ export class MetaSessionManager {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     this.instagramLogin.shutdown();
-    const entries = [...this.sessions.values()];
-    this.sessions.clear();
-    this.remoteIndex.clear();
-    await Promise.all(
-      entries.map(async (entry) => {
-        try {
-          await entry.session.stop();
-        } catch (error) {
-          this.logger.debug(
-            { accountId: entry.accountId, error: safeErrorMessage(error) },
-            "error while stopping Meta session during shutdown",
-          );
-        } finally {
-          entry.dispatcher.close();
-        }
-      }),
-    );
+    if (this.shutdownPromise !== null) return this.shutdownPromise;
+    this.shutdownPromise = (async () => {
+      const entries = [...this.sessions.values()];
+      this.sessions.clear();
+      this.remoteIndex.clear();
+      await Promise.all(
+        entries.map(async (entry) => {
+          // Close the event listener first so even a stray status event from
+          // stop() cannot be POSTed, and abort any in-flight delivery.
+          entry.dispatcher.close({ abortInFlight: true });
+          try {
+            await entry.session.stop({ reportConnection: false });
+          } catch (error) {
+            this.logger.debug(
+              { accountId: entry.accountId, error: safeErrorMessage(error) },
+              "error while stopping Meta session during shutdown",
+            );
+          }
+        }),
+      );
+    })();
+    return this.shutdownPromise;
   }
 
   private requireEntry(accountId: string): SessionEntry {
@@ -775,9 +782,10 @@ export class MetaSessionManager {
   private async detach(
     entry: SessionEntry,
     stopSession: boolean,
+    reportConnection = true,
   ): Promise<MetaStatus> {
     const status = stopSession
-      ? await this.stopSession(entry)
+      ? await this.stopSession(entry, reportConnection)
       : entry.session.status();
     this.unindexEntry(entry);
     entry.dispatcher.close();
@@ -787,9 +795,12 @@ export class MetaSessionManager {
     return status;
   }
 
-  private async stopSession(entry: SessionEntry): Promise<MetaStatus> {
+  private async stopSession(
+    entry: SessionEntry,
+    reportConnection: boolean,
+  ): Promise<MetaStatus> {
     try {
-      await entry.session.stop();
+      await entry.session.stop({ reportConnection });
     } catch (error) {
       this.logger.debug(
         { accountId: entry.accountId, error: safeErrorMessage(error) },

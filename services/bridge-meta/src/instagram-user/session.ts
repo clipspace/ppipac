@@ -33,6 +33,7 @@ import type {
   AdapterSessionContext,
   MetaAdapter,
   MetaSession,
+  MetaSessionStopOptions,
 } from "../meta/session.js";
 import type {
   InstagramCredentialsSnapshot,
@@ -1240,7 +1241,7 @@ export class InstagramUserSession implements MetaSession {
     return Math.min(2 ** exponent, 60) * this.pollIntervalMs;
   }
 
-  async stop(): Promise<void> {
+  async stop(options: MetaSessionStopOptions = {}): Promise<void> {
     this.stopping = true;
     this.persistState(true);
     if (!this.sessionPushDisabled) {
@@ -1265,7 +1266,15 @@ export class InstagramUserSession implements MetaSession {
       clearTimeout(this.sessionPersistTimer);
       this.sessionPersistTimer = null;
     }
-    this.setStatus("disconnected", null, null, null);
+    const wasDisconnected = this.statusValue.state === "disconnected";
+    this.setStatus(
+      "disconnected",
+      null,
+      null,
+      null,
+      null,
+      options.reportConnection !== false && !wasDisconnected,
+    );
   }
 
   async logout(): Promise<void> {
@@ -5305,6 +5314,7 @@ export class InstagramUserSession implements MetaSession {
     displayName: string | null,
     lastError: string | null,
     lastErrorCode: string | null = null,
+    reportConnection = true,
   ): void {
     const updatedAt = nowIso();
     this.statusValue = {
@@ -5319,6 +5329,7 @@ export class InstagramUserSession implements MetaSession {
       updated_at: updatedAt,
     };
     this.context.callbacks.onStatus(this.status());
+    if (!reportConnection) return;
     const data: BridgeEventDataMap["connection"] = {
       state,
       capabilities: { ...this.capabilities },

@@ -96,9 +96,20 @@ export interface MetaSessionContext extends AdapterSessionContext {
   adapterName: string;
 }
 
+export interface MetaSessionStopOptions {
+  /**
+   * Emit the persisted `connection: disconnected` event to the server.
+   * Defaults to true so an explicit user stop/logout still reaches the
+   * server. Process shutdown passes false: a deploy/restart must not look
+   * like the user stopped the account, because the server skips resuming
+   * accounts it believes were stopped by the user.
+   */
+  reportConnection?: boolean;
+}
+
 export interface MetaSession {
   start(): Promise<void>;
-  stop(): Promise<void>;
+  stop(options?: MetaSessionStopOptions): Promise<void>;
   status(): MetaStatus;
   send(request: SendRequest): Promise<SendResult>;
   edit(request: EditRequest): Promise<void>;
@@ -333,10 +344,17 @@ export class BaseMetaSession implements MetaSession {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(options: MetaSessionStopOptions = {}): Promise<void> {
+    const wasDisconnected = this.statusValue.state === "disconnected";
     this.running = false;
     this.connected = false;
-    this.setStatus("disconnected", null, null, null);
+    this.setStatus(
+      "disconnected",
+      null,
+      null,
+      null,
+      options.reportConnection !== false && !wasDisconnected,
+    );
   }
 
   async logout(): Promise<void> {
@@ -1066,6 +1084,7 @@ export class BaseMetaSession implements MetaSession {
     remoteId: string | null,
     displayName: string | null,
     lastError: string | null,
+    reportConnection = true,
   ): void {
     const updatedAt = nowIso();
     this.statusValue = {
@@ -1087,6 +1106,7 @@ export class BaseMetaSession implements MetaSession {
       );
     }
 
+    if (!reportConnection) return;
     const data: ConnectionEventData = {
       state,
       capabilities: cloneCapabilities(this.capabilities),

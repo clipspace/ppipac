@@ -34,7 +34,11 @@ async function main(): Promise<void> {
   }
 }
 
+let shuttingDown = false;
+
 async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   app.log.info({ signal }, "shutting down bridge-meta");
   try {
     await app.close();

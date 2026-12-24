@@ -4,6 +4,7 @@ import type {
   AdapterSessionContext,
   MetaAdapter,
   MetaSession,
+  MetaSessionStopOptions,
 } from "./session.js";
 import {
   BaseMetaSession,
@@ -106,9 +107,9 @@ class MockMetaSession extends BaseMetaSession {
     return result;
   }
 
-  override async stop(): Promise<void> {
+  override async stop(options: MetaSessionStopOptions = {}): Promise<void> {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
-    await super.stop();
+    await super.stop(options);
   }
 }
