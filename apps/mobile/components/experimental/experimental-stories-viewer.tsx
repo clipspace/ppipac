@@ -66,7 +66,7 @@ import {
   getCachedFeedMedia,
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
-import { colors, fonts } from "@/lib/theme";
+import { fonts } from "@/lib/theme";
 import type {
   InstagramStoriesTrayItem,
   InstagramStoryItem,
@@ -330,10 +330,12 @@ export function ExperimentalStoriesViewer({
   const windowWidthRef = useRef(windowWidth);
   windowWidthRef.current = windowWidth;
   const dragAxisRef = useRef<"horizontal" | "vertical" | null>(null);
+  const swipeTokenRef = useRef(0);
   const canGoPreviousRef = useRef(false);
   const performSwipeRef = useRef<(direction: "next" | "previous") => void>(
     () => {},
   );
+  const handleInterruptedSwipeRef = useRef<(token: number) => void>(() => {});
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -485,6 +487,14 @@ export function ExperimentalStoriesViewer({
       return;
     }
     if (canGoPrevious) handlePrevious();
+  };
+  handleInterruptedSwipeRef.current = (token) => {
+    if (swipeTokenRef.current !== token) return;
+    setSwiping(false);
+    dragX.value = withTiming(0, {
+      duration: 350,
+      easing: Easing.inOut(Easing.cubic),
+    });
   };
 
   const finishRef = useRef(handleNext);
@@ -666,6 +676,7 @@ export function ExperimentalStoriesViewer({
       },
       onPanResponderGrant: () => {
         dragAxisRef.current = null;
+        swipeTokenRef.current += 1;
         setHolding(false);
         setSwiping(true);
       },
@@ -726,6 +737,7 @@ export function ExperimentalStoriesViewer({
             direction === "next"
               ? -windowWidthRef.current
               : windowWidthRef.current;
+          const token = ++swipeTokenRef.current;
           dragX.value = withTiming(
             target,
             {
@@ -733,7 +745,11 @@ export function ExperimentalStoriesViewer({
               easing: Easing.inOut(Easing.cubic),
             },
             (finished) => {
-              if (finished) runOnJS(performSwipeRef.current)(direction);
+              if (finished) {
+                runOnJS(performSwipeRef.current)(direction);
+              } else {
+                runOnJS(handleInterruptedSwipeRef.current)(token);
+              }
             },
           );
           return;
@@ -758,6 +774,7 @@ export function ExperimentalStoriesViewer({
         setHolding(false);
         setSwiping(false);
         dragAxisRef.current = null;
+        swipeTokenRef.current += 1;
         if (reducedMotionRef.current) {
           dragX.value = 0;
           dragY.value = 0;

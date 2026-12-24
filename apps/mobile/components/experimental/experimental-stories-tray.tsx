@@ -9,6 +9,7 @@
 
 import { useEffect, useRef } from "react";
 import { Animated, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useReducedMotion } from "react-native-reanimated";
 
 import { AppText } from "@/components/ui/app-text";
 import { InitialsAvatar } from "@/components/initials-avatar";
@@ -29,8 +30,13 @@ const SKELETON_COUNT = 5;
 const TRAY_AVATAR_SIZE = 57;
 
 function TraySkeleton() {
+  const reduced = useReducedMotion();
   const pulse = useRef(new Animated.Value(0.55)).current;
   useEffect(() => {
+    if (reduced) {
+      pulse.setValue(0.75);
+      return;
+    }
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, {
@@ -47,7 +53,7 @@ function TraySkeleton() {
     );
     animation.start();
     return () => animation.stop();
-  }, [pulse]);
+  }, [pulse, reduced]);
   return (
     <View style={styles.skeletonRow} accessibilityElementsHidden>
       {Array.from({ length: SKELETON_COUNT }).map((_, index) => (
