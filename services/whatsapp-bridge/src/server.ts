@@ -52,6 +52,7 @@ import {
   requireUuid,
 } from "./validation.js";
 import type { WhatsAppAdapter } from "./whatsapp/adapter.js";
+import { isWhatsAppJid } from "./whatsapp/normalize.js";
 
 export { SERVICE_NAME, SERVICE_VERSION };
 
@@ -435,6 +436,9 @@ export function buildServer(
       const userId = requireUuid(request.params.userId, "userId");
       const query = request.query as Record<string, unknown>;
       const remoteId = requireString(query, "remote_id", 256);
+      if (!isWhatsAppJid(remoteId)) {
+        throw new InvalidRequestError("remote_id must be a WhatsApp JID");
+      }
       const url = await manager.profilePicture(userId, remoteId);
       return { remote_id: remoteId, url };
     },

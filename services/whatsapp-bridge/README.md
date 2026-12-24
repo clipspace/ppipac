@@ -34,7 +34,7 @@ server over loopback HTTP and is never exposed to browsers.
 | POST | `/sessions/:userId/messages/react` | Send/remove a reaction (`emoji: ""` or `remove: true` removes) |
 | POST | `/sessions/:userId/messages/vote` | Native poll vote (always `409 unsupported_capability`) |
 | POST | `/sessions/:userId/messages/poll/close` | Native poll close (always `409 unsupported_capability`) |
-| GET | `/sessions/:userId/profile-picture?remote_id=…` | Profile picture URL, or `null` |
+| GET | `/sessions/:userId/profile-picture?remote_id=…` | Profile picture URL; explicit no-photo is `200 {remote_id, url:null}`, upstream 429 is `rate_limited`, timeouts/transient failures are `502 bridge_unavailable` |
 | POST | `/sessions/:userId/typing` | Send compose/paused presence |
 | POST | `/sessions/:userId/chats/mute` | Mute/unmute a chat (`mode: all\|mentions\|none`; mentions unsupported) |
 | POST | `/accounts/:accountId/chats/mute` | Account-scoped alias: exact session key, or the sole active session when unique (404 when none or ambiguous) |
@@ -243,7 +243,21 @@ bridge emits no transcription fields at all.
   community flag, size, ephemeral timer, and participants with `admin` roles.
   Participant add/remove/promote/demote and join requests use `action`.
 - **Profile pictures:** contact events carry `avatar_url` when WhatsApp includes
-  it; the profile-picture route fetches one on demand. Treat these URLs as
+  it; the profile-picture route fetches one on demand with an 8 s bounded
+  timeout covering the entire Baileys call (including its privacy-token
+  preflight). `200 {remote_id, url}` returns `url: null` only for an explicit
+  no-photo answer (Baileys resolved `undefined`/`null` or IQ 404/item-not-found);
+  empty or non-http(s) URL answers are also normalized to `null`. `remote_id`
+  is required: missing, empty or over-256-character values return
+  `400 bad_request`. A present `remote_id` must be a WhatsApp JID: digits with
+  an optional leading `+` and optional `:device` suffix (base user of at most
+  32 digits) at `s.whatsapp.net`, `c.us`, `lid`, `hosted.lid` or `hosted`;
+  group JIDs `digits[-digits]@g.us`; `status@broadcast` or numeric
+  `digits@broadcast`; or numeric `digits@newsletter`. Present-but-malformed
+  values return `400 invalid_request`; WhatsApp rate limits return
+  `429 {error:{code:"rate_limited"}}`, and timeouts,
+  connection loss (including a disconnected socket) or other transient failures
+  return `502 {error:{code:"bridge_unavailable"}}`. Treat URLs as
   provider-hosted and short-lived; do not proxy them through the server without
   an allowlist (see `docs/SECURITY-REVIEW.md`).
 - **Starred/archive:** bridge events expose `starred`, `archived`, `pinned`, and

@@ -818,6 +818,42 @@ export function isNewsletterJid(jid: string): boolean {
   return jid.endsWith("@newsletter");
 }
 
+const DIRECT_JID_DOMAINS: ReadonlySet<string> = new Set([
+  "s.whatsapp.net",
+  "c.us",
+  "lid",
+  "hosted.lid",
+  "hosted",
+]);
+
+/**
+ * Validate a WhatsApp remote JID before it reaches Baileys.
+ *
+ * Accepts:
+ * - PN/LID/hosted user JIDs: digits with optional `:device`, at
+ *   `s.whatsapp.net`, `c.us`, `lid`, `hosted.lid` or `hosted`;
+ * - groups: `digits[-digits]@g.us`;
+ * - broadcasts (`status@broadcast` or numeric `…@broadcast`) and numeric
+ *   `…@newsletter`.
+ */
+export function isWhatsAppJid(raw: string): boolean {
+  if (raw === "" || raw !== raw.trim()) return false;
+  const at = raw.indexOf("@");
+  if (at <= 0 || at !== raw.lastIndexOf("@")) return false;
+  const user = raw.slice(0, at);
+  const domain = raw.slice(at + 1).toLowerCase();
+  if (DIRECT_JID_DOMAINS.has(domain)) {
+    const match = /^(\+?\d+)(?::\d+)?$/.exec(user);
+    if (match === null) return false;
+    const base = (match[1] ?? "").replace(/^\+/, "");
+    return base.length > 0 && base.length <= 32;
+  }
+  if (domain === "g.us") return /^\d+(?:-\d+)?$/.test(user);
+  if (domain === "broadcast") return user === "status" || /^\d+$/.test(user);
+  if (domain === "newsletter") return /^\d+$/.test(user);
+  return false;
+}
+
 /**
  * Drop the `:device` suffix Baileys keeps on some JIDs
  * (`420792266256:61@s.whatsapp.net`). The server stores chats under the bare

@@ -127,6 +127,12 @@ import {
   pairingRequestFailure,
 } from "./pairing.js";
 import {
+  PROFILE_PICTURE_TIMEOUT_MS,
+  normalizeProfilePictureUrl,
+  profilePictureError,
+  withProfilePictureTimeout,
+} from "./profile-picture.js";
+import {
   derivePollStateKey,
   pollStateFilePath,
   mergePollStates,
@@ -1020,15 +1026,31 @@ class BaileysSession implements WhatsAppSession {
   }
 
   async profilePicture(remoteId: string): Promise<string | null> {
-    const sock = this.requireSocket();
     try {
-      return (await sock.profilePictureUrl(remoteId, "image")) ?? null;
-    } catch (error) {
-      this.logger.debug(
-        { error: safeErrorMessage(error) },
-        "profile picture unavailable",
+      const sock = this.requireSocket();
+      const url = await withProfilePictureTimeout(
+        sock.profilePictureUrl(remoteId, "image", PROFILE_PICTURE_TIMEOUT_MS),
+        PROFILE_PICTURE_TIMEOUT_MS,
       );
-      return null;
+      return normalizeProfilePictureUrl(url);
+    } catch (error) {
+      const mapped = profilePictureError(error);
+      if (mapped === null) {
+        this.logger.debug(
+          { error: safeErrorMessage(error) },
+          "profile picture unavailable",
+        );
+        return null;
+      }
+      this.logger.debug(
+        {
+          error: safeErrorMessage(error),
+          code: mapped.code,
+          statusCode: mapped.statusCode,
+        },
+        "profile picture lookup failed",
+      );
+      throw mapped;
     }
   }
 
