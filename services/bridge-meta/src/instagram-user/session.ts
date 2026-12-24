@@ -681,10 +681,23 @@ function hasMp4Magic(buffer: Buffer): boolean {
  * carry `duration_ms`). Return integer milliseconds or null for invalid input;
  * clamp to a sane upper bound so corrupt payloads cannot poison the row.
  */
+function validVoiceDurationMs(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
 function instagramVoiceDurationMs(audio: Json | null): number | null {
   if (audio === null) return null;
-  const raw = asNumber(audio["duration_ms"]) ?? asNumber(audio["duration"]);
-  if (raw === null || !Number.isFinite(raw) || raw <= 0) return null;
+  const raw =
+    validVoiceDurationMs(audio["duration_ms"]) ??
+    validVoiceDurationMs(audio["duration"]);
+  if (raw === null) return null;
   const MAX_VOICE_DURATION_MS = 60 * 60 * 1_000;
   return Math.min(Math.round(raw), MAX_VOICE_DURATION_MS);
 }

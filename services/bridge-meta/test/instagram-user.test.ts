@@ -1479,6 +1479,21 @@ describe("InstagramUserSession", () => {
             voice("absent", {}, "1700000002000003"),
             voice("zero", { duration: 0 }, "1700000002000004"),
             voice("huge", { duration: 99_000_000 }, "1700000002000005"),
+            voice(
+              "null_alias",
+              { duration_ms: null, duration: 32_707 },
+              "1700000002000006",
+            ),
+            voice(
+              "empty_alias",
+              { duration_ms: "", duration: 32_707 },
+              "1700000002000007",
+            ),
+            voice(
+              "both_invalid",
+              { duration_ms: null, duration: "" },
+              "1700000002000008",
+            ),
           ]),
         ],
       ];
@@ -1493,6 +1508,9 @@ describe("InstagramUserSession", () => {
       null,
       null,
       3_600_000,
+      32_707,
+      32_707,
+      null,
     ]);
     await session.stop();
   });
