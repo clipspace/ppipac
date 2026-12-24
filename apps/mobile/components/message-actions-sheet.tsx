@@ -1,5 +1,3 @@
-import { m3MotionPatterns } from "@/lib/m3-motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useEffect, useRef, useState } from "react";
 import {
   Pressable,
@@ -12,10 +10,11 @@ import * as Clipboard from "expo-clipboard";
 import Animated, {
   FadeInDown,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
   ZoomIn,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
 import { canRetryMessage, messageKey } from "@/lib/message-cache";
@@ -49,7 +48,7 @@ import {
 } from "@/lib/flying-like";
 
 import { motion } from "@/lib/motion";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { messageSnippet } from "@/lib/format";
 import { isOfflineNotice } from "@/lib/offline";
@@ -61,12 +60,19 @@ import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
 import { ReactionGallery } from "./reaction-gallery";
 
-/** M3 list item appear: 25 ms stagger for the first 8 items (cap 200 ms). */
-const ROW_STAGGER_MS = m3MotionPatterns.listItemAppear.stagger;
-const MAX_STAGGERED_ROWS = m3MotionPatterns.listItemAppear.maxStaggeredItems;
+/** Rows arrive in reading order, 20 ms apart, and the stagger stops at six. */
+const ROW_STAGGER_MS = 20;
+const MAX_STAGGERED_ROWS = 6;
 
-/** M3 reaction toggle: 150 ms emphasized scale-in for the finger-target row. */
-const REACTION_POP = ZoomIn.duration(m3MotionPatterns.reactionToggle.duration);
+/**
+ * The reaction strip is the one thing that pops: it is a row of finger targets,
+ * not list content, so the bouncy spring is allowed here. Action rows only
+ * fade down.
+ */
+const REACTION_POP = ZoomIn.springify()
+  .damping(motion.spring.bouncy.damping)
+  .stiffness(motion.spring.bouncy.stiffness)
+  .mass(motion.spring.bouncy.mass);
 
 function ActionRow({
   icon,
@@ -82,7 +88,6 @@ function ActionRow({
   /** Position in the sheet; drives the entrance stagger. */
   index?: number;
 }) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const delay = Math.min(index, MAX_STAGGERED_ROWS - 1) * ROW_STAGGER_MS;
   return (
@@ -90,9 +95,7 @@ function ActionRow({
       entering={
         reduced
           ? undefined
-          : FadeInDown.duration(m3MotionPatterns.listItemAppear.duration)
-              .easing(motion.easing.standardDecelerate)
-              .delay(delay)
+          : FadeInDown.duration(motion.duration.quick).delay(delay)
       }
     >
       <View>
@@ -135,7 +138,6 @@ function ReactionButton({
   accessibilityLabel: string;
   accessibilityState?: { selected?: boolean; expanded?: boolean };
 }) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const scale = useSharedValue(1);
   const animatedStyle = useAnimatedStyle(() => ({
@@ -223,7 +225,6 @@ export function MessageActionsSheet({
   /** Opens the time picker; the caller owns reminder creation. */
   onRemind?: (message: BetaMessage) => void;
 }) {
-  useThemeVersion();
   const lastMessage = useRef<BetaMessage | null>(null);
   if (message) lastMessage.current = message;
   const active = message ?? lastMessage.current;
@@ -667,7 +668,7 @@ export function MessageActionsSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   content: { gap: 0 },
   header: { paddingBottom: 6, paddingTop: 2 },
   reactionRow: {
@@ -698,4 +699,4 @@ const styles = createStyles(() => ({
     paddingVertical: 8,
   },
   actionBody: { flex: 1, gap: 2 },
-}));
+});

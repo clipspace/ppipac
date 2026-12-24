@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 
 import {
@@ -23,9 +22,10 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/lib/api";
@@ -44,7 +44,7 @@ import {
 import { motion } from "@/lib/motion";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { useDevicePrefs } from "@/lib/local-prefs";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
@@ -130,7 +130,6 @@ const waitFrame = () => new Promise<void>((resolve) => setTimeout(resolve, FRAME
  * the animation because it is the only view that knows its own coordinate space.
  */
 export function AvatarViewerProvider({ children }: { children: ReactNode }) {
-  useThemeVersion();
   const [request, setRequest] = useState<AvatarRequest | null>(null);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -680,7 +679,7 @@ export function useAvatarViewer(): AvatarViewerApi | null {
   return useContext(AvatarViewerContext);
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { flex: 1 },
   backdrop: {
     position: "absolute",
@@ -688,7 +687,7 @@ const styles = createStyles(() => ({
     right: 0,
     top: 0,
     bottom: 0,
-    backgroundColor: m3Media.scrim,
+    backgroundColor: "#000",
   },
   center: {
     flex: 1,
@@ -704,4 +703,4 @@ const styles = createStyles(() => ({
   progress: { gap: 6 },
   actions: { flexDirection: "row", justifyContent: "center", gap: 8 },
   zoomHint: { textAlign: "center" },
-}));
+});

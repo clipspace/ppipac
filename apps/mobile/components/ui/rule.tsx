@@ -1,6 +1,6 @@
 import { View, type ViewStyle } from "react-native";
 
-import { useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 export function Rule({
   color = colors.rule,
@@ -11,7 +11,6 @@ export function Rule({
   vertical?: boolean;
   style?: ViewStyle;
 }) {
-  useThemeVersion();
   return (
     <View
       accessibilityElementsHidden

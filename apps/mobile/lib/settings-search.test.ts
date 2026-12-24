@@ -28,7 +28,8 @@ function state(
     accountStatus: "unlocked",
     storageMode: "encrypted",
     accountCount: 2,
-    schemePreference: "system",
+    appearanceName: "ppipac",
+    paletteName: "Graphite",
     notificationsMode: "all",
     incognito: false,
     scheduler: true,
@@ -63,7 +64,7 @@ describe("settings search", () => {
   });
 
   it("matches current values so a visible word finds its row", () => {
-    expect(ids("System")).toContain("appearance");
+    expect(ids("Graphite")).toEqual(["appearance"]);
     expect(ids("build 35")).toEqual(["device"]);
     expect(
       filterSettingsSections(
@@ -75,9 +76,10 @@ describe("settings search", () => {
 
   it("matches keywords that are not printed as labels", () => {
     expect(ids("dark")).toEqual(["appearance"]);
-    for (const query of ["emoji", "reaction", "custom emoji palette"]) {
-      expect(ids(query), query).toContain("preferences");
+    for (const query of ["emoji", "jumbo", "meme", "sticker"]) {
+      expect(ids(query), query).toEqual(["appearance"]);
     }
+    expect(ids("custom emoji palette")).toEqual(["appearance"]);
     expect(ids("incognito")).toEqual(["preferences"]);
     expect(ids("logout")).toEqual(["danger"]);
     expect(ids("export")).toEqual(["backup"]);
@@ -185,12 +187,17 @@ describe("settings search", () => {
     }
   });
 
-  it("finds only scheme controls under appearance", () => {
-    for (const query of ["theme", "colour scheme", "system", "light", "dark"]) {
+  it("finds appearance extras such as avatar shape and reset", () => {
+    for (const query of [
+      "avatar shape",
+      "shape",
+      "design picker",
+      "onboarding",
+      "reset",
+      "yord",
+      "beeper",
+    ]) {
       expect(ids(query), query).toContain("appearance");
-    }
-    for (const query of ["avatar shape", "design picker", "yord", "beeper"]) {
-      expect(ids(query), query).not.toContain("appearance");
     }
   });
 
@@ -211,7 +218,7 @@ describe("settings search", () => {
       expect(ids(query), query).toContain("preferences");
     }
     expect(ids("rules")).toContain("automation");
-    expect(ids("gen z")).toEqual(["preferences"]);
+    expect(ids("gen z")).toContain("appearance");
   });
 
   it("finds automation, chat and notification rows", () => {

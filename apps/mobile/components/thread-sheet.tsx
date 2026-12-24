@@ -5,7 +5,7 @@ import type { BetaMessage } from "@/lib/types";
 import { formatFullTimestamp } from "@/lib/format";
 import { messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, fonts, layout } from "@/lib/theme";
+import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Button, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
@@ -33,7 +33,6 @@ export function ThreadSheet({
   onClose,
   onSend,
 }: ThreadSheetProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const [text, setText] = useState("");
 
@@ -139,7 +138,7 @@ export function ThreadSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   content: { gap: 14 },
   header: {
     flexDirection: "row",
@@ -178,4 +177,4 @@ const styles = createStyles(() => ({
     fontSize: 15,
     lineHeight: 21,
   },
-}));
+});

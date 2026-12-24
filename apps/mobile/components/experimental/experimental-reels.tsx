@@ -1,5 +1,3 @@
-import { m3MotionPatterns } from "@/lib/m3-motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
 /**
  * Full-screen vertical pager for the experimental mixed feed's Reels mode.
  *
@@ -44,11 +42,12 @@ import { Image } from "expo-image";
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withSequence,
   withSpring,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
@@ -112,7 +111,7 @@ import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { motion } from "@/lib/motion";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, radius, space } from "@/lib/theme";
+import { colors, fonts, radius, space } from "@/lib/theme";
 import type { UpdateNetwork } from "@/lib/update-network";
 import {
   clampPlaybackTime,
@@ -148,29 +147,30 @@ const videoModule = loadVideoModule();
 const playback = sharedPlaybackArbiter;
 
 /** White-on-media chrome: reels are full-bleed over any photo palette. */
-const REEL_INK = m3Media.ink;
-const REEL_INK_TAB = withAlpha(m3Media.ink, 0.70);
-const REEL_INK_MUTED = withAlpha(m3Media.ink, 0.72);
-const REEL_INK_SOFT = withAlpha(m3Media.ink, 0.55);
-const REEL_META = withAlpha(m3Media.ink, 0.65);
-const REEL_DISPLAY_NAME = withAlpha(m3Media.ink, 0.80);
-const REEL_CAPTION_INK = withAlpha(m3Media.ink, 0.95);
-const REEL_BG = m3Media.scrim;
+const REEL_INK = "#FFFFFF";
+const REEL_INK_TAB = "rgba(255,255,255,0.70)";
+const REEL_INK_MUTED = "rgba(255,255,255,0.72)";
+const REEL_INK_SOFT = "rgba(255,255,255,0.55)";
+const REEL_META = "rgba(255,255,255,0.65)";
+const REEL_DISPLAY_NAME = "rgba(255,255,255,0.80)";
+const REEL_CAPTION_INK = "rgba(255,255,255,0.95)";
+const REEL_LIKE_RED = "#ec2555";
+const REEL_BG = "#000000";
 const REEL_ICON_SHADOW = {
-  shadowColor: m3Media.scrim,
+  shadowColor: "#000000",
   shadowOpacity: 0.35,
   shadowRadius: 3,
   shadowOffset: { width: 0, height: 1 },
   elevation: 2,
 };
 const REEL_TEXT_SHADOW = {
-  textShadowColor: withAlpha(m3Media.scrim, 0.75),
+  textShadowColor: "rgba(0,0,0,0.75)",
   textShadowRadius: 3,
   textShadowOffset: { width: 0, height: 1 },
 };
 
 function scrimColor(alpha: number): string {
-  return withAlpha(m3Media.scrim, alpha);
+  return `rgba(0,0,0,${alpha})`;
 }
 
 export interface ReelPageTargets {
@@ -223,7 +223,6 @@ function ReelTopAction({
   expanded?: boolean;
   dot?: boolean;
 }) {
-  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="button"
@@ -265,7 +264,6 @@ export function ExperimentalReelsTopOverlay({
   storiesUnseen = false,
   onOpenStories,
 }: ExperimentalReelsTopOverlayProps) {
-  useThemeVersion();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const tabs: Array<{ value: FeedMode; label: string }> = [
@@ -567,7 +565,6 @@ function ReelVideoPlayer({
   onPlaybackState?: (state: ReelPlaybackState) => void;
   onError: (message: string | null) => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const player = video.useVideoPlayer(videoUri, (instance) => {
     instance.loop = true;
@@ -769,7 +766,6 @@ function ReelBottomInfo({
   expanded: boolean;
   onToggleExpand: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const avatarUri = post.author.avatarUrl;
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -945,7 +941,6 @@ function ReelPage({
   onOpenActions,
   registerTargets,
 }: ReelPageProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const media = post.media[0] ?? null;
@@ -1090,14 +1085,8 @@ function ReelPage({
   const pulseHeartNow = useCallback(() => {
     cancelAnimation(heartScale);
     heartScale.value = withSequence(
-      withTiming(1.2, {
-        duration: m3MotionPatterns.reactionToggle.duration,
-        easing: motion.easing.emphasized,
-      }),
-      withTiming(1, {
-        duration: m3MotionPatterns.reactionToggle.duration,
-        easing: motion.easing.emphasized,
-      }),
+      withTiming(1.26, { duration: motion.duration.press }),
+      withSpring(1, motion.spring.press),
     );
   }, [heartScale]);
   const pulseForPost = useCallback(
@@ -1473,7 +1462,7 @@ function ReelPage({
           onScrubStart={handleScrubStart}
           onScrubChange={handleScrubChange}
           onSeek={handleScrubSeek}
-          trackColor={withAlpha(m3Media.ink, 0.28)}
+          trackColor="rgba(255,255,255,0.28)"
           fillColor={REEL_INK}
           thumbColor={REEL_INK}
         />
@@ -1532,7 +1521,7 @@ function ReelPage({
                     <Icon
                       name="heart"
                       size={32}
-                      color={liked ? colors.primary : REEL_INK}
+                      color={liked ? REEL_LIKE_RED : REEL_INK}
                       filled={liked}
                       strokeWidth={2}
                     />
@@ -1736,7 +1725,6 @@ export function ExperimentalReels({
   onOpenActions,
   registerTargets,
 }: ExperimentalReelsProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<FeedPost>>(null);
@@ -2091,7 +2079,7 @@ export function ExperimentalReels({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: REEL_BG },
   fill: { flex: 1 },
   list: { flex: 1, backgroundColor: REEL_BG },
@@ -2155,7 +2143,7 @@ const styles = createStyles(() => ({
     width: 18,
     height: 2,
     marginTop: 2,
-    borderRadius: radius.extraSmall,
+    borderRadius: 1,
     backgroundColor: REEL_INK,
     opacity: 0,
   },
@@ -2178,8 +2166,8 @@ const styles = createStyles(() => ({
     right: 8,
     width: 9,
     height: 9,
-    borderRadius: radius.small,
-    backgroundColor: colors.primary,
+    borderRadius: 5,
+    backgroundColor: "#ec2555",
     borderWidth: 1.5,
     borderColor: REEL_BG,
   },
@@ -2215,7 +2203,7 @@ const styles = createStyles(() => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: radius.pill,
-    backgroundColor: withAlpha(m3Media.scrim, 0.35),
+    backgroundColor: "rgba(0,0,0,0.35)",
   },
   playBadge: {
     width: 64,
@@ -2223,7 +2211,7 @@ const styles = createStyles(() => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: radius.pill,
-    backgroundColor: withAlpha(m3Media.scrim, 0.42),
+    backgroundColor: "rgba(0,0,0,0.42)",
   },
   messageCard: {
     alignItems: "center",
@@ -2232,7 +2220,7 @@ const styles = createStyles(() => ({
     paddingHorizontal: space.lg,
     paddingVertical: space.md,
     borderRadius: radius.card,
-    backgroundColor: withAlpha(m3Media.scrim, 0.65),
+    backgroundColor: "rgba(0,0,0,0.65)",
   },
   errorCard: {
     alignItems: "center",
@@ -2242,8 +2230,8 @@ const styles = createStyles(() => ({
     paddingVertical: space.md,
     borderRadius: radius.card,
     borderWidth: 1,
-    borderColor: withAlpha(m3Media.ink, 0.18),
-    backgroundColor: withAlpha(m3Media.scrim, 0.72),
+    borderColor: "rgba(255,255,255,0.18)",
+    backgroundColor: "rgba(0,0,0,0.72)",
   },
   centerText: { textAlign: "center" },
 
@@ -2253,7 +2241,7 @@ const styles = createStyles(() => ({
     justifyContent: "center",
     gap: space.sm,
     paddingHorizontal: space.xl,
-    backgroundColor: m3Media.scrim,
+    backgroundColor: "#111111",
   },
 
   rail: {
@@ -2273,7 +2261,7 @@ const styles = createStyles(() => ({
     borderRadius: radius.pill,
     borderWidth: 2,
     borderColor: REEL_INK,
-    backgroundColor: withAlpha(m3Media.scrim, 0.32),
+    backgroundColor: "rgba(0,0,0,0.32)",
   },
   railAvatarImage: { width: "100%", height: "100%" },
   railAvatarInitials: {
@@ -2322,8 +2310,8 @@ const styles = createStyles(() => ({
     overflow: "hidden",
     borderRadius: radius.pill,
     borderWidth: 1.5,
-    borderColor: withAlpha(m3Media.ink, 0.9),
-    backgroundColor: withAlpha(m3Media.scrim, 0.32),
+    borderColor: "rgba(255,255,255,0.9)",
+    backgroundColor: "rgba(0,0,0,0.32)",
   },
   authorAvatarImage: { width: "100%", height: "100%" },
   authorAvatarInitials: {
@@ -2401,6 +2389,6 @@ const styles = createStyles(() => ({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
     borderRadius: radius.pill,
-    backgroundColor: withAlpha(m3Media.scrim, 0.55),
+    backgroundColor: "rgba(0,0,0,0.55)",
   },
-}));
+});

@@ -1,4 +1,3 @@
-import { radius, m3Media, m3Colors, withAlpha, useThemeVersion } from "@/lib/theme";
 /**
  * Shared video scrubber used by the full-screen viewer controls and the
  * full-screen Reels pager.
@@ -74,7 +73,6 @@ export interface VideoScrubberProps {
 }
 
 export function VideoScrubber({
-
   position,
   duration,
   label,
@@ -84,9 +82,9 @@ export function VideoScrubber({
   variant = "viewer",
   disabled = false,
   hitHeight = 44,
-  trackColor = withAlpha(m3Media.ink, 0.28),
-  fillColor = m3Media.ink,
-  thumbColor = m3Media.ink,
+  trackColor = "rgba(255,255,255,0.28)",
+  fillColor = "#FFFFFF",
+  thumbColor = "#FFFFFF",
   style,
 }: VideoScrubberProps) {
   const [dragSeconds, setDragSeconds] = useState<number | null>(null);
@@ -355,7 +353,7 @@ export function VideoScrubber({
             pointerEvents="none"
             style={[styles.tooltip, { left: tooltipLeft }]}
           >
-            <AppText variant="micro" color={m3Media.ink} style={styles.tooltipText}>
+            <AppText variant="micro" color="#FFFFFF" style={styles.tooltipText}>
               {formatPlaybackClock(shown)} / {formatPlaybackClock(duration)}
             </AppText>
           </View>
@@ -380,11 +378,11 @@ const styles = StyleSheet.create({
   track: {
     width: "100%",
     height: 3,
-    borderRadius: radius.extraSmall,
+    borderRadius: 2,
   },
   fill: {
     height: 3,
-    borderRadius: radius.extraSmall,
+    borderRadius: 2,
   },
   thumb: {
     position: "absolute",
@@ -392,14 +390,14 @@ const styles = StyleSheet.create({
     width: 12,
     height: 12,
     marginLeft: -6,
-    borderRadius: radius.small,
+    borderRadius: 6,
   },
   thumbReels: {
     top: -5.5,
     width: 14,
     height: 14,
     marginLeft: -7,
-    borderRadius: radius.small,
+    borderRadius: 7,
   },
   thumbDragging: {
     transform: [{ scale: 1.12 }],
@@ -411,8 +409,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radius.small,
-    backgroundColor: withAlpha(m3Media.scrim, 0.66),
+    borderRadius: 7,
+    backgroundColor: "rgba(0,0,0,0.66)",
   },
   tooltipText: {
     fontVariant: ["tabular-nums"],

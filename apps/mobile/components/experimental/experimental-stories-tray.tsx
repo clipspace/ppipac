@@ -1,5 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
-import { m3Durations } from "@/lib/m3-motion";
 /**
  * Horizontal Instagram Stories tray for the experimental mixed feed.
  *
@@ -21,49 +19,35 @@ import {
 } from "@/lib/instagram-stories";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
-import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import type { InstagramStoriesTrayItem } from "@/lib/types";
 
+const STORIES_RING_UNSEEN = "#ec2555";
+const STORIES_RING_SEEN = "rgba(128, 122, 118, 0.42)";
 const SKELETON_COUNT = 5;
 /** 68dp ring − 2×2.5dp border − 2×3dp gap. */
 const TRAY_AVATAR_SIZE = 57;
 
-export interface ExperimentalStoriesTrayProps {
-  tray: readonly InstagramStoriesTrayItem[];
-  accountId: string | null;
-  seen: StoriesSeenMap;
-  loading?: boolean;
-  /** The linked account's Instagram pk, used for the "Your story" label. */
-  selfPk?: string | null;
-  onOpen: (userIndex: number) => void;
-}
-
 function TraySkeleton() {
-  useThemeVersion();
-  const reduced = useReducedMotion();
   const pulse = useRef(new Animated.Value(0.55)).current;
   useEffect(() => {
-    if (reduced) {
-      pulse.setValue(0.75);
-      return;
-    }
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, {
           toValue: 0.95,
-          duration: m3Durations.extraLong3,
+          duration: 650,
           useNativeDriver: true,
         }),
         Animated.timing(pulse, {
           toValue: 0.55,
-          duration: m3Durations.extraLong3,
+          duration: 650,
           useNativeDriver: true,
         }),
       ]),
     );
     animation.start();
     return () => animation.stop();
-  }, [pulse, reduced]);
+  }, [pulse]);
   return (
     <View style={styles.skeletonRow} accessibilityElementsHidden>
       {Array.from({ length: SKELETON_COUNT }).map((_, index) => (
@@ -97,8 +81,15 @@ export function ExperimentalStoriesTray({
   loading = false,
   selfPk,
   onOpen,
-}: ExperimentalStoriesTrayProps) {
-  useThemeVersion();
+}: {
+  tray: readonly InstagramStoriesTrayItem[];
+  accountId: string | null;
+  seen: StoriesSeenMap;
+  loading?: boolean;
+  /** The linked account's Instagram pk, used for the "Your story" label. */
+  selfPk?: string | null;
+  onOpen: (userIndex: number) => void;
+}) {
   const { t } = useI18n();
   if (!accountId) return null;
   if (tray.length === 0) {
@@ -121,7 +112,7 @@ export function ExperimentalStoriesTray({
         const label = isSelf
           ? t("experimental.stories.yourStory")
           : entry.user.username;
-        const ringColor = isSeen ? colors.outlineVariant : colors.primary;
+        const ringColor = isSeen ? STORIES_RING_SEEN : STORIES_RING_UNSEEN;
         return (
           <Pressable
             key={entry.user.pk || entry.user.username || index}
@@ -163,7 +154,7 @@ export function ExperimentalStoriesTray({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   scroll: { marginHorizontal: -4 },
   row: {
     flexDirection: "row",
@@ -180,7 +171,7 @@ const styles = createStyles(() => ({
   ring: {
     width: 68,
     height: 68,
-    borderRadius: radius.full,
+    borderRadius: 34,
     borderWidth: 2.5,
     padding: 3,
     backgroundColor: colors.paper,
@@ -192,7 +183,7 @@ const styles = createStyles(() => ({
   ringInner: {
     width: TRAY_AVATAR_SIZE,
     height: TRAY_AVATAR_SIZE,
-    borderRadius: radius.full,
+    borderRadius: 30,
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
@@ -217,13 +208,13 @@ const styles = createStyles(() => ({
   skeletonCircle: {
     width: 68,
     height: 68,
-    borderRadius: radius.full,
+    borderRadius: 34,
     backgroundColor: colors.rule,
   },
   skeletonLabel: {
     width: 48,
     height: 9,
-    borderRadius: radius.small,
+    borderRadius: 5,
     backgroundColor: colors.rule,
   },
-}));
+});

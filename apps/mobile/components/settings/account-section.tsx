@@ -16,10 +16,9 @@ import {
   deviceUnlock as readDeviceUnlock,
   type DeviceUnlock,
 } from "@/lib/quick-unlock";
-import { createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 
 export function AccountSection() {
-  useThemeVersion();
   const auth = useAuth();
   const { t } = useI18n();
 
@@ -316,8 +315,8 @@ export function AccountSection() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   body: { gap: 7 },
   preferenceGroup: { gap: 10, paddingTop: 4 },
   username: { fontFamily: fonts.uiSemibold, fontSize: 18, lineHeight: 24 },
-}));
+});

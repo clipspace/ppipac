@@ -7,7 +7,7 @@ import { formatPhone } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useRealtime } from "@/lib/realtime";
 import { useCachedAccounts } from "@/lib/use-beta";
-import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import type { SyncPhase } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -17,7 +17,6 @@ import { TextButton } from "./ui/button";
 import { Sheet } from "./ui/sheet";
 
 function Shape({ filled, attention }: { filled: "full" | "half" | "none"; attention?: boolean }) {
-  useThemeVersion();
   return (
     <View
       style={[
@@ -66,7 +65,6 @@ function accountStatusLabel(
 }
 
 export function StatusStrip({ compact = false }: { compact?: boolean }) {
-  useThemeVersion();
   const auth = useAuth();
   const realtime = useRealtime();
   const router = useRouter();
@@ -351,7 +349,7 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   strip: {
     flexDirection: "row",
     alignItems: "center",
@@ -370,7 +368,7 @@ const styles = createStyles(() => ({
     width: 6,
     height: 6,
     borderWidth: 1,
-    borderRadius: radius.full,
+    borderRadius: 0.5,
     overflow: "hidden",
   },
   halfFill: {
@@ -404,4 +402,4 @@ const styles = createStyles(() => ({
     justifyContent: "space-between",
     gap: 12,
   },
-}));
+});

@@ -67,7 +67,7 @@ import {
 } from "@/lib/media-picker";
 import { takePickerResult } from "@/lib/media-picker-route";
 import { useI18n } from "@/lib/i18n";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, layout, radius, space } from "@/lib/theme";
+import { colors, layout, radius, space } from "@/lib/theme";
 import type { UploadAsset } from "@/lib/types";
 
 const COLUMNS = 3;
@@ -77,7 +77,6 @@ const HEADER_HEIGHT = 58;
 const ALBUM_LIMIT = 48;
 
 export default function DeviceGalleryScreen() {
-  useThemeVersion();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { t } = useI18n();
@@ -448,11 +447,11 @@ export default function DeviceGalleryScreen() {
             {item.kind === "video" ? (
               <>
                 <View style={styles.playGlyph} pointerEvents="none">
-                  <Icon name="play" size={12} color={m3Media.ink} />
+                  <Icon name="play" size={12} color="#FFFFFF" />
                 </View>
                 {item.durationLabel ? (
                   <View style={styles.durationChip} pointerEvents="none">
-                    <AppText variant="micro" color={m3Media.ink}>
+                    <AppText variant="micro" color="#FFFFFF">
                       {item.durationLabel}
                     </AppText>
                   </View>
@@ -692,7 +691,7 @@ export default function DeviceGalleryScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.sunk },
   header: {
     position: "absolute",
@@ -743,7 +742,7 @@ const styles = createStyles(() => ({
     minWidth: 22,
     height: 22,
     paddingHorizontal: 5,
-    borderRadius: radius.small,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.accent,
@@ -754,10 +753,10 @@ const styles = createStyles(() => ({
     right: 6,
     width: 19,
     height: 19,
-    borderRadius: radius.small,
+    borderRadius: 10,
     borderWidth: 1.5,
-    borderColor: withAlpha(m3Media.ink, 0.75),
-    backgroundColor: withAlpha(m3Media.scrim, 0.25),
+    borderColor: "rgba(255,255,255,0.75)",
+    backgroundColor: "rgba(0,0,0,0.25)",
   },
   playGlyph: {
     position: "absolute",
@@ -765,10 +764,10 @@ const styles = createStyles(() => ({
     left: 5,
     width: 22,
     height: 22,
-    borderRadius: radius.small,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.42),
+    backgroundColor: "rgba(0,0,0,0.42)",
   },
   durationChip: {
     position: "absolute",
@@ -777,7 +776,7 @@ const styles = createStyles(() => ({
     paddingHorizontal: 5,
     paddingVertical: 2,
     borderRadius: radius.pill,
-    backgroundColor: withAlpha(m3Media.scrim, 0.55),
+    backgroundColor: "rgba(0,0,0,0.55)",
   },
   hint: { position: "absolute", left: 12, right: 12 },
   errorBar: { position: "absolute", left: 12, right: 12 },
@@ -795,4 +794,4 @@ const styles = createStyles(() => ({
     bottom: 0,
   },
   stateActions: { paddingLeft: 28, paddingTop: 4 },
-}));
+});

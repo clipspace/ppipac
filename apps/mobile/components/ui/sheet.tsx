@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import {
   useCallback,
   useEffect,
@@ -26,15 +25,14 @@ import Animated, {
   runOnJS,
   useAnimatedScrollHandler,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
-  withDelay,
+  withSpring,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { motion } from "@/lib/motion";
-import { m3MotionPatterns, m3Durations } from "@/lib/m3-motion";
-import { m3Layout, m3Shape, m3State } from "@/lib/m3";
 import { useI18n } from "@/lib/i18n";
 import { tapLight } from "@/lib/haptics";
 import {
@@ -44,7 +42,7 @@ import {
   rubberBand,
   snapPixelHeights,
 } from "@/lib/sheet-snap";
-import { createStyles, useThemeVersion, colors, withAlpha } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { KeyboardAvoider } from "./keyboard-avoiding";
 
 /** Release thresholds for dismissing a non-snapping sheet by dragging down. */
@@ -52,7 +50,7 @@ const DISMISS_DISTANCE = 96;
 const DISMISS_VELOCITY = 900;
 
 /** Horizontal padding of the sheet scroll content, shared with nested grids. */
-export const SHEET_CONTENT_PADDING = 16;
+export const SHEET_CONTENT_PADDING = 20;
 
 /**
  * A paper bottom sheet built on Reanimated and Gesture Handler.
@@ -120,7 +118,6 @@ export function Sheet({
    */
   closeInPlace?: boolean;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { height: screenHeight } = useWindowDimensions();
@@ -136,7 +133,6 @@ export function Sheet({
 
   const progress = useSharedValue(0);
   const fade = useSharedValue(0);
-  const contentFade = useSharedValue(0);
   const drag = useSharedValue(0);
   /** How far the panel sits below the fully expanded position, in px. */
   const offset = useSharedValue(0);
@@ -234,40 +230,21 @@ export function Sheet({
           offset.value = maxSnapHeight - initialHeight;
           progress.value = reduced
             ? 1
-            : withTiming(
-                1,
-                {
-                  duration: m3MotionPatterns.bottomSheetEnter.duration,
-                  easing: motion.easing.emphasizedDecelerate,
-                },
-                (finished) => {
-                  if (finished) runOnJS(setSettled)(true);
-                },
-              );
+            : withSpring(1, motion.spring.snap, (finished) => {
+                if (finished) runOnJS(setSettled)(true);
+              });
         } else {
           drag.value = 0;
-          progress.value = reduced
-            ? 1
-            : withTiming(1, {
-                duration: m3MotionPatterns.bottomSheetEnter.duration,
-                easing: motion.easing.emphasizedDecelerate,
-              });
+          progress.value = reduced ? 1 : withSpring(1, motion.spring.snap);
         }
-        // M3 bottom sheet: scrim 0→32% over 300ms standard; content fades in
-        // over the last 150ms. Reduced motion fades in place without slides.
-        fade.value = withTiming(1, {
-          duration: reduced ? m3Durations.short1 : m3MotionPatterns.bottomSheetEnter.scrimDuration,
-          easing: motion.easing.standard,
-        });
-        contentFade.value = reduced
+        // The panel is the only thing with a spring; the backdrop stays on a
+        // timing curve because it animates opacity.
+        fade.value = reduced
           ? 1
-          : withDelay(
-              200,
-              withTiming(1, {
-                duration: m3MotionPatterns.bottomSheetEnter.contentFade,
-                easing: motion.easing.emphasizedDecelerate,
-              }),
-            );
+          : withTiming(1, {
+              duration: motion.duration.base,
+              easing: motion.easing.out,
+            });
       } else if (expandable) {
         // A rotation or the keyboard changed the available height; keep the
         // panel on screen instead of letting a stale offset push it off.
@@ -279,24 +256,10 @@ export function Sheet({
       setSettled(false);
       setContentReady(false);
       tapLight();
-      drag.value = reduced
-        ? 0
-        : withTiming(0, {
-            duration: m3MotionPatterns.bottomSheetExit.duration,
-            easing: motion.easing.emphasizedAccelerate,
-          });
-      contentFade.value = withTiming(0, {
-        duration: reduced ? m3Durations.short1 : m3Durations.short2,
-        easing: motion.easing.emphasizedAccelerate,
-      });
-      fade.value = withTiming(
+      drag.value = reduced ? 0 : withTiming(0, { duration: motion.duration.quick });
+      progress.value = withTiming(
         0,
-        {
-          duration: reduced
-            ? m3Durations.short1
-            : m3MotionPatterns.bottomSheetExit.scrimDuration,
-          easing: motion.easing.standard,
-        },
+        { duration: reduced ? 0 : motion.duration.base },
         (finished) => {
           if (finished) {
             runOnJS(setClosing)(false);
@@ -304,16 +267,10 @@ export function Sheet({
           }
         },
       );
-      progress.value = reduced
-        ? 0
-        : withTiming(0, {
-            duration: m3MotionPatterns.bottomSheetExit.duration,
-            easing: motion.easing.emphasizedAccelerate,
-          });
+      fade.value = withTiming(0, { duration: reduced ? 0 : motion.duration.quick });
     }
   }, [
     closing,
-    contentFade,
     drag,
     expandable,
     fade,
@@ -330,11 +287,7 @@ export function Sheet({
   ]);
 
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: fade.value * m3State.scrim,
-  }));
-
-  const contentOpacityStyle = useAnimatedStyle(() => ({
-    opacity: contentFade.value,
+    opacity: fade.value * 0.34,
   }));
 
   const panelStyle = useAnimatedStyle(() => {
@@ -440,10 +393,7 @@ export function Sheet({
               if (closeInPlace) {
                 offset.value = reduced
                   ? dragStart.value
-                  : withTiming(dragStart.value, {
-                      duration: m3MotionPatterns.bottomSheetExit.settleDuration,
-                      easing: motion.easing.emphasized,
-                    });
+                  : withSpring(dragStart.value, motion.spring.snap);
               }
               return;
             }
@@ -453,12 +403,9 @@ export function Sheet({
               offset.value = targetOffset;
               runOnJS(setRestIndex)(target);
             } else {
-              offset.value = withTiming(
+              offset.value = withSpring(
                 targetOffset,
-                {
-                  duration: m3MotionPatterns.bottomSheetExit.settleDuration,
-                  easing: motion.easing.emphasized,
-                },
+                motion.spring.snap,
                 (finished) => {
                   if (finished) runOnJS(setRestIndex)(target);
                 },
@@ -472,20 +419,10 @@ export function Sheet({
           ) {
             runOnJS(callClose)();
             if (closeInPlace) {
-              drag.value = reduced
-                ? 0
-                : withTiming(0, {
-                    duration: m3MotionPatterns.bottomSheetExit.settleDuration,
-                    easing: motion.easing.emphasized,
-                  });
+              drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
             }
           } else {
-            drag.value = reduced
-              ? 0
-              : withTiming(0, {
-                  duration: m3MotionPatterns.bottomSheetExit.settleDuration,
-                  easing: motion.easing.emphasized,
-                });
+            drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
           }
         }),
     [
@@ -561,7 +498,7 @@ export function Sheet({
       )}
       <GestureDetector gesture={scrollGesture}>
         <Animated.ScrollView
-          style={[expandable ? styles.scroll : undefined, contentOpacityStyle]}
+          style={expandable ? styles.scroll : undefined}
           contentContainerStyle={[
             styles.content,
             {
@@ -649,7 +586,7 @@ export function Sheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: {
     flex: 1,
     justifyContent: "flex-end",
@@ -665,7 +602,7 @@ const styles = createStyles(() => ({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: colors.scrim,
+    backgroundColor: colors.ink,
   },
   backdropPress: {
     position: "absolute",
@@ -677,37 +614,30 @@ const styles = createStyles(() => ({
   panel: {
     // Let the sheet shrink when the keyboard takes part of the screen.
     flexShrink: 1,
-    alignSelf: "center",
-    width: "100%",
-    maxWidth: m3Layout.sheetMaxWidth,
-    backgroundColor: colors.surfaceContainerLow,
-    borderTopLeftRadius: m3Shape.extraLarge,
-    borderTopRightRadius: m3Shape.extraLarge,
-    borderBottomLeftRadius: m3Shape.none,
-    borderBottomRightRadius: m3Shape.none,
-    paddingTop: 0,
-    shadowColor: colors.shadow,
-    shadowOpacity: 0.3,
-    shadowRadius: 3,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 1,
+    backgroundColor: colors.paper,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    paddingTop: 6,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: -6 },
+    elevation: 12,
   },
   dragArea: {
-    minHeight: 44,
+    minHeight: 18,
     justifyContent: "center",
     alignItems: "center",
-    paddingTop: 18,
-    paddingBottom: 6,
+    paddingBottom: 8,
   },
   handle: {
-    width: m3Layout.sheetHandleWidth,
-    height: m3Layout.sheetHandleHeight,
-    borderRadius: m3Shape.full,
-    backgroundColor: withAlpha(String(colors.onSurfaceVariant), 0.4),
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.rule,
   },
   content: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
+    paddingHorizontal: SHEET_CONTENT_PADDING,
     gap: 16,
   },
   // At a snap height the panel has a fixed height, so the scroll area must
@@ -717,12 +647,12 @@ const styles = createStyles(() => ({
     flexShrink: 1,
   },
   header: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingBottom: 4,
   },
   footer: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingTop: 12,
     gap: 10,
   },
-}));
+});

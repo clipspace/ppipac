@@ -27,7 +27,7 @@ import { type SharedValue } from "react-native-reanimated";
 import { useEvent, useEventListener } from "expo";
 import { useIsFocused } from "expo-router";
 
-import { radius, m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import { useI18n } from "@/lib/i18n";
 import { type ViewerDirection } from "@/lib/media-viewer-queue";
 import {
@@ -118,7 +118,6 @@ export interface FullscreenVideoProps {
 }
 
 export function FullscreenVideo(props: FullscreenVideoProps) {
-  useThemeVersion();
   const { t } = useI18n();
   if (!videoModule) {
     return (
@@ -172,7 +171,6 @@ function FullscreenVideoBody({
   swipeHasNext = false,
   onSwipe,
 }: FullscreenVideoProps & { module: VideoModule }) {
-  useThemeVersion();
   const { t } = useI18n();
   const player = module.useVideoPlayer(uri, (instance) => {
     instance.loop = false;
@@ -574,7 +572,7 @@ function FullscreenVideoBody({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { flex: 1, alignSelf: "stretch", backgroundColor: colors.sunk },
   fallback: {
     flex: 1,
@@ -602,7 +600,7 @@ const styles = createStyles(() => ({
     justifyContent: "center",
     gap: 8,
     paddingHorizontal: 24,
-    backgroundColor: withAlpha(m3Media.scrim, 0.48),
+    backgroundColor: "rgba(0,0,0,0.48)",
   },
   failureBody: {
     alignItems: "center",
@@ -620,7 +618,7 @@ const styles = createStyles(() => ({
   playBadge: {
     width: 56,
     height: 56,
-    borderRadius: radius.full,
+    borderRadius: 28,
     backgroundColor: colors.tintSolid,
     alignItems: "center",
     justifyContent: "center",
@@ -634,8 +632,8 @@ const styles = createStyles(() => ({
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 4,
-    borderRadius: radius.medium,
-    backgroundColor: withAlpha(m3Media.scrim, 0.6),
+    borderRadius: 12,
+    backgroundColor: "rgba(0,0,0,0.6)",
   },
   controlButton: {
     width: 32,
@@ -648,4 +646,4 @@ const styles = createStyles(() => ({
     fontVariant: ["tabular-nums"],
     fontSize: 12,
   },
-}));
+});

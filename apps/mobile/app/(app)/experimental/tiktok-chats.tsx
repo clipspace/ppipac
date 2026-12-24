@@ -25,7 +25,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, radius, space } from "@/lib/theme";
+import { colors, radius, space } from "@/lib/theme";
 import {
   classifyTikTokNavigation,
   TIKTOK_BANNER_KEYS as K,
@@ -63,7 +63,6 @@ const WebView = loadWebView();
 const ORIGIN_WHITELIST = tiktokOriginWhitelist();
 
 export default function ExperimentalTikTokChatsScreen() {
-  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const webRef = useRef<WebViewHandle | null>(null);
@@ -291,7 +290,7 @@ export default function ExperimentalTikTokChatsScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -355,4 +354,4 @@ const styles = createStyles(() => ({
     justifyContent: "center",
     paddingHorizontal: 4,
   },
-}));
+});

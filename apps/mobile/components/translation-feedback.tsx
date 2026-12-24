@@ -13,7 +13,7 @@ import {
   useI18n,
   type TranslationKey,
 } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 const APP_VERSION = Constants.expoConfig?.version ?? "0.1.0";
 
@@ -26,7 +26,6 @@ export function TranslationFeedback({
 }: {
   translationKey?: TranslationKey;
 }) {
-  useThemeVersion();
   const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState<string>(translationKey);
@@ -106,7 +105,7 @@ export function TranslationFeedback({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   body: { gap: 14, paddingHorizontal: 20 },
   block: { gap: 4 },
   current: {
@@ -116,4 +115,4 @@ const styles = createStyles(() => ({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-}));
+});

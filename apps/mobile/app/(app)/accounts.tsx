@@ -99,7 +99,7 @@ import {
 } from "@/lib/slack-session";
 import { useRealtime } from "@/lib/realtime";
 import { isSmsEnabled } from "@/lib/sms";
-import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import {
   removeAccountCache,
@@ -110,7 +110,6 @@ import {
 import type { BridgeAccount, CredentialField, Source } from "@/lib/types";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
-  useThemeVersion();
   return (
     <View style={styles.section}>
       <AppText variant="label">{title}</AppText>
@@ -127,7 +126,6 @@ function statusTone(status: BridgeAccount["status"]): string {
 }
 
 export default function AccountsScreen() {
-  useThemeVersion();
   const router = useRouter();
   const dialog = useDialog();
   const params = useLocalSearchParams<{ source?: string }>();
@@ -1812,7 +1810,6 @@ function CredentialInput({
   onChange: (value: string) => void;
   editable: boolean;
 }) {
-  useThemeVersion();
   const secure = field.type === "password";
   return (
     <Field
@@ -1831,7 +1828,7 @@ function CredentialInput({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -1856,7 +1853,7 @@ const styles = createStyles(() => ({
   accountTop: { flexDirection: "row", alignItems: "flex-start", gap: 9 },
   accountBody: { flex: 1, gap: 2 },
   accountName: { fontFamily: fonts.uiMedium },
-  dot: { width: 7, height: 7, borderRadius: radius.extraSmall, marginTop: 5 },
+  dot: { width: 7, height: 7, borderRadius: 4, marginTop: 5 },
   actions: { flexDirection: "row", gap: 18, alignItems: "center" },
   form: { gap: 16, paddingTop: 6 },
   fieldGroup: { gap: 12 },
@@ -1869,7 +1866,7 @@ const styles = createStyles(() => ({
     gap: 12,
     paddingVertical: 12,
     paddingHorizontal: 12,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
     backgroundColor: colors.raised,
@@ -1892,4 +1889,4 @@ const styles = createStyles(() => ({
   },
   addAppCopy: { flex: 1, gap: 2 },
   addAppTitle: { fontFamily: fonts.uiMedium },
-}));
+});

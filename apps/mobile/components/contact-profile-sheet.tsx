@@ -8,7 +8,7 @@ import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 import { senderProfile } from "@/lib/sender-label";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
@@ -73,7 +73,6 @@ export function ContactProfileSheet({
   contacts: readonly Contact[];
   onClose: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   // The Sheet animates out after `sender` is cleared, so the last person stays
   // on screen for that frame instead of flashing a placeholder.
@@ -198,7 +197,7 @@ export function ContactProfileSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   content: { gap: 12 },
   topBar: { flexDirection: "row", alignItems: "center" },
   identity: { alignItems: "center", gap: 5, paddingTop: 2 },
@@ -221,4 +220,4 @@ const styles = createStyles(() => ({
     paddingVertical: 8,
   },
   note: { paddingTop: 2 },
-}));
+});

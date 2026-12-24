@@ -1,13 +1,12 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
-import { motion } from "@/lib/motion";
-import { m3Durations } from "@/lib/m3-motion";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { StyleSheet, type LayoutChangeEvent } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
+  Easing,
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
@@ -38,9 +37,10 @@ import type { ChatRow } from "@/lib/types";
  * (`swipeCommitMs`), so a flick keeps its speed instead of easing in from a
  * standstill. Matches the app's out-going easing curve.
  */
-const COMMIT_EASING = motion.easing.emphasized;
-const SETTLE_EASING = motion.easing.standard;
-const SETTLE_MS = m3Durations.short3;
+const COMMIT_EASING = Easing.bezier(0.2, 0, 0.2, 1);
+/** Release-back-to-zero timing, matching yotim's 150 ms standard curve. */
+const SETTLE_EASING = Easing.bezier(0.4, 0, 0.2, 1);
+const SETTLE_MS = 150;
 
 /**
  * The dock destination's route: primary tabs navigate straight there with a

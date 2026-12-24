@@ -2,9 +2,12 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
+import { YORD_DARK, YORD_LIGHT } from "./yord";
+
 /**
- * Native window, splash and adaptive icon paint before JS boots; they use the
- * M3 baseline light/dark surface tokens per docs/M3-DESIGN.md.
+ * The native window, splash and adaptive icon paint before JS boots, so they
+ * cannot read the appearance store. Keep them on YORD's canvas tokens instead
+ * of the old ppipac graphite neutral ground.
  */
 const mobileRoot = decodeURIComponent(new URL("../", import.meta.url).pathname);
 
@@ -16,7 +19,6 @@ interface SplashConfig {
 const app = JSON.parse(readFileSync(`${mobileRoot}app.json`, "utf8")) as {
   expo: {
     backgroundColor: string;
-    userInterfaceStyle: string;
     android: { adaptiveIcon: { backgroundColor: string } };
     plugins: unknown[];
   };
@@ -36,53 +38,31 @@ function splashConfig(): SplashConfig | undefined {
   return undefined;
 }
 
-describe("native M3 baseline colors", () => {
-  it("uses M3 baseline light/dark surfaces for window, icon and splash", () => {
+describe("native YORD colors", () => {
+  it("uses YORD canvases for the root window, adaptive icon and splash", () => {
     const splash = splashConfig();
     expect(splash).toBeDefined();
-    expect(app.expo.backgroundColor).toBe("#FEF7FF");
-    expect(app.expo.android.adaptiveIcon.backgroundColor).toBe("#141218");
-    expect(splash?.backgroundColor).toBe("#FEF7FF");
-    expect(splash?.dark?.backgroundColor).toBe("#141218");
+    expect(app.expo.backgroundColor).toBe(YORD_DARK.canvas);
+    expect(app.expo.android.adaptiveIcon.backgroundColor).toBe(YORD_DARK.canvas);
+    expect(splash?.backgroundColor).toBe(YORD_LIGHT.canvas);
+    expect(splash?.dark?.backgroundColor).toBe(YORD_DARK.canvas);
   });
 
-  it("follows the OS color scheme automatically", () => {
-    expect(app.expo.userInterfaceStyle).toBe("automatic");
-  });
-
-  it("does not ship brand fonts or the expo-font plugin", () => {
+  it("does not keep the old ppipac native palette", () => {
     const config = JSON.stringify(app.expo);
-    expect(config).not.toMatch(/YORD|#f5f4f5|#000000|#ec2555/i);
-    expect(app.expo.plugins).not.toContain("expo-font");
-    const pkg = JSON.parse(
-      readFileSync(`${mobileRoot}package.json`, "utf8"),
-    ) as { dependencies: Record<string, string> };
-    expect(
-      Object.keys(pkg.dependencies).filter((name) =>
-        name.startsWith("@expo-google-fonts/"),
-      ),
-    ).toEqual([]);
+    expect(config).not.toMatch(/#141312/i);
+    expect(config).not.toMatch(/#f1f1f1/i);
   });
 
-  it("keeps the Android icon sync script on M3 surfaces", () => {
+  it("keeps the Android icon sync script on the same YORD canvases", () => {
     const script = readFileSync(
       `${mobileRoot}scripts/sync-android-icons.mjs`,
       "utf8",
     );
-    expect(script).toContain('const M3_LIGHT_SURFACE = "#FEF7FF";');
-    expect(script).toContain('const M3_DARK_SURFACE = "#141218";');
-    expect(script).not.toMatch(/YORD|c9a227|ec2555/i);
-  });
-
-  it("uses M3 primary for notification light colors", () => {
-    const push = readFileSync(`${mobileRoot}lib/push.ts`, "utf8");
-    expect(push).toContain("lightColor: m3Colors.light.primary");
-    expect(push).not.toMatch(/#C9A227|#6750A4/);
-    const kt = readFileSync(
-      `${mobileRoot}modules/notification-reply/android/src/main/java/dev/ppipac/mobile/notifications/ReplyConfirmation.kt`,
-      "utf8",
+    expect(script).toContain(`const YORD_DARK_CANVAS = "${YORD_DARK.canvas}";`);
+    expect(script).toContain(
+      `const YORD_LIGHT_CANVAS = "${YORD_LIGHT.canvas}";`,
     );
-    expect(kt).toContain("0xFF6750A4");
-    expect(kt).not.toContain("0xFFC9A227");
+    expect(script).not.toMatch(/#141312|#f1f1f1/i);
   });
 });

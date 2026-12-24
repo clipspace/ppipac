@@ -55,7 +55,7 @@ import {
   type SlackWebSession,
 } from "@/lib/slack-session";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 
 type WebViewHandle = {
   injectJavaScript: (script: string) => void;
@@ -196,7 +196,6 @@ export function SlackLoginSheet({
   ) => Promise<SlackConnectOutcome | void> | SlackConnectOutcome | void;
   onFallback: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const [phase, setPhase] = useState<SlackLoginPhase>("workspace");
@@ -891,7 +890,7 @@ export function SlackLoginSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor: colors.paper,
@@ -965,10 +964,10 @@ const styles = createStyles(() => ({
   confirmBadge: {
     width: 44,
     height: 44,
-    borderRadius: radius.full,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.signal,
   },
   confirmCopy: { gap: 4 },
-}));
+});

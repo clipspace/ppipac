@@ -3,14 +3,13 @@ import { useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
 
 import { useI18n, type Locale } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Sheet } from "./ui/sheet";
 
 /** A compact, wrapping language list that fits the settings column. */
-export function LanguagePicker() {
-  useThemeVersion();  const { locale, setLocale, locales, t } = useI18n();
+export function LanguagePicker() {  const { locale, setLocale, locales, t } = useI18n();
 
   return (
     <View
@@ -50,7 +49,6 @@ export function LanguagePicker() {
 
 /** Compact trigger for auth screens: opens the same list in a sheet. */
 export function LanguageSwitcher() {
-  useThemeVersion();
   const { locale, locales, t } = useI18n();
   const [open, setOpen] = useState(false);
   const current = locales.find((entry) => entry.code === locale);
@@ -75,7 +73,6 @@ export function LanguageSwitcher() {
 
 /** The repo link exists so a native speaker can open a prefilled issue. */
 export function GitHubLink({ url, label }: { url: string; label: string }) {
-  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="link"
@@ -91,7 +88,7 @@ export function GitHubLink({ url, label }: { url: string; label: string }) {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -112,4 +109,4 @@ const styles = createStyles(() => ({
   },
   pressed: { opacity: 0.7 },
   sheetBody: { gap: 14, paddingHorizontal: 20 },
-}));
+});

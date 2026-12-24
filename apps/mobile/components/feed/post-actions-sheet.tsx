@@ -7,7 +7,7 @@ import { Rule } from "@/components/ui/rule";
 import { Sheet } from "@/components/ui/sheet";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, fonts, radius, space } from "@/lib/theme";
+import { colors, fonts, radius, space } from "@/lib/theme";
 
 export interface PostActionItem {
   key: string;
@@ -39,7 +39,6 @@ export function PostActionsSheet({
   onClose: () => void;
   onClosed?: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   return (
     <Sheet
@@ -129,7 +128,7 @@ export function PostActionsSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   content: { gap: space.xs },
   header: {
     flexDirection: "row",
@@ -159,4 +158,4 @@ const styles = createStyles(() => ({
   },
   actionGlyphDanger: { backgroundColor: colors.wash },
   actionCopy: { flex: 1, gap: 2, minWidth: 0 },
-}));
+});

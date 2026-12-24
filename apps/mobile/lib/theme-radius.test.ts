@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
+/**
+ * `theme.ts` reads the palette file and the OS scheme at module load, so the
+ * native modules are faked just enough to import the ladder in a node test.
+ */
 vi.mock("expo-file-system", () => ({
   Paths: { document: "/documents" },
   File: class {
@@ -14,53 +18,37 @@ vi.mock("expo-file-system", () => ({
 }));
 
 vi.mock("react-native", () => ({
-  Appearance: {
-    getColorScheme: () => "dark",
-    addChangeListener: () => ({ remove: () => {} }),
-  },
-  Platform: { select: (values: Record<string, string>) => values.default },
+  Appearance: { getColorScheme: () => "dark" },
   StyleSheet: {
     create: <T,>(styles: T) => styles,
     hairlineWidth: 1,
   },
 }));
 
-import { m3Shape } from "./m3";
-import { radius, colors } from "./theme";
+import { radius } from "./theme";
 
-describe("theme shape facade", () => {
-  it("uses the M3 shape ladder", () => {
-    expect(m3Shape).toMatchObject({
+describe("radius ladder", () => {
+  it("maps the steps: planes 0, marks 6, controls and cards 12, sheets 16, pills full", () => {
+    expect(radius).toEqual({
       none: 0,
-      extraSmall: 4,
-      small: 8,
-      medium: 12,
-      large: 16,
-      extraLarge: 28,
-      full: 9999,
+      compact: 6,
+      control: 12,
+      card: 12,
+      sheet: 16,
+      pill: 999,
     });
-    expect(radius.none).toBe(0);
-    expect(radius.extraSmall).toBe(4);
-    expect(radius.small).toBe(8);
-    expect(radius.medium).toBe(12);
-    expect(radius.large).toBe(16);
-    expect(radius.extraLarge).toBe(28);
-    expect(radius.full).toBe(9999);
-    expect(radius.card).toBe(12);
-    expect(radius.sheet).toBe(28);
-    expect(radius.pill).toBe(9999);
   });
 
-  it("maps legacy aliases and canonical M3 roles to baseline colors", () => {
-    expect(colors.primary).toBe("#D0BCFF");
-    expect(colors.onSurface).toBe("#E6E0E9");
-    expect(colors.ink).toBe("#E6E0E9");
-    expect(colors.paper).toBe("#141218");
-    expect(colors.moss).toBe("#CAC4D0");
-    expect(colors.signal).toBe("#D0BCFF");
-    expect(colors.danger).toBe("#F2B8B5");
-    expect(colors.rule).toBe("#49454F");
-    expect(colors.bubbleIn).toBe("#2B2930");
-    expect(colors.bubbleOut).toBe("#4F378B");
+  it("leaves no interactive step square", () => {
+    const steps = [
+      radius.compact,
+      radius.control,
+      radius.card,
+      radius.sheet,
+      radius.pill,
+    ];
+    for (const step of steps) {
+      expect(step).toBeGreaterThan(radius.none);
+    }
   });
 });

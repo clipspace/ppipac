@@ -13,10 +13,9 @@ import { Rule } from "@/components/ui/rule";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 export default function RegisterScreen() {
-  useThemeVersion();
   const auth = useAuth();
   const { t } = useI18n();
   const router = useRouter();
@@ -168,11 +167,11 @@ export default function RegisterScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   inline: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   modeBlock: { gap: 10, marginTop: 4 },
   modeTitle: { marginTop: 4 },
   strength: { flexDirection: "row", alignItems: "center", gap: 10 },
   meter: { flexDirection: "row", gap: 3, flex: 1 },
   meterPart: { flex: 1, height: 4 },
-}));
+});

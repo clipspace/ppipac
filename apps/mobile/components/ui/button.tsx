@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -9,47 +9,29 @@ import {
   type ViewStyle,
 } from "react-native";
 
-import { createStyles, colors, layout, m3Layout, m3Shape, m3State, useThemeVersion, withAlpha } from "@/lib/theme";
+import { colors, fonts, layout, radius } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
 import { PressableScale } from "./pressable-scale";
 
-export type ButtonVariant =
-  | "solid"
-  | "signal"
-  | "outline"
-  | "quiet"
-  | "danger"
-  | "filled"
-  | "tonal"
-  | "outlined"
-  | "text"
-  | "elevated";
+export type ButtonVariant = "solid" | "signal" | "outline" | "quiet" | "danger";
 
-type CanonicalButton = "filled" | "tonal" | "outlined" | "text" | "elevated" | "filledError";
+const fills: Record<ButtonVariant, { backgroundColor: string; borderColor: string }> = {
+  solid: { backgroundColor: colors.ink, borderColor: colors.ink },
+  signal: { backgroundColor: colors.signal, borderColor: colors.signal },
+  outline: { backgroundColor: colors.transparent, borderColor: colors.edge },
+  quiet: { backgroundColor: colors.transparent, borderColor: colors.transparent },
+  danger: { backgroundColor: colors.transparent, borderColor: colors.danger },
+};
 
-function canonicalVariant(variant: ButtonVariant): CanonicalButton {
-  switch (variant) {
-    case "tonal":
-      return "tonal";
-    case "outline":
-    case "outlined":
-      return "outlined";
-    case "quiet":
-    case "text":
-      return "text";
-    case "elevated":
-      return "elevated";
-    case "danger":
-      return "filledError";
-    case "solid":
-    case "signal":
-    case "filled":
-    default:
-      return "filled";
-  }
-}
+const labels: Record<ButtonVariant, string> = {
+  solid: colors.paper,
+  signal: colors.paper,
+  outline: colors.ink,
+  quiet: colors.ink,
+  danger: colors.danger,
+};
 
 interface ButtonProps extends PressableProps {
   variant?: ButtonVariant;
@@ -61,14 +43,8 @@ interface ButtonProps extends PressableProps {
   style?: StyleProp<ViewStyle>;
 }
 
-/**
- * M3 button (filled / tonal / outlined / text / elevated), 40 dp high with a
- * full pill radius, labelLarge label, state layer + Android ripple. Legacy
- * variant names (`solid`, `signal`, `outline`, `quiet`, `danger`) map onto
- * the canonical M3 variants.
- */
 export function Button({
-  variant = "filled",
+  variant = "solid",
   size = "md",
   icon,
   iconRight,
@@ -78,45 +54,11 @@ export function Button({
   style,
   ...rest
 }: ButtonProps) {
-  useThemeVersion();
-  const [pressed, setPressed] = useState(false);
-  const kind = canonicalVariant(variant);
-  const palette = {
-    filled: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
-      color: colors.onPrimary,
-    },
-    tonal: {
-      backgroundColor: colors.secondaryContainer,
-      borderColor: colors.secondaryContainer,
-      color: colors.onSecondaryContainer,
-    },
-    outlined: {
-      backgroundColor: "transparent",
-      borderColor: colors.outline,
-      color: colors.primary,
-    },
-    text: {
-      backgroundColor: "transparent",
-      borderColor: "transparent",
-      color: colors.primary,
-    },
-    elevated: {
-      backgroundColor: colors.surfaceContainerLow,
-      borderColor: colors.surfaceContainerLow,
-      color: colors.primary,
-    },
-    filledError: {
-      backgroundColor: colors.error,
-      borderColor: colors.error,
-      color: colors.onError,
-    },
-  }[kind];
-  const inactive = Boolean(disabled) || loading;
+  const height = size === "sm" ? layout.touch : 50;
+  const textColor = labels[variant];
   const content =
     typeof children === "string" ? (
-      <AppText variant="button" color={palette.color}>
+      <AppText variant="button" color={textColor}>
         {children}
       </AppText>
     ) : (
@@ -126,71 +68,26 @@ export function Button({
   return (
     <PressableScale
       containerStyle={style}
-      pressedScale={1}
+      pressedScale={0.97}
       accessibilityRole="button"
-      accessibilityState={{ disabled: inactive, busy: loading }}
-      disabled={inactive}
+      accessibilityState={{ disabled: Boolean(disabled) || loading, busy: loading }}
+      disabled={disabled || loading}
       hitSlop={4}
-      android_ripple={{
-        color: withAlpha(String(palette.color), m3State.ripplePressed),
-        borderless: false,
-      }}
       {...rest}
-      onPressIn={(event) => {
-        setPressed(true);
-        rest.onPressIn?.(event);
-      }}
-      onPressOut={(event) => {
-        setPressed(false);
-        rest.onPressOut?.(event);
-      }}
       style={[
         styles.base,
-        {
-          backgroundColor: inactive && kind !== "outlined" && kind !== "text"
-            ? withAlpha(String(colors.onSurface), m3State.disabledContainer)
-            : palette.backgroundColor,
-          borderColor: inactive
-            ? kind === "outlined"
-              ? withAlpha(String(colors.onSurface), m3State.disabledContainer)
-              : palette.borderColor
-            : palette.borderColor,
-          minHeight: m3Layout.buttonHeight,
-          paddingHorizontal: size === "sm" ? 16 : 24,
-        },
-        kind === "elevated" ? styles.elevated : null,
+        fills[variant],
+        { minHeight: height, paddingHorizontal: size === "sm" ? 14 : 18 },
+        disabled ? styles.disabled : null,
       ]}
     >
-      {pressed && !inactive ? (
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            styles.stateLayer,
-            { backgroundColor: withAlpha(String(palette.color), m3State.pressed) },
-          ]}
-        />
-      ) : null}
       {loading ? (
-        <ActivityIndicator size="small" color={inactive ? colors.onSurfaceVariant : palette.color} />
+        <ActivityIndicator size="small" color={textColor} />
       ) : (
         <View style={styles.content}>
-          {icon ? (
-            <Icon name={icon} size={18} color={inactive ? colors.onSurfaceVariant : palette.color} />
-          ) : null}
-          {typeof children === "string" ? (
-            <AppText
-              variant="button"
-              color={inactive ? colors.onSurfaceVariant : palette.color}
-            >
-              {children}
-            </AppText>
-          ) : (
-            content
-          )}
-          {iconRight ? (
-            <Icon name={iconRight} size={18} color={inactive ? colors.onSurfaceVariant : palette.color} />
-          ) : null}
+          {icon ? <Icon name={icon} size={17} color={textColor} /> : null}
+          {content}
+          {iconRight ? <Icon name={iconRight} size={17} color={textColor} /> : null}
         </View>
       )}
     </PressableScale>
@@ -202,108 +99,47 @@ interface IconButtonProps extends PressableProps {
   label: string;
   size?: number;
   color?: string;
-  variant?: "standard" | "filled" | "tonal" | "outlined";
   style?: StyleProp<ViewStyle>;
 }
 
-/** M3 icon button: 40 visual / 48 touch, full-radius state layer. */
 export function IconButton({
   icon,
   label,
-  size = 24,
-  color,
-  variant = "standard",
+  size = 21,
+  color = colors.ink,
   style,
   disabled,
   ...rest
 }: IconButtonProps) {
-  useThemeVersion();
-  const [pressed, setPressed] = useState(false);
-  const inactive = Boolean(disabled);
-  const iconColor =
-    color ??
-    (variant === "filled"
-      ? colors.onPrimary
-      : variant === "tonal"
-        ? colors.onSecondaryContainer
-        : colors.onSurfaceVariant);
-  const background =
-    variant === "filled"
-      ? colors.primary
-      : variant === "tonal"
-        ? colors.secondaryContainer
-        : "transparent";
-  const borderColor = variant === "outlined" ? colors.outline : "transparent";
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled: inactive }}
-      disabled={inactive}
-      android_ripple={{
-        color: withAlpha(
-          String(variant === "filled" ? colors.onPrimary : variant === "tonal" ? colors.onSecondaryContainer : colors.onSurfaceVariant),
-          m3State.ripplePressed,
-        ),
-        borderless: true,
-      }}
+      accessibilityState={{ disabled: Boolean(disabled) }}
+      disabled={disabled}
+      hitSlop={6}
       {...rest}
       onPress={(event) => {
-        if (inactive) return;
-        tapLight();
+        if (!disabled) tapLight();
         rest.onPress?.(event);
       }}
-      onPressIn={(event) => {
-        setPressed(true);
-        rest.onPressIn?.(event);
-      }}
-      onPressOut={(event) => {
-        setPressed(false);
-        rest.onPressOut?.(event);
-      }}
-      style={[styles.iconButton, style]}
+      style={({ pressed }) => [
+        styles.iconButton,
+        pressed ? { opacity: 0.6 } : null,
+        disabled ? { opacity: 0.35 } : null,
+        style,
+      ]}
     >
-      <View
-        style={[
-          styles.iconSurface,
-          {
-            backgroundColor:
-              inactive && variant !== "standard" && variant !== "outlined"
-                ? withAlpha(String(colors.onSurface), m3State.disabledContainer)
-                : background,
-            borderColor:
-              inactive && variant === "outlined"
-                ? withAlpha(String(colors.onSurface), m3State.disabledContainer)
-                : borderColor,
-          },
-        ]}
-      >
-        {pressed && !inactive ? (
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              styles.stateLayer,
-              { backgroundColor: withAlpha(String(iconColor), m3State.pressed) },
-            ]}
-          />
-        ) : null}
-        <Icon
-          name={icon}
-          size={size}
-          color={inactive ? colors.onSurfaceVariant : iconColor}
-        />
-      </View>
+      <Icon name={icon} size={size} color={color} />
     </Pressable>
   );
 }
 
-/** M3 text button: labelLarge primary, 40 high, 12 horizontal padding. */
 export function TextButton({
   children,
   onPress,
   disabled,
-  color,
+  color = colors.ink,
   style,
   accessibilityLabel,
 }: {
@@ -314,91 +150,59 @@ export function TextButton({
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
 }) {
-  useThemeVersion();
-  const [pressed, setPressed] = useState(false);
-  const tint = color ?? colors.primary;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? children}
       accessibilityState={{ disabled: Boolean(disabled) }}
       disabled={disabled}
-      android_ripple={{
-        color: withAlpha(String(tint), m3State.ripplePressed),
-        borderless: false,
-      }}
       onPress={() => {
         if (!disabled) tapLight();
         onPress();
       }}
-      hitSlop={4}
-      onPressIn={() => setPressed(true)}
-      onPressOut={() => setPressed(false)}
-      style={[styles.textButton, style]}
+      hitSlop={8}
+      style={({ pressed }) => [
+        styles.textButton,
+        pressed ? { opacity: 0.6 } : null,
+        disabled ? { opacity: 0.4 } : null,
+        style,
+      ]}
     >
-      {pressed && !disabled ? (
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            styles.textStateLayer,
-            { backgroundColor: withAlpha(String(tint), m3State.pressed) },
-          ]}
-        />
-      ) : null}
-      <AppText variant="button" color={disabled ? colors.onSurfaceVariant : tint}>
+      <AppText
+        style={{ fontFamily: fonts.uiMedium, color }}
+        variant="body"
+      >
         {children}
       </AppText>
     </Pressable>
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   base: {
-    borderRadius: m3Shape.full,
+    borderRadius: radius.control,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
     flexDirection: "row",
-    overflow: "hidden",
   },
-  elevated: {
-    elevation: 1,
-    shadowColor: colors.shadow,
-    shadowOpacity: 0.3,
-    shadowRadius: 2,
-    shadowOffset: { width: 0, height: 1 },
-  },
-  stateLayer: { borderRadius: m3Shape.full },
+  disabled: { opacity: 0.45 },
   content: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    paddingVertical: 8,
+    paddingVertical: 12,
   },
   iconButton: {
     width: layout.touch,
     height: layout.touch,
     alignItems: "center",
     justifyContent: "center",
-  },
-  iconSurface: {
-    width: 40,
-    height: 40,
-    borderRadius: m3Shape.full,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
+    borderRadius: radius.control,
   },
   textButton: {
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderRadius: m3Shape.full,
+    minHeight: layout.touch,
     justifyContent: "center",
-    alignItems: "center",
-    overflow: "hidden",
   },
-  textStateLayer: { borderRadius: m3Shape.full },
-}));
+});

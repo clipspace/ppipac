@@ -21,7 +21,7 @@ import { useI18n } from "@/lib/i18n";
 import { DEFAULT_SERVER_URL, normalizeServerUrl } from "@/lib/settings";
 import { pendingShareNotice } from "@/lib/share-intent";
 import { useShareIntentValue } from "@/lib/share-intent-native";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
 type TestState =
@@ -31,7 +31,6 @@ type TestState =
   | { kind: "error"; message: string };
 
 export default function SetupScreen() {
-  useThemeVersion();
   const auth = useAuth();
   const router = useRouter();
   const { t } = useI18n();
@@ -213,7 +212,7 @@ export default function SetupScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: {
     flexGrow: 1,
@@ -234,4 +233,4 @@ const styles = createStyles(() => ({
   actions: { gap: 10, marginTop: 4 },
   footer: { gap: 8 },
   advanced: { gap: 8, marginTop: 2 },
-}));
+});

@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
@@ -10,7 +9,7 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
-;
+import { useReducedMotion } from "react-native-reanimated";
 import Animated, { FadeIn, ZoomIn } from "react-native-reanimated";
 import QRCode from "react-native-qrcode-svg";
 import type { WhatsAppStatus } from "@ppipac/contracts";
@@ -52,7 +51,7 @@ import {
   type Country,
 } from "@/lib/phone";
 import { readWhatsAppStatusOnce, useRealtime } from "@/lib/realtime";
-import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
 /** No mono face ships with the app; the platform's is enough for 8 digits. */
@@ -72,7 +71,6 @@ function statusWord(status: WhatsAppStatus | null, t: I18nValue["t"]): string {
 }
 
 export default function ConnectScreen() {
-  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const dialog = useDialog();
@@ -807,7 +805,7 @@ export default function ConnectScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -819,7 +817,7 @@ const styles = createStyles(() => ({
   content: { paddingHorizontal: 20, paddingTop: 22, paddingBottom: 32, gap: 20 },
   intro: { gap: 10 },
   statusRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  dot: { width: 8, height: 8, borderRadius: radius.extraSmall, borderWidth: 1 },
+  dot: { width: 8, height: 8, borderRadius: 4, borderWidth: 1 },
   statement: { fontSize: 20, lineHeight: 29 },
   panel: { gap: 14 },
   qrPanel: { alignItems: "center", gap: 16 },
@@ -866,4 +864,4 @@ const styles = createStyles(() => ({
     borderBottomWidth: 1,
     borderBottomColor: colors.edge,
   },
-}));
+});

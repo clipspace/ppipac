@@ -56,7 +56,7 @@ import {
   type EmojiRowItem,
 } from "@/lib/emoji-search";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
 type PickerTarget = "quick" | "emojis";
@@ -73,7 +73,6 @@ const PickerHeaderRow = memo(function PickerHeaderRow({
 }: {
   item: EmojiHeaderItem;
 }) {
-  useThemeVersion();
   return (
     <View style={styles.groupHeader}>
       <AppText variant="micro" color={colors.moss}>
@@ -97,7 +96,6 @@ const PickerCell = memo(function PickerCell({
   size: number;
   onToggle: (entry: EmojiEntry) => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   return (
     <Pressable
@@ -135,7 +133,6 @@ function ChosenChip({
   emoji: string;
   onRemove: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const entry = emojiEntry(emoji);
   return (
@@ -171,7 +168,6 @@ function TargetChip({
   active: boolean;
   onPress: () => void;
 }) {
-  useThemeVersion();
   return (
     <Pressable
       onPress={onPress}
@@ -201,7 +197,6 @@ export function EmojiPaletteEditor({
   visible: boolean;
   onClose: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const dialog = useDialog();
   const saved = useCustomEmojiPalette();
@@ -360,8 +355,8 @@ export function EmojiPaletteEditor({
 
   function confirmRemove() {
     dialog.show({
-      title: t("settings.preferences.customEmojiPaletteDeleteTitle"),
-      message: t("settings.preferences.customEmojiPaletteDeleteBody"),
+      title: t("settings.appearance.customEmojiPaletteDeleteTitle"),
+      message: t("settings.appearance.customEmojiPaletteDeleteBody"),
       actions: [
         { label: t("common.cancel"), cancel: true },
         {
@@ -427,12 +422,12 @@ export function EmojiPaletteEditor({
     <View style={styles.header}>
       <AppText variant="section" style={styles.headerTitle} numberOfLines={1}>
         {pickerTarget
-          ? t("settings.preferences.customEmojiPaletteAdd")
-          : t("settings.preferences.customEmojiPalette")}
+          ? t("settings.appearance.customEmojiPaletteAdd")
+          : t("settings.appearance.customEmojiPalette")}
       </AppText>
       {pickerTarget ? (
         <TextButton onPress={closePicker}>
-          {t("settings.preferences.customEmojiPaletteDone")}
+          {t("settings.appearance.customEmojiPaletteDone")}
         </TextButton>
       ) : null}
     </View>
@@ -450,14 +445,14 @@ export function EmojiPaletteEditor({
         {pickerTarget === null ? (
           <>
             <AppText variant="micro" color={colors.moss}>
-              {t("settings.preferences.customEmojiPaletteBody")}
+              {t("settings.appearance.customEmojiPaletteBody")}
             </AppText>
 
             <View
               style={styles.preview}
               accessible
               accessibilityLabel={t(
-                "settings.preferences.customEmojiPaletteQuick",
+                "settings.appearance.customEmojiPaletteQuick",
               )}
             >
               {draft.quick.length > 0 ? (
@@ -470,7 +465,7 @@ export function EmojiPaletteEditor({
                 ))
               ) : (
                 <AppText variant="micro" color={colors.moss}>
-                  {t("settings.preferences.customEmojiPaletteQuickEmpty")}
+                  {t("settings.appearance.customEmojiPaletteQuickEmpty")}
                 </AppText>
               )}
             </View>
@@ -478,14 +473,14 @@ export function EmojiPaletteEditor({
             <View style={styles.sectionBlock}>
               <View style={styles.sectionHeader}>
                 <AppText variant="body">
-                  {t("settings.preferences.customEmojiPaletteQuick")}
+                  {t("settings.appearance.customEmojiPaletteQuick")}
                 </AppText>
                 <AppText variant="micro" color={colors.moss}>
                   {draft.quick.length}/{MAX_CUSTOM_QUICK_EMOJIS}
                 </AppText>
               </View>
               <AppText variant="micro" color={colors.moss}>
-                {t("settings.preferences.customEmojiPaletteQuickHint", {
+                {t("settings.appearance.customEmojiPaletteQuickHint", {
                   max: MAX_CUSTOM_QUICK_EMOJIS,
                 })}
               </AppText>
@@ -501,21 +496,21 @@ export function EmojiPaletteEditor({
                 </View>
               ) : null}
               <TextButton onPress={() => openPicker("quick")}>
-                {t("settings.preferences.customEmojiPaletteAddQuick")}
+                {t("settings.appearance.customEmojiPaletteAddQuick")}
               </TextButton>
             </View>
 
             <View style={styles.sectionBlock}>
               <View style={styles.sectionHeader}>
                 <AppText variant="body">
-                  {t("settings.preferences.customEmojiPalettePalette")}
+                  {t("settings.appearance.customEmojiPalettePalette")}
                 </AppText>
                 <AppText variant="micro" color={colors.moss}>
                   {draft.emojis.length}/{MAX_CUSTOM_EMOJI_PALETTE}
                 </AppText>
               </View>
               <AppText variant="micro" color={colors.moss}>
-                {t("settings.preferences.customEmojiPalettePaletteHint", {
+                {t("settings.appearance.customEmojiPalettePaletteHint", {
                   max: MAX_CUSTOM_EMOJI_PALETTE,
                 })}
               </AppText>
@@ -531,30 +526,30 @@ export function EmojiPaletteEditor({
                 </View>
               ) : (
                 <AppText variant="micro" color={colors.moss}>
-                  {t("settings.preferences.customEmojiPaletteEmptyHint", {
+                  {t("settings.appearance.customEmojiPaletteEmptyHint", {
                     max: MAX_CUSTOM_EMOJI_PALETTE,
                   })}
                 </AppText>
               )}
               <TextButton onPress={() => openPicker("emojis")}>
-                {t("settings.preferences.customEmojiPaletteAdd")}
+                {t("settings.appearance.customEmojiPaletteAdd")}
               </TextButton>
             </View>
 
             {!canSave ? (
               <AppText variant="micro" color={colors.moss}>
-                {t("settings.preferences.customEmojiPaletteSaveEmpty")}
+                {t("settings.appearance.customEmojiPaletteSaveEmpty")}
               </AppText>
             ) : null}
             <Button variant="signal" onPress={save} disabled={!canSave}>
-              {t("settings.preferences.saveCustomEmojiPalette")}
+              {t("settings.appearance.savePalette")}
             </Button>
             <TextButton onPress={onClose} color={colors.moss}>
               {t("common.cancel")}
             </TextButton>
             {existingSaved ? (
               <TextButton onPress={confirmRemove} color={colors.danger}>
-                {t("settings.preferences.customEmojiPaletteDelete")}
+                {t("settings.appearance.customEmojiPaletteDelete")}
               </TextButton>
             ) : null}
           </>
@@ -562,7 +557,7 @@ export function EmojiPaletteEditor({
           <>
             <View style={styles.targets}>
               <TargetChip
-                label={t("settings.preferences.customEmojiPaletteQuick")}
+                label={t("settings.appearance.customEmojiPaletteQuick")}
                 count={draft.quick.length}
                 max={MAX_CUSTOM_QUICK_EMOJIS}
                 active={pickerTarget === "quick"}
@@ -572,7 +567,7 @@ export function EmojiPaletteEditor({
                 }}
               />
               <TargetChip
-                label={t("settings.preferences.customEmojiPalettePalette")}
+                label={t("settings.appearance.customEmojiPalettePalette")}
                 count={draft.emojis.length}
                 max={MAX_CUSTOM_EMOJI_PALETTE}
                 active={pickerTarget === "emojis"}
@@ -584,10 +579,10 @@ export function EmojiPaletteEditor({
             </View>
             <AppText variant="micro" color={colors.moss}>
               {pickerTarget === "quick"
-                ? t("settings.preferences.customEmojiPaletteQuickHint", {
+                ? t("settings.appearance.customEmojiPaletteQuickHint", {
                     max: MAX_CUSTOM_QUICK_EMOJIS,
                   })
-                : t("settings.preferences.customEmojiPalettePaletteHint", {
+                : t("settings.appearance.customEmojiPalettePaletteHint", {
                     max: MAX_CUSTOM_EMOJI_PALETTE,
                   })}
             </AppText>
@@ -597,7 +592,7 @@ export function EmojiPaletteEditor({
                 color={colors.signal}
                 accessibilityLiveRegion="polite"
               >
-                {t("settings.preferences.customEmojiPaletteLimit")}
+                {t("settings.appearance.customEmojiPaletteLimit")}
               </AppText>
             ) : null}
             <SearchField
@@ -641,7 +636,7 @@ export function EmojiPaletteEditor({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { gap: 14 },
   header: {
     flexDirection: "row",
@@ -749,4 +744,4 @@ const styles = createStyles(() => ({
     gap: 10,
     paddingVertical: 18,
   },
-}));
+});

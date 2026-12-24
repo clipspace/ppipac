@@ -1,17 +1,15 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useEffect } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
-  FadeIn,
   FadeInDown,
-  FadeOut,
   FadeOutUp,
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -21,21 +19,19 @@ import { getActiveChatForNotifications } from "@/lib/push";
 import { formatTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
-import { m3Layout, m3Shape } from "@/lib/m3";
 import {
   noticeAccessibilityLabel,
   noticeMessageLine,
 } from "@/lib/notice-copy";
 import { queryKeys } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
-import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 import { ChatAvatar } from "./chat-avatar";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
 
-const AUTO_DISMISS_MS = m3MotionPatterns.snackbarEnter.autoDismiss;
+const AUTO_DISMISS_MS = 5_000;
 /** Upward travel, or upward velocity, that counts as "dismiss". */
 const SWIPE_DISTANCE = 36;
 const SWIPE_VELOCITY = 500;
@@ -49,7 +45,6 @@ const SWIPE_VELOCITY = 500;
  * message replaces the old banner instead of stacking.
  */
 export function InAppNotice() {
-  useThemeVersion();
   const { t } = useI18n();
   const realtime = useRealtime();
   const router = useRouter();
@@ -95,8 +90,8 @@ export function InAppNotice() {
         dragY.value = reduced
           ? 0
           : withTiming(0, {
-              duration: m3Durations.short3,
-              easing: motion.easing.emphasizedDecelerate,
+              duration: motion.duration.quick,
+              easing: motion.easing.out,
             });
       }
     });
@@ -127,17 +122,13 @@ export function InAppNotice() {
       key={`${notice.chatId}:${notice.at}`}
       entering={
         reduced
-          ? FadeIn.duration(m3Durations.short2)
-          : FadeInDown.duration(m3MotionPatterns.snackbarEnter.duration).easing(
-              motion.easing.emphasizedDecelerate,
-            )
+          ? undefined
+          : FadeInDown.duration(motion.duration.quick).easing(motion.easing.out)
       }
       exiting={
         reduced
-          ? FadeOut.duration(m3Durations.short2)
-          : FadeOutUp.duration(m3MotionPatterns.snackbarExit.duration).easing(
-              motion.easing.emphasizedAccelerate,
-            )
+          ? undefined
+          : FadeOutUp.duration(motion.duration.quick).easing(motion.easing.in)
       }
       style={[styles.wrap, { top: insets.top + 6 }]}
       pointerEvents="box-none"
@@ -156,14 +147,14 @@ export function InAppNotice() {
               <View style={styles.titleRow}>
                 <AppText
                   variant="meta"
-                  color={colors.inverseOnSurface}
+                  color={colors.ink}
                   numberOfLines={1}
                   style={styles.title}
                 >
                   {notice.title}
                 </AppText>
                 {time ? (
-                  <AppText variant="meta" color={colors.inverseOnSurface} style={styles.time}>
+                  <AppText variant="meta" color={colors.muted} style={styles.time}>
                     {time}
                   </AppText>
                 ) : null}
@@ -177,7 +168,7 @@ export function InAppNotice() {
             icon="close"
             label={t("a11y.dismissNotification")}
             size={16}
-            color={colors.inverseOnSurface}
+            color={colors.muted}
             onPress={dismiss}
           />
         </Animated.View>
@@ -186,28 +177,29 @@ export function InAppNotice() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: {
     position: "absolute",
-    left: 16,
-    right: 16,
+    left: 12,
+    right: 12,
     zIndex: 20,
   },
   card: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    minHeight: m3Layout.snackbarMinHeight,
-    backgroundColor: colors.inverseSurface,
-    borderRadius: m3Shape.extraSmall,
-    paddingLeft: 12,
+    backgroundColor: colors.raised,
+    borderWidth: 1,
+    borderColor: colors.edge,
+    borderRadius: radius.card,
+    paddingLeft: 10,
     paddingRight: 4,
-    paddingVertical: 6,
-    shadowColor: colors.shadow,
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
+    paddingVertical: 8,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
   },
   main: {
     flex: 1,
@@ -221,4 +213,4 @@ const styles = createStyles(() => ({
   titleRow: { flexDirection: "row", alignItems: "baseline", gap: 8 },
   title: { flex: 1, fontFamily: fonts.uiSemibold },
   time: { flexShrink: 0 },
-}));
+});

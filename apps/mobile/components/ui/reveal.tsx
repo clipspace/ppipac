@@ -3,14 +3,13 @@ import { useEffect, type ReactNode } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import Animated, {
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withDelay,
   withTiming,
 } from "react-native-reanimated";
-import { useReducedMotion } from "@/lib/reduced-motion";
 
 import { motion } from "@/lib/motion";
-import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
 
 /**
  * A block that arrives once, on mount: a short fade with a few points of lift.
@@ -22,8 +21,8 @@ import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
 export function Reveal({
   children,
   delay = 0,
-  distance = m3MotionPatterns.listItemAppear.travelY,
-  duration = m3MotionPatterns.listItemAppear.duration,
+  distance = 8,
+  duration = motion.duration.entrance,
   style,
 }: {
   children: ReactNode;
@@ -44,18 +43,13 @@ export function Reveal({
     }
     progress.value = withDelay(
       delay,
-      withTiming(1, {
-        duration,
-        easing: motion.easing.standardDecelerate,
-      }),
+      withTiming(1, { duration, easing: motion.easing.out }),
     );
   }, [delay, duration, progress, reduced]);
 
   const animated = useAnimatedStyle(() => ({
     opacity: progress.value,
-    transform: reduced
-      ? []
-      : [{ translateY: (1 - progress.value) * distance }],
+    transform: [{ translateY: (1 - progress.value) * distance }],
   }));
 
   return <Animated.View style={[style, animated]}>{children}</Animated.View>;

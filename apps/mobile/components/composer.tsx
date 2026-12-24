@@ -1,5 +1,3 @@
-import { m3Durations } from "@/lib/m3-motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -19,10 +17,11 @@ import Animated, {
   FadeOut,
   LinearTransition,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withSequence,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import {
   RecordingPresets,
   requestRecordingPermissionsAsync,
@@ -80,6 +79,7 @@ import {
   type ImagePasteStamp,
 } from "@/lib/clipboard-image";
 import {
+  colorForKey,
   formatBytes,
   formatDuration,
   initials,
@@ -104,17 +104,8 @@ import {
   photoBatchRoom,
   SerialTaskQueue,
 } from "@/lib/upload-batch";
-import { m3Media, m3Colors,
-  createStyles,
-  avatarColorsForKey, useThemeVersion,
-  chromeTokens,
-  colors,
-  fonts,
-  radius,
-  variant,
-  withAlpha,
-} from "@/lib/theme";
-import { m3Shape } from "@/lib/m3";
+import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Checkbox } from "./ui/checkbox";
 import { Icon, type IconName } from "./ui/icons";
@@ -131,6 +122,15 @@ import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
 import { useOffline } from "@/lib/use-offline";
 import { usePreferences } from "@/lib/use-preferences";
 
+/**
+ * WhatsApp chrome over the measured tokens. Every other mode resolves to the
+ * tokens it always used, so this is a no-op there.
+ */
+const modeChrome = modeChromeOverrides(appearanceMode.id, scheme);
+const composerSurface = modeChrome.composerSurface ?? chromeTokens.composerColor;
+const composerPlaceholder = modeChrome.composerPlaceholder ?? colors.muted;
+const sendColor = modeChrome.sendColor ?? chromeTokens.sendColor;
+const sendInk = modeChrome.sendInk ?? chromeTokens.sendInk;
 
 interface ComposerProps {
   replyTo: BetaMessage | null;
@@ -269,7 +269,6 @@ function AttachTile({
   onPress: () => void;
   disabled?: boolean;
 }) {
-  useThemeVersion();
   return (
     <Pressable
       onPress={() => {
@@ -326,7 +325,6 @@ export const Composer = memo(function Composer({
   onTextChange,
   initialAssets,
 }: ComposerProps) {
-  useThemeVersion();
   const insets = useSafeAreaInsets();
   /**
    * Non-zero while Android's keyboard is up. The chat screen pads the whole
@@ -553,10 +551,7 @@ export const Composer = memo(function Composer({
     if (reduced) return;
     sendKick.value = 0;
     sendKick.value = withSequence(
-      withTiming(1, {
-        duration: m3Durations.short2,
-        easing: motion.easing.emphasizedAccelerate,
-      }),
+      withTiming(1, { duration: 90, easing: motion.easing.in }),
       withTiming(0, {
         duration: motion.duration.entrance,
         easing: motion.easing.out,
@@ -749,7 +744,7 @@ export const Composer = memo(function Composer({
         <View
           style={[
             styles.mentionAvatar,
-            avatarColorsForKey(suggestion.participant.id),
+            { backgroundColor: colorForKey(suggestion.participant.id) },
           ]}
         >
           <AppText style={styles.mentionAvatarText}>
@@ -1805,7 +1800,7 @@ export const Composer = memo(function Composer({
                   ? t("composer.caption")
                   : t("composer.writeMessage")
             }
-            placeholderTextColor={colors.onSurfaceVariant}
+            placeholderTextColor={composerPlaceholder}
             accessibilityLabel={
               editing ? t("composer.editMessageText") : t("composer.messageText")
             }
@@ -1813,7 +1808,7 @@ export const Composer = memo(function Composer({
             maxLength={8000}
             style={styles.input}
             textAlignVertical="top"
-            selectionColor={colors.primary}
+            selectionColor={colors.accent}
             editable={!uploading && !recording}
             onFocus={() => setImageInputFocused(true)}
             onBlur={() => {
@@ -1901,7 +1896,7 @@ export const Composer = memo(function Composer({
               <Icon
                 name="mic"
                 size={19}
-                color={uploading ? colors.onSurfaceVariant : colors.onPrimary}
+                color={uploading ? colors.muted : sendInk}
               />
             </Pressable>
           </Animated.View>
@@ -1934,7 +1929,7 @@ export const Composer = memo(function Composer({
                 <Icon
                   name={editing ? "check" : "arrowUp"}
                   size={19}
-                  color={!sendDisabled ? colors.onPrimary : colors.onSurfaceVariant}
+                  color={!sendDisabled ? sendInk : colors.muted}
                 />
               )}
             </PressableScale>
@@ -1991,18 +1986,17 @@ export const Composer = memo(function Composer({
 
 /** Gap between mention rows; same 2 px the old list gap gave them. */
 function MentionSeparator() {
-  useThemeVersion();
   return <View style={styles.mentionSeparator} />;
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   /**
    * The bar sits on the thread's own plane: no lighter strip and no hairline
    * above it, because the chrome tokens describe no composer background
    * separate from the wall. The pill is the only lifted surface here.
    */
   root: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.ground,
     paddingTop: 0,
     gap: 4,
   },
@@ -2035,7 +2029,7 @@ const styles = createStyles(() => ({
   addTile: {
     width: 60,
     height: 60,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,
@@ -2046,7 +2040,7 @@ const styles = createStyles(() => ({
   stagedImage: {
     width: 60,
     height: 60,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     backgroundColor: colors.raised,
   },
   stagedRemove: {
@@ -2055,8 +2049,8 @@ const styles = createStyles(() => ({
     right: -6,
     width: 20,
     height: 20,
-    borderRadius: radius.small,
-    backgroundColor: withAlpha(String(colors.scrim), 0.55),
+    borderRadius: 10,
+    backgroundColor: colors.scrim,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2066,7 +2060,7 @@ const styles = createStyles(() => ({
     bottom: 4,
     paddingHorizontal: 5,
     borderRadius: radius.pill,
-    backgroundColor: withAlpha(String(colors.scrim), 0.55),
+    backgroundColor: colors.scrim,
   },
   stagedChip: {
     flexDirection: "row",
@@ -2076,7 +2070,7 @@ const styles = createStyles(() => ({
     maxWidth: 260,
     paddingLeft: 6,
     paddingRight: 2,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     backgroundColor: colors.raised,
   },
   stagedTile: {
@@ -2085,7 +2079,7 @@ const styles = createStyles(() => ({
     borderRadius: radius.control,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.surfaceContainerHighest,
+    backgroundColor: "rgba(255,255,255,0.06)",
   },
   stagedBody: { flex: 1, minWidth: 0, gap: 1 },
   upload: { paddingHorizontal: 20, gap: 4, paddingTop: 4 },
@@ -2099,8 +2093,8 @@ const styles = createStyles(() => ({
   recordingDot: {
     width: 8,
     height: 8,
-    borderRadius: radius.extraSmall,
-    backgroundColor: colors.error,
+    borderRadius: 4,
+    backgroundColor: colors.danger ?? "#e8897d",
   },
   recordingDotPaused: { opacity: 0.35 },
   recordingClock: { fontFamily: fonts.uiMedium, fontVariant: ["tabular-nums"] },
@@ -2108,7 +2102,7 @@ const styles = createStyles(() => ({
   recordingButton: {
     width: 36,
     height: 36,
-    borderRadius: radius.full,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2118,7 +2112,7 @@ const styles = createStyles(() => ({
   attachTile: {
     width: 48,
     height: 48,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.raised,
@@ -2157,7 +2151,7 @@ const styles = createStyles(() => ({
   mentionAvatar: {
     width: 40,
     height: 40,
-    borderRadius: radius.full,
+    borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2193,24 +2187,29 @@ const styles = createStyles(() => ({
     flex: 1,
     flexDirection: "row",
     alignItems: "flex-end",
-    minHeight: 48,
-    borderRadius: m3Shape.extraLarge,
-    backgroundColor: colors.surfaceContainerHigh,
-    paddingStart: 16,
+    minHeight: variant["composer.pillHeight"],
+    // The mode's own capsule radius and input surface; no border (token).
+    borderRadius:
+      variant["composer.shape"] === "box" ? 12 : chromeTokens.composerRadius,
+    backgroundColor: composerSurface,
+    // Logical padding so RTL mirrors: the text keeps its air on the reading
+    // edge and the glyphs stay flush against the pill's trailing edge.
+    paddingStart: 12,
   },
   input: {
     flex: 1,
     minWidth: 0,
-    minHeight: 48,
+    minHeight: variant["composer.pillHeight"],
     maxHeight: 120,
     paddingHorizontal: 0,
-    paddingTop: 12,
-    paddingBottom: 12,
-    color: colors.onSurface,
-    fontFamily: fonts.family,
+    paddingTop:
+      (variant["composer.pillHeight"] - variant["composer.lineHeight"]) / 2,
+    paddingBottom:
+      (variant["composer.pillHeight"] - variant["composer.lineHeight"]) / 2,
+    color: colors.text,
+    fontFamily: fonts.ui,
     fontSize: 16,
-    lineHeight: 24,
-    letterSpacing: 0.5,
+    lineHeight: variant["composer.lineHeight"],
   },
   /**
    * Paperclip and camera inside the pill: a full touch target around a 20 pt
@@ -2218,22 +2217,23 @@ const styles = createStyles(() => ({
    * meant for the text.
    */
   pillGlyph: {
-    width: 48,
-    height: 48,
+    width: variant["composer.actionSize"],
+    height: variant["composer.actionSize"],
     alignItems: "center",
     justifyContent: "center",
   },
-  /** 48×48 circle matching the composer height, per M3 touch target. */
+  /** Same diameter as the pill's single-line height, so the bar reads level. */
   action: {
-    width: 48,
-    height: 48,
-    borderRadius: m3Shape.full,
+    width: variant["composer.actionSize"],
+    height: variant["composer.actionSize"],
+    borderRadius: variant["composer.actionSize"] / 2,
     alignItems: "center",
     justifyContent: "center",
   },
+  /** One round slot; the mic and the send arrow crossfade inside it. */
   actionSlot: {
-    width: 48,
-    height: 48,
+    width: variant["composer.actionSize"],
+    height: variant["composer.actionSize"],
   },
   actionLayer: {
     position: "absolute",
@@ -2245,8 +2245,8 @@ const styles = createStyles(() => ({
     justifyContent: "center",
   },
   /** The active mode's accent, never a hard-coded network green. */
-  actionLive: { backgroundColor: colors.primary },
-  actionIdle: { backgroundColor: colors.surfaceContainerHighest },
+  actionLive: { backgroundColor: sendColor },
+  actionIdle: { backgroundColor: colors.raised },
   onceRow: {
     alignItems: "center",
     minHeight: 40,
@@ -2254,4 +2254,4 @@ const styles = createStyles(() => ({
     paddingRight: 16,
   },
   error: { paddingHorizontal: 20, paddingBottom: 4 },
-}));
+});

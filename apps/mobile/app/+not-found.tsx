@@ -5,14 +5,13 @@ import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { Screen } from "@/components/ui/screen";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, space } from "@/lib/theme";
+import { colors, space } from "@/lib/theme";
 
 /**
  * Unmatched links land here instead of an empty navigator. Like the error
  * boundary, it always paints a way back to the app.
  */
 export default function NotFoundScreen() {
-  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
 
@@ -42,7 +41,7 @@ export default function NotFoundScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: {
     flex: 1,
     paddingHorizontal: 24,
@@ -53,4 +52,4 @@ const styles = createStyles(() => ({
   wordmark: { fontSize: 34, lineHeight: 36, letterSpacing: -1.5 },
   title: { marginTop: 26 },
   message: { marginTop: 10, maxWidth: 340 },
-}));
+});

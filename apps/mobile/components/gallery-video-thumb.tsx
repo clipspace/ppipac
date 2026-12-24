@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { Icon } from "./ui/icons";
 
 /**
@@ -65,7 +65,6 @@ function requestThumbnail(uri: string): Promise<string | null> {
 }
 
 export function GalleryVideoThumb({ uri }: { uri: string }) {
-  useThemeVersion();
   const [thumbnail, setThumbnail] = useState<string | null>(
     () => cache.get(uri) ?? null,
   );
@@ -101,10 +100,10 @@ export function GalleryVideoThumb({ uri }: { uri: string }) {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   fallback: {
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.sunk,
   },
-}));
+});

@@ -28,11 +28,16 @@ import { useCachedData, queryClient, queryKeys } from "@/lib/query";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
+import {
+  chooseChatWallpaper,
+  clearChatWallpaper,
+} from "@/lib/appearance-extras";
+import { pickImages } from "@/lib/media";
 import { api, describeError } from "@/lib/api";
 import { effectiveNotificationLevel } from "@/lib/notification-level";
 import { offlineCopy } from "@/lib/offline";
 import { useOffline } from "@/lib/use-offline";
-import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { useDialog } from "./ui/dialog";
@@ -67,7 +72,6 @@ function ProfileAction({
   onPress: () => void;
   tone?: string;
 }) {
-  useThemeVersion();
   return (
     <Pressable
       onPress={onPress}
@@ -87,7 +91,6 @@ function ProfileAction({
 
 /** A muted line of fact, deliberately quieter than a tappable row. */
 function InfoLine({ children }: { children: ReactNode }) {
-  useThemeVersion();
   return (
     <AppText variant="meta" color={colors.moss}>
       {children}
@@ -113,7 +116,6 @@ function InlineEditor({
   accessibilityLabel: string;
   multiline?: boolean;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   return (
     <View style={styles.editor}>
@@ -162,7 +164,6 @@ export function DetailsSheet({
   /** Open a chat message from the Media tab (jump/scroll to it). */
   onOpenMessage?: (messageId: string) => void;
 }) {
-  useThemeVersion();
   const auth = useAuth();
   const realtime = useRealtime();
   const router = useRouter();
@@ -182,6 +183,8 @@ export function DetailsSheet({
   const [member, setMember] = useState<ChatParticipant | null>(null);
   /** The member whose admin menu is expanded inline, if any. */
   const [memberMenu, setMemberMenu] = useState<string | null>(null);
+  const [wallpaperBusy, setWallpaperBusy] = useState(false);
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null);
   const { offline } = useOffline();
 
   /* ---------------------------------------------------------- group admin */
@@ -227,7 +230,32 @@ export function DetailsSheet({
     setAddOpen(false);
     setAddTarget("");
     setGroupError(null);
+    setWallpaperError(null);
   }, [chat?.id, open]);
+
+  async function pickWallpaper() {
+    if (!chat || wallpaperBusy) return;
+    setWallpaperBusy(true);
+    setWallpaperError(null);
+    try {
+      const [asset] = await pickImages(1);
+      if (!asset) return;
+      const saved = await chooseChatWallpaper(
+        chat.id,
+        asset,
+        local.wallpaper ?? null,
+      );
+      if (!saved) setWallpaperError(t("details.wallpaperSaveFailed"));
+    } catch (cause) {
+      setWallpaperError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t("details.wallpaperPickFailed"),
+      );
+    } finally {
+      setWallpaperBusy(false);
+    }
+  }
 
   const contact = chat
     ? contacts.find(
@@ -948,6 +976,41 @@ export function DetailsSheet({
               )}
             </Section>
 
+            {chat ? (
+              <Section title={t("details.sectionWallpaper")}>
+                <InfoLine>
+                  {local.wallpaper
+                    ? t("details.ownWallpaper")
+                    : t("details.defaultWallpaper")}
+                </InfoLine>
+                <RowList>
+                  <SettingsRow
+                    icon="image"
+                    label={
+                      local.wallpaper
+                        ? t("details.changeImage")
+                        : t("details.chooseImage")
+                    }
+                    onPress={() => void pickWallpaper()}
+                  />
+                  {local.wallpaper ? (
+                    <SettingsRow
+                      icon="close"
+                      label={t("details.useDefault")}
+                      onPress={() =>
+                        void clearChatWallpaper(chat.id, local.wallpaper ?? null)
+                      }
+                    />
+                  ) : null}
+                </RowList>
+                {wallpaperError ? (
+                  <AppText variant="meta" color={colors.danger}>
+                    {wallpaperError}
+                  </AppText>
+                ) : null}
+              </Section>
+            ) : null}
+
             <Section title={t("details.sectionSettings")}>
               <RowList>
                 <SettingsRow
@@ -983,7 +1046,7 @@ export function DetailsSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   content: { gap: 16 },
   topBar: { flexDirection: "row", alignItems: "center", gap: 4 },
   headerTitle: { flex: 1 },
@@ -999,7 +1062,7 @@ const styles = createStyles(() => ({
   actionCircle: {
     width: 52,
     height: 52,
-    borderRadius: radius.full,
+    borderRadius: 26,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.raised,
@@ -1014,7 +1077,7 @@ const styles = createStyles(() => ({
   },
   tab: { paddingTop: 8, paddingBottom: 0, alignItems: "center", gap: 8 },
   tabLabelActive: { fontFamily: fonts.uiSemibold },
-  tabUnderline: { height: 3, alignSelf: "stretch", borderRadius: radius.extraSmall },
+  tabUnderline: { height: 3, alignSelf: "stretch", borderRadius: 2 },
   tabUnderlineActive: { backgroundColor: colors.accent },
   memberList: { gap: 2 },
   memberRow: {
@@ -1063,4 +1126,4 @@ const styles = createStyles(() => ({
     paddingVertical: 8,
   },
   fieldMultiline: { minHeight: 72, textAlignVertical: "top" },
-}));
+});

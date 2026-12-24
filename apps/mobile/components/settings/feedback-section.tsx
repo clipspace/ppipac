@@ -18,7 +18,7 @@ import {
   isFeedbackMessageReady,
 } from "@/lib/feedback-mailto";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 
 function currentPlatformLabel(): string {
   if (Platform.OS === "android") {
@@ -59,7 +59,6 @@ async function openFeedbackMailto(url: string): Promise<boolean> {
 }
 
 export function FeedbackSection() {
-  useThemeVersion();
   const { t } = useI18n();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [message, setMessage] = useState("");
@@ -197,7 +196,7 @@ export function FeedbackSection() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   body: { gap: 7 },
   sheetBody: { gap: 14 },
   messageInput: { minHeight: 120, textAlignVertical: "top" },
@@ -209,4 +208,4 @@ const styles = createStyles(() => ({
     borderColor: colors.rule,
     backgroundColor: colors.raised,
   },
-}));
+});

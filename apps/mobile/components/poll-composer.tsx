@@ -11,7 +11,7 @@ import {
 } from "@/lib/beta";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { pollComposerPresentation } from "@/lib/poll-composer";
-import { createStyles, useThemeVersion, colors, fonts, layout, radius } from "@/lib/theme";
+import { colors, fonts, layout, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Button, IconButton, TextButton } from "./ui/button";
 import { Field } from "./ui/field";
@@ -53,7 +53,6 @@ export function PollComposer({
   onClose,
   onSubmit,
 }: PollComposerProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const [question, setQuestion] = useState("");
   const [options, setOptions] = useState<string[]>(["", ""]);
@@ -300,7 +299,6 @@ function OptionRow({
   autoFocus: boolean;
   editable: boolean;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const [focused, setFocused] = useState(false);
   return (
@@ -352,7 +350,6 @@ function Toggle({
   value: boolean;
   onChange: (value: boolean) => void;
 }) {
-  useThemeVersion();
   return (
     <Pressable
       onPress={() => onChange(!value)}
@@ -369,7 +366,7 @@ function Toggle({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   content: { gap: 16 },
   header: {
     flexDirection: "row",
@@ -422,4 +419,4 @@ const styles = createStyles(() => ({
     borderRadius: radius.pill,
   },
   expiryChipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
-}));
+});

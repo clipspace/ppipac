@@ -10,10 +10,9 @@ import { Rule } from "@/components/ui/rule";
 import { DriveBackupSection } from "@/components/settings/drive-backup-section";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 export function BackupSection() {
-  useThemeVersion();
   const dialog = useDialog();
   const { t } = useI18n();
   const [exporting, setExporting] = useState(false);
@@ -87,6 +86,6 @@ export function BackupSection() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   body: { gap: 7 },
-}));
+});

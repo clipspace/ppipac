@@ -7,7 +7,6 @@ import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
 import { NOTIFICATION_ACTIONS } from "./notification-actions";
-import { m3Colors } from "./m3";
 import { shouldNotifyUpdate, updateNoticeBody } from "./update-notice";
 
 const TOKEN_KEY = "ppipac.push.token";
@@ -93,7 +92,7 @@ export async function registerPushToken(): Promise<void> {
       // No `sound`: omitting it keeps the system default notification sound.
       // `sound: null` would make the channel silent.
       vibrationPattern: [0, 180, 120, 180],
-      lightColor: m3Colors.light.primary,
+      lightColor: "#C9A227",
     });
     // The old channels cannot be changed in place; drop them so Settings shows
     // one message channel with the normal system sound.
@@ -278,7 +277,7 @@ async function postUpdateNotice(
       sound: null,
       enableVibrate: false,
       vibrationPattern: null,
-      lightColor: m3Colors.light.primary,
+      lightColor: "#C9A227",
     });
     await Notifications.scheduleNotificationAsync({
       content: {

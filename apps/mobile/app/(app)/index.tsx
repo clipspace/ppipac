@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -14,13 +13,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddAppsLauncher } from "@/components/add-apps";
 import { FabMenu } from "@/components/fab-menu";
+import { GenZPrompt } from "@/components/gen-z-prompt";
 import { NotificationLevelSheet } from "@/components/notification-level-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
@@ -67,16 +68,8 @@ import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { radius,
-  createStyles,
-  useThemeVersion,
-  chromeTokens,
-  colors,
-  fonts,
-  m3State,
-  variant,
-  withAlpha,
-} from "@/lib/theme";
+import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides, showsSourceTag } from "@/lib/variant-style";
 import { motion } from "@/lib/motion";
 import type { ChatRow, Source } from "@/lib/types";
 import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
@@ -95,7 +88,6 @@ const FILTER_LABELS: Record<Filter, TranslationKey> = {
 };
 
 function SkeletonRows() {
-  useThemeVersion();
   const { t } = useI18n();
   return (
     <View accessibilityLabel={t("chat.loading")} accessibilityRole="progressbar">
@@ -125,7 +117,8 @@ function SkeletonRows() {
 }
 
 function Separator() {
-  useThemeVersion();
+  // WhatsApp has no hairline between inbox rows; the gap is pure list surface.
+  if (!variant["row.divider"]) return null;
   return <View style={styles.separator} />;
 }
 
@@ -139,9 +132,12 @@ const rowKey = (item: ChatRow) => item.chat.id;
  */
 const NO_LABELS: string[] = [];
 
+/** WhatsApp's own chrome over the measured tokens; empty in every other mode. */
+const modeChrome = modeChromeOverrides(appearanceMode.id, scheme);
+const chipInk = chromeTokens.chipInk;
+const chipActiveInk = modeChrome.chipActiveInk ?? chromeTokens.chipActiveInk;
 
 export default function ChatListScreen() {
-  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
@@ -205,7 +201,7 @@ export default function ChatListScreen() {
     }
     skeletonOpacity.value = withTiming(
       0,
-      { duration: motion.duration.short2, easing: motion.easing.emphasizedAccelerate },
+      { duration: motion.duration.quick, easing: motion.easing.in },
       (finished) => {
         if (finished) runOnJS(setSkeletonMounted)(false);
       },
@@ -221,8 +217,8 @@ export default function ChatListScreen() {
       return;
     }
     entrance.value = withTiming(1, {
-      duration: motion.duration.medium2,
-      easing: motion.easing.standardDecelerate,
+      duration: motion.duration.entrance,
+      easing: motion.easing.out,
     });
   }, [entrance, reducedMotion, rows]);
 
@@ -382,7 +378,7 @@ export default function ChatListScreen() {
           pinned={Boolean(local.pinned || item.chat.pinned)}
           draft={drafts[item.chat.id] ?? ""}
           labels={local.labels ?? NO_LABELS}
-          showSource
+          showSource={showsSourceTag(appearanceMode.id, sourceCount)}
           entrance={entrance}
           entranceIndex={index}
         />
@@ -602,27 +598,63 @@ export default function ChatListScreen() {
 
   const header = (
     <View style={styles.header}>
-      <SearchField
-        value={query}
-        onChangeText={setQuery}
-        placeholder={t("chat.searchPlaceholder")}
-        accessibilityLabel={t("chat.searchPlaceholder")}
-        clearLabel={t("chat.clearSearch")}
-        onLeadingPress={() => router.push("/(app)/search")}
-        leadingPressLabel={t("chat.searchAllMessages")}
-        leadingPressHint={t("chat.searchHint")}
-        trailing={
-          <IconButton
-            icon="settings"
-            label={t("nav.settings")}
-            size={19}
-            color={colors.moss}
-            onPress={() => router.push("/(app)/settings")}
-            style={styles.searchButton}
-          />
-        }
-        style={styles.searchPill}
-      />
+      {variant["header.kind"] === "title" ? (
+        /*
+         * WhatsApp's inbox is a wordmark, not a search field: the title sits on
+         * the left, and search is a screen behind an icon. The camera icon is
+         * deliberately absent — ppipac has no status camera, and a glyph that
+         * cannot do anything would lie.
+         */
+        <View style={styles.titleRow}>
+          <AppText
+            numberOfLines={1}
+            style={styles.wordmark}
+            accessibilityRole="header"
+          >
+            {appearanceMode.name}
+          </AppText>
+          <View style={styles.titleActions}>
+            <IconButton
+              icon="search"
+              label={t("chat.searchAllMessages")}
+              size={20}
+              color={colors.mutedStrong}
+              onPress={() => router.push("/(app)/search")}
+              style={styles.titleButton}
+            />
+            <IconButton
+              icon="settings"
+              label={t("nav.settings")}
+              size={20}
+              color={colors.mutedStrong}
+              onPress={() => router.push("/(app)/settings")}
+              style={styles.titleButton}
+            />
+          </View>
+        </View>
+      ) : (
+        <SearchField
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t("chat.searchPlaceholder")}
+          accessibilityLabel={t("chat.searchPlaceholder")}
+          clearLabel={t("chat.clearSearch")}
+          onLeadingPress={() => router.push("/(app)/search")}
+          leadingPressLabel={t("chat.searchAllMessages")}
+          leadingPressHint={t("chat.searchHint")}
+          trailing={
+            <IconButton
+              icon="settings"
+              label={t("nav.settings")}
+              size={19}
+              color={colors.moss}
+              onPress={() => router.push("/(app)/settings")}
+              style={styles.searchButton}
+            />
+          }
+          style={styles.searchPill}
+        />
+      )}
 
       {offline ? <OfflineBanner style={styles.offlineBanner} /> : null}
 
@@ -642,28 +674,23 @@ export default function ChatListScreen() {
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               onPress={() => setFilter(value)}
-              android_ripple={{
-                color: withAlpha(String(colors.onSurface), m3State.ripplePressed),
-                borderless: false,
-              }}
-              style={[
+              style={({ pressed }) => [
                 styles.filter,
                 active ? styles.filterActive : null,
+                pressed ? { opacity: 0.7 } : null,
               ]}
             >
-              {active ? (
-                <Icon name="check" size={16} color={colors.onSecondaryContainer} />
-              ) : null}
               <AppText
-                variant="labelLarge"
-                color={active ? colors.onSecondaryContainer : colors.onSurfaceVariant}
+                variant="body"
+                color={active ? chipActiveInk : chipInk}
+                style={styles.filterLabel}
               >
                 {t(FILTER_LABELS[value])}
               </AppText>
               {badge > 0 ? (
                 <AppText
-                  variant="labelMedium"
-                  color={active ? colors.onSecondaryContainer : colors.onSurfaceVariant}
+                  variant="micro"
+                  color={active ? chromeTokens.chipActiveInk : colors.signal}
                 >
                   {badge}
                 </AppText>
@@ -872,6 +899,7 @@ export default function ChatListScreen() {
   return (
     <TabSwipe current="messages">
     <Screen edges={["top"]} style={styles.inbox}>
+      <GenZPrompt />
       {header}
       {markAllStatus ? (
         <View style={styles.inlineError}>
@@ -1143,9 +1171,54 @@ export default function ChatListScreen() {
           if (row) void snooze(row, at);
         }}
       />
-      {/* While the IME is up the corner is covered, so the FAB steps aside
-          instead of leaving a dead target under the keys. */}
-      {keyboardInset > 0 ? null : (
+      {/* One action button in the bottom-right. WhatsApp mode draws its own
+          pencil FAB (green, rounded square) over a short action stack; every
+          other mode keeps the brass speed dial. While the IME is up the corner
+          is covered, so the button steps aside instead of leaving a dead
+          target under the keys. */}
+      {keyboardInset > 0 ? null : appearanceMode.id === "whatsapp" ? (
+        <View
+          /* The dock below the stack already owns the bottom inset. */
+          style={[styles.waFabWrap, { bottom: 18 }]}
+          pointerEvents="box-none"
+        >
+          {fabOpen ? (
+            <View style={styles.waFabMenu}>
+              {fabItems.map((item) => (
+                <Pressable
+                  key={item.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  onPress={item.onPress}
+                  style={({ pressed }) => [
+                    styles.waFabItem,
+                    pressed ? { opacity: 0.75 } : null,
+                  ]}
+                >
+                  <Icon name={item.icon} size={18} color={colors.text} />
+                  <AppText variant="body">{item.label}</AppText>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={fabOpen ? t("compose.close") : t("compose.open")}
+            accessibilityState={{ expanded: fabOpen }}
+            onPress={() => setFabOpen((value) => !value)}
+            style={({ pressed }) => [
+              styles.waFab,
+              pressed ? { opacity: 0.88 } : null,
+            ]}
+          >
+            <Icon
+              name={fabOpen ? "close" : "edit"}
+              size={24}
+              color={modeChrome.fabInk ?? colors.accentInk}
+            />
+          </Pressable>
+        </View>
+      ) : (
         <FabMenu
           open={fabOpen}
           bottom={18}
@@ -1158,13 +1231,32 @@ export default function ChatListScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   inbox: { backgroundColor: chromeTokens.listColor },
   header: {
     backgroundColor: chromeTokens.listColor,
     paddingTop: 6,
     paddingBottom: 4,
   },
+  /** WhatsApp's wordmark row: title left, two icons right, 14 dp inset. */
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 48,
+    paddingLeft: variant["row.inset"],
+    paddingRight: 6,
+  },
+  wordmark: {
+    flex: 1,
+    fontFamily: fonts.uiBold,
+    fontSize: 22,
+    lineHeight: 27,
+    letterSpacing: -0.2,
+    /* WhatsApp dark paints it white; every other mode keeps its accent. */
+    color: modeChrome.titleInk ?? colors.accent,
+  },
+  titleActions: { flexDirection: "row", alignItems: "center", gap: 4 },
+  titleButton: { width: 44, height: 44 },
   searchPill: {
     marginHorizontal: variant["row.inset"],
   },
@@ -1173,10 +1265,10 @@ const styles = createStyles(() => ({
   offlineBanner: { paddingHorizontal: 16, paddingTop: 8 },
   filters: {
     flexDirection: "row",
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 8,
+    gap: variant["chip.gap"],
+    paddingHorizontal: variant["row.inset"],
+    paddingTop: 10,
+    paddingBottom: 2,
   },
   actionRow: {
     flexDirection: "row",
@@ -1186,28 +1278,56 @@ const styles = createStyles(() => ({
     paddingHorizontal: 4,
   },
   actionValue: { marginLeft: "auto" },
+  /** WhatsApp's pencil FAB: 56 dp, 16 dp corners, brand green. */
+  waFabWrap: {
+    position: "absolute",
+    right: 16,
+    alignItems: "flex-end",
+    gap: 10,
+  },
+  waFabMenu: { alignItems: "flex-end", gap: 8 },
+  waFabItem: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    borderRadius: 22,
+    backgroundColor: "#1F2C34",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
+  },
+  waFab: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: modeChrome.fabColor ?? colors.signal,
+    shadowColor: "#000",
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
+  },
   filter: {
-    minHeight: 32,
+    minHeight: variant["chip.height"],
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 8,
-    paddingHorizontal: 16,
-    borderRadius: radius.small,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.outline,
-    overflow: "hidden",
+    gap: 6,
+    paddingHorizontal: 14,
+    borderRadius: variant["chip.height"] / 2,
+    backgroundColor: modeChrome.chipColor ?? chromeTokens.chipColor,
   },
+  filterLabel: { fontSize: 14, lineHeight: 18 },
   filterActive: {
-    backgroundColor: colors.secondaryContainer,
-    borderColor: colors.secondaryContainer,
+    backgroundColor: modeChrome.chipActive ?? chromeTokens.chipActive,
   },
   separator: {
-    height: 1,
-    backgroundColor: colors.outlineVariant,
-    marginLeft: 80,
-    marginRight: 16,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.rule,
+    marginLeft: 71,
   },
   listArea: { flex: 1, backgroundColor: chromeTokens.listColor },
   list: { flex: 1 },
@@ -1232,11 +1352,11 @@ const styles = createStyles(() => ({
   skeletonAvatar: {
     width: 38,
     height: 38,
-    borderRadius: radius.full,
+    borderRadius: 19,
     backgroundColor: colors.rule,
   },
   skeletonBody: { flex: 1, gap: 8 },
-  skeletonBar: { height: 10, backgroundColor: colors.rule, borderRadius: radius.extraSmall },
+  skeletonBar: { height: 10, backgroundColor: colors.rule, borderRadius: 1 },
   emptyWrap: { paddingHorizontal: 0 },
   inlineError: { paddingHorizontal: 20, paddingVertical: 10 },
-}));
+});

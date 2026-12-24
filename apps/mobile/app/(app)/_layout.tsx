@@ -15,7 +15,7 @@ import { InAppNotice } from "@/components/in-app-notice";
 import { FlyingLikeOverlay } from "@/components/flying-like-overlay";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
-import { decideAuthRoute } from "@/lib/auth-route";
+import { decideAuthRoute, isSharePathname } from "@/lib/auth-route";
 import { parseDriveCallbackParams } from "@/lib/drive-backup";
 import {
   driveCallbackRoute,
@@ -24,8 +24,9 @@ import {
   takePendingDriveCallback,
 } from "@/lib/drive-callback-pending";
 import { useI18n } from "@/lib/i18n";
-import { m3MotionPatterns } from "@/lib/m3-motion";
-import { colors, useThemeVersion } from "@/lib/theme";
+import { shouldShowOnboarding } from "@/lib/onboarding";
+import { useShareIntentValue } from "@/lib/share-intent-native";
+import { colors } from "@/lib/theme";
 
 /**
  * The inbox is the anchor: a cold start directly into a conversation (e.g. a
@@ -35,9 +36,9 @@ import { colors, useThemeVersion } from "@/lib/theme";
 export const unstable_settings = { anchor: "index" };
 
 export default function WorkspaceLayout() {
-  useThemeVersion();
   const { t } = useI18n();
   const { status } = useAuth();
+  const { hasShareIntent } = useShareIntentValue();
   const pathname = usePathname();
   const router = useRouter();
   const globalParams = useGlobalSearchParams<{
@@ -81,7 +82,9 @@ export default function WorkspaceLayout() {
     });
   }, [router, status]);
 
-  const decision = decideAuthRoute(status, "app", pathname);
+  const pendingShare = status === "unlocked" && hasShareIntent;
+
+  const decision = decideAuthRoute(status, "app", pathname, { pendingShare });
   if (decision.kind === "boot") {
     return <BootScreen message={t("boot.openingWorkspace")} />;
   }
@@ -90,6 +93,20 @@ export default function WorkspaceLayout() {
   }
   if (decision.kind === "redirect") {
     return <AuthRedirect href={decision.href} />;
+  }
+  /*
+   * First run, before the inbox: one design screen. The flag lives on this
+   * device, so a second login never sees it and a fresh install sees it once.
+   * `lib/onboarding.ts` spells out the four cases; Skip writes the flag.
+   * While a share is pending (or /share is on top), let ShareIntentGate open
+   * the share screen instead of racing an onboarding redirect.
+   */
+  if (
+    !pendingShare &&
+    !isSharePathname(pathname) &&
+    shouldShowOnboarding()
+  ) {
+    return <AuthRedirect href="/(auth)/welcome" />;
   }
 
   return (
@@ -106,9 +123,7 @@ export default function WorkspaceLayout() {
               headerShown: false,
               contentStyle: { backgroundColor: colors.paper },
               animation: tabSwipe ? "none" : "slide_from_right",
-              animationDuration: tabSwipe
-                ? 0
-                : m3MotionPatterns.screenTransition.duration,
+              animationDuration: tabSwipe ? 0 : 220,
             };
           }}
         >
@@ -118,10 +133,7 @@ export default function WorkspaceLayout() {
               (route.params as { tabSwipe?: string } | undefined)?.tabSwipe ===
               "1"
                 ? { animation: "none", animationDuration: 0 }
-                : {
-                    animation: "fade",
-                    animationDuration: m3MotionPatterns.screenTransition.duration,
-                  }
+                : { animation: "fade", animationDuration: 220 }
             }
           />
           <Stack.Screen name="chat/[id]" dangerouslySingular />

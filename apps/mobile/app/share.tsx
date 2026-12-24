@@ -39,7 +39,7 @@ import {
   sharedAssetsFromFiles,
   stashSharedAssets,
 } from "@/lib/share-intent";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { filterChatRows } from "@/lib/chat-search";
@@ -58,7 +58,6 @@ function glyphForMime(mime: string): IconName {
 }
 
 export default function ShareScreen() {
-  useThemeVersion();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardInset = useKeyboardInset();
@@ -334,7 +333,7 @@ export default function ShareScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   screen: { backgroundColor: colors.paper },
   header: {
     flexDirection: "row",
@@ -362,7 +361,7 @@ const styles = createStyles(() => ({
     maxWidth: 260,
     paddingLeft: 6,
     paddingRight: 12,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     backgroundColor: colors.raised,
   },
   fileGlyph: {
@@ -371,7 +370,7 @@ const styles = createStyles(() => ({
     borderRadius: radius.control,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.ink, 0.06),
+    backgroundColor: "rgba(255,255,255,0.06)",
   },
   fileBody: { flex: 1, minWidth: 0, gap: 1 },
   empty: { flex: 1, paddingHorizontal: 20, paddingTop: 12, gap: 12 },
@@ -381,4 +380,4 @@ const styles = createStyles(() => ({
   searchField: { marginHorizontal: 20, marginBottom: 8 },
   list: { flex: 1 },
   loading: { paddingHorizontal: 20, paddingVertical: 12 },
-}));
+});

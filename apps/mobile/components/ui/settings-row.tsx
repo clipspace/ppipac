@@ -1,25 +1,18 @@
 import { Children, Fragment, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, StyleSheet, Switch, View } from "react-native";
 
-import {
-  createStyles,
-  colors,
-  m3Layout,
-  m3State,
-  rules,
-  useThemeVersion,
-  withAlpha,
-} from "@/lib/theme";
+import { colors, rules } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
 import { Rule } from "./rule";
-import { Switch } from "./switch";
 
 /**
- * M3 list item destination: 56/72 high, 16 horizontal padding, leading 24 icon,
- * primary bodyLarge onSurface, secondary bodyMedium onSurfaceVariant, trailing
- * value + chevron, 1dp outlineVariant divider inset 16.
+ * One destination inside a cluster: the label on the left, the current value
+ * (or just a chevron when there is nothing worth summarising) on the right.
+ *
+ * `icon` is only used by the settings index; a section row stays text-only so
+ * the two shapes share one accessibility contract.
  */
 export function SettingsRow({
   label,
@@ -39,27 +32,21 @@ export function SettingsRow({
   disabled?: boolean;
   icon?: IconName;
 }) {
-  useThemeVersion();
   const spoken = [label, subtitle, value].filter(Boolean).join(", ");
-  const ink = danger ? String(colors.error) : String(colors.onSurface);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={spoken}
       accessibilityState={{ disabled }}
       disabled={disabled}
-      android_ripple={{
-        color: withAlpha(ink, m3State.ripplePressed),
-        borderless: false,
-      }}
       onPress={() => {
         if (disabled) return;
         tapLight();
         onPress();
       }}
-      style={[
+      style={({ pressed }) => [
         styles.row,
-        subtitle ? { minHeight: m3Layout.listRowTwoLine } : null,
+        pressed ? styles.pressed : null,
         disabled ? styles.disabled : null,
       ]}
     >
@@ -68,15 +55,15 @@ export function SettingsRow({
           <Icon
             name={icon}
             size={24}
-            color={danger ? colors.error : colors.onSurfaceVariant}
+            color={danger ? colors.danger : colors.moss}
           />
         ) : null}
         <View style={styles.rowCopy}>
-          <AppText variant="body" color={danger ? colors.error : colors.onSurface}>
+          <AppText variant="body" color={danger ? colors.danger : undefined}>
             {label}
           </AppText>
           {subtitle ? (
-            <AppText variant="meta" color={colors.onSurfaceVariant}>
+            <AppText variant="meta" color={colors.moss}>
               {subtitle}
             </AppText>
           ) : null}
@@ -94,8 +81,8 @@ export function SettingsRow({
         >
           <Icon
             name="chevronRight"
-            size={20}
-            color={danger ? colors.error : colors.onSurfaceVariant}
+            size={16}
+            color={danger ? colors.danger : colors.moss}
           />
         </View>
       </View>
@@ -103,7 +90,11 @@ export function SettingsRow({
   );
 }
 
-/** M3 list item with a Switch (52×32 track, 48 touch). */
+/**
+ * A row whose right-hand control is an on/off switch. Same height, spacing and
+ * hairline as {@link SettingsRow}, so a settings cluster can mix destinations
+ * and toggles without two different rhythms.
+ */
 export function SettingsSwitchRow({
   label,
   hint,
@@ -119,22 +110,16 @@ export function SettingsSwitchRow({
   disabled?: boolean;
   icon?: IconName;
 }) {
-  useThemeVersion();
   return (
-    <View
-      style={[
-        styles.row,
-        hint ? { minHeight: m3Layout.listRowTwoLine } : null,
-      ]}
-    >
+    <View style={styles.row}>
       <View style={styles.rowMain}>
         {icon ? (
-          <Icon name={icon} size={24} color={colors.onSurfaceVariant} />
+          <Icon name={icon} size={24} color={colors.moss} />
         ) : null}
         <View style={styles.rowCopy}>
           <AppText variant="body">{label}</AppText>
           {hint ? (
-            <AppText variant="meta" color={colors.onSurfaceVariant}>
+            <AppText variant="meta" color={colors.moss}>
               {hint}
             </AppText>
           ) : null}
@@ -145,22 +130,22 @@ export function SettingsSwitchRow({
         value={value}
         onValueChange={onValueChange}
         disabled={disabled}
+        trackColor={{ false: colors.wash, true: colors.signal }}
+        thumbColor={colors.ink}
+        ios_backgroundColor={colors.wash}
       />
     </View>
   );
 }
 
-/** Rows with a 1dp outlineVariant hairline inset 16 between them. */
+/** Rows with a hairline between them and none after the last one. */
 export function RowList({ children }: { children: ReactNode }) {
-  useThemeVersion();
   const rows = Children.toArray(children);
   return (
     <View>
       {rows.map((row, index) => (
         <Fragment key={index}>
-          {index > 0 ? (
-            <Rule color={colors.outlineVariant} style={styles.hairline} />
-          ) : null}
+          {index > 0 ? <Rule color={colors.rule} style={styles.hairline} /> : null}
           {row}
         </Fragment>
       ))}
@@ -168,17 +153,16 @@ export function RowList({ children }: { children: ReactNode }) {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 16,
-    minHeight: m3Layout.listRowOneLine,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    gap: 12,
+    minHeight: 56,
+    paddingVertical: 6,
   },
-  rowMain: { flexDirection: "row", alignItems: "center", gap: 16, flexShrink: 1 },
+  rowMain: { flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 1 },
   rowCopy: { flexShrink: 1, gap: 2 },
   rowAside: {
     flexDirection: "row",
@@ -187,7 +171,8 @@ const styles = createStyles(() => ({
     gap: 8,
     flexShrink: 1,
   },
-  rowValue: { color: colors.onSurfaceVariant, textAlign: "right", flexShrink: 1 },
-  hairline: { height: rules.visible, marginLeft: 16, marginRight: 16 },
-  disabled: { opacity: m3State.disabledContent },
-}));
+  rowValue: { color: colors.moss, textAlign: "right", flexShrink: 1 },
+  hairline: { height: rules.line, marginLeft: 47 },
+  pressed: { opacity: 0.7 },
+  disabled: { opacity: 0.45 },
+});

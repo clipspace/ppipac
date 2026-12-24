@@ -24,12 +24,10 @@ import {
   useDevicePrefs,
   useDevicePrefsLoaded,
 } from "@/lib/local-prefs";
-import { createStyles, useThemeVersion, colors, useResolvedScheme } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 export default function ExperimentalFeedScreen() {
-  useThemeVersion();
-  const scheme = useResolvedScheme();
   const { t } = useI18n();
   const prefsLoaded = useDevicePrefsLoaded();
   if (!prefsLoaded) {
@@ -45,8 +43,6 @@ export default function ExperimentalFeedScreen() {
 }
 
 function ExperimentalFeedScreenContent() {
-  useThemeVersion();
-  const scheme = useResolvedScheme();
   const router = useRouter();
   const { t } = useI18n();
   const device = useDevicePrefs();
@@ -123,7 +119,7 @@ function ExperimentalFeedScreenContent() {
     <TabSwipe current="experimental" swipeEnabled={false}>
       <Screen edges={fullBleed ? [] : ["top"]}>
         {fullBleed ? (
-          <StatusBar style={scheme === "light" ? "dark" : "light"} />
+          <StatusBar style="light" />
         ) : (
           <>
             <View style={styles.header}>
@@ -193,7 +189,7 @@ function ExperimentalFeedScreenContent() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -205,4 +201,4 @@ const styles = createStyles(() => ({
   headerAction: { flexShrink: 0 },
   body: { flex: 1 },
   blocked: { flex: 1, paddingHorizontal: 4 },
-}));
+});

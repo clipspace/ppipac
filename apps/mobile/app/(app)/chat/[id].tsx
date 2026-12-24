@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
@@ -31,13 +30,15 @@ import Animated, {
   FadeInDown,
   FadeOutDown,
   useAnimatedStyle,
+  useReducedMotion,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { ChatParticipant, Contact, MessagePage } from "@ppipac/contracts";
 import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
+import { ChatWallpaper } from "@/components/chat-wallpaper";
 import { ContactProfileSheet } from "@/components/contact-profile-sheet";
 import { DetailsSheet } from "@/components/details-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
@@ -156,7 +157,8 @@ import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { chatKeyboardPadding } from "@/lib/keyboard-inset";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
-import { radius, m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, variant } from "@/lib/theme";
+import { bubbleTokens, appearanceMode, colors, fonts, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides } from "@/lib/variant-style";
 import type {
   BetaChat,
   BetaMessage,
@@ -233,12 +235,33 @@ function optimisticMessage(
 }
 
 function DaySeparator({ label }: { label: string }) {
-  useThemeVersion();
   const reducedMotion = useReducedMotion();
   // A separator mounts once per day boundary; a short fade is all it needs.
   const entering = reducedMotion
     ? undefined
-    : FadeIn.duration(motion.duration.short3);
+    : FadeIn.duration(motion.duration.quick);
+  // One variant key, three honest shapes: ppipac rules, WhatsApp's centred
+  // chip, Instagram's plain centred text. No uppercase, no tracking.
+  if (variant["separator.style"] === "chip") {
+    return (
+      <Animated.View entering={entering} style={styles.dayChipWrap}>
+        <View style={styles.dayChip}>
+          <AppText variant="micro" style={styles.dayChipLabel}>
+            {label}
+          </AppText>
+        </View>
+      </Animated.View>
+    );
+  }
+  if (variant["separator.style"] === "text") {
+    return (
+      <Animated.View entering={entering} style={styles.dayTextWrap}>
+        <AppText variant="micro" style={styles.dayTextLabel}>
+          {label}
+        </AppText>
+      </Animated.View>
+    );
+  }
   return (
     <Animated.View entering={entering} style={styles.day}>
       <View style={styles.dayRule} />
@@ -251,7 +274,6 @@ function DaySeparator({ label }: { label: string }) {
 }
 
 function MessageSkeleton() {
-  useThemeVersion();
   const { t } = useI18n();
   return (
     <View style={styles.skeletonWrap} accessibilityLabel={t("chat.loadingMessages")}>
@@ -329,7 +351,6 @@ interface EntrancePlanState {
 }
 
 export default function ConversationScreen() {
-  useThemeVersion();
   const { id, message: jumpId } = useLocalSearchParams<{
     id: string;
     message?: string;
@@ -1007,7 +1028,7 @@ export default function ConversationScreen() {
     }, MESSAGE_ENTRANCE_CLEAR_MS);
     return () => clearTimeout(handle);
   }, [entranceIds, entranceRevision]);
-  // Compute once per thread from the full loaded log, not
+  // Beeper semantics: compute once per thread from the full loaded log, not
   // from the rendered window, so the line never jumps while scrolling.
   const latestSeenById = useMemo(
     () =>
@@ -3013,6 +3034,10 @@ export default function ConversationScreen() {
   return (
     <TabSwipe current={clipPalRoom ? "clipPal" : null}>
     <Screen edges={["top"]}>
+      {/* The doodle only exists in WhatsApp mode, but a wallpaper image is a
+          user choice and shows in every chat. The component returns null when
+          there is nothing to paint. */}
+      <ChatWallpaper chatId={chatId} />
       <View style={styles.header}>
         <IconButton
           icon="back"
@@ -3031,7 +3056,7 @@ export default function ConversationScreen() {
           <ChatAvatar
             chatId={chatId}
             title={chatTitle}
-            size={40}
+            size={appearanceMode.id === "whatsapp" ? 40 : 32}
             enabled={sourceHasProfilePhotos(chat?.source)}
             enlarge
           />
@@ -3354,7 +3379,10 @@ export default function ConversationScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+/** WhatsApp's own header ink/surface; empty in every other mode. */
+const modeChrome = modeChromeOverrides(appearanceMode.id, scheme);
+
+const styles = StyleSheet.create({
   flex: { flex: 1 },
   /**
    * The composer sits over the bottom of the list. `styles.flex` on the list
@@ -3382,9 +3410,9 @@ const styles = createStyles(() => ({
     paddingLeft: 10,
     paddingRight: 12,
     paddingVertical: 7,
-    borderRadius: radius.full,
+    borderRadius: 999,
     backgroundColor: colors.signal,
-    shadowColor: m3Media.scrim,
+    shadowColor: "#000",
     shadowOpacity: 0.28,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 3 },
@@ -3394,67 +3422,82 @@ const styles = createStyles(() => ({
     flexDirection: "row",
     alignItems: "center",
     paddingLeft: 4,
-    paddingRight: 12,
-    minHeight: 64,
-    gap: 4,
-    backgroundColor: colors.surface,
+    paddingRight: 6,
+    minHeight: modeChrome.headerSurface ? 56 : 52,
+    gap: 2,
+    backgroundColor: modeChrome.headerSurface ?? colors.surface,
   },
   headerBody: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    gap: 9,
     paddingVertical: 6,
   },
-  headerText: { flex: 1, gap: 2 },
+  headerText: { flex: 1, gap: 1 },
   headerTitle: {
-    fontFamily: fonts.family,
-    fontWeight: "400",
-    fontSize: 22,
-    lineHeight: 28,
-    letterSpacing: 0,
-    color: colors.onSurface,
+    fontFamily: fonts.uiSemibold,
+    fontSize: 16,
+    lineHeight: 21,
+    color: modeChrome.headerInk ?? colors.text,
   },
   headerMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
   localBanner: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.outlineVariant,
-    backgroundColor: colors.surfaceContainer,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+    backgroundColor: colors.paperSunk,
   },
   localBannerTitle: { fontFamily: fonts.uiMedium },
   searchRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 9,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.outlineVariant,
+    gap: 10,
+    paddingHorizontal: 20,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
   },
   searchInput: {
     flex: 1,
-    minHeight: 48,
-    color: colors.onSurface,
-    fontFamily: fonts.family,
-    fontSize: 16,
-    lineHeight: 24,
+    minHeight: 42,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 15,
   },
   errorWrap: { paddingHorizontal: 20, paddingVertical: 8 },
   day: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 24,
+    paddingVertical: 14,
   },
-  dayRule: { flex: 1, height: 1, backgroundColor: colors.outlineVariant },
+  dayRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   dayLabel: {
     textAlign: "center",
-    fontFamily: fonts.family,
-    fontWeight: "500",
-    color: colors.onSurfaceVariant,
+    fontFamily: fonts.uiSemibold,
+    color: colors.muted,
   },
+  // WhatsApp: one centred pill, the same surface as its reaction chip.
+  dayChipWrap: { alignItems: "center", paddingVertical: 10 },
+  dayChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: modeChrome.chipColor ?? bubbleTokens.chipColor,
+  },
+  dayChipLabel: {
+    textAlign: "center",
+    fontFamily: fonts.uiMedium,
+    fontSize: 12,
+    lineHeight: 15,
+    color: colors.text,
+  },
+  // Instagram: plain centred 12 sp grey text, no chip and no rules.
+  dayTextWrap: { alignItems: "center", paddingVertical: 10, paddingHorizontal: 24 },
+  // Instagram measures its separator at 12 sp; `micro` is 11.
+  dayTextLabel: { textAlign: "center", color: colors.muted, fontSize: 12 },
   older: {
     flexDirection: "row",
     alignItems: "center",
@@ -3464,7 +3507,7 @@ const styles = createStyles(() => ({
   },
   skeletonWrap: { padding: 20, gap: 18 },
   skeletonRow: { gap: 6, maxWidth: 300 },
-  skeletonLine: { height: 12, backgroundColor: colors.rule, opacity: 0.45, borderRadius: radius.extraSmall },
+  skeletonLine: { height: 12, backgroundColor: colors.rule, opacity: 0.45, borderRadius: 1 },
   skeletonThin: { height: 8, opacity: 0.3 },
   retry: { minHeight: 44, justifyContent: "center" },
-}));
+});

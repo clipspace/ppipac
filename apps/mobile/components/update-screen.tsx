@@ -6,7 +6,7 @@ import { AppText } from "@/components/ui/app-text";
 import { ProgressRing } from "@/components/ui/progress-ring";
 import { ringInnerRadius } from "@/lib/progress-ring";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
-import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 
 export type UpdateScreenPhase =
   | "prompt"
@@ -95,7 +95,6 @@ export function UpdateScreen({
   /** Android's back gesture; same rules as `onClose`. */
   onDismiss?: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -283,14 +282,14 @@ export function UpdateScreen({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.ground,
     paddingHorizontal: 24,
   },
   header: { flexDirection: "row", alignItems: "center", gap: 14 },
-  mark: { width: 46, height: 46, borderRadius: radius.full },
+  mark: { width: 46, height: 46, borderRadius: 23 },
   headerCopy: { flex: 1, gap: 2 },
   body: { flex: 1, alignItems: "center", justifyContent: "center", gap: 28 },
   ringCenter: { alignItems: "center", justifyContent: "center", gap: 6 },
@@ -308,7 +307,7 @@ const styles = createStyles(() => ({
   footer: { gap: 10 },
   primary: {
     minHeight: 54,
-    borderRadius: radius.full,
+    borderRadius: 27,
     backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
@@ -316,7 +315,7 @@ const styles = createStyles(() => ({
   },
   close: {
     minHeight: 54,
-    borderRadius: radius.full,
+    borderRadius: 27,
     borderWidth: 1,
     borderColor: colors.ruleStrong,
     alignItems: "center",
@@ -325,4 +324,4 @@ const styles = createStyles(() => ({
   },
   link: { minHeight: 32, alignItems: "center", justifyContent: "center" },
   required: { textAlign: "center", paddingVertical: 12 },
-}));
+});

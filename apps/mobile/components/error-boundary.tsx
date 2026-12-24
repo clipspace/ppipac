@@ -22,9 +22,9 @@ import {
   redirectMessage,
   shouldIssueAuthRedirect,
 } from "@/lib/auth-route";
-import { reloadBundle } from "@/lib/reload";
+import { reloadBundle } from "@/lib/palettes";
 import { translateCurrent } from "@/lib/i18n/locales";
-import { createStyles, useThemeVersion, colors, space } from "@/lib/theme";
+import { colors, space } from "@/lib/theme";
 
 /**
  * The root navigator's last line of defence.
@@ -92,7 +92,6 @@ export class AppErrorBoundary extends Component<
  * whenever the app comes back to the foreground.
  */
 export function AuthRedirect({ href }: { href: string }) {
-  useThemeVersion();
   const router = useRouter();
   const pathname = usePathname();
   const navigationRef = useNavigationContainerRef();
@@ -134,7 +133,7 @@ export function AuthRedirect({ href }: { href: string }) {
   return <BootScreen message={redirectMessage(href)} />;
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: {
     flex: 1,
     paddingHorizontal: 24,
@@ -145,4 +144,4 @@ const styles = createStyles(() => ({
   wordmark: { fontSize: 34, lineHeight: 36, letterSpacing: -1.5 },
   title: { marginTop: 26 },
   message: { marginTop: 10, maxWidth: 340 },
-}));
+});

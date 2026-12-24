@@ -45,9 +45,11 @@ const monochrome = path.join(assets, "android-icon-monochrome.png");
 const splashMark = path.join(assets, "splash-icon.png");
 const splashMarkDark = path.join(assets, "splash-icon-dark.png");
 
-/** M3 baseline surface tokens: native splash/launcher paint before JS boots. */
-const M3_LIGHT_SURFACE = "#FEF7FF";
-const M3_DARK_SURFACE = "#141218";
+/** YORD's canvas tokens: the default look owns the screen before JS boots,
+ * so the native splash and launcher field match YORD instead of the old
+ * ppipac graphite ground. */
+const YORD_DARK_CANVAS = "#000000";
+const YORD_LIGHT_CANVAS = "#f5f4f5";
 
 const webp = { lossless: true };
 
@@ -224,8 +226,8 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
     path.join(drawable, "splashscreen_logo.png"),
     await splash(Math.round(288 * factor)),
   );
-  // Same mark, opposite ink: the light splash uses the M3 light surface and
-  // the dark one uses the M3 dark surface.
+  // Same mark, opposite ink: the light splash is dark glasses on the YORD
+  // light canvas and the dark one is cream glasses on the YORD dark canvas.
   fs.writeFileSync(
     path.join(nightDrawable, "splashscreen_logo.png"),
     await splash(Math.round(288 * factor), splashMarkDark),
@@ -253,14 +255,16 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
   console.log(`${density}: launcher ${legacy}px, adaptive ${adaptiveSize}px, splash ${Math.round(288 * factor)}px`);
 }
 
-// M3 baseline surfaces for the native window, splash and adaptive icon field.
-// Alternate icon variants keep their own field colour for the adaptive XML.
+// The YORD canvas replaces the old graphite neutral ground, and each
+// alternate icon gets its own field colour for the adaptive XML above. The
+// splash keeps the YORD light canvas for the light theme and the YORD dark
+// canvas for the dark one.
 const colorsPath = path.join(res, "values/colors.xml");
 let colors = fs.readFileSync(colorsPath, "utf8");
 colors = colors
-  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, `$1${M3_DARK_SURFACE}$2`)
-  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, `$1${M3_LIGHT_SURFACE}$2`)
-  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, `$1${M3_DARK_SURFACE}$2`);
+  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, `$1${YORD_DARK_CANVAS}$2`)
+  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, `$1${YORD_LIGHT_CANVAS}$2`)
+  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, `$1${YORD_DARK_CANVAS}$2`);
 for (const variant of Object.values(VARIANTS)) {
   if (colors.includes(`name="${variant.colorName}"`)) {
     colors = colors.replace(
@@ -284,15 +288,15 @@ if (fs.existsSync(nightColorsPath)) {
   if (night.includes('name="splashscreen_background"')) {
     night = night.replace(
       /(<color name="splashscreen_background">)[^<]*(<\/color>)/,
-      `$1${M3_DARK_SURFACE}$2`,
+      `$1${YORD_DARK_CANVAS}$2`,
     );
   } else if (night.includes("</resources>")) {
     night = night.replace(
       "</resources>",
-      `  <color name="splashscreen_background">${M3_DARK_SURFACE}</color>\n</resources>`,
+      `  <color name="splashscreen_background">${YORD_DARK_CANVAS}</color>\n</resources>`,
     );
   }
   fs.writeFileSync(nightColorsPath, night);
 }
 
-console.log("colors.xml: M3 icon and splash surfaces, alternate icon fields");
+console.log("colors.xml: YORD icon and splash canvases, alternate icon fields");

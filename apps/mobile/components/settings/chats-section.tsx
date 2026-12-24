@@ -8,7 +8,7 @@ import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { useRealtime } from "@/lib/realtime";
 import { readLastSyncedAt } from "@/lib/settings";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 /** Short words only: the row value is one line on the right. */
@@ -26,7 +26,6 @@ function syncWord(phase: string, t: ReturnType<typeof useI18n>["t"]): string {
 }
 
 export function ChatsSection() {
-  useThemeVersion();
   const { t } = useI18n();
   const router = useRouter();
   const realtime = useRealtime();
@@ -88,6 +87,6 @@ export function ChatsSection() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   body: { gap: 7 },
-}));
+});

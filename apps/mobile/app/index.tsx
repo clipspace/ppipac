@@ -12,10 +12,9 @@ import { decideAuthRoute } from "@/lib/auth-route";
 import { useI18n } from "@/lib/i18n";
 import { pendingShareNotice } from "@/lib/share-intent";
 import { useShareIntentValue } from "@/lib/share-intent-native";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 export default function Entry() {
-  useThemeVersion();
   const { t } = useI18n();
   const auth = useAuth();
   const router = useRouter();
@@ -93,7 +92,7 @@ export default function Entry() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: {
     flex: 1,
     paddingHorizontal: 24,
@@ -105,4 +104,4 @@ const styles = createStyles(() => ({
   title: { marginTop: 26 },
   body: { marginTop: 10, maxWidth: 340 },
   actions: { gap: 14 },
-}));
+});

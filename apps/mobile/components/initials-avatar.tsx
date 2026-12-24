@@ -2,8 +2,8 @@ import { forwardRef, memo, useCallback, useEffect, useState, type ComponentRef }
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { Image } from "expo-image";
 
-import { initials } from "@/lib/format";
-import { avatarColorsForKey, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colorForKey, initials } from "@/lib/format";
+import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 
 export type AvatarPriority = "low" | "normal" | "high";
@@ -44,7 +44,6 @@ export const InitialsAvatar = memo(
     },
     ref,
   ) {
-  useThemeVersion();
     const [failedUri, setFailedUri] = useState<string | null>(null);
 
     useEffect(() => {
@@ -58,7 +57,6 @@ export const InitialsAvatar = memo(
 
     const showPhoto = Boolean(uri) && failedUri !== uri;
     const radiusValue = radius ?? size / 2;
-    const avatar = avatarColorsForKey(colorKey);
 
     return (
       <View
@@ -69,7 +67,7 @@ export const InitialsAvatar = memo(
             width: size,
             height: size,
             borderRadius: radiusValue,
-            backgroundColor: avatar.backgroundColor,
+            backgroundColor: colorForKey(colorKey),
           },
           style,
         ]}
@@ -79,11 +77,7 @@ export const InitialsAvatar = memo(
         <AppText
           style={[
             styles.initials,
-            {
-              color: avatar.color,
-              fontSize: size * 0.36,
-              lineHeight: size * 0.44,
-            },
+            { fontSize: size * 0.36, lineHeight: size * 0.44 },
           ]}
         >
           {initials(title)}
@@ -106,7 +100,7 @@ export const InitialsAvatar = memo(
   }),
 );
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: {
     alignItems: "center",
     justifyContent: "center",
@@ -114,10 +108,11 @@ const styles = createStyles(() => ({
   },
   initials: {
     fontFamily: fonts.uiMedium,
+    color: colors.ground,
   },
   photo: {
     position: "absolute",
     top: 0,
     left: 0,
   },
-}));
+});

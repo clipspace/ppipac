@@ -3,7 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { BrandMark } from "@/components/brand-icons";
 import { AppText } from "@/components/ui/app-text";
 import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
-import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import type { Source } from "@/lib/types";
 
 /**
@@ -27,7 +27,6 @@ export function SourceGlyph({
   /** The 8 dp status dot; omitted on the header glyph. */
   statusColor?: string;
 }) {
-  useThemeVersion();
   const brand = sourceBrandName(source);
   const glyph = Math.round(size * 0.39);
   const mark = Math.round(size * 0.57);
@@ -76,7 +75,7 @@ export function SourceGlyph({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   well: {
     alignItems: "center",
     justifyContent: "center",
@@ -92,4 +91,4 @@ const styles = createStyles(() => ({
     borderColor: colors.paper,
   },
   dimmed: { opacity: 0.4 },
-}));
+});

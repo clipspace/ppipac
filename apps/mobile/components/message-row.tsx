@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import {
   memo,
@@ -23,9 +22,11 @@ import {
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
+  Easing,
   LayoutAnimationConfig,
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   cancelAnimation,
   withDelay,
@@ -35,9 +36,13 @@ import Animated, {
   withTiming,
   ZoomOut,
   type SharedValue,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { classifyEmoji, EMOJI_SIZE, type EmojiSizeTier } from "@/lib/emoji-size";
+import { emojiMeme as lookupEmojiMeme, type EmojiMeme } from "@/lib/emoji-memes";
+import { useGenZState } from "@/lib/gen-z";
+import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
+import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { useVideoInViewport } from "@/components/video-visibility";
 import {
   callMessageInfo,
@@ -99,7 +104,6 @@ import { quoteHighlightTiming } from "@/lib/chat-scroll";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
 import {
   REPLY_SWIPE_GIVE,
   REPLY_SWIPE_SLOP,
@@ -132,8 +136,8 @@ import {
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { senderColor } from "@/lib/sender-color";
-import { radius, createStyles, useThemeVersion, bubbleTokens, colors, fonts, scheme, variant } from "@/lib/theme";
-import { bubbleFrame, bubbleMetaInk, bubbleTextInk, tickInk } from "@/lib/bubble-style";
+import { bubbleTokens, colors, fonts, scheme, variant } from "@/lib/theme";
+import { bubbleFrame, bubbleMetaInk, bubbleTextInk, tickInk } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
@@ -229,12 +233,14 @@ interface MessageRowProps {
 const QUICK_REACTION_EMOJI = "❤️";
 
 /** Bubble pulse when the user's own heart lands: a quick nudge, then settle. */
-const BUBBLE_PULSE_SCALE = m3MotionPatterns.reactionToggle.scalePeak;
-const BUBBLE_PULSE_OUT_MS = m3MotionPatterns.reactionToggle.duration;
+const BUBBLE_PULSE_SCALE = 1.035;
+const BUBBLE_PULSE_OUT_MS = 90;
+const BUBBLE_PULSE_SPRING = { damping: 18, stiffness: 320, mass: 0.6 };
 /** New chip pop: 0.85 out to an 1.08 peak, then spring back to 1. */
 const CHIP_POP_SCALE = 0.85;
-const CHIP_POP_PEAK = m3MotionPatterns.reactionToggle.scalePeak;
-const CHIP_POP_OUT_MS = m3MotionPatterns.reactionToggle.duration;
+const CHIP_POP_PEAK = 1.08;
+const CHIP_POP_OUT_MS = 90;
+const CHIP_POP_SPRING = { damping: 14, stiffness: 320, mass: 0.6 };
 /** A removed chip shrinks and fades out instead of vanishing in one frame. */
 const REACTION_EXIT = ZoomOut.duration(motion.duration.press);
 /** Shared empty set, so mount/recycle renders allocate nothing. */
@@ -291,10 +297,31 @@ const EMPTY_MEASURE: Omit<BubbleMeasure, "messageId"> = {
  */
 const measureCache = createMeasureCache();
 
+/** The active mode's separator shape, resolved once for the notice below. */
+const separatorStyle = variant["separator.style"];
 
-/** A day/system notice: hairline rules around muted metadata. */
+/** A day/system notice in the mode's own shape: rules, chip or plain text. */
 function SystemNotice({ text }: { text: string }) {
-  useThemeVersion();
+  if (separatorStyle === "text") {
+    return (
+      <View style={styles.systemTextRow}>
+        <AppText variant="micro" style={styles.systemPlainText}>
+          {text}
+        </AppText>
+      </View>
+    );
+  }
+  if (separatorStyle === "chip") {
+    return (
+      <View style={styles.systemChipRow}>
+        <View style={styles.systemChip}>
+          <AppText variant="micro" style={styles.systemChipText}>
+            {text}
+          </AppText>
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={styles.systemRow}>
       <View style={styles.systemRule} />
@@ -316,7 +343,6 @@ function CallNotice({
   video: boolean;
   unanswered: boolean;
 }) {
-  useThemeVersion();
   const tint = unanswered ? colors.signal : colors.muted;
   const content = (
     <View style={styles.callLabel}>
@@ -329,6 +355,16 @@ function CallNotice({
       </AppText>
     </View>
   );
+  if (separatorStyle === "text") {
+    return <View style={styles.systemTextRow}>{content}</View>;
+  }
+  if (separatorStyle === "chip") {
+    return (
+      <View style={styles.systemChipRow}>
+        <View style={styles.systemChip}>{content}</View>
+      </View>
+    );
+  }
   return (
     <View style={styles.systemRow}>
       <View style={styles.systemRule} />
@@ -345,7 +381,6 @@ function ReplyAction({
   offset: SharedValue<number>;
   side: 1 | -1;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const style = useAnimatedStyle(() => {
     // `offset` is already clamped to the reply side, so the arrow can never
@@ -382,7 +417,6 @@ function ReplyAction({
  * tint (it is the answer to "where did I land") but drops the fade.
  */
 function QuoteFlash({ active }: { active: boolean }) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const timing = quoteHighlightTiming(Boolean(reduced));
   const opacity = useSharedValue(0);
@@ -436,7 +470,6 @@ interface StatusTickProps {
  * another message stay still.
  */
 function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const progress = useSharedValue(1);
   const previousId = useRef(messageId);
@@ -460,8 +493,8 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
     }
     progress.value = 0;
     progress.value = withTiming(1, {
-      duration: m3Durations.short3,
-      easing: motion.easing.emphasized,
+      duration: 140,
+      easing: Easing.out(Easing.cubic),
     });
   }, [messageId, progress, reduced, status]);
 
@@ -530,12 +563,12 @@ function useEmojiPopStyle(
         withRepeat(
           withSequence(
             withTiming(1.06, {
-              duration: m3MotionPatterns.progress.reducedPulse / 2,
-              easing: motion.easing.linear,
+              duration: 900,
+              easing: Easing.inOut(Easing.sin),
             }),
             withTiming(1, {
-              duration: m3MotionPatterns.progress.reducedPulse / 2,
-              easing: motion.easing.linear,
+              duration: 900,
+              easing: Easing.inOut(Easing.sin),
             }),
           ),
           -1,
@@ -551,8 +584,8 @@ function useEmojiPopStyle(
       rotate.value = restRotate;
       scale.value = withRepeat(
         withSequence(
-          withTiming(1.05, { duration: m3MotionPatterns.progress.reducedPulse / 2, easing: motion.easing.linear }),
-          withTiming(1, { duration: m3MotionPatterns.progress.reducedPulse / 2, easing: motion.easing.linear }),
+          withTiming(1.05, { duration: 1000, easing: Easing.inOut(Easing.sin) }),
+          withTiming(1, { duration: 1000, easing: Easing.inOut(Easing.sin) }),
         ),
         -1,
         true,
@@ -584,7 +617,6 @@ function SingleEmojiGlyph({
   color: string;
   alignEnd: boolean;
 }) {
-  useThemeVersion();
   const size = EMOJI_SIZE.single;
   // Subscribe at the leaf, not in MessageRow: viewability changes must not
   // re-render every mounted row and link preview.
@@ -627,7 +659,6 @@ function JumboEmoji({
   color: string;
   alignEnd: boolean;
 }) {
-  useThemeVersion();
   if (tier === "single") {
     return (
       <SingleEmojiGlyph
@@ -661,6 +692,47 @@ function JumboEmoji({
   );
 }
 
+/** Gen Z mode's single-emoji treatment: a large animated glyph + caption. */
+function GenZEmojiMemeSticker({
+  meme,
+  messageId,
+  pop,
+  reduced,
+  color,
+}: {
+  meme: EmojiMeme;
+  messageId: string;
+  pop: boolean;
+  reduced: boolean;
+  color: string;
+}) {
+  const visible = useVideoInViewport(messageId);
+  const popStyle = useEmojiPopStyle(messageId, pop, reduced, visible, -0.07);
+  return (
+    <View style={styles.memeWrap}>
+      <Animated.View style={[styles.memeGlyphWrap, popStyle]}>
+        <AppText
+          color={color}
+          maxFontSizeMultiplier={1}
+          style={styles.memeGlyph}
+        >
+          {meme.glyph}
+        </AppText>
+      </Animated.View>
+      <View style={styles.memeCaption}>
+        <AppText
+          variant="micro"
+          color={bubbleTokens.chipText}
+          maxFontSizeMultiplier={1.3}
+          style={styles.memeCaptionText}
+        >
+          {meme.caption}
+        </AppText>
+      </View>
+    </View>
+  );
+}
+
 /** One reaction chip with its own mount-only pop, keyed by emoji in the row. */
 function ReactionChip({
   glyph,
@@ -687,7 +759,6 @@ function ReactionChip({
   emojiKey: string;
   onPress: (event: GestureResponderEvent) => void;
 }) {
-  useThemeVersion();
   const scale = useSharedValue(pop ? CHIP_POP_SCALE : 1);
   const chipRef = useRef<ComponentRef<typeof View>>(null);
   const ownerRef = useRef({ messageId, emojiKey });
@@ -725,9 +796,9 @@ function ReactionChip({
     scale.value = withSequence(
       withTiming(CHIP_POP_PEAK, {
         duration: CHIP_POP_OUT_MS,
-        easing: motion.easing.emphasized,
+        easing: Easing.out(Easing.cubic),
       }),
-      withTiming(1, { duration: CHIP_POP_OUT_MS, easing: motion.easing.emphasized }),
+      withSpring(1, CHIP_POP_SPRING),
     );
     // Mount-only: a server echo or re-render keeps the settled chip still.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -765,9 +836,9 @@ function ReactionChip({
       scale.value = withSequence(
         withTiming(CHIP_POP_PEAK, {
           duration: CHIP_POP_OUT_MS,
-          easing: motion.easing.emphasized,
+          easing: Easing.out(Easing.cubic),
         }),
-        withTiming(1, { duration: CHIP_POP_OUT_MS, easing: motion.easing.emphasized }),
+        withSpring(1, CHIP_POP_SPRING),
       );
     });
   }, [emojiKey, messageId, reduced, scale]);
@@ -785,6 +856,7 @@ function ReactionChip({
       <Pressable
         disabled={!interactive}
         onPress={onPress}
+        hitSlop={4}
         accessibilityRole={interactive ? "button" : "text"}
         accessibilityLabel={label}
         accessibilityHint={hint}
@@ -844,10 +916,13 @@ export const MessageRow = memo(function MessageRow({
   onClosePoll,
   onToggleReaction,
 }: MessageRowProps) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const { t } = useI18n();
   const { width: screenWidth } = useWindowDimensions();
+  /** Appearance extras are live: a toggle repaints without a bundle reload. */
+  const emojiOnlyEnabled = useEmojiOnlyBackground();
+  const { state: genZState, loaded: genZLoaded } = useGenZState();
+  const wallpaper = useChatWallpaper(message.chat_id);
   const [instagramLink, setInstagramLink] = useState<string | null>(null);
   const outgoing = message.direction === "outgoing";
   /** Linked caption half of a split media+caption send, when present. */
@@ -1109,7 +1184,7 @@ export const MessageRow = memo(function MessageRow({
     entranceProgress.value = 0;
     entranceProgress.value = withTiming(1, {
       duration: sendEntrance ? MESSAGE_SEND_ENTRANCE_MS : MESSAGE_ENTRANCE_MS,
-      easing: motion.easing.standardDecelerate,
+      easing: Easing.out(Easing.cubic),
     });
   }, [animateEntrance, entranceKey, entranceProgress, reduced, sendEntrance]);
   const entranceStyle = useAnimatedStyle(() => {
@@ -1131,8 +1206,9 @@ export const MessageRow = memo(function MessageRow({
   // bubble, so the row drops the frame entirely.
   const bareSticker = message.kind === "sticker" && hasMedia && !message.text;
   /**
-   * Emoji-only messages render jumbo at a measured tier, still inside the M3
-   * bubble container (no bare-emoji background option).
+   * Emoji-only messages render jumbo, WhatsApp-style: a measured tier for the
+   * glyph size and, with the appearance toggle on (the default), no bubble
+   * behind them. A quote keeps its bubble so the quoted block stays legible.
    */
   const emojiInfo = useMemo(() => classifyEmoji(message.text), [message.text]);
   const jumboTier =
@@ -1143,6 +1219,22 @@ export const MessageRow = memo(function MessageRow({
       ? emojiInfo.tier
       : null;
   const jumboEmoji = jumboTier !== null;
+  // The background switch only controls the bubble paint; the emoji-only
+  // parse already happened above, so the row does not re-parse the text.
+  const bareEmoji = jumboEmoji && !message.reply_to && emojiOnlyEnabled;
+  /**
+   * Gen Z memes follow the Gen Z store preference (mode + single-emoji memes),
+   * not the bubble-background switch. They also render inside the bubble for
+   * a replied single emoji, where the quote still needs its own bubble. Wait
+   * for the kv read so cold start cannot paint plain jumbo and then swap.
+   */
+  const genZMemesActive = genZLoaded && singleEmojiMemesActive(genZState);
+  const bundledMeme =
+    jumboTier === "single" ? lookupEmojiMeme(message.text) : null;
+  const emojiMeme = bundledMeme && genZMemesActive ? bundledMeme : null;
+  // Only glyphs with a bundled meme can change treatment after the kv read;
+  // a plain single emoji (🦄) renders immediately instead of reserving a box.
+  const emojiAwaitingGenZ = bundledMeme !== null && !genZLoaded;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   // A view-once stub can also arrive with no media at all, regardless of kind.
@@ -1172,7 +1264,7 @@ export const MessageRow = memo(function MessageRow({
   const reserveChipBand =
     message.reactions.length > 0 && (!hasMedia || timeInside);
   /** The bubble's bottom padding before any reaction band is reserved. */
-  const baseBubblePaddingBottom = bareSticker
+  const baseBubblePaddingBottom = bareEmoji || bareSticker
     ? 0
     : hasMedia
       ? 4
@@ -1240,9 +1332,9 @@ export const MessageRow = memo(function MessageRow({
     bubblePulseScale.value = withSequence(
       withTiming(BUBBLE_PULSE_SCALE, {
         duration: BUBBLE_PULSE_OUT_MS,
-        easing: motion.easing.emphasized,
+        easing: Easing.out(Easing.cubic),
       }),
-      withTiming(1, { duration: BUBBLE_PULSE_OUT_MS, easing: motion.easing.emphasized }),
+      withSpring(1, BUBBLE_PULSE_SPRING),
     );
   }, [bubblePulseScale, hearted, measureKey, reduced]);
   const bubblePulseStyle = useAnimatedStyle(() => ({
@@ -1587,7 +1679,11 @@ export const MessageRow = memo(function MessageRow({
   const linkInk = outgoing
     ? bubbleTokens.outgoingLink
     : bubbleTokens.incomingLink;
-  const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
+  // Bare emoji sits on the wallpaper, not on a bubble fill, so its meta uses
+  // the wall-safe muted ink instead of the bubble-side colour.
+  const metaInk = bareEmoji
+    ? colors.mutedStrong
+    : bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
   // A latched single line reserves the meta box before it joins the line, so
   // the text is not laid out twice.
@@ -1673,7 +1769,7 @@ export const MessageRow = memo(function MessageRow({
         </>
       ) : (
         <>
-          <AppText variant="labelSmall" color={metaInk} style={styles.time}>
+          <AppText variant="micro" color={metaInk} style={styles.time}>
             {formatTime(message.timestamp)}
           </AppText>
           {deliveryNode}
@@ -1770,7 +1866,7 @@ export const MessageRow = memo(function MessageRow({
         >
         {showMeta && !direct && !outgoing ? (
           <AppText
-            variant="titleSmall"
+            variant="micro"
             color={senderInk}
             style={styles.sender}
           >
@@ -1815,6 +1911,7 @@ export const MessageRow = memo(function MessageRow({
                 : null,
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
+              bareEmoji ? styles.bubbleEmojiBare : null,
               // A poll takes the full bubble column instead of hugging its
               // content: options, counts and the vote bar all get the width.
               showPoll ? { width: pollBubbleWidth } : null,
@@ -2051,14 +2148,37 @@ export const MessageRow = memo(function MessageRow({
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               {t("message.sendingAttachment")}
             </AppText>
-          ) : unavailableViewOnce ? null : message.text && !showPoll && jumboTier ? (
+          ) : unavailableViewOnce ? null : message.text && !showPoll && emojiAwaitingGenZ ? (
+            // Gen Z preference read is in flight: reserve the single-emoji box
+            // without painting a plain jumbo glyph that would swap to a meme.
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={[
+                styles.jumboEmoji,
+                outgoing ? styles.jumboEnd : null,
+                {
+                  width: EMOJI_SIZE.single.fontSize,
+                  height: EMOJI_SIZE.single.lineHeight,
+                },
+              ]}
+            />
+          ) : message.text && !showPoll && emojiMeme ? (
+            <GenZEmojiMemeSticker
+              meme={emojiMeme}
+              messageId={message.id}
+              pop={animateEntrance}
+              reduced={reduced}
+              color={bareEmoji ? colors.text : ink}
+            />
+          ) : message.text && !showPoll && jumboTier ? (
             <JumboEmoji
               text={message.text}
               tier={jumboTier}
               messageId={message.id}
-              pop={animateEntrance}
+              pop={bareEmoji && animateEntrance}
               reduced={reduced}
-              color={ink}
+              color={bareEmoji ? colors.text : ink}
               alignEnd={outgoing}
             />
           ) : message.text && !showPoll ? (
@@ -2346,7 +2466,14 @@ export const MessageRow = memo(function MessageRow({
   return (
     <Animated.View style={entranceStyle}>
       <GestureDetector gesture={replyGesture} touchAction="pan-y">
-        <View style={styles.swipeContainer}>
+        <View
+          style={[
+            styles.swipeContainer,
+            // A wallpaper image sits behind the whole thread; an opaque row
+            // would hide it. Without one this is the same wall paint as before.
+            wallpaper ? styles.swipeContainerBare : null,
+          ]}
+        >
           {canReply ? (
             <View
               style={[
@@ -2406,7 +2533,6 @@ export function AlbumRow({
   /** Tapping the sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
 }) {
-  useThemeVersion();
   const { width: screenWidth } = useWindowDimensions();
   const oldest = messages[0]!;
   const newest = messages[messages.length - 1]!;
@@ -2569,7 +2695,7 @@ export function AlbumRow({
 /** The active mode's bubble box, resolved once for the style table below. */
 const frame = bubbleFrame(bubbleTokens, variant);
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   row: { paddingHorizontal: 12, paddingVertical: 1 },
   rowOut: { alignItems: "flex-end" },
   rowIn: { alignItems: "flex-start" },
@@ -2613,14 +2739,39 @@ const styles = createStyles(() => ({
   // A chip hangs 12 pt over the bottom edge; the fixed band margin pulls it up
   // and the bubble's padding reserve keeps the time clear of it.
   bubbleMedia: { padding: 4, overflow: "hidden" },
+  // Emoji-only: the fill is gone and the jumbo glyph sits on the wall itself.
+  bubbleEmojiBare: {
+    backgroundColor: "transparent",
+    paddingHorizontal: 0,
+    paddingTop: 0,
+    paddingBottom: 0,
+    minWidth: 0,
+    borderRadius: 0,
+    gap: 0,
+  },
   jumboEmoji: { flexShrink: 1, paddingVertical: 2 },
   jumboEnd: { alignItems: "flex-end" },
+  memeWrap: { alignItems: "center", gap: 2, paddingVertical: 2, paddingHorizontal: 4 },
+  memeGlyphWrap: { alignItems: "center", justifyContent: "center" },
+  // Sticker glyph is a touch larger than the plain single-emoji tier.
+  memeGlyph: {
+    fontSize: EMOJI_SIZE.single.fontSize + 12,
+    lineHeight: EMOJI_SIZE.single.lineHeight + 8,
+    textAlign: "center",
+  },
+  memeCaption: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    backgroundColor: bubbleTokens.chipColor,
+  },
+  memeCaptionText: { fontFamily: fonts.uiSemibold, letterSpacing: 0.2 },
   // Stickers sit directly on the chat background, like WhatsApp.
   bubbleSticker: {
     backgroundColor: "transparent",
     padding: 0,
     minWidth: 0,
-    borderRadius: radius.extraSmall,
+    borderRadius: 0,
   },
   missingMedia: {
     flexDirection: "row",
@@ -2633,15 +2784,15 @@ const styles = createStyles(() => ({
   missingMediaIcon: {
     width: 34,
     height: 34,
-    borderRadius: radius.small,
+    borderRadius: 9,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.surfaceContainerHighest,
+    backgroundColor: "rgba(255,255,255,0.06)",
   },
   missingMediaBody: { flexShrink: 1, gap: 1 },
   missingMediaTitle: { fontFamily: fonts.uiMedium },
   albumGrid: { flexDirection: "row", flexWrap: "wrap", gap: ALBUM_GAP },
-  albumCell: { borderRadius: radius.small, overflow: "hidden" },
+  albumCell: { borderRadius: 10, overflow: "hidden" },
   albumMeta: {
     flexDirection: "row",
     alignItems: "center",
@@ -2652,6 +2803,7 @@ const styles = createStyles(() => ({
   tailIn: { borderBottomLeftRadius: bubbleTokens.tailRadius },
   tailOut: { borderBottomRightRadius: bubbleTokens.tailRadius },
   sender: {
+    fontFamily: fonts.uiSemibold,
     // Same gutter as the body, so the name sits on the text's left edge.
     marginLeft: frame.paddingHorizontal,
     marginBottom: 2,
@@ -2693,7 +2845,7 @@ const styles = createStyles(() => ({
   failedDot: {
     width: 6,
     height: 6,
-    borderRadius: radius.extraSmall,
+    borderRadius: 3,
     backgroundColor: colors.danger,
   },
   failedDetail: {
@@ -2724,7 +2876,7 @@ const styles = createStyles(() => ({
   replyQuote: {
     borderLeftWidth: 2,
     borderLeftColor: colors.accent,
-    borderRadius: radius.small,
+    borderRadius: 8,
     paddingLeft: 8,
     paddingRight: 8,
     paddingVertical: 4,
@@ -2745,7 +2897,7 @@ const styles = createStyles(() => ({
   replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
-  reactionBand: { overflow: "visible" },
+  reactionBand: { overflow: "visible", paddingBottom: 2, marginBottom: -2 },
   // The chip hangs below the bubble, over its bottom edge like WhatsApp, so it
   // lands in the same place for incoming and outgoing rows (the column already
   // aligns its children to the bubble's leading edge). The overlap is a fixed
@@ -2760,18 +2912,24 @@ const styles = createStyles(() => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
-    height: 24,
+    minHeight: 24,
+    paddingVertical: 2,
     paddingHorizontal: 7,
-    borderRadius: radius.small,
-    borderWidth: 1,
-    borderColor: colors.outlineVariant,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "transparent",
     backgroundColor: bubbleTokens.chipColor,
+    overflow: "visible",
   },
-  // The primary accent marks your own reaction.
+  // The mode accent marks your own reaction; no brass is hard-coded.
   reactionMine: {
     borderColor: colors.accent,
   },
-  reactionEmoji: { fontSize: 12 },
+  reactionEmoji: {
+    fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false,
+  },
   threadLink: { alignSelf: "flex-start", marginTop: 2 },
   systemRow: {
     flexDirection: "row",
@@ -2782,6 +2940,18 @@ const styles = createStyles(() => ({
   },
   systemRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   systemText: { textAlign: "center", color: colors.muted },
+  // Instagram: one centred line, no rules and no chip.
+  systemTextRow: { alignItems: "center", paddingHorizontal: 24, paddingVertical: 10 },
+  systemPlainText: { textAlign: "center", color: colors.muted, fontSize: 12 },
+  // WhatsApp: a tinted card, like its encryption notice.
+  systemChipRow: { alignItems: "center", paddingHorizontal: 24, paddingVertical: 6 },
+  systemChip: {
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    backgroundColor: bubbleTokens.chipColor,
+  },
+  systemChipText: { textAlign: "center", color: bubbleTokens.chipText },
   callLabel: {
     flexDirection: "row",
     alignItems: "center",
@@ -2792,6 +2962,7 @@ const styles = createStyles(() => ({
   callText: { textAlign: "center", color: colors.muted },
   callUnansweredText: { color: colors.signal },
   swipeContainer: { backgroundColor: bubbleTokens.wallColor, overflow: "hidden" },
+  swipeContainerBare: { backgroundColor: "transparent" },
   // The cue sits under the bubble, aligned to the side the reply comes from.
   swipeTrack: {
     position: "absolute",
@@ -2811,4 +2982,4 @@ const styles = createStyles(() => ({
     paddingLeft: 20,
   },
   swipeActionRtl: { paddingLeft: 0, paddingRight: 20 },
-}));
+});

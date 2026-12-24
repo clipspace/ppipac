@@ -1,18 +1,10 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { IconButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
-import { m3Layout, m3Shape, m3State } from "@/lib/m3";
-import {
-  colors,
-  createStyles,
-  fonts,
-  m3TypeScale,
-  useThemeVersion,
-  withAlpha,
-} from "@/lib/theme";
-import { selection } from "@/lib/haptics";
+import { PressableScale } from "@/components/ui/pressable-scale";
+import { colors, fonts } from "@/lib/theme";
 
 interface SearchFieldProps {
   value: string;
@@ -34,8 +26,8 @@ interface SearchFieldProps {
 }
 
 /**
- * M3 Search bar: 56 high, full 28 radius, surfaceContainerHigh container,
- * leading 24 icon, placeholder/input bodyLarge. Floating elevation level 2.
+ * The inbox's search pill: the same field sits above the share screen's chat
+ * picker so conversation search looks and behaves the same everywhere.
  */
 export function SearchField({
   value,
@@ -51,27 +43,19 @@ export function SearchField({
   maxLength,
   style,
 }: SearchFieldProps) {
-  useThemeVersion();
-  const glyph = <Icon name="search" size={24} color={colors.onSurfaceVariant} />;
+  const glyph = <Icon name="search" size={18} color={colors.moss} />;
   return (
     <View style={[styles.pill, style]}>
       {onLeadingPress ? (
-        <Pressable
+        <PressableScale
           accessibilityRole="button"
           accessibilityLabel={leadingPressLabel ?? accessibilityLabel}
           accessibilityHint={leadingPressHint}
-          onPress={() => {
-            selection();
-            onLeadingPress();
-          }}
-          android_ripple={{
-            color: withAlpha(String(colors.onSurfaceVariant), m3State.ripplePressed),
-            borderless: true,
-          }}
+          onPress={onLeadingPress}
           style={styles.glyph}
         >
           {glyph}
-        </Pressable>
+        </PressableScale>
       ) : (
         <View style={styles.glyph} accessibilityElementsHidden importantForAccessibility="no">
           {glyph}
@@ -81,22 +65,22 @@ export function SearchField({
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor={colors.onSurfaceVariant}
+        placeholderTextColor={colors.moss}
         accessibilityLabel={accessibilityLabel}
         autoCapitalize="none"
         autoCorrect={false}
         autoFocus={autoFocus}
         maxLength={maxLength}
         returnKeyType="search"
-        selectionColor={colors.primary}
+        selectionColor={colors.signal}
         style={styles.input}
       />
       {value.length > 0 ? (
         <IconButton
           icon="close"
           label={clearLabel}
-          size={18}
-          color={colors.onSurfaceVariant}
+          size={16}
+          color={colors.moss}
           onPress={() => onChangeText("")}
           style={styles.button}
         />
@@ -106,38 +90,31 @@ export function SearchField({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   pill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    paddingLeft: 16,
-    paddingRight: 8,
-    minHeight: m3Layout.fieldHeight,
-    borderRadius: m3Shape.full,
-    backgroundColor: colors.surfaceContainerHigh,
-    elevation: 2,
-    shadowColor: colors.shadow,
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
+    gap: 6,
+    paddingLeft: 14,
+    paddingRight: 6,
+    minHeight: 48,
+    borderRadius: 24,
+    backgroundColor: colors.paperSunk,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
   },
   glyph: {
-    width: 40,
-    height: 48,
+    width: 26,
+    height: 32,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: m3Shape.full,
-    overflow: "hidden",
   },
   input: {
     flex: 1,
-    paddingVertical: 12,
-    color: colors.onSurface,
-    fontFamily: fonts.family,
-    fontSize: m3TypeScale.bodyLarge.size,
-    lineHeight: m3TypeScale.bodyLarge.lineHeight,
-    letterSpacing: m3TypeScale.bodyLarge.letterSpacing,
+    paddingVertical: 10,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 15,
   },
-  button: { width: 44, height: 44 },
-}));
+  button: { width: 36, height: 36 },
+});

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -9,14 +9,14 @@ import {
 
 import { checkboxNext } from "@/lib/checkbox";
 import { selection } from "@/lib/haptics";
-import { m3Shape, m3State } from "@/lib/m3";
-import { createStyles, useThemeVersion, colors, withAlpha } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { AppText } from "./app-text";
 import { Icon } from "./icons";
 
 /**
- * M3 Checkbox: 18×18 box, 2 radius, 2dp border, touch target 48, checked
- * primary/onPrimary, 40dp state layer. Disabled content 38%.
+ * The one checkbox: an 18 dp square, 6 dp corner, accent fill and a check when
+ * on. It was three different shapes before (composer 15 dp, accounts 18 dp,
+ * both glyphless) while the rest of the composer drew a check.
  */
 export function Checkbox({
   checked,
@@ -34,9 +34,6 @@ export function Checkbox({
   children?: ReactNode;
   style?: StyleProp<ViewStyle>;
 }) {
-  useThemeVersion();
-  const [pressed, setPressed] = useState(false);
-  const tint = checked ? colors.primary : colors.onSurfaceVariant;
   return (
     <Pressable
       onPress={() => {
@@ -45,43 +42,26 @@ export function Checkbox({
         selection();
         onChange(next);
       }}
-      onPressIn={() => setPressed(true)}
-      onPressOut={() => setPressed(false)}
       disabled={disabled}
       accessibilityRole="checkbox"
       accessibilityState={{ checked, disabled }}
       accessibilityLabel={label}
-      hitSlop={4}
-      style={[styles.row, disabled ? styles.disabled : null, style]}
+      style={({ pressed }) => [
+        styles.row,
+        pressed ? { opacity: 0.7 } : null,
+        disabled ? { opacity: 0.45 } : null,
+        style,
+      ]}
     >
-      <View style={styles.touch}>
-        {pressed && !disabled ? (
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              styles.stateLayer,
-              { backgroundColor: withAlpha(String(tint), m3State.pressed) },
-            ]}
-          />
+      <View style={[styles.box, checked ? styles.boxOn : null]}>
+        {checked ? (
+          <Icon name="check" size={12} color={colors.accentInk} />
         ) : null}
-        <View
-          style={[
-            styles.box,
-            checked
-              ? { backgroundColor: colors.primary, borderColor: colors.primary }
-              : { borderColor: colors.onSurfaceVariant },
-          ]}
-        >
-          {checked ? (
-            <Icon name="check" size={14} color={colors.onPrimary} />
-          ) : null}
-        </View>
       </View>
       {children ? (
         <View style={styles.copy}>
           {typeof children === "string" ? (
-            <AppText variant="bodySmall">{children}</AppText>
+            <AppText variant="micro">{children}</AppText>
           ) : (
             children
           )}
@@ -91,23 +71,18 @@ export function Checkbox({
   );
 }
 
-const styles = createStyles(() => ({
-  row: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 48 },
-  touch: {
-    width: 48,
-    height: 48,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  stateLayer: { borderRadius: m3Shape.full, width: 40, height: 40, alignSelf: "center", marginTop: 4 },
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   box: {
     width: 18,
     height: 18,
-    borderRadius: m3Shape.checkbox,
-    borderWidth: 2,
+    borderRadius: radius.compact,
+    borderWidth: 1,
+    borderColor: colors.edge,
     alignItems: "center",
     justifyContent: "center",
+    marginTop: 1,
   },
+  boxOn: { backgroundColor: colors.signal, borderColor: colors.signal },
   copy: { flex: 1 },
-  disabled: { opacity: m3State.disabledContent },
-}));
+});

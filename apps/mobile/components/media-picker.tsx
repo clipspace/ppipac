@@ -32,7 +32,7 @@ import {
   type GallerySelection,
 } from "@/lib/media-picker";
 import { useI18n } from "@/lib/i18n";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, layout, radius, space } from "@/lib/theme";
+import { colors, fonts, layout, radius, space } from "@/lib/theme";
 import { GalleryVideoThumb } from "./gallery-video-thumb";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -92,7 +92,6 @@ export function MediaPicker({
   onCamera: () => void;
   onPhone: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const { width } = useWindowDimensions();
   const [source, setSource] = useState<PickerSource>("phone");
@@ -700,7 +699,7 @@ export function MediaPicker({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   heading: { gap: 2, paddingTop: 2 },
   sources: {
     flexDirection: "row",
@@ -711,7 +710,7 @@ const styles = createStyles(() => ({
     flex: 1,
     flexDirection: "row",
     padding: 3,
-    borderRadius: radius.medium,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.ruleStrong,
     backgroundColor: colors.raised,
@@ -719,7 +718,7 @@ const styles = createStyles(() => ({
   segmentItem: {
     flex: 1,
     minHeight: 36,
-    borderRadius: radius.small,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 6,
@@ -733,7 +732,7 @@ const styles = createStyles(() => ({
   camera: {
     width: 44,
     height: 44,
-    borderRadius: radius.full,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,
@@ -752,7 +751,7 @@ const styles = createStyles(() => ({
   allow: {
     minHeight: 40,
     paddingHorizontal: 18,
-    borderRadius: radius.full,
+    borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.accent,
@@ -763,7 +762,7 @@ const styles = createStyles(() => ({
     gap: GAP,
   },
   tile: {
-    borderRadius: radius.small,
+    borderRadius: 10,
     overflow: "hidden",
     backgroundColor: colors.raised,
   },
@@ -778,7 +777,7 @@ const styles = createStyles(() => ({
     minWidth: 22,
     height: 22,
     paddingHorizontal: 4,
-    borderRadius: radius.small,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.accent,
@@ -789,10 +788,10 @@ const styles = createStyles(() => ({
     right: 5,
     width: 20,
     height: 20,
-    borderRadius: radius.small,
+    borderRadius: 10,
     borderWidth: 1.5,
-    borderColor: withAlpha(m3Media.ink, 0.65),
-    backgroundColor: withAlpha(m3Media.scrim, 0.22),
+    borderColor: "rgba(255,255,255,0.65)",
+    backgroundColor: "rgba(0,0,0,0.22)",
   },
   pinnedHeader: { gap: space.sm },
   actionBar: {
@@ -833,4 +832,4 @@ const styles = createStyles(() => ({
   },
   addDisabled: { opacity: 0.4 },
   addText: { fontFamily: fonts.uiMedium },
-}));
+});

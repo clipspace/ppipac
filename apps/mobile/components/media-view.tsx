@@ -1,5 +1,3 @@
-import { m3MotionPatterns } from "@/lib/m3-motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -19,12 +17,13 @@ import * as Sharing from "expo-sharing";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withRepeat,
   withSpring,
   withTiming,
   type SharedValue,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { BetaMessage } from "@/lib/types";
@@ -71,7 +70,7 @@ import {
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
 import { videoFitRatio } from "@/lib/video-playback";
-import { radius, m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, bubbleTokens, colors, fonts, variant } from "@/lib/theme";
+import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import { motion } from "@/lib/motion";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
@@ -132,19 +131,11 @@ function kindIcon(kind: BetaMessage["kind"]): IconName {
  * icon at 12 %, breathing instead of a black wash over a raised grey box.
  */
 function MediaLoading({ kind }: { kind: BetaMessage["kind"] }) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const pulse = useSharedValue(0.12);
   useEffect(() => {
     if (reduced) return;
-    pulse.value = withRepeat(
-      withTiming(0.18, {
-        duration: m3MotionPatterns.progress.reducedPulse / 2,
-        easing: motion.easing.standard,
-      }),
-      -1,
-      true,
-    );
+    pulse.value = withRepeat(withTiming(0.18, { duration: 900 }), -1, true);
   }, [pulse, reduced]);
   const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
   return (
@@ -223,7 +214,6 @@ function ViewerMediaSurface({
   onPhotoLoad,
   onOpenExternal,
 }: ViewerMediaSurfaceProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const message = item.message;
   // Queue entries only exist for messages with media; own-fallback too.
@@ -683,7 +673,6 @@ interface MediaViewProps {
  * previous message's loaded/loading overlay for a frame.
  */
 export function MediaView(props: MediaViewProps) {
-  useThemeVersion();
   return <MediaViewBody key={props.message.id} {...props} />;
 }
 
@@ -696,7 +685,6 @@ function MediaViewBody({
   gutter = 0,
   onLongPress,
 }: MediaViewProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const media = message.media;
   const visible = useVideoInViewport(message.id);
@@ -2060,7 +2048,7 @@ function MediaViewBody({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   once: {
     flexDirection: "row",
     alignItems: "center",
@@ -2071,7 +2059,7 @@ const styles = createStyles(() => ({
   },
   onceTitle: { fontFamily: fonts.uiMedium },
   image: {
-    borderRadius: radius.medium,
+    borderRadius: 14,
   },
   mediaDeferred: {
     alignItems: "center",
@@ -2079,14 +2067,14 @@ const styles = createStyles(() => ({
     gap: 6,
   },
   // A sticker keeps its own transparency and corners, like WhatsApp.
-  stickerImage: { borderRadius: radius.extraSmall, backgroundColor: "transparent" },
+  stickerImage: { borderRadius: 0, backgroundColor: "transparent" },
   loading: {
     position: "absolute",
     top: 0,
     right: 0,
     bottom: 0,
     left: 0,
-    borderRadius: radius.medium,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2095,7 +2083,7 @@ const styles = createStyles(() => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: radius.small,
+    borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
     alignSelf: "flex-start",
@@ -2107,7 +2095,7 @@ const styles = createStyles(() => ({
     top: 10,
     width: 34,
     height: 34,
-    borderRadius: radius.full,
+    borderRadius: 17,
     backgroundColor: colors.tintSolid,
     alignItems: "center",
     justifyContent: "center",
@@ -2120,12 +2108,12 @@ const styles = createStyles(() => ({
     right: 0,
     bottom: 0,
     left: 0,
-    borderRadius: radius.medium,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
     paddingHorizontal: 16,
-    backgroundColor: withAlpha(m3Media.scrim, 0.48),
+    backgroundColor: "rgba(0,0,0,0.48)",
   },
   videoProgressBar: { width: "76%", maxWidth: 180 },
   durationPill: {
@@ -2134,8 +2122,8 @@ const styles = createStyles(() => ({
     bottom: 8,
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: radius.small,
-    backgroundColor: withAlpha(String(colors.scrim), 0.55),
+    borderRadius: 8,
+    backgroundColor: colors.scrim,
   },
   oncePill: {
     position: "absolute",
@@ -2143,8 +2131,8 @@ const styles = createStyles(() => ({
     bottom: 8,
     width: 22,
     height: 22,
-    borderRadius: radius.small,
-    backgroundColor: withAlpha(String(colors.scrim), 0.55),
+    borderRadius: 11,
+    backgroundColor: colors.scrim,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2155,16 +2143,16 @@ const styles = createStyles(() => ({
     right: 0,
     bottom: 0,
     left: 0,
-    borderRadius: radius.medium,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    backgroundColor: withAlpha(m3Media.scrim, 0.18),
+    backgroundColor: "rgba(0,0,0,0.18)",
   },
   blurBadge: {
     width: 46,
     height: 46,
-    borderRadius: radius.full,
+    borderRadius: 23,
     backgroundColor: colors.tintSolid,
     alignItems: "center",
     justifyContent: "center",
@@ -2174,7 +2162,7 @@ const styles = createStyles(() => ({
     alignItems: "center",
     gap: 10,
     backgroundColor: colors.raised,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     padding: 8,
     minHeight: 56,
     width: "100%",
@@ -2183,7 +2171,7 @@ const styles = createStyles(() => ({
   fileIcon: {
     width: 36,
     height: 36,
-    borderRadius: radius.small,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.tintSoft,
@@ -2195,7 +2183,7 @@ const styles = createStyles(() => ({
     alignItems: "center",
     gap: 8,
     backgroundColor: colors.raised,
-    borderRadius: radius.small,
+    borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
     alignSelf: "flex-start",
@@ -2232,7 +2220,7 @@ const styles = createStyles(() => ({
     paddingTop: 4,
     paddingBottom: 10,
     gap: 12,
-    backgroundColor: withAlpha(String(colors.scrim), 0.55),
+    backgroundColor: colors.scrim,
   },
   modalTitle: { flex: 1, gap: 2 },
   modalImageWrap: {
@@ -2282,9 +2270,9 @@ const styles = createStyles(() => ({
     paddingHorizontal: 16,
     paddingTop: 12,
     gap: 8,
-    backgroundColor: withAlpha(String(colors.scrim), 0.55),
+    backgroundColor: colors.scrim,
   },
   actionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   actionMeta: { flex: 1, minWidth: 0, alignItems: "flex-end", gap: 2 },
   exportProgress: { gap: 6 },
-}));
+});

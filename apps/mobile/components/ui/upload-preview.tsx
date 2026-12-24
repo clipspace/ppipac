@@ -1,6 +1,6 @@
 import { StyleSheet, View } from "react-native";
 
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors , radius } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 import { ringFraction, type UploadState } from "@/lib/upload-preview";
 import { Icon } from "./icons";
 import { ProgressRing } from "./progress-ring";
@@ -28,7 +28,6 @@ export function UploadPreview({
   size: number;
   state: UploadState;
 }) {
-  useThemeVersion();
   const failed = state.phase === "failed";
   const done = state.phase === "done";
   return (
@@ -43,7 +42,7 @@ export function UploadPreview({
               amplitude={0}
               fraction={ringFraction(state)}
               color={failed ? colors.danger : colors.signal}
-              track={colors.outlineVariant}
+              track={colors.scrim}
             />
             {failed ? (
               <View
@@ -57,7 +56,7 @@ export function UploadPreview({
                   },
                 ]}
               >
-                <Icon name="alert" size={12} color={m3Media.ink} />
+                <Icon name="alert" size={12} color="#fff" />
               </View>
             ) : null}
           </View>
@@ -72,9 +71,9 @@ export function UploadPreview({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   /** A light dim: the photo is still recognisable under the ring. */
-  dim: { backgroundColor: withAlpha(String(colors.scrim), 0.55), opacity: 0.5, borderRadius: radius.medium },
+  dim: { backgroundColor: colors.scrim, opacity: 0.5, borderRadius: 12 },
   centre: {
     position: "absolute",
     top: 0,
@@ -94,4 +93,4 @@ const styles = createStyles(() => ({
   badgeDone: { backgroundColor: colors.signal },
   badgeFailed: { backgroundColor: colors.danger },
   badgeCorner: { position: "absolute", right: 2, bottom: 2 },
-}));
+});

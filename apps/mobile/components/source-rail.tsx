@@ -1,18 +1,18 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useEffect } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import Animated, {
   interpolateColor,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 
 import { accountStatusLabel, accountsForSource, sourceLabel } from "@/lib/beta";
 import { useI18n } from "@/lib/i18n";
 import { AppText } from "@/components/ui/app-text";
 import { motion } from "@/lib/motion";
-import { radius, m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import type { BridgeAccount, ChatSource } from "@/lib/types";
 
 /**
@@ -35,7 +35,7 @@ function useActiveChip(active: boolean) {
 
   return useAnimatedStyle(() => ({
     backgroundColor: interpolateColor(progress.value, [0, 1], [
-      withAlpha(m3Media.scrim, 0),
+      "rgba(0,0,0,0)",
       colors.wash,
     ]),
     borderColor: interpolateColor(progress.value, [0, 1], [
@@ -63,7 +63,6 @@ export function SourceRail({
   activeAccountId,
   onSelectAccount,
 }: SourceRailProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const visibleAccounts = accountsForSource(accounts, activeSource);
 
@@ -126,7 +125,6 @@ function RailChip({
   active: boolean;
   onPress: () => void;
 }) {
-  useThemeVersion();
   const activeStyle = useActiveChip(active);
   return (
     <Pressable
@@ -160,7 +158,6 @@ function AccountChip({
   status?: BridgeAccount["status"];
   onPress: () => void;
 }) {
-  useThemeVersion();
   const connected = status === "connected";
   const attention = status === "error" || status === "connecting";
   const activeStyle = useActiveChip(active);
@@ -195,7 +192,7 @@ function AccountChip({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { gap: 0 },
   rail: {
     gap: 8,
@@ -207,7 +204,7 @@ const styles = createStyles(() => ({
     minHeight: 30,
     paddingHorizontal: 11,
     justifyContent: "center",
-    borderRadius: radius.medium,
+    borderRadius: 15,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
   },
@@ -229,10 +226,10 @@ const styles = createStyles(() => ({
     paddingHorizontal: 10,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
-    borderRadius: radius.medium,
+    borderRadius: 14,
   },
-  dot: { width: 5, height: 5, borderRadius: radius.extraSmall, borderWidth: 1 },
+  dot: { width: 5, height: 5, borderRadius: 3, borderWidth: 1 },
   dotOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   dotOff: { backgroundColor: colors.transparent, borderColor: colors.moss },
   dotAttention: { backgroundColor: colors.signal, borderColor: colors.signal },
-}));
+});

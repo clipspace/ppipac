@@ -11,7 +11,7 @@ import { StyleSheet, View } from "react-native";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { createStyles, useThemeVersion, space } from "@/lib/theme";
+import { space } from "@/lib/theme";
 
 interface InstagramErrorBoundaryProps {
   children: ReactNode;
@@ -80,7 +80,7 @@ export class InstagramErrorBoundary extends Component<
   }
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: { flex: 1, justifyContent: "center" },
   actions: { flexDirection: "row", alignItems: "center", gap: space.sm },
-}));
+});

@@ -16,7 +16,6 @@ function translateEnglishDefault(key: TranslationKey, params?: TranslationParams
 }
 
 import type { TranslationKey, TranslationParams } from "./i18n";
-import type { SchemePreference } from "./scheme";
 import { translate as translateEnglish } from "./i18n/locales";
 
 export type SettingsSectionId =
@@ -40,7 +39,7 @@ export interface SettingsGroup {
   titleKey: TranslationKey;
 }
 
-/** Three clusters: the person, the app, the plumbing. */
+/** Beeper's three clusters: the person, the app, the plumbing. */
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   { id: "personal", title: "Personal", titleKey: "settings.group.personal" },
   { id: "app", title: "App", titleKey: "settings.group.app" },
@@ -125,8 +124,9 @@ export interface SettingsSectionState {
   accountStatus: string;
   storageMode: string | null;
   accountCount: number;
-  /** Device color scheme preference: system | light | dark. */
-  schemePreference: SchemePreference;
+  appearanceName: string;
+  /** `null` when the appearance mode pins its own palette. */
+  paletteName: string | null;
   notificationsMode: "all" | "mentions" | "none" | null;
   incognito: boolean | null;
   scheduler: boolean | null;
@@ -183,17 +183,10 @@ function chatsValue(state: SettingsSectionState, translate: Translate): string {
   return translate("settings.value.accounts", { count: state.accountCount });
 }
 
-const SCHEME_VALUE_KEYS: Record<SchemePreference, TranslationKey> = {
-  system: "settings.appearance.schemeSystem",
-  light: "settings.appearance.schemeLight",
-  dark: "settings.appearance.schemeDark",
-};
-
-function appearanceValue(
-  state: SettingsSectionState,
-  translate: Translate,
-): string {
-  return translate(SCHEME_VALUE_KEYS[state.schemePreference] ?? SCHEME_VALUE_KEYS.system);
+function appearanceValue(state: SettingsSectionState): string {
+  return state.paletteName
+    ? `${state.appearanceName} · ${state.paletteName}`
+    : state.appearanceName;
 }
 
 const NOTIFICATION_VALUES: Record<
@@ -262,7 +255,7 @@ function valueFor(
     case "chats":
       return chatsValue(state, translate);
     case "appearance":
-      return appearanceValue(state, translate);
+      return appearanceValue(state);
     case "notifications":
       return notificationsValue(state, translate);
     case "preferences":

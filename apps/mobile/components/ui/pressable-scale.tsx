@@ -1,43 +1,40 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
 import type { ReactNode } from "react";
 import { Pressable, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
-  withTiming,
+  withSpring,
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
-import { withAlpha } from "@/lib/m3";
-import { m3Durations } from "@/lib/m3-motion";
-import { colors, m3State, useThemeVersion } from "@/lib/theme";
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { tapLight } from "@/lib/haptics";
 
 /**
- * M3 press surface for rows, cards and buttons.
+ * Press feedback for rows and cards: the surface gives a fraction of a
+ * millimetre under the finger, then springs back when it lifts. Both directions
+ * use the stiff `press` spring; any overshoot is too small to see under the
+ * finger.
  *
- * State layer: 10% content color sustained while pressed (Android native
- * ripple where available); press animations come from M3 timing tokens and
- * respect reduced motion. Default `pressedScale` is 1 (no bounce); only FAB-like
- * callers opt into scale.
+ * `containerStyle` is where width/flex belongs (the animated wrapper is the
+ * flex item); `style` still goes to the Pressable, including its pressed state.
  */
 export function PressableScale({
   children,
   containerStyle,
-  pressedScale = 1,
+  pressedScale = 0.985,
   disabled,
   onPress,
   onPressIn,
   onPressOut,
-  android_ripple,
   ...rest
 }: PressableProps & {
   children: ReactNode;
   containerStyle?: StyleProp<ViewStyle>;
-  /** 1 disables the effect; FABs pass 0.96 per M3. */
+  /** 1 disables the effect; 0.985 is a quiet default. */
   pressedScale?: number;
 }) {
-  useThemeVersion();
   const reduced = useReducedMotion();
   const held = useSharedValue(0);
 
@@ -50,38 +47,18 @@ export function PressableScale({
       <Pressable
         {...rest}
         disabled={disabled}
-        android_ripple={
-          android_ripple === undefined && !disabled
-            ? {
-                color: withAlpha(String(colors.onSurface), m3State.ripplePressed),
-                borderless: false,
-              }
-            : android_ripple
-        }
         onPress={(event) => {
           if (!disabled) tapLight();
           onPress?.(event);
         }}
         onPressIn={(event) => {
-          if (!disabled && pressedScale !== 1) {
-            held.value = reduced
-              ? 1
-              : withTiming(1, {
-                  duration: m3Durations.short4,
-                  easing: motion.easing.emphasized,
-                });
+          if (!reduced && !disabled) {
+            held.value = withSpring(1, motion.spring.press);
           }
           onPressIn?.(event);
         }}
         onPressOut={(event) => {
-          if (!reduced && pressedScale !== 1) {
-            held.value = withTiming(0, {
-              duration: m3Durations.short4,
-              easing: motion.easing.emphasized,
-            });
-          } else if (reduced) {
-            held.value = 0;
-          }
+          if (!reduced) held.value = withSpring(0, motion.spring.press);
           onPressOut?.(event);
         }}
       >

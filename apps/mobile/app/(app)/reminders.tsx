@@ -15,10 +15,9 @@ import { openChat } from "@/lib/chat-nav";
 import { useI18n } from "@/lib/i18n";
 import { formatDueTime, relativeDueTime } from "@/lib/scheduling";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 export default function RemindersScreen() {
-  useThemeVersion();
   const router = useRouter();
   const dialog = useDialog();
   const { t } = useI18n();
@@ -205,7 +204,7 @@ export default function RemindersScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -229,4 +228,4 @@ const styles = createStyles(() => ({
     gap: 14,
     paddingTop: 2,
   },
-}));
+});

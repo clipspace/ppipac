@@ -4,6 +4,8 @@ import { Pressable } from "react-native";
 
 import { api, getApiToken, getSessionGeneration } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { avatarRadius } from "@/lib/appearance-choices";
+import { useAvatarShape } from "@/lib/appearance-extras";
 import {
   avatarFailureRetryAfter,
   avatarRetryUri,
@@ -50,6 +52,8 @@ function Avatar({
   // and fetch the small variant when needed.
   const allowed = enabled;
   const viewer = useAvatarViewer();
+  /** Circle / rounded / square, live from Appearance; circle by default. */
+  const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(
@@ -138,7 +142,7 @@ function Avatar({
         uri: sourceUri,
         title,
         rect,
-        radius: size / 2,
+        radius: avatarRadius(shape, size),
       });
     if (!node) {
       show();
@@ -150,7 +154,7 @@ function Avatar({
       if (width > 0 && height > 0) show({ x, y, width, height });
       else show();
     });
-  }, [size, sourceUri, title, viewer]);
+  }, [shape, size, sourceUri, title, viewer]);
 
   const handleAvatarError = useCallback(() => {
     markAvatarFailure(cacheKey);
@@ -164,7 +168,7 @@ function Avatar({
       title={title}
       colorKey={colorKey}
       size={size}
-      radius={size / 2}
+      radius={avatarRadius(shape, size)}
       uri={failed ? null : sourceUri}
       headers={headers}
       onError={handleAvatarError}

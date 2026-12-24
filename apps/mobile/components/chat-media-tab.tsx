@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 /**
  * The Media tab inside chat info.
  *
@@ -20,7 +19,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useInfiniteQuery } from "@tanstack/react-query";
-;
+import { useReducedMotion } from "react-native-reanimated";
 import type {
   ChatMediaFilter,
   ChatMediaItem,
@@ -49,7 +48,7 @@ import {
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { queryKeys } from "@/lib/query";
 import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { EmptyState } from "./ui/empty-state";
@@ -157,7 +156,6 @@ function MediaThumb({
   item: ChatMediaItem;
   reduced: boolean;
 }) {
-  useThemeVersion();
   const [failed, setFailed] = useState(false);
   const autoDownload = useAutoDownloadAllowed();
   const canShowImage =
@@ -206,7 +204,6 @@ export function ChatMediaTab({
   chatId: string;
   onOpenMessage: (messageId: string) => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const [filter, setFilter] = useState<ChatMediaFilter>("all");
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -500,7 +497,7 @@ export function ChatMediaTab({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: { gap: 12 },
   chips: { gap: 8, paddingRight: 8, paddingBottom: 2 },
   chip: {
@@ -528,7 +525,7 @@ const styles = createStyles(() => ({
     backgroundColor: colors.sunk,
     alignItems: "center",
   },
-  countPillActive: { backgroundColor: withAlpha(m3Media.scrim, 0.18) },
+  countPillActive: { backgroundColor: "rgba(0, 0, 0, 0.18)" },
   countText: { fontFamily: fonts.uiMedium },
   list: { gap: 2 },
   row: {
@@ -559,10 +556,10 @@ const styles = createStyles(() => ({
     position: "absolute",
     width: 24,
     height: 24,
-    borderRadius: radius.medium,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.5),
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
   },
   body: { flex: 1, minWidth: 0, gap: 1 },
   title: { fontFamily: fonts.uiMedium },
@@ -578,4 +575,4 @@ const styles = createStyles(() => ({
   skeletonBody: { flex: 1, gap: 6 },
   skeletonLine: { height: 12, width: "68%" },
   skeletonLineShort: { height: 10, width: "42%" },
-}));
+});

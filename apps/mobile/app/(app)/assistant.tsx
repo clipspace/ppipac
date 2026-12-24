@@ -11,7 +11,7 @@ import { describeError } from "@/lib/api";
 import { openAssistantChat } from "@/lib/assistant";
 import { dismissToChat } from "@/lib/chat-nav";
 import { useI18n } from "@/lib/i18n";
-import { createStyles, useThemeVersion, colors } from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 /**
  * clip pal is not a feature page any more, it is a ppipac account.
@@ -23,7 +23,6 @@ import { createStyles, useThemeVersion, colors } from "@/lib/theme";
  * extra screen between the user and clip pal.
  */
 export default function AssistantScreen() {
-  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +86,7 @@ export default function AssistantScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -98,4 +97,4 @@ const styles = createStyles(() => ({
   },
   headerCopy: { flex: 1, gap: 1 },
   content: { paddingHorizontal: 20, paddingTop: 24, gap: 14 },
-}));
+});

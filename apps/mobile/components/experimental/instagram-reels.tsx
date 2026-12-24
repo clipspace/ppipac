@@ -47,7 +47,7 @@ import {
 import { initials, truncate } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
-import { createStyles, useThemeVersion, colors, fonts, radius, space } from "@/lib/theme";
+import { colors, fonts, radius, space } from "@/lib/theme";
 import type { InstagramReelItem } from "@/lib/types";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
 
@@ -83,7 +83,6 @@ interface ReelViewToken {
 }
 
 function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
-  useThemeVersion();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -217,7 +216,6 @@ function ReelPageChrome({
   videoAvailable,
   children,
 }: ReelPageChromeProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const canTogglePlayback =
     videoAvailable && !errorMessage && onTogglePause !== undefined;
@@ -351,7 +349,6 @@ function ReelPageFallback({
   isActive: boolean;
   onToggleMute: () => void;
 }) {
-  useThemeVersion();
   const posterUri = item.thumbnail_url ? item.thumbnail_url.trim() : "";
   return (
     <ReelPageChrome
@@ -389,7 +386,6 @@ interface ReelPageProps {
 }
 
 function ReelPage(props: ReelPageProps) {
-  useThemeVersion();
   if (!videoModule) {
     return (
       <ReelPageFallback
@@ -415,7 +411,6 @@ function ReelPageWithVideo({
   muted,
   onToggleMute,
 }: ReelPageProps & { video: VideoModule }) {
-  useThemeVersion();
   const { t } = useI18n();
   const player = video.useVideoPlayer(item.video_url, (instance) => {
     instance.loop = true;
@@ -533,7 +528,6 @@ function ReelPageWithVideo({
 }
 
 function ReelsLoading() {
-  useThemeVersion();
   const { t } = useI18n();
   return (
     <View
@@ -572,7 +566,6 @@ function ReelsFooter({
   error: string | null;
   onRetry: () => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   if (!error && !loadingMore) return null;
   return (
@@ -603,7 +596,6 @@ function ReelsFooter({
 }
 
 export function InstagramReelsView({ accountId }: { accountId: string }) {
-  useThemeVersion();
   const isFocused = useIsFocused();
   const { t } = useI18n();
   const [items, setItems] = useState<InstagramReelItem[]>([]);
@@ -1043,7 +1035,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.ground },
   fill: { flex: 1 },
   list: { flex: 1, backgroundColor: colors.sunk },
@@ -1240,4 +1232,4 @@ const styles = createStyles(() => ({
     alignItems: "center",
     gap: space.xs,
   },
-}));
+});

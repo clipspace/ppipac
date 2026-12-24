@@ -5,14 +5,14 @@
  * UI thread; keeping the sampling here means the motion can be unit tested
  * without React Native or Reanimated.
  *
- * One flight (600 ms M3 long4, 96 dp base glyph, emphasizedDecelerate):
+ * One flight (default 560 ms total, 96 dp base glyph):
  *
  *   appear   0 →  90 ms   at `from`, scale 0.20 → 1.18 → 1.00, opacity 0 → 1
  *   hold    90 → 140 ms   parked at `from`, scale 1.00 (the big landing beat)
- *   fly    140 → 560 ms   quadratic Bezier arc to `to`,
- *                         scale 1.00 → 0.30, opacity stays 1 and fades to 0
- *                         across the last 100 ms
- *   tail   560 → 600 ms   parked at `to`, opacity 0, scale 0.30 → 0.26
+ *   fly    140 → 520 ms   quadratic Bezier arc to `to`,
+ *                         scale 1.00 → 0.30, opacity 1 → 0.9 and then
+ *                         fades to 0 across the last 70 ms
+ *   tail   520 → 560 ms   parked at `to`, opacity 0, scale 0.30 → 0.26
  *
  * The glyph appears large at the tap and shrinks while it flies so it lands
  * at roughly the size of the rail heart / reaction chip (~29 dp). The control
@@ -56,10 +56,10 @@ export interface FlyingLikeFrame {
 export const FLYING_LIKE_TIMELINE = {
   appear: 90,
   hold: 50,
-  fly: 420,
+  fly: 380,
   tail: 40,
-  /** Last 100ms of the 600ms M3 long4 flight where opacity fades out. */
-  fadeTailMs: 100,
+  /** Last part of the fly phase in which the heart fades out. */
+  fadeTailMs: 70,
   /** Fraction of the appear phase where the overshoot peak is reached. */
   peakAt: 0.6,
   arcHeight: 38,
@@ -74,7 +74,7 @@ export const FLYING_LIKE_TIMELINE = {
   opacity: {
     from: 0,
     peak: 1,
-    fade: 1,
+    fade: 0.9,
     gone: 0,
   },
   rotation: {

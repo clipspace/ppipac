@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 /**
  * Inline player for a shared Instagram reel/post link in a text bubble.
  *
@@ -25,7 +24,7 @@ import {
 import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
 import { useIsFocused } from "expo-router";
-;
+import { useReducedMotion } from "react-native-reanimated";
 
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -48,7 +47,7 @@ import {
   linkPreviewImageSource,
 } from "@/lib/link-preview-client";
 import { autoDownloadAllowed, shouldAutoLoadLinkPreview } from "@/lib/data-saver";
-import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, radius, rules, space } from "@/lib/theme";
+import { colors, fonts, radius, rules, space } from "@/lib/theme";
 import {
   useAutoDownloadPolicy,
   useNetworkSnapshot,
@@ -127,7 +126,6 @@ function InlineReelPlayer({
   onFailed,
   onLongPress,
 }: InlineReelPlayerProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const player = video.useVideoPlayer(media.videoUrl, (instance) => {
     instance.loop = true;
@@ -288,7 +286,6 @@ export function InstagramReelCard({
   maxWidth,
   onLongPress,
 }: InstagramReelCardProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
@@ -662,7 +659,7 @@ export function InstagramReelCard({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   card: {
     marginTop: 4,
     borderRadius: radius.card,
@@ -702,16 +699,16 @@ const styles = createStyles(() => ({
     justifyContent: "center",
     gap: 6,
     paddingHorizontal: 14,
-    backgroundColor: withAlpha(m3Media.scrim, 0.55),
+    backgroundColor: "rgba(0,0,0,0.55)",
   },
   statusText: { textAlign: "center", lineHeight: 15 },
   playBadge: {
     width: 46,
     height: 46,
-    borderRadius: radius.full,
+    borderRadius: 23,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.58),
+    backgroundColor: "rgba(0,0,0,0.58)",
   },
   muteButton: {
     position: "absolute",
@@ -719,10 +716,10 @@ const styles = createStyles(() => ({
     bottom: 8,
     width: 30,
     height: 30,
-    borderRadius: radius.medium,
+    borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.58),
+    backgroundColor: "rgba(0,0,0,0.58)",
   },
   openButton: {
     position: "absolute",
@@ -730,10 +727,10 @@ const styles = createStyles(() => ({
     top: 8,
     width: 30,
     height: 30,
-    borderRadius: radius.medium,
+    borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.58),
+    backgroundColor: "rgba(0,0,0,0.58)",
     zIndex: 2,
   },
   body: {
@@ -749,13 +746,13 @@ const styles = createStyles(() => ({
   favicon: {
     width: 14,
     height: 14,
-    borderRadius: radius.extraSmall,
+    borderRadius: 4,
     backgroundColor: colors.surface,
   },
   faviconFallback: {
     width: 14,
     height: 14,
-    borderRadius: radius.extraSmall,
+    borderRadius: 4,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.skeleton,
@@ -777,4 +774,4 @@ const styles = createStyles(() => ({
   description: {
     lineHeight: 15,
   },
-}));
+});

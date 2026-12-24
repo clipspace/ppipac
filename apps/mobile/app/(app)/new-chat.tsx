@@ -27,7 +27,7 @@ import {
   loadDeviceContacts,
   type DeviceContact,
 } from "@/lib/device-contacts";
-import { formatPhone, initials } from "@/lib/format";
+import { colorForKey, formatPhone, initials } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   DIRECTORY_DEBOUNCE_MS,
@@ -66,7 +66,7 @@ import { sourceMonogram } from "@/lib/source-brand";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { useOffline } from "@/lib/use-offline";
-import { radius, avatarColorsForKey, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import type {
   DirectoryContact,
   Source,
@@ -114,7 +114,6 @@ const ContactAvatar = memo(function ContactAvatar({
 }: {
   contact: DirectoryContact;
 }) {
-  useThemeVersion();
   const url = rawAvatarUrl(contact);
   const colorKey = avatarColorKey(contact);
   if (contact.chat_id && sourceHasProfilePhotos(contact.source)) {
@@ -141,7 +140,7 @@ const ContactAvatar = memo(function ContactAvatar({
     <View
       style={[
         styles.avatarFallback,
-        avatarColorsForKey(colorKey),
+        { backgroundColor: colorForKey(colorKey) },
       ]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
@@ -152,12 +151,11 @@ const ContactAvatar = memo(function ContactAvatar({
 }, sameContactAvatar);
 
 function LetterAvatar({ name }: { name: string }) {
-  useThemeVersion();
   return (
     <View
       style={[
         styles.avatarFallback,
-        avatarColorsForKey(name),
+        { backgroundColor: colorForKey(name) },
       ]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
@@ -194,7 +192,6 @@ const ActionRow = memo(function ActionRow({
   onPress?: () => void;
   accessibilityHint?: string;
 }) {
-  useThemeVersion();
   const canPress = interactive && !disabled && !busy;
   const muted = !interactive;
   return (
@@ -257,7 +254,6 @@ const ActionRow = memo(function ActionRow({
 });
 
 function LoadingRows() {
-  useThemeVersion();
   return (
     <View style={styles.loadingRows} accessibilityElementsHidden>
       {[0, 1, 2, 3].map((index) => (
@@ -323,7 +319,6 @@ const DirectoryRow = memo(function DirectoryRow({
   onOpenChat,
   onStartDirectory,
 }: DirectoryRowProps) {
-  useThemeVersion();
   const { t } = useI18n();
   const action = resolveContactAction(contact);
   const key = directoryContactKey(contact);
@@ -392,7 +387,6 @@ function sameDirectoryRow(
 /* ---------------------------------------------------------------- screen */
 
 export default function NewChatScreen() {
-  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const { offline } = useOffline();
@@ -916,7 +910,7 @@ export default function NewChatScreen() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -936,14 +930,14 @@ const styles = createStyles(() => ({
     right: 16,
     bottom: 5,
     height: 2,
-    borderRadius: radius.extraSmall,
+    borderRadius: 1,
     overflow: "hidden",
     backgroundColor: colors.rule,
   },
   searchProgressFill: {
     height: 2,
     width: "55%",
-    borderRadius: radius.extraSmall,
+    borderRadius: 1,
     backgroundColor: colors.accent,
   },
   content: {
@@ -1007,11 +1001,11 @@ const styles = createStyles(() => ({
   localGlyphSmall: {
     width: 22,
     height: 22,
-    borderRadius: radius.small,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.raised,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
   },
-}));
+});

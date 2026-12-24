@@ -1,6 +1,3 @@
-import { motion } from "@/lib/motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
-import { m3Durations } from "@/lib/m3-motion";
 /**
  * Full-screen Instagram Stories viewer for the experimental feed.
  *
@@ -34,6 +31,7 @@ import Animated, {
   Easing,
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
@@ -68,7 +66,7 @@ import {
   getCachedFeedMedia,
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
-import { radius, m3Media, m3Colors, withAlpha, colors, createStyles, useThemeVersion, fonts, useResolvedScheme } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import type {
   InstagramStoriesTrayItem,
   InstagramStoryItem,
@@ -88,17 +86,17 @@ function loadVideoModule(): VideoModule | null {
 const videoModule = loadVideoModule();
 const playback = sharedPlaybackArbiter;
 
-const STORY_BG = m3Media.scrim;
-const STORY_INK = m3Media.ink;
-const STORY_INK_SOFT = withAlpha(m3Media.ink, 0.78);
-const STORY_TRACK = withAlpha(m3Media.ink, 0.34);
+const STORY_BG = "#000000";
+const STORY_INK = "#FFFFFF";
+const STORY_INK_SOFT = "rgba(255,255,255,0.78)";
+const STORY_TRACK = "rgba(255,255,255,0.34)";
 const STORY_TEXT_SHADOW = {
-  textShadowColor: withAlpha(m3Media.scrim, 0.75),
+  textShadowColor: "rgba(0,0,0,0.75)",
   textShadowRadius: 3,
   textShadowOffset: { width: 0, height: 1 },
 };
 const STORY_ICON_SHADOW = {
-  shadowColor: m3Media.scrim,
+  shadowColor: "#000000",
   shadowOpacity: 0.4,
   shadowRadius: 3,
   shadowOffset: { width: 0, height: 1 },
@@ -116,7 +114,6 @@ function StoryChromeButton({
   label: string;
   onPress: () => void;
 }) {
-  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="button"
@@ -162,7 +159,6 @@ function StoryVideo({
   onEnded: () => void;
   onError: () => void;
 }) {
-  useThemeVersion();
   const player = video.useVideoPlayer(uri, (instance) => {
     instance.loop = false;
     instance.muted = muted;
@@ -299,7 +295,6 @@ export function ExperimentalStoriesViewer({
   onClose,
   onSeen,
 }: ExperimentalStoriesViewerProps) {
-  useThemeVersion();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const { t } = useI18n();
@@ -328,11 +323,10 @@ export function ExperimentalStoriesViewer({
   const imageStartedAtRef = useRef<number | null>(null);
   const autoDoneKeyRef = useRef("");
   const closeRef = useRef(onClose);
-  const resolvedScheme = useResolvedScheme();
+  closeRef.current = onClose;
   const reducedMotion = useReducedMotion();
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
-  closeRef.current = onClose;
   const windowWidthRef = useRef(windowWidth);
   windowWidthRef.current = windowWidth;
   const dragAxisRef = useRef<"horizontal" | "vertical" | null>(null);
@@ -544,7 +538,7 @@ export function ExperimentalStoriesViewer({
     progress.value = storyProgress(elapsed, itemDuration);
     progress.value = withTiming(
       1,
-      { duration: Math.round(remaining), easing: motion.easing.linear },
+      { duration: Math.round(remaining), easing: Easing.linear },
       (finished) => {
         if (finished) runOnJS(completeItem)(itemKey);
       },
@@ -702,23 +696,10 @@ export function ExperimentalStoriesViewer({
           storySwipeShouldClose(gesture.dy, gesture.vy);
         if (vertical) {
           swipeAtRef.current = Date.now();
+          setSwiping(false);
           dragX.value = 0;
-          if (reducedMotionRef.current) {
-            setSwiping(false);
-            dragY.value = 0;
-            closeRef.current();
-            return;
-          }
-          dragY.value = withTiming(
-            700,
-            {
-              duration: m3Durations.short3,
-              easing: motion.easing.emphasizedAccelerate,
-            },
-            (finished) => {
-              if (finished) runOnJS(closeRef.current)();
-            },
-          );
+          dragY.value = 0;
+          closeRef.current();
           return;
         }
         const direction =
@@ -748,8 +729,8 @@ export function ExperimentalStoriesViewer({
           dragX.value = withTiming(
             target,
             {
-              duration: m3Durations.short3,
-              easing: motion.easing.emphasizedAccelerate,
+              duration: 250,
+              easing: Easing.inOut(Easing.cubic),
             },
             (finished) => {
               if (finished) runOnJS(performSwipeRef.current)(direction);
@@ -765,12 +746,12 @@ export function ExperimentalStoriesViewer({
         }
         setSwiping(false);
         dragX.value = withTiming(0, {
-          duration: m3Durations.medium1,
-          easing: motion.easing.emphasized,
+          duration: 350,
+          easing: Easing.inOut(Easing.cubic),
         });
         dragY.value = withTiming(0, {
-          duration: m3Durations.medium1,
-          easing: motion.easing.emphasized,
+          duration: 350,
+          easing: Easing.inOut(Easing.cubic),
         });
       },
       onPanResponderTerminate: () => {
@@ -783,12 +764,12 @@ export function ExperimentalStoriesViewer({
           return;
         }
         dragX.value = withTiming(0, {
-          duration: m3Durations.medium1,
-          easing: motion.easing.emphasized,
+          duration: 350,
+          easing: Easing.inOut(Easing.cubic),
         });
         dragY.value = withTiming(0, {
-          duration: m3Durations.medium1,
-          easing: motion.easing.emphasized,
+          duration: 350,
+          easing: Easing.inOut(Easing.cubic),
         });
       },
     }),
@@ -909,9 +890,7 @@ export function ExperimentalStoriesViewer({
       statusBarTranslucent
       presentationStyle="overFullScreen"
     >
-      {visible ? (
-        <StatusBar style={resolvedScheme === "light" ? "dark" : "light"} />
-      ) : null}
+      {visible ? <StatusBar style="light" /> : null}
       {visible && currentUser && currentItem ? (
         <View style={styles.root}>
           <Animated.View
@@ -1015,7 +994,7 @@ export function ExperimentalStoriesViewer({
                 pointerEvents="none"
                 style={[
                   styles.headerRing,
-                  { borderColor: userSeen ? colors.outlineVariant : colors.primary },
+                  { borderColor: userSeen ? "rgba(128, 122, 118, 0.45)" : "#ec2555" },
                 ]}
               >
                 <InitialsAvatar
@@ -1100,7 +1079,7 @@ export function ExperimentalStoriesViewer({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: STORY_BG,
@@ -1122,7 +1101,7 @@ const styles = createStyles(() => ({
     top: 0,
     left: 0,
     right: 0,
-    backgroundColor: withAlpha(m3Media.scrim, 0.34),
+    backgroundColor: "rgba(0,0,0,0.34)",
   },
   header: {
     position: "absolute",
@@ -1140,14 +1119,14 @@ const styles = createStyles(() => ({
   progressTrack: {
     flex: 1,
     height: 3,
-    borderRadius: radius.extraSmall,
+    borderRadius: 2,
     backgroundColor: STORY_TRACK,
     overflow: "hidden",
   },
   progressFill: {
     height: "100%",
     backgroundColor: STORY_INK,
-    borderRadius: radius.extraSmall,
+    borderRadius: 2,
   },
   progressFillFull: {
     width: "100%",
@@ -1162,11 +1141,11 @@ const styles = createStyles(() => ({
   headerRing: {
     width: 38,
     height: 38,
-    borderRadius: radius.full,
+    borderRadius: 19,
     borderWidth: 2,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.35),
+    backgroundColor: "rgba(0,0,0,0.35)",
   },
   headerCopy: { flex: 1, minWidth: 0 },
   headerName: { fontFamily: fonts.uiSemibold },
@@ -1185,10 +1164,10 @@ const styles = createStyles(() => ({
   pauseBadge: {
     width: 64,
     height: 64,
-    borderRadius: radius.full,
+    borderRadius: 32,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.scrim, 0.45),
+    backgroundColor: "rgba(0,0,0,0.45)",
   },
   errorBanner: {
     position: "absolute",
@@ -1198,7 +1177,7 @@ const styles = createStyles(() => ({
     alignItems: "center",
     paddingVertical: 10,
     paddingHorizontal: 14,
-    borderRadius: radius.medium,
-    backgroundColor: withAlpha(m3Media.scrim, 0.6),
+    borderRadius: 10,
+    backgroundColor: "rgba(0,0,0,0.6)",
   },
-}));
+});

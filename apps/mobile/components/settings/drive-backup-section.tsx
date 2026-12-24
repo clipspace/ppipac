@@ -4,6 +4,7 @@ import {
   AppState,
   Linking,
   Pressable,
+  StyleSheet,
   View,
 } from "react-native";
 import {
@@ -53,13 +54,7 @@ import {
 } from "@/lib/drive-backup";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
-import {
-  colors,
-  createStyles,
-  m3Layout,
-  m3Shape,
-  useThemeVersion,
-} from "@/lib/theme";
+import { colors } from "@/lib/theme";
 
 const DRIVE_DETAIL_RETURN = "ppipac://settings";
 const RUN_POLL_INTERVAL_MS = 3_000;
@@ -104,7 +99,7 @@ function InfoRow({
 }) {
   return (
     <View style={styles.infoRow}>
-      <AppText variant="bodySmall" color={colors.onSurfaceVariant}>
+      <AppText variant="meta" color={colors.moss}>
         {label}
       </AppText>
       <View style={styles.infoValueRow}>
@@ -116,12 +111,12 @@ function InfoRow({
               styles.dot,
               {
                 backgroundColor:
-                  dot === "primary" ? colors.primary : colors.tertiary,
+                  dot === "primary" ? colors.signal : colors.muted,
               },
             ]}
           />
         ) : null}
-        <AppText variant="bodyMedium" style={styles.infoValue}>
+        <AppText variant="body" style={styles.infoValue}>
           {value}
         </AppText>
       </View>
@@ -130,7 +125,6 @@ function InfoRow({
 }
 
 export function DriveBackupSection() {
-  useThemeVersion();
   const auth = useAuth();
   const { t, locale } = useI18n();
   const dialog = useDialog();
@@ -609,7 +603,7 @@ export function DriveBackupSection() {
 
   return (
     <View style={styles.body}>
-      <AppText variant="body" color={colors.onSurfaceVariant}>
+      <AppText variant="body" color={colors.moss}>
         {t("settings.backupDrive.lede")}
       </AppText>
 
@@ -620,7 +614,7 @@ export function DriveBackupSection() {
           accessibilityLiveRegion="polite"
           style={styles.snackbar}
         >
-          <AppText variant="bodyMedium" color={colors.inverseOnSurface}>
+          <AppText variant="body" color={colors.ink}>
             {snack.message}
           </AppText>
         </View>
@@ -629,10 +623,10 @@ export function DriveBackupSection() {
       {isPlain ? (
         <Notice tone="warn">
           <View style={styles.noticeCopy}>
-            <AppText variant="titleSmall" color={colors.onTertiaryContainer}>
+            <AppText variant="label" color={colors.ink}>
               {t("settings.backupDrive.plainTitle")}
             </AppText>
-            <AppText variant="bodySmall" color={colors.onTertiaryContainer}>
+            <AppText variant="meta" color={colors.ink}>
               {t("settings.backupDrive.plainBody")}
             </AppText>
           </View>
@@ -655,7 +649,7 @@ export function DriveBackupSection() {
           </Notice>
           <View style={styles.rowStart}>
             <Button
-              variant="outlined"
+              variant="outline"
               size="sm"
               icon="retry"
               onPress={() => void loadStatus()}
@@ -667,10 +661,10 @@ export function DriveBackupSection() {
       ) : status && !status.configured ? (
         <Notice tone="warn">
           <View style={styles.noticeCopy}>
-            <AppText variant="titleSmall" color={colors.onTertiaryContainer}>
+            <AppText variant="label" color={colors.ink}>
               {t("settings.backupDrive.notConfiguredTitle")}
             </AppText>
-            <AppText variant="bodySmall" color={colors.onTertiaryContainer}>
+            <AppText variant="meta" color={colors.ink}>
               {t("settings.backupDrive.notConfiguredBody")}
             </AppText>
           </View>
@@ -679,15 +673,18 @@ export function DriveBackupSection() {
         <View style={styles.card}>
           <View style={styles.stack}>
             <View style={styles.stackCopy}>
-              <AppText variant="titleSmall">
+              <AppText variant="label">
                 {t("settings.backupDrive.notConnected")}
               </AppText>
-              <AppText variant="bodySmall" color={colors.onSurfaceVariant}>
+              <AppText
+                variant="meta"
+                color={colors.moss}
+              >
                 {t("settings.backupDrive.settingsHintConnect")}
               </AppText>
             </View>
             <Button
-              variant="filled"
+              variant="solid"
               onPress={() => void handleConnect()}
               loading={connectBusy}
               disabled={connectBusy}
@@ -703,19 +700,19 @@ export function DriveBackupSection() {
           {authPending ? (
             <Notice tone="signal">
               <View style={styles.pendingBody}>
-                <AppText variant="bodySmall" color={colors.onPrimaryContainer}>
+                <AppText variant="meta" color={colors.ink}>
                   {t("settings.backupDrive.browserHint")}
                 </AppText>
                 <View style={styles.rowStart}>
                   <Button
-                    variant="text"
+                    variant="quiet"
                     size="sm"
                     onPress={() => setPending(false)}
                   >
                     {t("common.cancel")}
                   </Button>
                   <Button
-                    variant="text"
+                    variant="quiet"
                     size="sm"
                     onPress={refreshStatus}
                   >
@@ -738,15 +735,15 @@ export function DriveBackupSection() {
             <View style={styles.connectedHeader}>
               <View style={styles.connectedTitle}>
                 <View style={styles.connectedBadge}>
-                  <Icon name="check" size={20} color={colors.onPrimaryContainer} />
+                  <Icon name="check" size={20} color={colors.ink} />
                 </View>
                 <View style={styles.stackCopy}>
-                  <AppText variant="titleSmall">
+                  <AppText variant="label">
                     {t("settings.backupDrive.connected")}
                   </AppText>
                   <AppText
-                    variant="bodySmall"
-                    color={colors.onSurfaceVariant}
+                    variant="meta"
+                    color={colors.moss}
                   >
                     {status.google_email ?? "—"}
                   </AppText>
@@ -754,7 +751,7 @@ export function DriveBackupSection() {
               </View>
               <View style={styles.rowStart}>
                 <Button
-                  variant="filled"
+                  variant="solid"
                   onPress={() => void handleBackupNow()}
                   loading={runBusy}
                   disabled={runBusy || locked || offline}
@@ -764,7 +761,7 @@ export function DriveBackupSection() {
                     : t("settings.backupDrive.backUpNow")}
                 </Button>
                 <Button
-                  variant="outlined"
+                  variant="outline"
                   onPress={confirmDisconnect}
                   loading={disconnectBusy}
                   disabled={runBusy || disconnectBusy || offline}
@@ -775,7 +772,7 @@ export function DriveBackupSection() {
             </View>
 
             {locked ? (
-              <AppText variant="bodySmall" color={colors.onSurfaceVariant}>
+              <AppText variant="meta" color={colors.moss}>
                 {t("settings.backupDrive.lockedNote")}
               </AppText>
             ) : null}
@@ -786,7 +783,7 @@ export function DriveBackupSection() {
                 action={
                   isReconnectCode(status.last_error_code) ? (
                     <Button
-                      variant="text"
+                      variant="quiet"
                       size="sm"
                       onPress={() => void handleConnect()}
                       disabled={connectBusy}
@@ -802,11 +799,11 @@ export function DriveBackupSection() {
                   <Icon
                     name="alert"
                     size={18}
-                    color={colors.onErrorContainer}
+                    color={colors.danger}
                   />
                   <AppText
-                    variant="bodySmall"
-                    color={colors.onErrorContainer}
+                    variant="meta"
+                    color={colors.danger}
                     style={styles.flex}
                   >
                     {`${t("settings.backupDrive.lastError")}: ${t(lastErrorKey)}`}
@@ -818,18 +815,18 @@ export function DriveBackupSection() {
             {authPending ? (
               <Notice tone="signal">
                 <View style={styles.pendingBody}>
-                  <AppText variant="bodySmall" color={colors.onPrimaryContainer}>
+                  <AppText variant="meta" color={colors.ink}>
                     {t("settings.backupDrive.browserHint")}
                   </AppText>
                   <View style={styles.rowStart}>
                     <Button
-                      variant="text"
+                      variant="quiet"
                       size="sm"
                       onPress={() => setPending(false)}
                     >
                       {t("common.cancel")}
                     </Button>
-                    <Button variant="text" size="sm" onPress={refreshStatus}>
+                    <Button variant="quiet" size="sm" onPress={refreshStatus}>
                       {t("settings.backupDrive.refresh")}
                     </Button>
                   </View>
@@ -897,7 +894,7 @@ export function DriveBackupSection() {
             <View style={styles.retention}>
               <View style={styles.retentionControls}>
                 <Button
-                  variant="outlined"
+                  variant="outline"
                   size="sm"
                   accessibilityLabel={t(
                     "settings.backupDrive.retentionDecrease",
@@ -926,7 +923,7 @@ export function DriveBackupSection() {
                   />
                 </View>
                 <Button
-                  variant="outlined"
+                  variant="outline"
                   size="sm"
                   accessibilityLabel={t(
                     "settings.backupDrive.retentionIncrease",
@@ -939,7 +936,7 @@ export function DriveBackupSection() {
               </View>
               <View style={styles.rowStart}>
                 <Button
-                  variant="filled"
+                  variant="solid"
                   size="sm"
                   onPress={submitRetention}
                   loading={settingsBusy === "retention"}
@@ -961,13 +958,13 @@ export function DriveBackupSection() {
               onPress={toggleBackups}
               style={styles.listHeader}
             >
-              <AppText variant="titleSmall">
+              <AppText variant="label">
                 {t("settings.backupDrive.backups")}
               </AppText>
               <Icon
                 name={listOpen ? "chevronDown" : "chevronRight"}
                 size={22}
-                color={colors.onSurfaceVariant}
+                color={colors.moss}
               />
             </Pressable>
             {listOpen ? (
@@ -976,14 +973,14 @@ export function DriveBackupSection() {
                 <View style={styles.listBody}>
                   <View style={styles.listTools}>
                     <AppText
-                      variant="bodySmall"
-                      color={colors.onSurfaceVariant}
+                      variant="meta"
+                      color={colors.moss}
                       style={styles.flex}
                     >
                       {t("settings.backupDrive.backups")}
                     </AppText>
                     <Button
-                      variant="outlined"
+                      variant="outline"
                       size="sm"
                       icon="retry"
                       loading={listState === "loading"}
@@ -1006,7 +1003,7 @@ export function DriveBackupSection() {
                     </View>
                   ) : listState === "error" ? (
                     <View style={styles.errorBlock}>
-                      <AppText variant="bodySmall" color={colors.error}>
+                      <AppText variant="meta" color={colors.danger}>
                         {t(
                           listErrorKey ??
                             "settings.backupDrive.loadBackupsError",
@@ -1014,7 +1011,7 @@ export function DriveBackupSection() {
                       </AppText>
                       <View style={styles.rowStart}>
                         <Button
-                          variant="outlined"
+                          variant="outline"
                           size="sm"
                           onPress={() => void loadBackups()}
                         >
@@ -1024,8 +1021,8 @@ export function DriveBackupSection() {
                     </View>
                   ) : backups.length === 0 ? (
                     <AppText
-                      variant="bodySmall"
-                      color={colors.onSurfaceVariant}
+                      variant="meta"
+                      color={colors.moss}
                     >
                       {t("settings.backupDrive.noBackups")}
                     </AppText>
@@ -1044,13 +1041,13 @@ export function DriveBackupSection() {
                           <View key={entry.id}>
                             {index > 0 ? <Rule /> : null}
                             <View style={styles.backupRow}>
-                              <AppText variant="bodyMedium">
+                              <AppText variant="body">
                                 {entry.name}
                               </AppText>
                               {meta ? (
                                 <AppText
-                                  variant="bodySmall"
-                                  color={colors.onSurfaceVariant}
+                                  variant="meta"
+                                  color={colors.moss}
                                 >
                                   {meta}
                                 </AppText>
@@ -1069,10 +1066,10 @@ export function DriveBackupSection() {
       ) : null}
 
       <View style={styles.privacyCard}>
-        <AppText variant="bodySmall" color={colors.onSurfaceVariant}>
+        <AppText variant="meta" color={colors.moss}>
           {t("settings.backupDrive.privacy")}
         </AppText>
-        <AppText variant="bodySmall" color={colors.onSurfaceVariant}>
+        <AppText variant="meta" color={colors.moss}>
           {t("settings.backupDrive.retentionNote", { count: retentionCount })}
         </AppText>
       </View>
@@ -1080,7 +1077,7 @@ export function DriveBackupSection() {
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   body: { gap: 12 },
   flex: { flex: 1 },
   noticeCopy: { gap: 4 },
@@ -1088,17 +1085,17 @@ const styles = createStyles(() => ({
   stackCopy: { gap: 2, flexShrink: 1 },
   card: {
     borderWidth: 1,
-    borderColor: colors.outlineVariant,
-    borderRadius: m3Shape.medium,
-    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.rule,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
     padding: 16,
     gap: 12,
   },
   cardFlush: {
     borderWidth: 1,
-    borderColor: colors.outlineVariant,
-    borderRadius: m3Shape.medium,
-    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.rule,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
     overflow: "hidden",
   },
   connectedStack: { gap: 12 },
@@ -1111,8 +1108,8 @@ const styles = createStyles(() => ({
   connectedBadge: {
     width: 36,
     height: 36,
-    borderRadius: m3Shape.full,
-    backgroundColor: colors.primaryContainer,
+    borderRadius: 9999,
+    backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1131,7 +1128,7 @@ const styles = createStyles(() => ({
   infoRow: { gap: 2 },
   infoValueRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   infoValue: { flexShrink: 1 },
-  dot: { width: 8, height: 8, borderRadius: m3Shape.full },
+  dot: { width: 8, height: 8, borderRadius: 9999 },
   retention: { padding: 16, gap: 12 },
   retentionControls: {
     flexDirection: "row",
@@ -1140,7 +1137,7 @@ const styles = createStyles(() => ({
   },
   retentionField: { flex: 1 },
   listHeader: {
-    minHeight: m3Layout.listRowOneLine,
+    minHeight: 48,
     paddingHorizontal: 16,
     flexDirection: "row",
     alignItems: "center",
@@ -1158,16 +1155,16 @@ const styles = createStyles(() => ({
   errorBlock: { gap: 8 },
   pendingBody: { gap: 4 },
   privacyCard: {
-    borderRadius: m3Shape.medium,
-    backgroundColor: colors.surfaceContainerLow,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
     paddingHorizontal: 16,
     paddingVertical: 12,
     gap: 8,
   },
   snackbar: {
-    minHeight: m3Layout.snackbarMinHeight,
-    borderRadius: m3Shape.extraSmall,
-    backgroundColor: colors.inverseSurface,
+    minHeight: 52,
+    borderRadius: 4,
+    backgroundColor: colors.surface,
     paddingHorizontal: 16,
     paddingVertical: 12,
     justifyContent: "center",
@@ -1176,4 +1173,4 @@ const styles = createStyles(() => ({
   skeletonLineLong: { height: 14, width: "70%" },
   skeletonLineShort: { height: 14, width: "52%" },
   skeletonButton: { height: 40, width: 156 },
-}));
+});

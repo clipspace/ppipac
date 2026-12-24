@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   chatPreview,
+  colorForKey,
   isReactionOnlyText,
   isWhatsAppPlaceholder,
   linkify,
@@ -233,5 +234,21 @@ describe("call snippets", () => {
     expect(chatPreview("Sent an attachment", call)).toBe(
       "Video call started",
     );
+  });
+});
+
+describe("colorForKey", () => {
+  it("is stable for the same id and spreads different ids", () => {
+    expect(colorForKey("26607423103154@lid")).toBe(
+      colorForKey("26607423103154@lid"),
+    );
+    const colors = new Set(
+      Array.from({ length: 20 }, (_, index) => colorForKey(`sender-${index}`)),
+    );
+    expect(colors.size).toBeGreaterThan(3);
+  });
+
+  it("falls back to something rather than undefined", () => {
+    expect(colorForKey("")).toMatch(/^#[0-9A-F]{6}$/i);
   });
 });

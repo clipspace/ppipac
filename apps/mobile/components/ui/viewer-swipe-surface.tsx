@@ -1,15 +1,14 @@
-import { m3Durations } from "@/lib/m3-motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import {
   runOnJS,
+  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
   type SharedValue,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 
 import { afterGesture } from "@/lib/close-guard";
 import { motion } from "@/lib/motion";
@@ -282,10 +281,7 @@ export function ViewerSwipeSurface({
             const exitX = direction === "next" ? -width : width;
             swipeXSV.value = withTiming(
               exitX,
-              {
-                duration: m3Durations.medium1,
-                easing: motion.easing.emphasizedDecelerate,
-              },
+              { duration: 250, easing: motion.easing.out },
               (finished) => {
                 "worklet";
                 if (finished) runOnJS(notifySwipe)(direction);
@@ -297,7 +293,7 @@ export function ViewerSwipeSurface({
           if (swipeXSV.value !== 0) {
             swipeXSV.value = reducedSV.value
               ? 0
-              : withTiming(0, { duration: m3Durations.short4, easing: motion.easing.out });
+              : withTiming(0, { duration: 180, easing: motion.easing.out });
           }
           return;
         }
@@ -319,16 +315,20 @@ export function ViewerSwipeSurface({
           const height = heightSV.value;
           // Far enough that even the smaller frame is fully off screen.
           const exit = height > 0 ? height * 2.5 : 900;
-          offsetSV.value = withTiming(exit, { duration: m3Durations.short4 }, (finished) => {
+          offsetSV.value = withTiming(exit, { duration: 200 }, (finished) => {
             "worklet";
             if (finished) runOnJS(notifyDismiss)();
           });
-          progressSV.value = withTiming(1, { duration: m3Durations.short4 });
+          progressSV.value = withTiming(1, { duration: 200 });
           return;
         }
         if (offset > 0) {
-          offsetSV.value = withSpring(0, motion.spring.snap);
-          progressSV.value = withTiming(0, { duration: m3Durations.short3 });
+          offsetSV.value = withSpring(0, {
+            damping: 22,
+            stiffness: 300,
+            mass: 0.8,
+          });
+          progressSV.value = withTiming(0, { duration: 160 });
         }
       })
       .onFinalize((_event, success) => {
@@ -341,7 +341,7 @@ export function ViewerSwipeSurface({
         const swipeAtRest = swipeXSV.value === 0;
         if (!success && !swipeAtRest && !reducedSV.value) {
           swipeXSV.value = withTiming(0, {
-            duration: m3Durations.short4,
+            duration: 180,
             easing: motion.easing.out,
           });
         } else if (!success && !swipeAtRest) {
@@ -349,8 +349,12 @@ export function ViewerSwipeSurface({
         }
         if (success || dismissing.value || reducedSV.value) return;
         if (offsetSV.value !== 0) {
-          offsetSV.value = withSpring(0, motion.spring.snap);
-          progressSV.value = withTiming(0, { duration: m3Durations.short3 });
+          offsetSV.value = withSpring(0, {
+            damping: 22,
+            stiffness: 300,
+            mass: 0.8,
+          });
+          progressSV.value = withTiming(0, { duration: 160 });
         }
       });
 

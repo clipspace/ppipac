@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Modal,
@@ -12,11 +11,12 @@ import Animated, {
   interpolate,
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
   type SharedValue,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 
 import { AppText } from "@/components/ui/app-text";
 import { IconButton } from "@/components/ui/button";
@@ -36,7 +36,7 @@ import {
 } from "@/lib/add-apps";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import type {
   BridgeAccount,
@@ -94,7 +94,6 @@ export function AddAppsWindow({
   footer?: ReactNode;
   children?: ReactNode;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const insets = useSafeAreaInsets();
@@ -362,7 +361,6 @@ function HeaderTitle({
   detailActive: boolean;
   reduced: boolean;
 }) {
-  useThemeVersion();
   const launcherStyle = useAnimatedStyle(() => ({
     opacity: 1 - progress.value,
     transform: [{ translateY: reduced ? 0 : -4 * progress.value }],
@@ -416,7 +414,7 @@ function HeaderTitle({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   root: { flex: 1 },
   backdrop: {
     position: "absolute",
@@ -489,4 +487,4 @@ const styles = createStyles(() => ({
     borderTopColor: colors.rule,
     backgroundColor: colors.ground,
   },
-}));
+});

@@ -1,32 +1,13 @@
-import { forwardRef, useEffect, useState, type ComponentRef, type ReactNode } from "react";
+import { forwardRef, useState, type ComponentRef, type ReactNode } from "react";
 import {
   Pressable,
   StyleSheet,
   TextInput,
   View,
-  type LayoutChangeEvent,
   type TextInputProps,
 } from "react-native";
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from "react-native-reanimated";
 
-import { motion } from "@/lib/motion";
-import { useReducedMotion } from "@/lib/reduced-motion";
-import { m3Layout, m3Shape } from "@/lib/m3";
-import { m3Durations } from "@/lib/m3-motion";
-import {
-  colors,
-  createStyles,
-  fonts,
-  layout,
-  m3State,
-  m3TypeScale,
-  useThemeVersion,
-  withAlpha,
-} from "@/lib/theme";
+import { colors, fonts, layout, radius, type as scale } from "@/lib/theme";
 import { selection } from "@/lib/haptics";
 import { AppText } from "./app-text";
 
@@ -34,134 +15,87 @@ interface FieldProps extends TextInputProps {
   label: string;
   hint?: string;
   error?: string | null;
-  /** M3 text field style: `filled` (filled container) or `outlined`. */
-  appearance?: "underline" | "outline" | "filled";
+  /** `underline` is the original; `filled` is the 48 dp raised control. */
+  appearance?: "underline" | "filled";
   /** Rendered before the input, e.g. a country dial-code picker. */
   leading?: ReactNode;
   /** Rendered after the input, e.g. a unit or a count. */
   accessory?: ReactNode;
 }
 
-/**
- * M3 Text field (docs/M3-DESIGN.md §6): 56 high, 4 radius, bodyLarge input,
- * bodySmall floating label/supporting text. `filled` uses the
- * surfaceContainerHighest container with 4/4/0/0 corners and a 1dp bottom
- * indicator (2dp primary on focus, error when invalid); default is outlined
- * with 1dp outline (2dp primary/error).
- */
-export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(
-  function Field(
-    {
-      label,
-      hint,
-      error,
-      appearance = "outline",
-      leading,
-      accessory,
-      style,
-      onFocus,
-      onBlur,
-      ...rest
-    },
-    ref,
-  ) {
-    useThemeVersion();
-    const [focused, setFocused] = useState(false);
-    const filled = appearance === "filled";
-    const borderColor = error
-      ? colors.error
-      : focused
-        ? colors.primary
-        : colors.outline;
-    return (
-      <View style={styles.wrap}>
-        <View
-          style={[
-            styles.container,
-            filled
-              ? {
-                  backgroundColor: colors.surfaceContainerHighest,
-                  borderTopLeftRadius: m3Shape.extraSmall,
-                  borderTopRightRadius: m3Shape.extraSmall,
-                  borderBottomLeftRadius: m3Shape.none,
-                  borderBottomRightRadius: m3Shape.none,
-                  borderBottomWidth: focused || error ? 2 : 1,
-                  borderBottomColor:
-                    error
-                      ? colors.error
-                      : focused
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
-                }
-              : {
-                  backgroundColor: "transparent",
-                  borderRadius: m3Shape.extraSmall,
-                  borderWidth: focused || error ? 2 : 1,
-                  borderColor,
-                },
-          ]}
-        >
-          <View
-            pointerEvents="none"
-            style={[
-              styles.floatingLabel,
-              {
-                backgroundColor: filled
-                  ? colors.surfaceContainerHighest
-                  : colors.surface,
-              },
-            ]}
-          >
-            <AppText
-              variant="micro"
-              color={
-                error
-                  ? colors.error
-                  : focused
-                    ? colors.primary
-                    : colors.onSurfaceVariant
-              }
-            >
-              {label}
-            </AppText>
-          </View>
-          {leading ? <View style={styles.leading}>{leading}</View> : null}
-          <TextInput
-            ref={ref}
-            accessibilityLabel={label}
-            placeholderTextColor={colors.onSurfaceVariant}
-            selectionColor={colors.primary}
-            {...rest}
-            onFocus={(event) => {
-              setFocused(true);
-              onFocus?.(event);
-            }}
-            onBlur={(event) => {
-              setFocused(false);
-              onBlur?.(event);
-            }}
-            style={[styles.input, style]}
-          />
-          {accessory ? <View style={styles.accessory}>{accessory}</View> : null}
-        </View>
-        {error ? (
-          <AppText
-            variant="micro"
-            color={colors.error}
-            style={styles.helper}
-            accessibilityLiveRegion="polite"
-          >
-            {error}
-          </AppText>
-        ) : hint ? (
-          <AppText variant="micro" color={colors.onSurfaceVariant} style={styles.helper}>
-            {hint}
-          </AppText>
-        ) : null}
-      </View>
-    );
+export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(function Field(
+  {
+    label,
+    hint,
+    error,
+    appearance = "underline",
+    leading,
+    accessory,
+    style,
+    onFocus,
+    onBlur,
+    ...rest
   },
-);
+  ref,
+) {
+  const [focused, setFocused] = useState(false);
+  const filled = appearance === "filled";
+  return (
+    <View style={styles.wrap}>
+      <AppText variant="label" style={styles.label}>
+        {label}
+      </AppText>
+      <View
+        style={[
+          styles.row,
+          filled ? styles.rowFilled : null,
+          filled && focused ? styles.rowFilledFocused : null,
+          filled && error ? styles.rowFilledError : null,
+        ]}
+      >
+        {leading ? <View style={styles.leading}>{leading}</View> : null}
+        <TextInput
+          ref={ref}
+          accessibilityLabel={label}
+          placeholderTextColor={colors.moss}
+          selectionColor={colors.signal}
+          {...rest}
+          onFocus={(event) => {
+            setFocused(true);
+            onFocus?.(event);
+          }}
+          onBlur={(event) => {
+            setFocused(false);
+            onBlur?.(event);
+          }}
+          style={[
+            styles.input,
+            filled
+              ? styles.inputFilled
+              : {
+                  borderBottomColor: error
+                    ? colors.danger
+                    : focused
+                      ? colors.signal
+                      : colors.edge,
+                },
+            style,
+          ]}
+        />
+        {accessory ? <View style={styles.accessory}>{accessory}</View> : null}
+      </View>
+      {error ? (
+        <AppText variant="micro" color={colors.danger} style={styles.helper} accessibilityLiveRegion="polite">
+          {error}
+        </AppText>
+      ) : hint ? (
+        <AppText variant="micro" style={styles.helper}>
+          {hint}
+        </AppText>
+      ) : null}
+    </View>
+  );
+});
 
 interface SegmentedProps<T extends string> {
   options: Array<{ value: T; label: string }>;
@@ -169,177 +103,132 @@ interface SegmentedProps<T extends string> {
   onChange: (value: T) => void;
   label: string;
   disabled?: boolean;
-  /** Both variants render M3 segmented buttons; `pill` keeps the full radius. */
+  /** `pill` is the modern shape: capsule track, accent thumb, 44 dp. */
   variant?: "default" | "pill";
 }
 
-/**
- * M3 segmented button group: 40 high, full pill shape, 1dp outline border,
- * selected segment secondaryContainer/onSecondaryContainer with an animated
- * sliding thumb (300ms emphasized; snaps under reduced motion).
- */
 export function Segmented<T extends string>({
   options,
   value,
   onChange,
   label,
   disabled = false,
-  variant: _variant = "default",
+  variant = "default",
 }: SegmentedProps<T>) {
-  useThemeVersion();
-  const reduced = useReducedMotion();
-  const activeIndex = Math.max(
-    0,
-    options.findIndex((option) => option.value === value),
-  );
-  const [trackWidth, setTrackWidth] = useState(0);
-  const thumbX = useSharedValue(0);
-
-  useEffect(() => {
-    if (trackWidth <= 0 || options.length === 0) return;
-    const target = (trackWidth / options.length) * activeIndex;
-    thumbX.value = reduced
-      ? target
-      : withTiming(target, {
-          duration: m3Durations.medium2,
-          easing: motion.easing.emphasized,
-        });
-  }, [activeIndex, options.length, reduced, thumbX, trackWidth]);
-
-  const thumbStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: thumbX.value }],
-  }));
-
-  const onLayout = (event: LayoutChangeEvent) => {
-    setTrackWidth(event.nativeEvent.layout.width);
-    const target = (event.nativeEvent.layout.width / options.length) * activeIndex;
-    thumbX.value = target;
-  };
-
+  const pill = variant === "pill";
   return (
     <View
-      style={styles.segmented}
+      style={[styles.segmented, pill ? styles.segmentedPill : null]}
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
     >
-      <View
-        style={styles.segmentedTrack}
-        onLayout={onLayout}
-        pointerEvents="box-none"
-      >
-        {trackWidth > 0 ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.segmentThumb,
-              { width: trackWidth / options.length },
-              thumbStyle,
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: active, disabled }}
+            accessibilityLabel={option.label}
+            disabled={disabled}
+            onPress={() => {
+              if (disabled) return;
+              selection();
+              onChange(option.value);
+            }}
+            style={({ pressed }) => [
+              styles.segment,
+              pill ? styles.segmentPill : null,
+              active
+                ? pill
+                  ? styles.segmentPillActive
+                  : styles.segmentActive
+                : null,
+              pressed ? { opacity: 0.7 } : null,
+              disabled ? { opacity: 0.45 } : null,
             ]}
-          />
-        ) : null}
-        {options.map((option) => {
-          const active = option.value === value;
-          return (
-            <Pressable
-              key={option.value}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: active, disabled }}
-              accessibilityLabel={option.label}
-              disabled={disabled}
-              android_ripple={{
-                color: withAlpha(
-                  String(colors.onSurface),
-                  m3State.ripplePressed,
-                ),
-                borderless: false,
-              }}
-              onPress={() => {
-                if (disabled) return;
-                selection();
-                onChange(option.value);
-              }}
-              style={styles.segment}
+          >
+            <AppText
+              variant="body"
+              color={
+                active
+                  ? pill
+                    ? colors.accentInk
+                    : colors.paper
+                  : colors.ink
+              }
+              style={{ fontFamily: active ? fonts.uiMedium : fonts.ui }}
             >
-              <AppText
-                variant="label"
-                color={
-                  disabled
-                    ? colors.onSurfaceVariant
-                    : active
-                      ? colors.onSecondaryContainer
-                      : colors.onSurfaceVariant
-                }
-                numberOfLines={1}
-                style={[
-                  styles.segmentLabel,
-                  active ? { fontWeight: "500" } : null,
-                ]}
-              >
-                {option.label}
-              </AppText>
-            </Pressable>
-          );
-        })}
-      </View>
+              {option.label}
+            </AppText>
+          </Pressable>
+        );
+      })}
     </View>
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   wrap: { gap: 6 },
-  container: {
-    flexDirection: "row",
+  label: { marginTop: 2 },
+  row: { flexDirection: "row", alignItems: "flex-end" },
+  rowFilled: {
     alignItems: "center",
-    minHeight: m3Layout.fieldHeight,
-    paddingHorizontal: 16,
-    position: "relative",
+    minHeight: 48,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    borderColor: "transparent",
+    backgroundColor: colors.raised,
+    paddingHorizontal: 12,
   },
-  floatingLabel: {
-    position: "absolute",
-    top: -8,
-    left: 12,
-    paddingHorizontal: 4,
-    zIndex: 1,
-  },
+  rowFilledFocused: { borderColor: colors.signal },
+  rowFilledError: { borderColor: colors.danger },
   input: {
     flex: 1,
-    minHeight: m3Layout.fieldHeight - 8,
-    paddingVertical: 12,
+    minHeight: layout.touch,
+    borderBottomWidth: 1,
+    paddingVertical: 10,
     paddingHorizontal: 0,
-    color: colors.onSurface,
-    fontFamily: fonts.family,
-    fontSize: m3TypeScale.bodyLarge.size,
-    lineHeight: m3TypeScale.bodyLarge.lineHeight,
-    letterSpacing: m3TypeScale.bodyLarge.letterSpacing,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 16,
+    lineHeight: 22,
   },
-  leading: { paddingRight: 12 },
-  accessory: { paddingLeft: 8 },
-  helper: { marginTop: 4, paddingHorizontal: 16 },
+  inputFilled: {
+    minHeight: 46,
+    borderBottomWidth: 0,
+    paddingVertical: 0,
+  },
+  leading: { paddingBottom: 2, paddingRight: 10 },
+  accessory: { paddingBottom: 4, paddingLeft: 8 },
+  helper: { marginTop: 2 },
   segmented: {
-    borderRadius: m3Shape.full,
+    flexDirection: "row",
     borderWidth: 1,
-    borderColor: colors.outline,
+    borderColor: colors.edge,
+    borderRadius: radius.control,
     overflow: "hidden",
   },
-  segmentedTrack: {
-    flexDirection: "row",
-    minHeight: m3Layout.buttonHeight,
-    position: "relative",
-  },
-  segmentThumb: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: colors.secondaryContainer,
+  segmentedPill: {
+    borderWidth: 0,
+    backgroundColor: colors.raised,
+    padding: 2,
+    borderRadius: radius.pill,
   },
   segment: {
     flex: 1,
-    minHeight: m3Layout.buttonHeight,
+    minHeight: layout.touch,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 12,
-    zIndex: 1,
+    paddingHorizontal: 10,
+    // One step tighter than the track so the thumb sits concentrically.
+    borderRadius: radius.control - 2,
   },
-  segmentLabel: { textAlign: "center" },
-}));
+  segmentPill: { borderRadius: radius.pill },
+  segmentActive: {
+    backgroundColor: colors.ink,
+  },
+  segmentPillActive: {
+    backgroundColor: colors.signal,
+  },
+});

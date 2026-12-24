@@ -106,8 +106,8 @@ describe("flying like timeline", () => {
         FLYING_LIKE_TIMELINE.hold +
         FLYING_LIKE_TIMELINE.fly,
     );
-    expect(FLYING_LIKE_MS).toBe(600);
-    expect(FLYING_LIKE_ARRIVE_MS).toBe(560);
+    expect(FLYING_LIKE_MS).toBe(560);
+    expect(FLYING_LIKE_ARRIVE_MS).toBe(520);
     expect(FLYING_LIKE_APPEAR_MS).toBe(90);
     expect(FLYING_LIKE_HOLD_MS).toBe(50);
     expect(FLYING_LIKE_SIZE).toBe(96);
@@ -175,7 +175,7 @@ describe("flying like timeline", () => {
     expect(Number.isFinite(diagonal.x)).toBe(true);
   });
 
-  it("shrinks monotonically while flying, opacity stays 1, then fades over the last 100 ms", () => {
+  it("shrinks monotonically while flying and fades out over the last 70 ms", () => {
     const flyStart = FLYING_LIKE_APPEAR_MS + FLYING_LIKE_HOLD_MS;
     let previousScale = sampleFlyingLike(flyStart, path).scale;
     expect(previousScale).toBeCloseTo(1.0, 5);
@@ -187,12 +187,12 @@ describe("flying like timeline", () => {
       previousScale = frame.scale;
       previousOpacity = frame.opacity;
     }
-    expect(sampleFlyingLike(flyStart + 1, path).opacity).toBeCloseTo(1, 5);
+    expect(sampleFlyingLike(flyStart + 1, path).opacity).toBeGreaterThan(0.9);
     const fadeStartT =
       flyStart +
       (1 - FLYING_LIKE_TIMELINE.fadeTailMs / FLYING_LIKE_TIMELINE.fly) *
         FLYING_LIKE_TIMELINE.fly;
-    expect(sampleFlyingLike(fadeStartT, path).opacity).toBeCloseTo(1, 3);
+    expect(sampleFlyingLike(fadeStartT, path).opacity).toBeCloseTo(0.9, 3);
     expect(sampleFlyingLike(FLYING_LIKE_ARRIVE_MS - 1, path).opacity).toBeLessThan(0.05);
     expect(sampleFlyingLike(FLYING_LIKE_ARRIVE_MS - 1, path).scale).toBeLessThan(0.35);
   });

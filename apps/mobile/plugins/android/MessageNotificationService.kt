@@ -1119,7 +1119,7 @@ private fun ensureChannel(context: Context): String {
     enableVibration(true)
     vibrationPattern = longArrayOf(0, 180, 120, 180)
     enableLights(true)
-    lightColor = 0xFF6750A4.toInt()
+    lightColor = 0xFFC9A227.toInt()
   }
   manager.createNotificationChannel(channel)
   return CHANNEL_ID

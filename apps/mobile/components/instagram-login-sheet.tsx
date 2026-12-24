@@ -1,4 +1,3 @@
-import { useReducedMotion } from "@/lib/reduced-motion";
 import {
   useEffect,
   useRef,
@@ -18,9 +17,10 @@ import type { Cookies } from "@react-native-cookies/cookies";
 import { requireOptionalNativeModule } from "expo";
 import Animated, {
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
-} from "react-native-reanimated";;
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { WebViewMessageEvent, WebViewProps } from "react-native-webview";
 
@@ -59,7 +59,7 @@ import {
 } from "@/lib/instagram-session";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 
 type WebViewHandle = {
   injectJavaScript: (script: string) => void;
@@ -205,7 +205,6 @@ export function InstagramLoginSheet({
   onCancel: () => void;
   onDone: (session: InstagramWebSession) => void;
 }) {
-  useThemeVersion();
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -807,7 +806,7 @@ export function InstagramLoginSheet({
   );
 }
 
-const styles = createStyles(() => ({
+const styles = StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor: colors.paper,
@@ -915,10 +914,10 @@ const styles = createStyles(() => ({
   confirmBadge: {
     width: 44,
     height: 44,
-    borderRadius: radius.full,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.signal,
   },
   confirmCopy: { gap: 4 },
-}));
+});
