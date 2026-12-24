@@ -4,6 +4,7 @@ import type { MetaConfig } from "../config.js";
 import { credentialsToken } from "../credentials.js";
 import {
   BadRequestError,
+  BridgeError,
   BridgeUnavailableError,
   GraphApiError,
   UnsupportedCapabilityError,
@@ -230,6 +231,62 @@ function cloneCapabilities(capabilities: Capabilities): Capabilities {
 }
 
 /**
+ * Stable machine reason for a start failure, matching what the ppipac server
+ * resumes after a vault unlock: only `temporarily_unavailable`, `rate_limited`,
+ * `network_error` and `transient` are retried; auth and config failures stay
+ * stopped until the user acts.
+ */
+function startFailureCode(error: unknown): string {
+  if (error instanceof GraphApiError) {
+    if (
+      error.graphCode === 190 ||
+      error.graphCode === 102 ||
+      error.status === 401
+    ) {
+      return "login_required";
+    }
+    if (
+      error.status === 429 ||
+      error.graphCode === 4 ||
+      error.graphCode === 17 ||
+      error.graphCode === 32 ||
+      error.graphCode === 613
+    ) {
+      return "rate_limited";
+    }
+    if (error.status === 0 || error.status === 423 || error.status >= 500) {
+      return "temporarily_unavailable";
+    }
+    return "bridge_error";
+  }
+  if (error instanceof BridgeError) {
+    if (error.statusCode === 429 || error.code === "rate_limited") {
+      return "rate_limited";
+    }
+    if (error.code === "unauthorized" || error.statusCode === 401) {
+      return "login_required";
+    }
+    if (error.code === "bridge_unavailable") {
+      // Missing page_id / token / ig_user_id is thrown as BridgeUnavailableError
+      // during initialize but is a permanent config problem, not an outage.
+      if (
+        /(is required|is missing|requires a professional account)/i.test(
+          error.message,
+        )
+      ) {
+        return "bridge_error";
+      }
+      return "temporarily_unavailable";
+    }
+    if (error.statusCode === 423 || error.statusCode >= 500) {
+      return "temporarily_unavailable";
+    }
+    return "bridge_error";
+  }
+  return "bridge_error";
+}
+
+/**
  * Shared implementation for both Meta sources. Subclasses only differ in how
  * the account is initialized (real Graph verification vs mock).
  */
@@ -332,12 +389,14 @@ export class BaseMetaSession implements MetaSession {
       this.running = false;
       this.connected = false;
       const message = safeErrorMessage(error);
-      this.setStatus("error", this.remoteId, this.displayName, message);
+      const code = startFailureCode(error);
+      this.setStatus("error", this.remoteId, this.displayName, message, code);
       this.logger.warn(
         {
           accountId: this.accountId,
           source: this.source,
           error: message,
+          code,
         },
         "Meta session failed to start",
       );
@@ -350,6 +409,7 @@ export class BaseMetaSession implements MetaSession {
     this.connected = false;
     this.setStatus(
       "disconnected",
+      null,
       null,
       null,
       null,
@@ -1084,6 +1144,7 @@ export class BaseMetaSession implements MetaSession {
     remoteId: string | null,
     displayName: string | null,
     lastError: string | null,
+    lastErrorCode: string | null = null,
     reportConnection = true,
   ): void {
     const updatedAt = nowIso();
@@ -1094,6 +1155,7 @@ export class BaseMetaSession implements MetaSession {
       remote_account_id: remoteId,
       display_name: displayName,
       last_error: lastError,
+      ...(lastErrorCode === null ? {} : { last_error_code: lastErrorCode }),
       capabilities: cloneCapabilities(this.capabilities),
       updated_at: updatedAt,
     };
@@ -1113,6 +1175,7 @@ export class BaseMetaSession implements MetaSession {
       ...(remoteId === null ? {} : { remote_account_id: remoteId }),
       ...(displayName === null ? {} : { display_name: displayName }),
       ...(lastError === null ? {} : { last_error: lastError }),
+      ...(lastErrorCode === null ? {} : { last_error_code: lastErrorCode }),
     };
     this.emit(
       "connection",
