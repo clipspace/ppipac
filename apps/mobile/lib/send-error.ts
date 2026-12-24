@@ -33,6 +33,13 @@ const MEDIA_PATTERN =
   /(jpeg|jpg|png|webp|gif|heic|mp4|quicktime|webm|mpeg|photo upload|video upload|media type|voice note|sticker|attachment|image\/|video\/|audio\/)/i;
 const UPLOAD_PATTERN = /(upload|transfer|fetch media|download media|empty file)/i;
 const TOO_LARGE_PATTERN = /(too large|entity.{0,12}large|exceeds|size limit|payload)/i;
+/**
+ * Provider/bridge errors for an account whose session is gone. The bridge
+ * wraps these as e.g. `404 not_found: Meta account session is not active`;
+ * classify them as a reconnect problem without quoting the provider text.
+ */
+const SESSION_PATTERN =
+  /(session[^.\n]{0,40}(not active|inactive|expired|revoked|invalid|closed|disconnected)|account[^.\n]{0,30}(session[^.\n]{0,20}(not active|inactive|expired)|not active|inactive|disconnected)|meta account session|(not|isn'?t) (connected|logged[ -]?in|active)|logged out|disconnected|bridge (is )?disconnected|session not found)/i;
 
 const RATE_LIMIT_CODES = new Set([
   "rate_limited",
@@ -54,6 +61,12 @@ const SESSION_CODES = new Set([
   "forbidden",
   "not_connected",
   "session_expired",
+  "session_inactive",
+  "session_not_active",
+  "not_logged_in",
+  "logged_out",
+  "disconnected",
+  "bridge_disconnected",
   "auth_expired",
   "http_401",
   "http_403",
@@ -83,6 +96,9 @@ function classifySendError(
   if (code && NETWORK_CODES.has(code)) return "message.sendError.network";
   if (code && SESSION_CODES.has(code)) return "message.sendError.session";
   if (code && TOO_LARGE_CODES.has(code)) return "message.sendError.tooLarge";
+  if (message !== "" && SESSION_PATTERN.test(message)) {
+    return "message.sendError.session";
+  }
   if (tooLargePattern(message)) return "message.sendError.tooLarge";
   if (code && UPLOAD_CODES.has(code)) return "message.sendError.upload";
   if (MEDIA_PATTERN.test(message)) return "message.sendError.format";

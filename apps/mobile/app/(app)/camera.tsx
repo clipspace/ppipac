@@ -43,9 +43,13 @@ import { Icon } from "@/components/ui/icons";
 import { GalleryVideoThumb } from "@/components/gallery-video-thumb";
 import {
   CAMERA_MAX_VIDEO_SECONDS,
+  CAMERA_PHOTO_JPEG_QUALITY,
   CAMERA_PROGRESS_INTERVAL_SECONDS,
   CAMERA_UPLOAD_MAX_BYTES,
   cameraAccessState,
+  cameraFrameSize,
+  cameraLensChips,
+  cameraPhotoResizeTarget,
   captureToUploadAsset,
   canSwitchCameraMode,
   cleanupUriForDiscardedCapture,
@@ -53,19 +57,22 @@ import {
   isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
+  pickCameraPictureSize,
   recordingDurationSeconds,
   recordingElapsed,
   recordingProgress,
   shouldAbortRecordingForSize,
+  uploadAssetToCameraCapture,
   videoCapture,
   zoomFromPinch,
   type CameraCapture,
   type CameraFlashChoice,
+  type CameraLensInfo,
   type CameraModeChoice,
 } from "@/lib/camera";
 import { takeCameraResult } from "@/lib/camera-route";
 import { openGalleryPicker } from "@/lib/media-picker-route";
-import { archiveCapturedMedia } from "@/lib/media";
+import { archiveCapturedMedia, pickCameraImage } from "@/lib/media";
 import { selection as selectionHaptic, tapLight, tapMedium } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 
@@ -81,6 +88,8 @@ const RECORD_RED = "#FF3B30";
 interface PendingCapture {
   capture: CameraCapture;
   kind: CameraModeChoice;
+  /** The system camera path already archived its shot to the gallery. */
+  archived?: boolean;
 }
 
 /** Best-effort removal of a discarded capture's temp file (never uploaded). */
@@ -90,11 +99,49 @@ function deleteTempCapture(uri: string | null | undefined): void {
   void FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
 }
 
+/**
+ * Downscale an oversized camera photo to the 4096 px cap before review; the
+ * server recompresses larger inputs anyway, so this keeps uploads fast and
+ * under the 50 MiB ceiling. On any manipulation failure the original is kept.
+ */
+async function shrinkCapturedPhoto(capture: CameraCapture): Promise<CameraCapture> {
+  if (Platform.OS === "web") return capture;
+  const target = cameraPhotoResizeTarget(capture.width, capture.height);
+  if (!target) return capture;
+  try {
+    const { manipulateAsync, SaveFormat } = await import("expo-image-manipulator");
+    const resized = await manipulateAsync(capture.uri, [{ resize: target }], {
+      compress: CAMERA_PHOTO_JPEG_QUALITY,
+      format: SaveFormat.JPEG,
+    });
+    if (!resized?.uri) return capture;
+    if (resized.uri !== capture.uri) deleteTempCapture(capture.uri);
+    return {
+      ...capture,
+      uri: resized.uri,
+      mimeType: "image/jpeg",
+      fileName: capture.fileName.replace(/\.[A-Za-z0-9]+$/, ".jpg"),
+      ...(typeof resized.width === "number" && resized.width > 0
+        ? { width: resized.width }
+        : {}),
+      ...(typeof resized.height === "number" && resized.height > 0
+        ? { height: resized.height }
+        : {}),
+    };
+  } catch {
+    return capture;
+  }
+}
+
 export default function CameraScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
-  const { width } = useWindowDimensions();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const frame = useMemo(
+    () => cameraFrameSize(screenWidth, screenHeight),
+    [screenWidth, screenHeight],
+  );
   const { t } = useI18n();
   const params = useLocalSearchParams<{ limit?: string }>();
   const galleryLimit = Math.max(1, Number.parseInt(params.limit ?? "1", 10) || 1);
@@ -126,6 +173,9 @@ export default function CameraScreen() {
   const [torch, setTorch] = useState(false);
   const [grid, setGrid] = useState(true);
   const [zoom, setZoom] = useState(0);
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
+  const [lenses, setLenses] = useState<CameraLensInfo[]>([]);
+  const [selectedLens, setSelectedLens] = useState<string | undefined>(undefined);
   const zoomSV = useSharedValue(0);
   const pinchBaseSV = useSharedValue(0);
   const [ready, setReady] = useState(false);
@@ -173,6 +223,44 @@ export default function CameraScreen() {
       void requestCameraPermission().catch(() => {});
     }
   }, [cameraPermission, requestCameraPermission]);
+
+  const refreshLenses = useCallback(() => {
+    if (Platform.OS !== "ios" || !cameraRef.current) return;
+    void cameraRef.current
+      .getAvailableLensesAsync()
+      .then((next) => {
+        if (mountedRef.current) setLenses(next ?? []);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Android: pick the largest 4:3 still size within 4096 px so the captured
+  // photo matches the 3:4 preview and does not re-encode a huge sensor frame.
+  useEffect(() => {
+    if (Platform.OS !== "android" || !ready || !cameraRef.current) return;
+    let active = true;
+    void cameraRef.current
+      .getAvailablePictureSizesAsync()
+      .then((sizes) => {
+        if (!active || !mountedRef.current) return;
+        const best = pickCameraPictureSize(sizes);
+        if (best && best !== pictureSize) {
+          setPictureSize(best);
+          setReady(false);
+          setCameraKey((key) => key + 1);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [cameraKey, facing, pictureSize, ready]);
+
+  // iOS: discover wide / ultra-wide lenses once the camera session is ready.
+  useEffect(() => {
+    if (Platform.OS !== "ios" || !ready) return;
+    refreshLenses();
+  }, [cameraKey, facing, ready, refreshLenses]);
 
   useEffect(() => {
     setMicAllowed(Boolean(micPermission?.granted));
@@ -361,6 +449,8 @@ export default function CameraScreen() {
     setFacing((current) => (current === "back" ? "front" : "back"));
     setTorch(false);
     resetZoom();
+    setSelectedLens(undefined);
+    setLenses([]);
     setReady(false);
     setCameraKey((key) => key + 1);
   }, [pending, resetZoom]);
@@ -406,8 +496,15 @@ export default function CameraScreen() {
         return;
       }
       if (!picture?.uri) throw new Error("empty capture");
+      const capture = await shrinkCapturedPhoto(
+        photoCapture(picture, Date.now()),
+      );
+      if (!mountedRef.current) {
+        deleteTempCapture(capture.uri);
+        return;
+      }
       setPendingCapture({
-        capture: photoCapture(picture, Date.now()),
+        capture,
         kind: "photo",
       });
     } catch {
@@ -586,6 +683,37 @@ export default function CameraScreen() {
     [stopRecording],
   );
 
+  const openSystemCamera = useCallback(async () => {
+    if (
+      recordingRef.current ||
+      busyRef.current ||
+      pickingRef.current ||
+      confirmingRef.current
+    ) {
+      return;
+    }
+    pickingRef.current = true;
+    tapLight();
+    try {
+      const asset = await pickCameraImage();
+      if (!mountedRef.current || !asset) return;
+      setError(null);
+      setPendingCapture({
+        capture: uploadAssetToCameraCapture(asset),
+        kind: "photo",
+        archived: true,
+      });
+    } catch (cause) {
+      if (mountedRef.current) {
+        setError(
+          cause instanceof Error ? cause.message : t("camera.captureFailed"),
+        );
+      }
+    } finally {
+      pickingRef.current = false;
+    }
+  }, [setPendingCapture, t]);
+
   const openGallery = useCallback(async () => {
     if (
       recordingRef.current ||
@@ -633,8 +761,9 @@ export default function CameraScreen() {
     tapMedium();
     try {
       // Same best-effort gallery copy the old system-camera flow made; a
-      // denied gallery write never blocks the attachment.
-      await archiveCapturedMedia(pending.capture.uri);
+      // denied gallery write never blocks the attachment. The system camera
+      // picker already archived its own shot.
+      if (!pending.archived) await archiveCapturedMedia(pending.capture.uri);
     } catch {
       // Best effort only.
     }
@@ -786,6 +915,10 @@ export default function CameraScreen() {
       : flash === "auto"
         ? t("camera.flashAuto")
         : t("camera.flashOn");
+  const lensChips =
+    Platform.OS === "ios" && mode === "photo" && !recording
+      ? cameraLensChips(lenses)
+      : [];
   const lightLabel =
     mode === "photo"
       ? flashLabel
@@ -798,40 +931,52 @@ export default function CameraScreen() {
     <View style={styles.root}>
       <GestureDetector gesture={pinch}>
         <View style={styles.preview}>
-          <CameraView
-            key={cameraKey}
-            ref={cameraRef}
-            style={StyleSheet.absoluteFill}
-            facing={facing}
-            mode={mode === "video" ? "video" : "picture"}
-            flash={mode === "photo" ? (flash as FlashMode) : "off"}
-            enableTorch={mode === "video" && facing === "back" && torch}
-            zoom={zoom}
-            videoQuality="720p"
-            mute={!micAllowed}
-            active={isFocused && !pending}
-            onCameraReady={() => setReady(true)}
-            onMountError={() => setMountError(true)}
-            onRecordingProgress={onRecordingProgress}
-          />
+          <View
+            style={[
+              styles.cameraFrame,
+              { width: frame.width, height: frame.height },
+            ]}
+          >
+            <CameraView
+              key={cameraKey}
+              ref={cameraRef}
+              style={StyleSheet.absoluteFill}
+              facing={facing}
+              mode={mode === "video" ? "video" : "picture"}
+              flash={mode === "photo" ? (flash as FlashMode) : "off"}
+              enableTorch={mode === "video" && facing === "back" && torch}
+              zoom={zoom}
+              ratio="4:3"
+              pictureSize={pictureSize}
+              selectedLens={Platform.OS === "ios" ? selectedLens : undefined}
+              videoQuality="720p"
+              mute={!micAllowed}
+              active={isFocused && !pending}
+              onCameraReady={() => setReady(true)}
+              onMountError={() => setMountError(true)}
+              onAvailableLensesChanged={(event) => {
+                if (Platform.OS === "ios" && mountedRef.current) {
+                  setLenses(event.lenses ?? []);
+                }
+              }}
+              onRecordingProgress={onRecordingProgress}
+            />
 
-          {grid && !pending ? (
-            <View
-              pointerEvents="none"
-              style={[styles.grid, { width, aspectRatio: 3 / 4 }]}
-            >
-              <View style={[styles.gridLineV, { left: "33.33%" }]} />
-              <View style={[styles.gridLineV, { left: "66.66%" }]} />
-              <View style={[styles.gridLineH, { top: "33.33%" }]} />
-              <View style={[styles.gridLineH, { top: "66.66%" }]} />
-            </View>
-          ) : null}
+            {grid && !pending ? (
+              <View pointerEvents="none" style={styles.grid}>
+                <View style={[styles.gridLineV, { left: "33.33%" }]} />
+                <View style={[styles.gridLineV, { left: "66.66%" }]} />
+                <View style={[styles.gridLineH, { top: "33.33%" }]} />
+                <View style={[styles.gridLineH, { top: "66.66%" }]} />
+              </View>
+            ) : null}
 
-          {!ready && !pending ? (
-            <View style={styles.readyOverlay} pointerEvents="none">
-              <ActivityIndicator color={WHITE} />
-            </View>
-          ) : null}
+            {!ready && !pending ? (
+              <View style={styles.readyOverlay} pointerEvents="none">
+                <ActivityIndicator color={WHITE} />
+              </View>
+            ) : null}
+          </View>
         </View>
       </GestureDetector>
 
@@ -946,6 +1091,58 @@ export default function CameraScreen() {
           ) : null}
 
           <View style={[styles.bottomBar, insetsStyle]}>
+            {mode === "photo" && !recording ? (
+              <View style={styles.quickRow}>
+                {lensChips.map((chip) => {
+                  const active =
+                    selectedLens === chip.deviceType ||
+                    (!selectedLens && chip.id === "wide");
+                  return (
+                    <Pressable
+                      key={chip.id}
+                      onPress={() => {
+                        tapLight();
+                        setSelectedLens(chip.deviceType);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t(chip.accessibilityKey)}
+                      accessibilityState={{ selected: active }}
+                      style={({ pressed }) => [
+                        styles.quickChip,
+                        active ? styles.quickChipActive : null,
+                        pressed ? { opacity: 0.75 } : null,
+                      ]}
+                    >
+                      <AppText
+                        variant="micro"
+                        color={active ? BLACK : WHITE}
+                      >
+                        {chip.label}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+                <Pressable
+                  onPress={() => void openSystemCamera()}
+                  disabled={photoBusy}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("camera.systemCamera")}
+                  accessibilityHint={t("camera.systemCameraHint")}
+                  accessibilityState={{ disabled: photoBusy }}
+                  style={({ pressed }) => [
+                    styles.quickChip,
+                    styles.systemCameraChip,
+                    pressed ? { opacity: 0.75 } : null,
+                    photoBusy ? { opacity: 0.4 } : null,
+                  ]}
+                >
+                  <Icon name="camera" size={15} color={WHITE} />
+                  <AppText variant="micro" color={WHITE}>
+                    {t("camera.systemCamera")}
+                  </AppText>
+                </Pressable>
+              </View>
+            ) : null}
             {mode === "video" ? (
               <View style={styles.timerRow}>
                 <AppText variant="label" color={WHITE} style={styles.timerText}>
@@ -1108,7 +1305,7 @@ export default function CameraScreen() {
             <Image
               source={{ uri: pending.capture.uri }}
               style={StyleSheet.absoluteFill}
-              contentFit="cover"
+              contentFit="contain"
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -1193,8 +1390,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: BLACK,
   },
+  cameraFrame: {
+    overflow: "hidden",
+    backgroundColor: BLACK,
+  },
   grid: {
-    position: "absolute",
+    ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1330,6 +1531,29 @@ const styles = StyleSheet.create({
   progressFill: {
     height: "100%",
     borderRadius: 2,
+  },
+  quickRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  quickChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: SURFACE_ON_DARK,
+  },
+  quickChipActive: {
+    backgroundColor: WHITE,
+  },
+  systemCameraChip: {
+    paddingHorizontal: 14,
   },
   modeRow: {
     flexDirection: "row",

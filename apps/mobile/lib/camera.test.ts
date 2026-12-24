@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   CAMERA_MAX_VIDEO_SECONDS,
+  CAMERA_PHOTO_MAX_EDGE,
+  CAMERA_PREVIEW_ASPECT,
   CAMERA_UPLOAD_MAX_BYTES,
   cameraAccessState,
+  cameraFrameSize,
+  cameraLensChips,
+  cameraPhotoResizeTarget,
   captureToUploadAsset,
   clampCameraZoom,
   canSwitchCameraMode,
@@ -12,10 +17,12 @@ import {
   isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
+  pickCameraPictureSize,
   recordingDurationSeconds,
   recordingElapsed,
   recordingProgress,
   shouldAbortRecordingForSize,
+  uploadAssetToCameraCapture,
   videoCapture,
   zoomFromPinch,
 } from "./camera";
@@ -188,6 +195,104 @@ describe("recording timer", () => {
     expect(cleanupUriForDiscardedCapture("")).toBeNull();
     expect(cleanupUriForDiscardedCapture(null)).toBeNull();
     expect(cleanupUriForDiscardedCapture(undefined)).toBeNull();
+  });
+});
+
+describe("camera framing and capture sizing", () => {
+  it("fits a 3:4 preview box inside the screen", () => {
+    expect(CAMERA_PREVIEW_ASPECT).toBeCloseTo(0.75);
+    const portrait = cameraFrameSize(390, 844);
+    expect(portrait.width).toBe(390);
+    expect(portrait.height).toBe(520);
+    const short = cameraFrameSize(800, 400);
+    expect(short.height).toBe(400);
+    expect(short.width).toBe(300);
+    expect(cameraFrameSize(Number.NaN, 0)).toEqual({ width: 0, height: 0 });
+  });
+
+  it("picks the largest 4:3 picture size within the 4096 px cap", () => {
+    expect(
+      pickCameraPictureSize([
+        "8000x6000", // too large
+        "3840x2160", // 16:9
+        "4000x3000",
+        "3000x4000", // portrait 4:3
+        "1920x1440",
+        "junk",
+      ]),
+    ).toBe("4000x3000");
+    expect(pickCameraPictureSize(["1920x1440", "1600x1200"])).toBe("1920x1440");
+    expect(pickCameraPictureSize(["3840x2160", "junk"])).toBeNull();
+    // Cap can be lowered explicitly.
+    expect(pickCameraPictureSize(["4000x3000", "1920x1440"], 2048)).toBe(
+      "1920x1440",
+    );
+  });
+
+  it("only targets a resize when the longest edge exceeds 4096", () => {
+    expect(cameraPhotoResizeTarget(4000, 3000)).toBeNull();
+    expect(cameraPhotoResizeTarget(8064, 6048)).toEqual({
+      width: CAMERA_PHOTO_MAX_EDGE,
+    });
+    expect(cameraPhotoResizeTarget(3024, 8064)).toEqual({
+      height: CAMERA_PHOTO_MAX_EDGE,
+    });
+    expect(cameraPhotoResizeTarget(undefined, 5000)).toBeNull();
+    expect(cameraPhotoResizeTarget(Number.NaN, 5000)).toBeNull();
+  });
+
+  it("maps a system-camera upload asset into the review capture shape", () => {
+    expect(
+      uploadAssetToCameraCapture({
+        uri: "file:///cache/sys.jpg",
+        name: "IMG_1.jpg",
+        type: "image/jpeg",
+        size: 1234,
+        width: 4032,
+        height: 3024,
+      }),
+    ).toEqual({
+      uri: "file:///cache/sys.jpg",
+      fileName: "IMG_1.jpg",
+      mimeType: "image/jpeg",
+      fileSize: 1234,
+      width: 4032,
+      height: 3024,
+    });
+    expect(
+      uploadAssetToCameraCapture({
+        uri: "file:///cache/sys.jpg",
+        name: "",
+        type: "",
+      }),
+    ).toMatchObject({ fileName: expect.stringMatching(/^photo-\d+\.jpg$/), mimeType: "image/jpeg" });
+  });
+
+  it("builds 0.5× and 1× lens chips, ignoring telephoto", () => {
+    expect(
+      cameraLensChips([
+        { deviceType: "AVCaptureDeviceTypeBuiltInWideAngleCamera" },
+        { deviceType: "AVCaptureDeviceTypeBuiltInUltraWideCamera" },
+        { deviceType: "AVCaptureDeviceTypeBuiltInTelephotoCamera" },
+      ]),
+    ).toEqual([
+      {
+        id: "ultraWide",
+        deviceType: "AVCaptureDeviceTypeBuiltInUltraWideCamera",
+        label: "0.5×",
+        accessibilityKey: "camera.lensUltraWide",
+      },
+      {
+        id: "wide",
+        deviceType: "AVCaptureDeviceTypeBuiltInWideAngleCamera",
+        label: "1×",
+        accessibilityKey: "camera.lensWide",
+      },
+    ]);
+    expect(cameraLensChips([])).toEqual([]);
+    expect(
+      cameraLensChips([{ deviceType: "AVCaptureDeviceTypeBuiltInTelephotoCamera" }]),
+    ).toEqual([]);
   });
 });
 

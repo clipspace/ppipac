@@ -1101,12 +1101,27 @@ export const api = {
 
   mediaUri(
     mediaId: string,
-    options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+    options: {
+      thumbnail?: boolean;
+      reveal?: boolean;
+      open?: boolean;
+      /** Request a server thumbnail width variant (`?w=` only on thumbnails). */
+      width?: number;
+    } = {},
   ): string {
     const suffix = options.thumbnail ? "/thumbnail" : "";
     // `open=1` is the deliberate tap that spends a view-once message's one
     // view; `reveal=1` reads the archived copy instead of spending it.
-    const query = [options.reveal ? "reveal=1" : "", options.open ? "open=1" : ""]
+    const query = [
+      options.thumbnail &&
+      typeof options.width === "number" &&
+      Number.isFinite(options.width) &&
+      options.width > 0
+        ? `w=${Math.round(options.width)}`
+        : "",
+      options.reveal ? "reveal=1" : "",
+      options.open ? "open=1" : "",
+    ]
       .filter(Boolean)
       .join("&");
     return `${getApiBaseUrl()}${API}/media/${encodeURIComponent(mediaId)}${suffix}${

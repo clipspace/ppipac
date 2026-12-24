@@ -66,6 +66,35 @@ export function shouldAutoLoadMedia(
 }
 
 /**
+ * Sharp chat-bubble preview size. The server is expected to serve this as a
+ * cached `?w=1280` JPEG generated from the original photo; the app falls back
+ * to the default 512 px thumbnail when an older server rejects it.
+ */
+export const CHAT_PHOTO_THUMB_WIDTH = 1280;
+/** Existing server thumbnail width, kept for data-saver / metered networks. */
+export const CHAT_PHOTO_DATA_SAVER_WIDTH = 512;
+
+/**
+ * Width requested for a chat photo preview. Unmetered Wi-Fi (and the explicit
+ * "always" policy) gets the sharp preview; Wi-Fi-only on a metered/unknown
+ * connection and "never" keep the smaller 512 px thumbnail to preserve the
+ * data-saver behaviour.
+ */
+export function chatPhotoThumbnailWidth(input: {
+  policy: AutoDownloadPolicy;
+  network: UpdateNetwork;
+}): number {
+  if (input.policy === "always") return CHAT_PHOTO_THUMB_WIDTH;
+  if (
+    input.policy === "wifi" &&
+    (input.network === "wifi" || input.network === "ethernet")
+  ) {
+    return CHAT_PHOTO_THUMB_WIDTH;
+  }
+  return CHAT_PHOTO_DATA_SAVER_WIDTH;
+}
+
+/**
  * Whether link-preview metadata (and its favicon/image) may be fetched
  * automatically on this connection. An explicit tap (`manual`) overrides the
  * policy, while automatic fetches need both the data-saver gate and a visible

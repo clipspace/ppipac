@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   autoDownloadAllowed,
+  CHAT_PHOTO_THUMB_WIDTH,
+  chatPhotoThumbnailWidth,
   normalizeAutoDownload,
   shouldAutoLoadAvatar,
   shouldAutoLoadLinkPreview,
@@ -67,6 +69,36 @@ describe("shouldAutoLoadAvatar", () => {
           `${policy}/${network}`,
         ).toBe(true);
       }
+    }
+  });
+});
+
+describe("chatPhotoThumbnailWidth", () => {
+  it("uses the sharp 1280 px preview on unmetered Wi-Fi and with always", () => {
+    expect(
+      chatPhotoThumbnailWidth({ policy: "wifi", network: "wifi" }),
+    ).toBe(CHAT_PHOTO_THUMB_WIDTH);
+    expect(
+      chatPhotoThumbnailWidth({ policy: "wifi", network: "ethernet" }),
+    ).toBe(CHAT_PHOTO_THUMB_WIDTH);
+    expect(
+      chatPhotoThumbnailWidth({ policy: "always", network: "cellular" }),
+    ).toBe(CHAT_PHOTO_THUMB_WIDTH);
+  });
+
+  it("keeps the smaller 512 px thumb when data saving applies", () => {
+    for (const [policy, network] of [
+      ["wifi", "cellular"],
+      ["wifi", "unknown"],
+      ["wifi", "vpn"],
+      ["wifi", "offline"],
+      ["never", "wifi"],
+      ["never", "cellular"],
+    ] as const) {
+      expect(
+        chatPhotoThumbnailWidth({ policy, network }),
+        `${policy}/${network}`,
+      ).toBe(512);
     }
   });
 });

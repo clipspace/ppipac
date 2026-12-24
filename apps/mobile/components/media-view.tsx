@@ -35,8 +35,11 @@ import {
 } from "@/lib/auto-save";
 import {
   useAutoDownloadAllowed,
+  useAutoDownloadPolicy,
+  useNetworkSnapshot,
   useSaveToDeviceEnabled,
 } from "@/lib/use-auto-download";
+import { chatPhotoThumbnailWidth } from "@/lib/data-saver";
 import { useVideoInViewport } from "@/components/video-visibility";
 import {
   discardMediaDownload,
@@ -689,9 +692,16 @@ function MediaViewBody({
   const media = message.media;
   const visible = useVideoInViewport(message.id);
   const autoDownloadAllowed = useAutoDownloadAllowed();
+  const autoDownloadPolicy = useAutoDownloadPolicy();
+  const network = useNetworkSnapshot();
   const saveToDevice = useSaveToDeviceEnabled();
   const [manualLoad, setManualLoad] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
+  /** A large `?w=1280` preview failed (e.g. older server): fall back to 512 px. */
+  const [largeThumbFailed, setLargeThumbFailed] = useState(false);
+  useEffect(() => {
+    setLargeThumbFailed(false);
+  }, [media?.id]);
   const inlineAllowed = manualLoad || (autoDownloadAllowed && visible);
   const posterIsVideo = media?.kind === "video";
   const { width: screenWidth } = useWindowDimensions();
@@ -1140,6 +1150,15 @@ function MediaViewBody({
    * before the view is spent. */
   const mayFallBackToFull = previewState === "normal" && !viewOnce;
   const thumbMode = useThumb && !preferFull;
+  /** Larger sharp preview for chat bubbles on Wi-Fi; 512 px in data saver. */
+  const chatThumbWidth = chatPhotoThumbnailWidth({
+    policy: autoDownloadPolicy,
+    network,
+  });
+  const largeThumbWidth =
+    thumbMode && !largeThumbFailed && chatThumbWidth > 512
+      ? chatThumbWidth
+      : undefined;
   // Stickers get no JPEG thumbnail (that would flatten their transparency),
   // so the webp itself is the preview — but only for ordinary stickers, never
   // for a view-once message that has not been opened.
@@ -1159,28 +1178,56 @@ function MediaViewBody({
     }
     let active = true;
     let objectUrl: string | null = null;
-    void fetchMediaObjectUrl(media.id, {
-      thumbnail: thumbMode,
-      reveal: revealArchived,
-    })
-      .then((uri) => {
+    const load = async () => {
+      const baseOptions = {
+        thumbnail: thumbMode,
+        reveal: revealArchived,
+      };
+      try {
+        const uri = await fetchMediaObjectUrl(
+          media.id,
+          largeThumbWidth
+            ? { ...baseOptions, width: largeThumbWidth }
+            : baseOptions,
+        );
+        if (!active) {
+          URL.revokeObjectURL(uri);
+          return;
+        }
         objectUrl = uri;
-        if (active) {
+        setThumbUri(uri);
+        setImageState("loaded");
+        return;
+      } catch {
+        if (!active) return;
+      }
+      if (largeThumbWidth) {
+        // An older server answers 400 for an unknown width; keep the bubble
+        // usable with the default 512 px thumbnail instead of showing an error.
+        try {
+          const uri = await fetchMediaObjectUrl(media.id, baseOptions);
+          if (!active) {
+            URL.revokeObjectURL(uri);
+            return;
+          }
+          objectUrl = uri;
           setThumbUri(uri);
           setImageState("loaded");
+          return;
+        } catch {
+          if (!active) return;
         }
-      })
-      .catch(() => {
-        if (!active) return;
-        if (thumbMode && mayFallBackToFull) {
-          // Do not silently fetch the full original for a list preview; the
-          // retry card lets the person choose to escalate.
-          setThumbFailed(true);
-          setImageState("error");
-        } else {
-          setImageState("error");
-        }
-      });
+      }
+      if (thumbMode && mayFallBackToFull) {
+        // Do not silently fetch the full original for a list preview; the
+        // retry card lets the person choose to escalate.
+        setThumbFailed(true);
+        setImageState("error");
+      } else {
+        setImageState("error");
+      }
+    };
+    void load();
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -1188,6 +1235,7 @@ function MediaViewBody({
   }, [
     imageRetry,
     inlineAllowed,
+    largeThumbWidth,
     media,
     message.deleted,
     mayFallBackToFull,
@@ -1665,7 +1713,7 @@ function MediaViewBody({
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
           >
             <Image
-              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}`}
+              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}:${largeThumbWidth ?? 0}`}
               source={
                 Platform.OS === "web"
                   ? thumbUri
@@ -1674,6 +1722,7 @@ function MediaViewBody({
                   : imageSource(media.id, {
                       thumbnail: thumbMode,
                       reveal: revealArchived,
+                      ...(largeThumbWidth ? { width: largeThumbWidth } : {}),
                     })
               }
               style={[
@@ -1683,13 +1732,19 @@ function MediaViewBody({
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
-              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}`}
+              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}:${largeThumbWidth ?? 0}`}
               cachePolicy={viewOnce || imageRetry > 0 ? "memory" : "memory-disk"}
               onLoadStart={() =>
                 setImageState(thumbMode ? "loading" : "loading-full")
               }
               onLoad={() => setImageState("loaded")}
               onError={() => {
+                if (thumbMode && largeThumbWidth) {
+                  // Larger preview unavailable (old server or missing
+                  // variant): retry once with the standard thumbnail.
+                  setLargeThumbFailed(true);
+                  return;
+                }
                 if (thumbMode && mayFallBackToFull) {
                   // Do not silently fetch the full original in the list; the
                   // retry card lets a tap escalate instead.

@@ -76,6 +76,33 @@ describe("send error details", () => {
     expect(text).not.toContain("bridge");
   });
 
+  it("maps an inactive bridge/account session to the reconnect copy", () => {
+    for (const [code, message] of [
+      ["not_found", "not_found: Meta account session is not active"],
+      ["http_404", "Meta account session is not active"],
+      ["bridge_error", "WhatsApp is not connected"],
+      ["bridge_error", "not logged in"],
+      ["bridge_error", "bridge disconnected"],
+      ["bridge_error", "session expired, sign in again"],
+    ] as const) {
+      expect(parseSendError(sendError(code, message))?.detailKey, message).toBe(
+        "message.sendError.session",
+      );
+    }
+    const text = sendErrorDetail(
+      failed(sendError("not_found", "not_found: Meta account session is not active")),
+    );
+    expect(text).toBe(
+      "This account needs to reconnect. Reconnect it in Accounts, then try again.",
+    );
+    expect(text).not.toContain("Meta");
+    expect(text).not.toContain("not_found");
+    // An unrelated missing resource must stay generic rather than nag about reconnect.
+    expect(
+      parseSendError(sendError("not_found", "media not found"))?.detailKey,
+    ).toBe("message.sendError.generic");
+  });
+
   it("classifies media format rejections without quoting provider text", () => {
     const raw = "Instagram video upload requires an MP4 video (video/mp4)";
     const info = parseSendError(sendError("unsupported_capability", raw));

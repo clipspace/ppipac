@@ -90,6 +90,12 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
     name: asset.fileName ?? `photo-${Date.now()}.${extensionFor(mime)}`,
     type: mime,
     ...(asset.fileSize ? { size: asset.fileSize } : {}),
+    ...(typeof asset.width === "number" && asset.width > 0
+      ? { width: asset.width }
+      : {}),
+    ...(typeof asset.height === "number" && asset.height > 0
+      ? { height: asset.height }
+      : {}),
     ...(asset.file ? { file: asset.file } : {}),
   };
 }
@@ -324,7 +330,12 @@ export async function prepareUploadAsset(
 
 export function imageSource(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+  options: {
+    thumbnail?: boolean;
+    reveal?: boolean;
+    open?: boolean;
+    width?: number;
+  } = {},
 ): { uri: string; headers: Record<string, string> } {
   return {
     uri: api.mediaUri(mediaId, options),
@@ -335,7 +346,12 @@ export function imageSource(
 /** Web cannot send headers from an <Image>; fetch an object URL instead. */
 export async function fetchMediaObjectUrl(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+  options: {
+    thumbnail?: boolean;
+    reveal?: boolean;
+    open?: boolean;
+    width?: number;
+  } = {},
 ): Promise<string> {
   const response = await fetch(api.mediaUri(mediaId, options), {
     headers: api.mediaHeaders(),

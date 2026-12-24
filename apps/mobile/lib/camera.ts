@@ -21,6 +21,153 @@ export const CAMERA_PROGRESS_INTERVAL_SECONDS = 0.2;
 /** Server upload ceiling (`DEFAULT_MAX_UPLOAD_BYTES`, 50 MiB). */
 export const CAMERA_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 
+/** Capture aspect (portrait 3:4) shared by the preview frame and photo mode. */
+export const CAMERA_PREVIEW_ASPECT = 3 / 4;
+
+/** Longest edge kept for a camera photo before upload. */
+export const CAMERA_PHOTO_MAX_EDGE = 4096;
+/** JPEG quality when a photo has to be downscaled to the cap. */
+export const CAMERA_PHOTO_JPEG_QUALITY = 0.92;
+
+/**
+ * Fit the 3:4 photo preview box inside the screen so the in-app preview shows
+ * exactly what the 4:3 sensor captures (no side cropping, grid matches).
+ */
+export function cameraFrameSize(
+  screenWidth: number,
+  screenHeight: number,
+): { width: number; height: number } {
+  const width = Number.isFinite(screenWidth) && screenWidth > 0 ? screenWidth : 0;
+  const height = Number.isFinite(screenHeight) && screenHeight > 0 ? screenHeight : 0;
+  const fittedWidth = Math.min(width, height * CAMERA_PREVIEW_ASPECT);
+  return {
+    width: Math.max(0, Math.round(fittedWidth)),
+    height: Math.max(0, Math.round(fittedWidth / CAMERA_PREVIEW_ASPECT)),
+  };
+}
+
+/**
+ * Pick the best 4:3 still-picture size the device advertises for the camera,
+ * capped at `maxEdge`. Android returns pixel sizes like `4000x3000`; iOS
+ * presets are handled separately (the default `Photo` preset is 4:3 already).
+ * Returns `null` when no usable 4:3 size is listed.
+ */
+export function pickCameraPictureSize(
+  sizes: readonly string[],
+  maxEdge = CAMERA_PHOTO_MAX_EDGE,
+): string | null {
+  const cap = Number.isFinite(maxEdge) && maxEdge > 0 ? maxEdge : CAMERA_PHOTO_MAX_EDGE;
+  let best: { raw: string; max: number; area: number } | null = null;
+  for (const raw of sizes) {
+    const match = /^(\d+)x(\d+)$/i.exec(raw.trim());
+    if (!match) continue;
+    const width = Number.parseInt(match[1] ?? "", 10);
+    const height = Number.parseInt(match[2] ?? "", 10);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      continue;
+    }
+    const long = Math.max(width, height);
+    const short = Math.min(width, height);
+    if (long > cap) continue;
+    // 4:3 within a small tolerance (some sensors report 4032x3024, etc.).
+    if (Math.abs(long / short - 4 / 3) > 0.03) continue;
+    const area = width * height;
+    if (!best || area > best.area) {
+      best = { raw: raw.trim(), max: long, area };
+    }
+  }
+  return best?.raw ?? null;
+}
+
+/**
+ * Resize action for a camera photo whose longest edge exceeds the cap.
+ * `null` means the photo can be uploaded as captured.
+ */
+export function cameraPhotoResizeTarget(
+  width: number | undefined,
+  height: number | undefined,
+  maxEdge = CAMERA_PHOTO_MAX_EDGE,
+): { width?: number; height?: number } | null {
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  const cap = Number.isFinite(maxEdge) && maxEdge > 0 ? maxEdge : CAMERA_PHOTO_MAX_EDGE;
+  if (Math.max(width, height) <= cap) return null;
+  return width >= height ? { width: cap } : { height: cap };
+}
+
+/** Map a system-camera upload asset into the in-app review capture shape. */
+export function uploadAssetToCameraCapture(asset: UploadAsset): CameraCapture {
+  return {
+    uri: asset.uri,
+    mimeType: asset.type || "image/jpeg",
+    fileName: asset.name || `photo-${Date.now()}.jpg`,
+    ...(typeof asset.width === "number" ? { width: asset.width } : {}),
+    ...(typeof asset.height === "number" ? { height: asset.height } : {}),
+    ...(typeof asset.size === "number" ? { fileSize: asset.size } : {}),
+  };
+}
+
+export interface CameraLensInfo {
+  deviceType: string;
+  localizedName?: string;
+}
+
+export interface CameraLensChip {
+  id: "wide" | "ultraWide";
+  deviceType: string;
+  /** Short on-screen label such as `1×` / `0.5×`. */
+  label: string;
+  /** Translation key for the accessible lens name. */
+  accessibilityKey: "camera.lensWide" | "camera.lensUltraWide";
+}
+
+/**
+ * Pick the wide + ultra-wide chips from expo-camera's lens list. Telephoto and
+ * unknown lenses are ignored; no chips means the device has no extra lens.
+ */
+export function cameraLensChips(
+  lenses: readonly CameraLensInfo[],
+): CameraLensChip[] {
+  let wide: string | null = null;
+  let ultraWide: string | null = null;
+  for (const lens of lenses) {
+    const deviceType = lens?.deviceType?.trim();
+    if (!deviceType) continue;
+    const normalized = deviceType.toLowerCase();
+    if (normalized.includes("ultrawide") && !ultraWide) {
+      ultraWide = deviceType;
+    } else if (normalized.includes("wideangle") && !wide) {
+      wide = deviceType;
+    }
+  }
+  const chips: CameraLensChip[] = [];
+  if (ultraWide) {
+    chips.push({
+      id: "ultraWide",
+      deviceType: ultraWide,
+      label: "0.5×",
+      accessibilityKey: "camera.lensUltraWide",
+    });
+  }
+  if (wide) {
+    chips.push({
+      id: "wide",
+      deviceType: wide,
+      label: "1×",
+      accessibilityKey: "camera.lensWide",
+    });
+  }
+  return chips;
+}
+
 /** A file larger than the server limit cannot be uploaded; catch it early. */
 export function isCameraCaptureTooLarge(sizeBytes: number | undefined): boolean {
   return (
