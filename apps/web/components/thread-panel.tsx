@@ -99,15 +99,15 @@ export function ThreadPanel({
   return (
     <aside
       aria-label={`Thread from ${messageSnippet(parent)}`}
-      className="m3-sheet-right fixed inset-y-0 right-0 z-40 flex w-[min(24rem,100vw)] flex-col border-l border-outline-variant bg-surface-container-low max-xl:rounded-l-lg xl:static xl:z-auto xl:w-auto xl:rounded-none xl:bg-surface"
+      className="fixed inset-y-0 right-0 z-40 flex w-[min(24rem,100vw)] flex-col border-l border-rule bg-paper-raised xl:static xl:z-auto xl:w-auto xl:bg-paper"
     >
-      <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-outline-variant px-4">
+      <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-rule px-4">
         <div className="min-w-0">
-          <h2 className="flex items-center gap-2 text-title-large text-on-surface">
-            <ThreadIcon className="h-5 w-5" />
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <ThreadIcon className="h-4 w-4" />
             Thread
           </h2>
-          <p className="truncate text-label-small text-on-surface-variant">
+          <p className="truncate text-2xs text-moss">
             <SourceBadge source={source} className="mr-1.5" />
             {displayMessages.length} {displayMessages.length === 1 ? "reply" : "replies"}
           </p>
@@ -115,7 +115,7 @@ export function ThreadPanel({
         <button
           type="button"
           onClick={onClose}
-          className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label="Close thread"
         >
           <CloseIcon className="h-4 w-4" />
@@ -123,11 +123,11 @@ export function ThreadPanel({
       </div>
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        <div className="rounded-md border-l-2 border-primary bg-surface-container-high px-3 py-2">
-          <p className="text-label-medium text-on-surface-variant">
+        <div className="border-l-2 border-edge bg-wash px-3 py-2">
+          <p className="text-2xs font-semibold text-moss">
             {parent.direction === "outgoing" ? "You started this thread" : "Started by someone else"}
           </p>
-          <p className="mt-0.5 text-body-medium text-on-surface">
+          <p className="mt-0.5 font-serif text-sm leading-6 text-ink">
             {messageSnippet(parent)}
           </p>
         </div>
@@ -140,16 +140,16 @@ export function ThreadPanel({
           </div>
         ) : error ? (
           <div className="py-5">
-            <p className="text-title-small text-on-surface">Thread replies could not load.</p>
-            <p className="mt-1 text-body-small text-on-surface-variant">{error.message}</p>
-            <p className="mt-1 text-label-small text-on-surface-variant">
+            <p className="text-sm font-medium text-ink">Thread replies could not load.</p>
+            <p className="mt-1 text-xs leading-5 text-moss">{error.message}</p>
+            <p className="mt-1 text-2xs leading-5 text-moss">
               Replies already received in this tab remain below.
             </p>
           </div>
         ) : displayMessages.length === 0 ? (
           <div className="py-8 text-center">
-            <p className="text-title-medium text-on-surface">No replies yet.</p>
-            <p className="mt-1 text-body-small text-on-surface-variant">
+            <p className="font-serif text-md text-ink">No replies yet.</p>
+            <p className="mt-1 text-xs leading-5 text-moss">
               Write the first reply. It stays in this thread instead of the main
               conversation.
             </p>

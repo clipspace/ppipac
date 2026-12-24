@@ -55,7 +55,7 @@ function UnlockForm() {
         <button
           type="button"
           onClick={handleSignOut}
-          className="text-body-medium text-primary underline underline-offset-4"
+          className="text-sm font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
         >
           {t("auth.notYou")}
         </button>
@@ -91,7 +91,7 @@ function UnlockForm() {
           </Field>
 
           {error ? (
-            <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
+            <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
               {error}
             </p>
           ) : null}
@@ -105,11 +105,11 @@ function UnlockForm() {
             {pending ? t("auth.unlocking") : t("auth.unlock")}
           </Button>
 
-          <p className="text-body-small text-on-surface-variant">{t("auth.lockNote")}</p>
+          <p className="text-xs leading-5 text-moss">{t("auth.lockNote")}</p>
         </form>
       ) : (
         <div className="space-y-4">
-          <p className="text-body-medium text-on-surface-variant">{t("auth.noVault")}</p>
+          <p className="text-sm leading-6 text-moss">{t("auth.noVault")}</p>
           <Button variant="primary" onClick={handleSignOut} className="w-full">
             {t("auth.signOutAndStartAgain")}
           </Button>

@@ -235,14 +235,14 @@ export function DetailsDrawer({
       <aside
         id="conversation-details"
         aria-label="Conversation details"
-        className="m3-sheet-right fixed inset-y-0 right-0 z-40 flex w-[min(22.5rem,100vw)] flex-col overflow-y-auto border-l border-outline-variant bg-surface-container-low max-xl:rounded-l-lg xl:static xl:z-auto xl:w-auto xl:rounded-none xl:bg-surface"
+        className="fixed inset-y-0 right-0 z-40 flex w-[min(22rem,100vw)] flex-col overflow-y-auto border-l border-rule bg-paper-raised xl:static xl:z-auto xl:w-auto xl:bg-paper"
       >
-        <div className="flex h-16 shrink-0 items-center justify-between border-b border-outline-variant px-4">
-          <h2 className="text-title-medium text-on-surface">Details</h2>
+        <div className="flex h-16 shrink-0 items-center justify-between border-b border-rule px-4">
+          <h2 className="text-sm font-semibold text-ink">Details</h2>
           <button
             type="button"
             onClick={onClose}
-            className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12 xl:hidden"
+            className="grid h-10 w-10 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink xl:hidden"
             aria-label="Close details"
           >
             <CloseIcon className="h-4 w-4" />
@@ -260,22 +260,22 @@ export function DetailsDrawer({
                 eager
               />
               <div className="min-w-0">
-                <p className="truncate text-title-medium text-on-surface" title={chat.title}>
+                <p className="truncate text-md font-semibold text-ink" title={chat.title}>
                   {chat.title}
                 </p>
-                <p className="text-label-small text-on-surface-variant">{KIND_LABEL[chat.kind]}</p>
+                <p className="text-2xs text-moss">{KIND_LABEL[chat.kind]}</p>
               </div>
             </div>
-            <dl className="mt-4 space-y-2 text-body-small">
+            <dl className="mt-4 space-y-2 text-xs">
               <div className="flex justify-between gap-3">
-                <dt className="text-on-surface-variant">Source</dt>
-                <dd className="text-right text-on-surface">
+                <dt className="text-moss">Source</dt>
+                <dd className="text-right text-ink">
                   <SourceBadge source={source} />
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-on-surface-variant">Account</dt>
-                <dd className="max-w-[11rem] truncate text-right text-on-surface" title={account?.display_name ?? undefined}>
+                <dt className="text-moss">Account</dt>
+                <dd className="max-w-[11rem] truncate text-right text-ink" title={account?.display_name ?? undefined}>
                   {account
                     ? `${account.display_name}${isMockAccount(account) ? " · mock" : ""}`
                     : "Legacy WhatsApp bridge"}
@@ -283,7 +283,7 @@ export function DetailsDrawer({
               </div>
               {account ? (
                 <div className="flex justify-between gap-3">
-                  <dt className="text-on-surface-variant">Bridge</dt>
+                  <dt className="text-moss">Bridge</dt>
                   <dd className="text-right">
                     <ConnectionState
                       status={account.status}
@@ -293,27 +293,27 @@ export function DetailsDrawer({
                 </div>
               ) : (
                 <div className="flex justify-between gap-3">
-                  <dt className="text-on-surface-variant">Bridge</dt>
-                  <dd className="max-w-[11rem] truncate text-right text-on-surface" title={legacyBridgeLabel}>
+                  <dt className="text-moss">Bridge</dt>
+                  <dd className="max-w-[11rem] truncate text-right text-ink" title={legacyBridgeLabel}>
                     {legacyBridgeLabel}
                   </dd>
                 </div>
               )}
               <div className="flex justify-between gap-3">
-                <dt className="text-on-surface-variant">Last activity</dt>
-                <dd className="text-right text-on-surface">
+                <dt className="text-moss">Last activity</dt>
+                <dd className="text-right text-ink">
                   {chat.last_message_at
                     ? formatFullTimestamp(chat.last_message_at)
                     : "No messages yet"}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-on-surface-variant">Unread</dt>
-                <dd className="text-right text-on-surface">{chat.unread_count}</dd>
+                <dt className="text-moss">Unread</dt>
+                <dd className="text-right text-ink">{chat.unread_count}</dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-on-surface-variant">Snoozed</dt>
-                <dd className="text-right text-on-surface">
+                <dt className="text-moss">Snoozed</dt>
+                <dd className="text-right text-ink">
                   {chat.snoozed_until && isSnoozed(chat, Date.now())
                     ? `Until ${formatDueTime(chat.snoozed_until)}`
                     : "No"}
@@ -321,13 +321,13 @@ export function DetailsDrawer({
               </div>
               {flags.labels.length > 0 ? (
                 <div className="flex justify-between gap-3">
-                  <dt className="text-on-surface-variant">Labels</dt>
-                  <dd className="text-right text-on-surface">{flags.labels.join(", ")}</dd>
+                  <dt className="text-moss">Labels</dt>
+                  <dd className="text-right text-ink">{flags.labels.join(", ")}</dd>
                 </div>
               ) : null}
             </dl>
             {account?.last_error ? (
-              <p className="mt-3 rounded-md bg-error-container px-4 py-3 text-body-small text-on-error-container">
+              <p className="mt-3 border-l-2 border-danger pl-3 text-2xs leading-5 text-danger">
                 {account.last_error}
               </p>
             ) : null}
@@ -341,8 +341,8 @@ export function DetailsDrawer({
             </Button>
           </section>
 
-          <section className="border-t border-outline-variant pt-5">
-            <h3 className="text-title-small text-primary">Conversation controls</h3>
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-ink">Conversation controls</h3>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 variant="secondary"
@@ -428,8 +428,8 @@ export function DetailsDrawer({
                 </Button>
               ) : null}
             </div>
-            <div className="mt-4 border-t border-outline-variant pt-3">
-              <h4 className="text-title-small text-primary">
+            <div className="mt-4 border-t border-rule pt-3">
+              <h4 className="text-2xs font-semibold text-ink">
                 {t("notifications.title")}
               </h4>
               <NotificationLevelPicker
@@ -439,57 +439,57 @@ export function DetailsDrawer({
                 onSelect={(level) => void chooseNotificationLevel(level)}
               />
               {notifError ? (
-                <p role="alert" className="mt-1 text-label-small text-error">
+                <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
                   {notifError}
                 </p>
               ) : null}
-              <p className="mt-1 text-label-small text-on-surface-variant">
+              <p className="mt-1 text-2xs leading-5 text-moss">
                 {t("notifications.levelMentionsHint")}.
               </p>
             </div>
-            <p className="mt-2 text-label-small text-on-surface-variant">
+            <p className="mt-2 text-2xs leading-5 text-moss">
               Pin, notifications, and archive are stored by the server when it
               exposes conversation settings. Export includes the messages
               currently loaded in this tab.
             </p>
             {chatError ? (
-              <p role="alert" className="mt-1 text-label-small text-error">
+              <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
                 {chatError}
               </p>
             ) : null}
           </section>
 
-          <section className="border-t border-outline-variant pt-5">
+          <section className="border-t border-rule pt-5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-title-small text-primary">Reminders</h3>
+              <h3 className="text-xs font-semibold text-ink">Reminders</h3>
               {reminders.length > 0 ? (
-                <span className="text-label-small text-on-surface-variant">
+                <span className="text-2xs text-moss">
                   {reminders.filter((item) => !item.done_at).length} open
                 </span>
               ) : null}
             </div>
-            <p className="mt-1 text-label-small text-on-surface-variant">
+            <p className="mt-1 text-2xs leading-5 text-moss">
               Reminders are local to your server and only fire an in-app notice.
               Add one from any message menu.
             </p>
             {remindersLoading ? (
-              <p className="mt-2 text-label-small text-on-surface-variant" aria-live="polite">
+              <p className="mt-2 text-2xs text-moss" aria-live="polite">
                 Loading reminders…
               </p>
             ) : reminders.length === 0 ? (
-              <p className="mt-2 text-label-small text-on-surface-variant">No reminders in this chat.</p>
+              <p className="mt-2 text-2xs text-moss">No reminders in this chat.</p>
             ) : (
               <ul className="mt-2 space-y-2">
                 {reminders.map((reminder) => (
                   <li
                     key={reminder.id}
-                    className="flex items-start justify-between gap-2 border-b border-outline-variant pb-2 last:border-b-0 last:pb-0"
+                    className="flex items-start justify-between gap-2 border-b border-rule/70 pb-2 last:border-b-0 last:pb-0"
                   >
                     <span className="min-w-0">
-                      <span className="block truncate text-body-small text-on-surface">
+                      <span className="block truncate text-xs text-ink">
                         {reminder.note ?? "Message reminder"}
                       </span>
-                      <span className="block text-label-small text-on-surface-variant">
+                      <span className="block text-2xs text-moss">
                         {reminder.done_at
                           ? `Done ${formatDueTime(reminder.done_at)}`
                           : formatDueTime(reminder.due_at)}
@@ -522,25 +522,25 @@ export function DetailsDrawer({
               </ul>
             )}
             {remindersError ? (
-              <p role="alert" className="mt-1 text-label-small text-error">
+              <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
                 {remindersError}
               </p>
             ) : null}
           </section>
 
-          <section className="border-t border-outline-variant pt-5">
-            <h3 className="text-title-small text-primary">What this source supports</h3>
-            <p className="mt-1 text-label-small text-on-surface-variant">
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-ink">What this source supports</h3>
+            <p className="mt-1 text-2xs leading-5 text-moss">
               {available.map((key) => CAPABILITY_LABELS[key]).join(", ")}
             </p>
             {limitations.length > 0 ? (
-              <p className="mt-1.5 text-label-small text-on-surface-variant">
-                <span className="font-medium text-on-surface">Unavailable: </span>
+              <p className="mt-1.5 text-2xs leading-5 text-moss">
+                <span className="font-medium text-ink">Unavailable: </span>
                 {limitations.join(", ")}.
               </p>
             ) : null}
             {source === "whatsapp" ? (
-              <p className="mt-2 text-label-small text-on-surface-variant">
+              <p className="mt-2 text-2xs leading-5 text-moss">
                 Status updates and call audio are not exposed by the beta bridge.
                 A call appears only as a log entry when WhatsApp reports one.
                 Disappearing-message timers are shown when the bridge sends them.
@@ -548,9 +548,9 @@ export function DetailsDrawer({
             ) : null}
           </section>
 
-          <section className="border-t border-outline-variant pt-5">
-            <h3 className="text-title-small text-primary">Vault</h3>
-            <p className="mt-1 flex items-center gap-2 text-body-medium text-on-surface">
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-ink">Vault</h3>
+            <p className="mt-1 flex items-center gap-2 text-sm text-ink">
               {locked ? (
                 <LockIcon className="h-4 w-4" />
               ) : (
@@ -562,7 +562,7 @@ export function DetailsDrawer({
                   ? "Encrypted · locked"
                   : "Encrypted · unlocked"}
             </p>
-            <p className="mt-1 text-label-small text-on-surface-variant">
+            <p className="mt-1 text-2xs leading-5 text-moss">
               {storageMode === "plain"
                 ? "Messages are stored without encryption. Anyone with access to the server files can read them."
                 : locked
@@ -582,9 +582,9 @@ export function DetailsDrawer({
             ) : null}
           </section>
 
-          <section className="border-t border-outline-variant pt-5">
-            <h3 className="text-title-small text-primary">Applies to this conversation</h3>
-            <ul className="mt-2 space-y-1.5 text-label-small text-on-surface-variant">
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-ink">Applies to this conversation</h3>
+            <ul className="mt-2 space-y-1.5 text-2xs leading-5 text-moss">
               <li>Deleting a message keeps an archived copy on your server.</li>
               <li>View-once media is best effort; screenshots cannot be prevented.</li>
               <li>
@@ -593,16 +593,16 @@ export function DetailsDrawer({
               </li>
               <li>System notices from the bridge are shown inline.</li>
             </ul>
-            <p className="mt-2 flex items-center gap-1.5 text-label-small text-on-surface-variant">
+            <p className="mt-2 flex items-center gap-1.5 text-2xs text-moss">
               <BellOffIcon className="h-3.5 w-3.5" />
               In-app notifications follow the conversation&apos;s notification
               level and snooze.
             </p>
           </section>
 
-          <section className="border-t border-outline-variant pt-5">
-            <h3 className="text-title-small text-error">Danger zone</h3>
-            <p className="mt-1 text-label-small text-on-surface-variant">
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-danger">Danger zone</h3>
+            <p className="mt-1 text-2xs leading-5 text-moss">
               Logging out revokes this session and locks the vault. It does not
               delete messages. Account deletion is not available in this build.
             </p>
@@ -617,7 +617,7 @@ export function DetailsDrawer({
             <Link
               href="/app/sources"
               onClick={onClose}
-              className="m3-state mt-2 inline-flex min-h-8 items-center rounded-full px-2 text-label-large text-primary underline underline-offset-4"
+              className="mt-2 inline-block text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
             >
               Manage connected sources
             </Link>
@@ -637,7 +637,7 @@ export function DetailsDrawer({
           router.replace("/login");
         }}
       >
-        <p className="text-body-medium text-on-surface-variant">
+        <p className="text-sm leading-6 text-moss">
           Messages stay on the server. The vault locks when the session ends. To
           return, sign in as {user?.username ?? "this account"}, then unlock.
         </p>

@@ -26,22 +26,22 @@ export function InstanceSettings() {
 
   return (
     <section className="py-6" aria-labelledby="instance-settings-title">
-      <h2 id="instance-settings-title" className="text-title-small text-primary">
+      <h2 id="instance-settings-title" className="text-md font-semibold text-ink">
         Instance
       </h2>
-      <p className="mt-1 text-body-medium text-on-surface-variant">
+      <p className="mt-1 text-xs leading-5 text-moss">
         These controls are visible only to the owner account.
       </p>
 
       {instance ? (
         <InstanceForm instance={instance} onSaved={replace} />
       ) : status === "loading" ? (
-        <p className="mt-3 text-body-medium text-on-surface-variant">
+        <p className="mt-3 text-sm leading-6 text-moss">
           Reading this server&apos;s settings…
         </p>
       ) : (
         <div className="mt-3 space-y-3">
-          <p className="text-body-medium text-on-surface-variant">
+          <p className="text-sm leading-6 text-moss">
             The instance settings could not be read. The server may be
             unreachable.
           </p>
@@ -122,28 +122,28 @@ function InstanceForm({
 
   return (
     <div className="mt-3 space-y-5">
-      <dl className="space-y-2 text-body-medium">
+      <dl className="space-y-2 text-sm">
         <div className="flex flex-wrap justify-between gap-2">
-          <dt className="text-on-surface-variant">Accounts</dt>
-          <dd className="text-on-surface">
+          <dt className="text-moss">Accounts</dt>
+          <dd className="text-ink">
             {instance.max_users === 0
               ? `${instance.user_count} (unlimited)`
               : `${instance.user_count} of ${instance.max_users}`}
           </dd>
         </div>
         <div className="flex flex-wrap justify-between gap-2">
-          <dt className="text-on-surface-variant">Registration</dt>
-          <dd className="text-on-surface">{registrationLabel}</dd>
+          <dt className="text-moss">Registration</dt>
+          <dd className="text-ink">{registrationLabel}</dd>
         </div>
         {instance.version ? (
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-on-surface-variant">Server version</dt>
-            <dd className="text-on-surface">{instance.version}</dd>
+            <dt className="text-moss">Server version</dt>
+            <dd className="text-ink">{instance.version}</dd>
           </div>
         ) : null}
       </dl>
 
-      <p className="text-body-small text-on-surface-variant">
+      <p className="text-xs leading-5 text-moss">
         Leave the limit empty or 0 for unlimited accounts. A positive limit
         blocks new registrations once the account count reaches it; lowering
         it never removes anyone.
@@ -205,13 +205,13 @@ function InstanceForm({
         </Field>
 
         {success ? (
-          <p role="status" className="rounded-md bg-tertiary-container px-4 py-3 text-body-medium text-on-tertiary-container">
+          <p role="status" className="border-l-2 border-ink pl-3 text-sm leading-6 text-ink">
             {success}
           </p>
         ) : null}
 
         {error ? (
-          <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
+          <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
             {error}
           </p>
         ) : null}

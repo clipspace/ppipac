@@ -2,10 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import {
+  customPickerEmojis,
+  customQuickEmojis,
+  parseCustomEmojiPalette,
+} from "@/lib/custom-emoji-palette";
+import { usePreferences } from "@/lib/use-preferences";
 import { useToast } from "@/components/ui/toast";
 import { SmileIcon } from "@/components/ui/icons";
-import { M3_MOTION } from "@/lib/m3";
-import { usePresence } from "@/lib/use-presence";
 
 const DEFAULT_EMOJIS = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏"];
 
@@ -18,8 +22,14 @@ export function ReactionPicker({ disabled = false, onReact }: ReactionPickerProp
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const { pushToast } = useToast();
+  const preferences = usePreferences();
+  const palette = parseCustomEmojiPalette(
+    preferences["messaging.custom_emoji_palette"],
+  );
+  const custom = customPickerEmojis(palette);
+  const quick = customQuickEmojis(palette);
+  const emojis = custom.length > 0 ? custom.slice(0, 14) : DEFAULT_EMOJIS;
   const rootRef = useRef<HTMLDivElement>(null);
-  const presence = usePresence(open, M3_MOTION.duration.short2);
 
   useEffect(() => {
     if (!open) return;
@@ -56,35 +66,47 @@ export function ReactionPicker({ disabled = false, onReact }: ReactionPickerProp
   }
 
   return (
-    <div ref={rootRef} className="relative inline-flex items-center">
+    <div ref={rootRef} className="relative inline-flex items-center gap-0.5">
+      {quick.length > 0
+        ? quick.slice(0, 6).map((emoji) => (
+            <button
+              key={`quick-${emoji}`}
+              type="button"
+              onClick={() => void choose(emoji)}
+              disabled={disabled || pending}
+              className="grid h-7 w-7 place-items-center rounded-control text-md hover:bg-paper-sunk disabled:opacity-40 max-md:h-11 max-md:w-11"
+              aria-label={`React with ${emoji}`}
+            >
+              <span aria-hidden="true">{emoji}</span>
+            </button>
+          ))
+        : null}
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         disabled={disabled || pending}
-        className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant hover:text-on-surface disabled:opacity-38 max-md:h-12 max-md:w-12"
+        className="grid h-7 w-7 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:h-11 max-md:w-11"
         aria-label="Add a reaction"
         aria-expanded={open}
         aria-haspopup="menu"
       >
-        <SmileIcon className="h-5 w-5" />
+        <SmileIcon className="h-4 w-4" />
       </button>
 
-      {presence.mounted ? (
+      {open ? (
         <div
           role="menu"
           aria-label="Choose a reaction"
-          className={`m3-menu absolute right-0 top-full z-20 mt-1 flex max-w-[min(22rem,80vw)] flex-wrap gap-1 p-2 ${
-            presence.leaving ? "m3-leaving" : ""
-          }`}
+          className="absolute right-0 top-full z-20 mt-1 flex max-w-[min(22rem,80vw)] flex-wrap gap-0.5 border border-edge bg-paper-raised p-1"
         >
-          {DEFAULT_EMOJIS.map((emoji) => (
+          {emojis.map((emoji) => (
             <button
               key={emoji}
               type="button"
               role="menuitem"
               onClick={() => void choose(emoji)}
               disabled={pending}
-              className="m3-state grid h-12 w-12 place-items-center rounded-xs text-body-large disabled:opacity-38"
+              className="grid h-8 w-8 place-items-center text-md hover:bg-paper-sunk disabled:opacity-40"
               aria-label={`React with ${emoji}`}
             >
               <span aria-hidden="true">{emoji}</span>

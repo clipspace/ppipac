@@ -551,7 +551,7 @@ export function Composer({
 
   if (locked) {
     return (
-      <div className="flex shrink-0 items-center gap-3 border-t border-outline-variant bg-surface px-4 py-4 text-body-medium text-on-surface-variant">
+      <div className="flex shrink-0 items-center gap-3 border-t border-rule bg-paper px-4 py-4 text-sm text-moss">
         <LockIcon className="h-4 w-4 shrink-0" />
         <p>The vault is locked. Unlock to read and send messages.</p>
       </div>
@@ -560,7 +560,7 @@ export function Composer({
 
   if (!capabilities.text) {
     return (
-      <div className="flex shrink-0 items-center gap-3 border-t border-outline-variant bg-surface px-4 py-4 text-body-medium text-on-surface-variant">
+      <div className="flex shrink-0 items-center gap-3 border-t border-rule bg-paper px-4 py-4 text-sm text-moss">
         <p>This source does not advertise text messages. Sending is unavailable.</p>
       </div>
     );
@@ -570,14 +570,14 @@ export function Composer({
     <>
       <form
         onSubmit={handleSubmit}
-        className="shrink-0 border-t border-outline-variant bg-surface px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
+        className="shrink-0 border-t border-rule bg-paper px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
       >
         {threadId ? (
-          <div className="mb-2 flex items-center gap-2 rounded-md border-l-2 border-primary bg-surface-container-high px-3 py-2">
-            <ThreadIcon className="h-4 w-4 text-on-surface-variant" />
-            <p className="text-label-medium text-on-surface">
+          <div className="mb-2 flex items-center gap-2 border-l-2 border-ink bg-paper-sunk px-3 py-1.5">
+            <ThreadIcon className="h-3.5 w-3.5 text-moss" />
+            <p className="text-2xs font-semibold text-ink">
               Replying in thread
-              <span className="ml-1.5 font-normal text-on-surface-variant">
+              <span className="ml-1.5 font-normal text-moss">
                 The message stays with this thread.
               </span>
             </p>
@@ -585,10 +585,10 @@ export function Composer({
         ) : null}
 
         {editing ? (
-          <div className="mb-2 flex items-start gap-2 rounded-md border-l-2 border-primary bg-surface-container-high px-3 py-2">
+          <div className="mb-2 flex items-start gap-2 border-l-2 border-signal bg-paper-sunk px-3 py-2">
             <div className="min-w-0 flex-1">
-              <p className="text-label-medium text-on-surface">Editing message</p>
-              <p className="truncate text-body-small text-on-surface-variant">{editing.text ?? ""}</p>
+              <p className="text-2xs font-semibold text-ink">Editing message</p>
+              <p className="truncate text-xs text-moss">{editing.text ?? ""}</p>
             </div>
             <button
               type="button"
@@ -597,7 +597,7 @@ export function Composer({
                 setText("");
                 setError(null);
               }}
-              className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
               aria-label={t("composer.cancelEdit")}
             >
               <CloseIcon className="h-4 w-4" />
@@ -606,26 +606,26 @@ export function Composer({
         ) : null}
 
         {voice ? (
-          <div className="mb-2 flex items-center gap-2 rounded-md border border-error bg-error-container px-3 py-2 text-on-error-container">
-            <span className="m3-loading-dot h-2.5 w-2.5 rounded-full bg-error" />
-            <span className="text-label-large tabular-nums">
+          <div className="mb-2 flex items-center gap-2 border border-danger/40 bg-paper-raised px-3 py-2">
+            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-danger" />
+            <span className="text-xs font-medium tabular-nums text-ink">
               {t("composer.recording")} {formatDuration(voiceSeconds)}
             </span>
-            <span className="min-w-0 flex-1 text-body-small">
+            <span className="min-w-0 flex-1 text-2xs text-moss">
               {t("composer.recordingHint")}
             </span>
             <button
               type="button"
               onClick={stopVoiceRecording}
-              className="m3-state inline-flex min-h-10 items-center gap-2 rounded-full bg-primary px-4 text-label-large text-on-primary max-md:min-h-12"
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-control bg-ink px-2.5 text-xs text-paper hover:opacity-90 max-md:min-h-11"
             >
-              <span className="h-2 w-2 rounded-xs bg-on-primary" />
+              <span className="h-2 w-2 rounded-[2px] bg-paper" />
               {t("composer.stopRecording")}
             </button>
             <button
               type="button"
               onClick={cancelVoiceRecording}
-              className="grid h-10 w-10 place-items-center rounded-full text-on-error-container max-md:h-12 max-md:w-12"
+              className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
               aria-label={t("composer.cancelRecording")}
             >
               <CloseIcon className="h-4 w-4" />
@@ -634,19 +634,19 @@ export function Composer({
         ) : null}
 
         {!editing && replyTo && capabilities.replies ? (
-          <div className="mb-2 flex items-start gap-2 rounded-md border-l-2 border-outline-variant bg-surface-container-high px-3 py-2">
+          <div className="mb-2 flex items-start gap-2 border-l-2 border-rule bg-paper-sunk px-3 py-2">
             <div className="min-w-0 flex-1">
-              <p className="text-label-medium text-on-surface">
+              <p className="text-2xs font-semibold text-ink">
                 Replying to {replyTo.direction === "outgoing" ? "yourself" : chatTitle}
               </p>
-              <p className="truncate text-body-small text-on-surface-variant">
+              <p className="truncate text-xs text-moss">
                 {replyTo.text ?? "Attachment"}
               </p>
             </div>
             <button
               type="button"
               onClick={onCancelReply}
-              className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
               aria-label={t("composer.cancelReply")}
             >
               <CloseIcon className="h-4 w-4" />
@@ -655,12 +655,12 @@ export function Composer({
         ) : null}
 
         {file ? (
-          <div className="mb-2 rounded-md border border-outline-variant bg-surface-container-high px-3 py-2">
+          <div className="mb-2 border border-rule bg-paper-raised px-3 py-2">
             <div className="flex items-center gap-2">
-              <FileIcon className="h-4 w-4 shrink-0 text-on-surface-variant" />
+              <FileIcon className="h-4 w-4 shrink-0 text-moss" />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-label-large text-on-surface">{file.name}</p>
-                <p className="text-label-small text-on-surface-variant">
+                <p className="truncate text-xs font-medium text-ink">{file.name}</p>
+                <p className="text-2xs text-moss">
                   {formatBytes(file.size)} ·{" "}
                   {kindOverride === "audio"
                     ? "Voice note"
@@ -676,19 +676,19 @@ export function Composer({
                   setKindOverride(null);
                   setViewOnce(false);
                 }}
-                className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface max-md:h-12 max-md:w-12"
+                className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
                 aria-label={t("composer.removeAttachment")}
               >
                 <CloseIcon className="h-4 w-4" />
               </button>
             </div>
             {canViewOnce ? (
-              <label className="mt-2 flex items-center gap-2 text-body-small text-on-surface-variant">
+              <label className="mt-2 flex items-center gap-2 text-xs text-moss">
                 <input
                   type="checkbox"
                   checked={viewOnce}
                   onChange={(event) => setViewOnce(event.target.checked)}
-                  className="h-4 w-4 accent-primary"
+                  className="h-4 w-4 accent-ink"
                 />
                 Send as view once
               </label>
@@ -697,8 +697,8 @@ export function Composer({
         ) : null}
 
         {source === "local" ? (
-          <p className="mb-1 text-label-small text-on-surface-variant">
-            <span className="font-medium text-on-surface">Stays on this server.</span>{" "}
+          <p className="mb-1 text-2xs leading-5 text-moss">
+            <span className="font-medium text-ink">Stays on this server.</span>{" "}
             {capabilities.media
               ? "Photos are copied to the other account's vault."
               : "Text only: attachments are not copied to other accounts."}
@@ -711,10 +711,7 @@ export function Composer({
             aria-label={t("composer.mentions")}
             className="relative"
           >
-            <div
-              className="m3-menu absolute bottom-1 left-0 z-20 max-h-52 w-full overflow-y-auto py-2"
-              style={{ "--m3-menu-origin": "bottom left" } as React.CSSProperties}
-            >
+            <div className="absolute bottom-1 left-0 z-20 max-h-52 w-full overflow-y-auto border border-edge bg-paper-raised py-1 shadow-none">
               {mentionSuggestions.map((participant) => (
                 <button
                   key={participant.id}
@@ -723,13 +720,13 @@ export function Composer({
                   aria-selected={false}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => chooseMention(participant)}
-                  className="m3-state flex min-h-12 w-full items-center justify-between gap-3 px-3 text-left text-body-large text-on-surface"
+                  className="flex min-h-9 w-full items-center justify-between gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk"
                 >
                   <span className="truncate">
                     {usableMentionName(participant) ?? participant.id}
                   </span>
                   {participant.phone_number ? (
-                    <span className="shrink-0 text-label-medium text-on-surface-variant">
+                    <span className="shrink-0 text-2xs text-moss">
                       {participant.phone_number}
                     </span>
                   ) : null}
@@ -742,10 +739,10 @@ export function Composer({
                   aria-selected={false}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={chooseMentionAll}
-                  className="m3-state flex min-h-12 w-full items-center gap-2 px-3 text-left text-body-large text-on-surface"
+                  className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs font-medium text-ink hover:bg-paper-sunk"
                 >
                   @all
-                  <span className="text-label-medium text-on-surface-variant">
+                  <span className="text-2xs font-normal text-moss">
                     {t("composer.mentionAll")}
                   </span>
                 </button>
@@ -754,7 +751,7 @@ export function Composer({
           </div>
         ) : null}
 
-        <div className="flex items-end gap-2 rounded-[var(--md-sys-shape-corner-extra-large)] border border-outline bg-surface-container-high px-3 py-1 focus-within:border-primary focus-within:shadow-[inset_0_0_0_1px_var(--md-sys-color-primary)]">
+        <div className="flex items-end gap-2 rounded-control focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
           <textarea
             ref={textareaRef}
             value={text}
@@ -775,7 +772,7 @@ export function Composer({
             }
             maxLength={65536}
             disabled={pending}
-            className="block max-h-52 min-h-12 w-full resize-none border-0 bg-transparent px-1 py-3 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary disabled:opacity-38"
+            className="block max-h-52 min-h-11 w-full resize-none border-0 bg-transparent px-1 py-2.5 text-md leading-6 text-ink placeholder:text-moss/80 focus-visible:outline-none disabled:opacity-60"
           />
           {onSchedule && !editing ? (
             <div className="relative mb-0.5 shrink-0">
@@ -786,7 +783,7 @@ export function Composer({
                 aria-label={t("composer.sendLater")}
                 aria-expanded={scheduleOpen}
                 aria-haspopup="dialog"
-                className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant hover:text-on-surface disabled:opacity-38 max-md:h-12 max-md:w-12"
+                className="grid h-10 w-10 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:h-11 max-md:w-11"
               >
                 <ClockIcon className="h-4 w-4" />
               </button>
@@ -818,7 +815,7 @@ export function Composer({
         {progress !== null ? (
           <div className="mt-1.5 flex items-center gap-2" aria-live="polite">
             <div
-              className="h-1 flex-1 overflow-hidden rounded-full bg-surface-container-highest"
+              className="h-1 flex-1 bg-rule"
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
@@ -826,11 +823,11 @@ export function Composer({
               aria-label="Upload progress"
             >
               <div
-                className="m3-progress-bar h-full rounded-full bg-primary"
+                className="h-full bg-ink transition-[width]"
                 style={{ width: `${progress}%` }}
               />
             </div>
-            <span className="w-24 text-right text-label-small tabular-nums text-on-surface-variant">
+            <span className="w-24 text-right text-2xs tabular-nums text-moss">
               Uploading {progress}%
             </span>
           </div>
@@ -850,7 +847,7 @@ export function Composer({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-label-large text-on-surface-variant hover:text-on-surface max-md:min-h-12"
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
                   >
                     <PaperclipIcon className="h-4 w-4" />
                     {t("composer.attach")}
@@ -863,7 +860,7 @@ export function Composer({
                   type="button"
                   onClick={startVoiceRecording}
                   disabled={voice !== null || pending}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-label-large text-on-surface-variant hover:text-on-surface disabled:opacity-38 max-md:min-h-12"
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:min-h-11"
                   title={t("composer.recordVoiceNote")}
                 >
                   <MicIcon className="h-4 w-4" />
@@ -884,7 +881,7 @@ export function Composer({
                   <button
                     type="button"
                     onClick={() => stickerInputRef.current?.click()}
-                    className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-label-large text-on-surface-variant hover:text-on-surface max-md:min-h-12"
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
                     title="Upload an image as a sticker."
                   >
                     <StickerIcon className="h-4 w-4" />
@@ -897,7 +894,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => setPollOpen(true)}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-label-large text-on-surface-variant hover:text-on-surface max-md:min-h-12"
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
                 >
                   <PollIcon className="h-4 w-4" />
                   {t("composer.poll")}
@@ -909,35 +906,35 @@ export function Composer({
                   type="button"
                   onClick={() => setLimitsOpen((value) => !value)}
                   aria-expanded={limitsOpen}
-                  className="inline-flex min-h-10 items-center gap-1 rounded-full px-3 text-label-medium text-on-surface-variant hover:text-on-surface max-md:min-h-12"
+                  className="inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-2xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
                   title="What this source does not support"
                 >
                   Limits
                 </button>
               ) : null}
             </div>
-            <span className="hidden text-label-small text-on-surface-variant sm:inline">
+            <span className="hidden text-2xs text-moss sm:inline">
               Enter sends · Shift+Enter for a new line
             </span>
-            <span className="text-label-small text-on-surface-variant sm:hidden">Enter sends</span>
+            <span className="text-2xs text-moss sm:hidden">Enter sends</span>
           </div>
         )}
 
         {pollsReadOnly && !canPoll ? (
-          <p className="mt-1.5 text-label-small text-on-surface-variant">
+          <p className="mt-1.5 text-2xs leading-5 text-moss">
             {t("composer.pollsReadOnly")}
           </p>
         ) : null}
 
         {limitsOpen && limitations.length > 0 ? (
-          <div className="mt-2 border-t border-outline-variant pt-2 text-label-small text-on-surface-variant">
-            <p className="font-medium text-on-surface">Not available on this source</p>
+          <div className="mt-2 border-t border-rule pt-2 text-2xs leading-5 text-moss">
+            <p className="font-medium text-ink">Not available on this source</p>
             <p>{limitations.join(", ")}. The controls are hidden rather than failing after the fact.</p>
           </div>
         ) : null}
 
         {error ? (
-          <p role="alert" className="mt-1.5 text-label-small text-error">
+          <p role="alert" className="mt-1.5 text-2xs leading-5 text-danger">
             {error}
           </p>
         ) : null}

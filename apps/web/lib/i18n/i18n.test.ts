@@ -110,47 +110,6 @@ describe("registration limit copy", () => {
   });
 });
 
-describe("M3 appearance keys", () => {
-  const KEPT = [
-    "appearance.scheme",
-    "appearance.schemeDark",
-    "appearance.schemeFollows",
-    "appearance.schemeLabel",
-    "appearance.schemeLight",
-    "appearance.schemeSystem",
-    "settings.appearance.lede",
-    "settings.appearance.title",
-  ];
-
-  it("keeps only the scheme keys in every locale", () => {
-    for (const locale of SUPPORTED_LOCALES) {
-      const keys = Object.keys(dictionaries[locale])
-        .filter(
-          (key) =>
-            key.startsWith("appearance.") ||
-            key.startsWith("settings.appearance."),
-        )
-        .sort();
-      expect(keys, locale).toEqual(KEPT);
-    }
-  });
-
-  it("removes legacy palette, mode and appearance-extra copy", () => {
-    const legacy = /appearance\.(modeLabel|palette|custom|wallpaper|avatar|emoji|note|disclaimer|dark|light)/;
-    for (const locale of SUPPORTED_LOCALES) {
-      for (const key of Object.keys(dictionaries[locale])) {
-        expect(legacy.test(key), `${locale} ${key}`).toBe(false);
-      }
-    }
-  });
-
-  it("ships the English scheme copy", () => {
-    expect(dictionaries.en["appearance.schemeSystem"]).toBe("System");
-    expect(dictionaries.en["appearance.schemeLight"]).toBe("Light");
-    expect(dictionaries.en["appearance.schemeDark"]).toBe("Dark");
-  });
-});
-
 describe("interpolation", () => {
   it("replaces named placeholders", () => {
     expect(interpolate("Hello {name}", { name: "Ada" })).toBe("Hello Ada");

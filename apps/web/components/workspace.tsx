@@ -1547,7 +1547,6 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
         <div className={chatId ? "flex min-h-0" : "hidden min-h-0 md:flex"}>
           <Conversation
-            key={chatId ?? "no-chat"}
             chat={activeChat}
             chatId={chatId}
             chatsLoading={chatsLoading}
@@ -1603,7 +1602,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 closeThread();
                 setDetailsOpen(false);
               }}
-              className="m3-dialog-scrim fixed inset-0 z-30 xl:hidden"
+              className="fixed inset-0 z-30 bg-[color-mix(in_srgb,#0a120c_30%,transparent)] xl:hidden"
             />
             {threadParent && chatForDetails ? (
               <ThreadPanel

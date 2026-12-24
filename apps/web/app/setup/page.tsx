@@ -182,17 +182,17 @@ function SetupForm({
     >
       <form onSubmit={handleSubmit} className="space-y-6" noValidate>
         {checkFailed ? (
-          <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
+          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
             {t("auth.setupCheckFailed")}
           </p>
         ) : null}
 
         <section className="space-y-5">
           <div>
-            <h2 className="text-title-medium text-on-surface">
+            <h2 className="text-sm font-semibold text-ink">
               {t("auth.serverSection")}
             </h2>
-            <p className="mt-1 text-body-small text-on-surface-variant">
+            <p className="mt-1 text-xs leading-5 text-moss">
               {t("auth.serverSectionHint")}
             </p>
           </div>
@@ -252,12 +252,12 @@ function SetupForm({
           </Field>
         </section>
 
-        <section className="space-y-5 border-t border-outline-variant pt-5">
+        <section className="space-y-5 border-t border-rule pt-5">
           <div>
-            <h2 className="text-title-medium text-on-surface">
+            <h2 className="text-sm font-semibold text-ink">
               {t("auth.ownerAccount")}
             </h2>
-            <p className="mt-1 text-body-small text-on-surface-variant">
+            <p className="mt-1 text-xs leading-5 text-moss">
               {t("auth.ownerAccountHint")}
             </p>
           </div>
@@ -280,7 +280,7 @@ function SetupForm({
               }`}
             />
           </Field>
-          <p id="setup-username-hint" className="-mt-3 text-body-small text-on-surface-variant">
+          <p id="setup-username-hint" className="-mt-3 text-xs leading-5 text-moss">
             {t("auth.usernameHint")}
           </p>
 
@@ -304,7 +304,7 @@ function SetupForm({
               }`}
             />
           </Field>
-          <p id="setup-password-hint" className="-mt-3 text-body-small text-on-surface-variant">
+          <p id="setup-password-hint" className="-mt-3 text-xs leading-5 text-moss">
             {t("auth.passwordMin")}
           </p>
 
@@ -339,11 +339,11 @@ function SetupForm({
         />
 
         {mode === "encrypted" ? (
-          <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
+          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
             {t("auth.encryptedModeNote")}
           </p>
         ) : (
-          <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
+          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
             {t("auth.plainModeNote")}
           </p>
         )}
@@ -351,7 +351,7 @@ function SetupForm({
         {error ? (
           <p
             role="alert"
-            className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container"
+            className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger"
           >
             {error}
           </p>
@@ -379,7 +379,7 @@ function SetupForm({
             : t("auth.finishSetup")}
         </Button>
 
-        <p className="text-body-small text-on-surface-variant">{t("auth.finishSetupHint")}</p>
+        <p className="text-xs leading-5 text-moss">{t("auth.finishSetupHint")}</p>
       </form>
     </AuthShell>
   );

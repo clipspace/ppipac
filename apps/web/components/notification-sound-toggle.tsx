@@ -63,16 +63,16 @@ export function NotificationSoundToggle() {
   }, [busy, enabled, t]);
 
   return (
-    <div className="mt-3 flex flex-wrap items-start justify-between gap-4 border-t border-outline-variant pt-3 first:mt-0 first:border-t-0 first:pt-0">
+    <div className="mt-3 flex flex-wrap items-start justify-between gap-4 border-t border-rule pt-3 first:mt-0 first:border-t-0 first:pt-0">
       <div className="min-w-0">
-        <p className="text-title-small text-on-surface">
+        <p className="text-sm font-medium text-ink">
           {t("settings.sound.toggle")}
         </p>
-        <p className="mt-0.5 max-w-[52ch] text-body-small text-on-surface-variant">
+        <p className="mt-0.5 max-w-[52ch] text-xs leading-5 text-moss">
           {t("settings.sound.hint")}
         </p>
         {error ? (
-          <p role="alert" className="mt-1 text-body-small text-error">
+          <p role="alert" className="mt-1 text-xs leading-5 text-danger">
             {error}
           </p>
         ) : null}
@@ -98,21 +98,17 @@ export function NotificationSoundToggle() {
           disabled={busy}
           onClick={() => void toggle()}
           className={[
-            "relative inline-flex h-8 w-[52px] shrink-0 items-center rounded-full border-2 transition-colors after:absolute after:-inset-2 after:content-['']",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-            "disabled:cursor-not-allowed disabled:opacity-38",
-            enabled
-              ? "border-primary bg-primary"
-              : "border-outline bg-surface-container-highest",
+            "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
+            "disabled:cursor-not-allowed disabled:opacity-50",
+            enabled ? "border-signal bg-signal" : "border-edge bg-paper-sunk",
           ].join(" ")}
         >
           <span
             aria-hidden="true"
             className={[
-              "pointer-events-none absolute top-1/2 -translate-y-1/2 transform rounded-full transition-[left,width,height,background-color] duration-[var(--md-sys-motion-duration-short4)] ease-[var(--md-sys-motion-easing-emphasized)]",
-              enabled
-                ? "left-[1.25rem] h-7 w-7 bg-on-primary"
-                : "left-0.5 h-6 w-6 bg-outline",
+              "inline-block h-4 w-4 transform rounded-full transition-transform",
+              enabled ? "translate-x-6 bg-paper" : "translate-x-1 bg-moss",
             ].join(" ")}
           />
         </button>

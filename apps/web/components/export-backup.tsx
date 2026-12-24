@@ -48,28 +48,28 @@ export function ExportBackup() {
 
   return (
     <div className="mt-3 space-y-3">
-      <p className="text-body-medium text-on-surface-variant">
+      <p className="text-sm leading-6 text-moss">
         Download every chat, message, and preference in this account as one JSON
         file. Deleted messages are included because the archive is part of the
         account. Attachments stay out unless you ask for them, since base64
         media makes the file much larger.
       </p>
-      <label className="flex items-start gap-2 text-body-medium text-on-surface">
+      <label className="flex items-start gap-2 text-sm text-ink">
         <input
           type="checkbox"
           checked={includeMedia}
           onChange={(event) => setIncludeMedia(event.target.checked)}
-          className="mt-1 h-4 w-4 accent-primary"
+          className="mt-1 h-4 w-4 accent-ink"
         />
         <span>
           Include attachment bytes
-          <span className="block text-body-small text-on-surface-variant">
+          <span className="block text-xs leading-5 text-moss">
             Voice notes, photos, and documents are embedded in the JSON. The
             download can take a while.
           </span>
         </span>
       </label>
-      <p className="rounded-md bg-surface-container-low px-4 py-3 text-body-small text-on-surface-variant">
+      <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-moss">
         The file is decrypted plaintext. Store it somewhere you trust. There is
         no import button yet, so keep the file as an archive rather than a
         restorable snapshot.

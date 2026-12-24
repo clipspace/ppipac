@@ -1,37 +1,22 @@
 import type { ButtonHTMLAttributes } from "react";
 
-export type Variant =
-  | "primary"
-  | "secondary"
-  | "tonal"
-  | "outlined"
-  | "quiet"
-  | "text"
-  | "elevated"
-  | "danger";
+type Variant = "primary" | "secondary" | "quiet" | "danger";
 type Size = "sm" | "md";
 
 const VARIANTS: Record<Variant, string> = {
   primary:
-    "border-transparent bg-primary text-on-primary disabled:border-transparent disabled:bg-on-surface/12 disabled:text-on-surface/38",
-  tonal:
-    "border-transparent bg-secondary-container text-on-secondary-container disabled:border-transparent disabled:bg-on-surface/12 disabled:text-on-surface/38",
+    "border-ink bg-ink text-paper hover:border-signal hover:bg-signal disabled:hover:bg-ink",
   secondary:
-    "border-outline bg-transparent text-primary disabled:border-on-surface/12 disabled:text-on-surface/38",
-  outlined:
-    "border-outline bg-transparent text-primary disabled:border-on-surface/12 disabled:text-on-surface/38",
+    "border-edge bg-transparent text-ink hover:bg-paper-sunk disabled:hover:bg-transparent",
   quiet:
-    "border-transparent bg-transparent text-primary disabled:text-on-surface/38",
-  text: "border-transparent bg-transparent text-primary disabled:text-on-surface/38",
-  elevated:
-    "border-transparent bg-surface-container-low text-primary shadow-[var(--md-sys-elevation-level1)] hover:shadow-[var(--md-sys-elevation-level2)] disabled:bg-on-surface/12 disabled:text-on-surface/38 disabled:shadow-none",
+    "border-transparent bg-transparent text-moss hover:bg-paper-sunk hover:text-ink",
   danger:
-    "border-transparent bg-error text-on-error disabled:border-transparent disabled:bg-on-surface/12 disabled:text-on-surface/38",
+    "border-danger bg-transparent text-danger hover:bg-danger hover:text-paper",
 };
 
 const SIZES: Record<Size, string> = {
-  sm: "min-h-10 px-4 text-label-large max-md:min-h-12",
-  md: "min-h-10 px-6 text-label-large max-md:min-h-12",
+  sm: "min-h-9 px-2.5 text-xs",
+  md: "min-h-11 px-3.5 text-sm max-md:min-h-12",
 };
 
 export function buttonClass(
@@ -40,9 +25,8 @@ export function buttonClass(
   extra = "",
 ): string {
   return [
-    "m3-state inline-flex items-center justify-center gap-2 rounded-full border font-medium",
-    "transition-[color,background-color,border-color,box-shadow]",
-    "disabled:cursor-not-allowed disabled:shadow-none",
+    "inline-flex items-center justify-center gap-2 rounded-control border font-medium",
+    "transition-colors disabled:cursor-not-allowed disabled:opacity-50",
     VARIANTS[variant],
     SIZES[size],
     extra,

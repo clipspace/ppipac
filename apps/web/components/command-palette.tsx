@@ -16,8 +16,6 @@ import { api, isApiError } from "@/lib/api";
 import { chatSourceId, type SourceId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { messageSnippet } from "@/lib/format";
-import { inertSiblings } from "@/lib/inert";
-import { M3_MOTION } from "@/lib/m3";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -104,7 +102,7 @@ function Snippet({ value }: { value: string }) {
           return (
             <mark
               key={index}
-              className="rounded-xs bg-primary/20 px-0.5 text-on-surface"
+              className="rounded-[2px] bg-signal/20 px-0.5 text-ink"
             >
               {part.text}
             </mark>
@@ -133,7 +131,6 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
   const router = useRouter();
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const paletteRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const retryRef = useRef<number | null>(null);
   const [query, setQuery] = useState("");
@@ -324,57 +321,25 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
     }
   };
 
-  const [rendered, setRendered] = useState(open);
-  const [leaving, setLeaving] = useState(false);
-  useEffect(() => {
-    if (open) {
-      setRendered(true);
-      setLeaving(false);
-      return;
-    }
-    if (!rendered) return;
-    setLeaving(true);
-    const timer = window.setTimeout(() => {
-      setRendered(false);
-      setLeaving(false);
-    }, M3_MOTION.duration.short4);
-    return () => window.clearTimeout(timer);
-  }, [open, rendered]);
-
-  // While the palette is open, keep the rest of the workspace out of the
-  // focus/accessibility tree without covering the palette itself.
-  useEffect(() => {
-    if (!open) return;
-    const node = paletteRef.current;
-    if (!node) return;
-    return inertSiblings(node);
-  }, [open]);
-
-  if (!open && !rendered) return null;
+  if (!open) return null;
 
   const showFilters = Boolean(results) || loading;
 
   return (
     <div
-      ref={paletteRef}
-      className={`m3-dialog-scrim fixed inset-0 z-50 flex items-start justify-center px-3 pt-[10vh] sm:px-6 ${
-        leaving ? "m3-leaving" : ""
-      }`}
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[color-mix(in_srgb,#0a120c_45%,transparent)] px-3 pt-[10vh] sm:px-6"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && open) onOpenChange(false);
+        if (event.target === event.currentTarget) onOpenChange(false);
       }}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Search messages and conversations"
-        className={`m3-search-view flex w-full max-w-[42rem] flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface-container-high shadow-[var(--md-sys-elevation-level3)] ${
-          leaving ? "m3-leaving pointer-events-none" : ""
-        }`}
-        aria-hidden={leaving || undefined}
+        className="flex w-full max-w-[42rem] flex-col overflow-hidden rounded-card border border-edge bg-paper"
       >
-        <div className="flex items-center gap-3 border-b border-outline-variant px-4 py-2">
-          <SearchIcon className="h-5 w-5 shrink-0 text-on-surface-variant" />
+        <div className="flex items-center gap-2 border-b border-rule px-3 py-2">
+          <SearchIcon className="h-4 w-4 shrink-0 text-moss" />
           <input
             ref={inputRef}
             role="combobox"
@@ -393,19 +358,19 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
             onKeyDown={onKeyDown}
             placeholder="Search messages or jump to a conversation"
             aria-label="Search messages or conversations"
-            className="min-h-12 w-full border-0 bg-transparent text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
+            className="min-h-10 w-full border-0 bg-transparent text-sm text-ink placeholder:text-moss/80 focus-visible:outline-none"
           />
           {loading ? (
-            <span className="shrink-0 text-label-small text-on-surface-variant">Searching…</span>
+            <span className="shrink-0 text-2xs text-moss">Searching…</span>
           ) : (
-            <kbd className="shrink-0 rounded-xs border border-outline-variant px-1.5 py-0.5 text-label-small text-on-surface-variant">
+            <kbd className="shrink-0 rounded-control border border-rule px-1.5 py-0.5 text-2xs text-moss">
               Esc
             </kbd>
           )}
         </div>
 
         {showFilters ? (
-          <div className="flex flex-wrap items-center gap-2 border-b border-outline-variant bg-surface-container-low px-4 py-2">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-rule bg-paper-sunk px-3 py-2">
             {SOURCES.map((source) => (
               <button
                 key={source}
@@ -416,16 +381,16 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
                   setFilters(next);
                   if (results && query.trim()) void runSearch(query, next);
                 }}
-                className={`m3-state min-h-8 rounded-sm border px-3 text-label-large capitalize max-md:min-h-12 ${
+                className={`min-h-7 rounded-control border px-2 text-2xs capitalize ${
                   filters.source === source
-                    ? "border-transparent bg-secondary-container text-on-secondary-container"
-                    : "border-outline bg-surface text-on-surface-variant"
+                    ? "border-ink bg-ink text-paper"
+                    : "border-rule text-moss hover:border-edge hover:text-ink"
                 }`}
               >
                 {source === "all" ? "All sources" : source}
               </button>
             ))}
-            <span className="mx-1 h-4 w-px bg-outline-variant" aria-hidden="true" />
+            <span className="mx-1 h-4 w-px bg-rule" aria-hidden="true" />
             {KINDS.map((kind) => (
               <button
                 key={kind}
@@ -436,10 +401,10 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
                   setFilters(next);
                   if (results && query.trim()) void runSearch(query, next);
                 }}
-                className={`m3-state min-h-8 rounded-sm border px-3 text-label-large capitalize max-md:min-h-12 ${
+                className={`min-h-7 rounded-control border px-2 text-2xs capitalize ${
                   filters.kind === kind
-                    ? "border-transparent bg-secondary-container text-on-secondary-container"
-                    : "border-outline bg-surface text-on-surface-variant"
+                    ? "border-ink bg-ink text-paper"
+                    : "border-rule text-moss hover:border-edge hover:text-ink"
                 }`}
               >
                 {kind === "all" ? "All kinds" : kind}
@@ -453,20 +418,20 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
                 setFilters(next);
                 if (results && query.trim()) void runSearch(query, next);
               }}
-              className={`m3-state inline-flex min-h-8 items-center gap-1 rounded-sm border px-3 text-label-large max-md:min-h-12 ${
+              className={`inline-flex min-h-7 items-center gap-1 rounded-control border px-2 text-2xs ${
                 filters.starred
-                  ? "border-transparent bg-secondary-container text-on-secondary-container"
-                  : "border-outline bg-surface text-on-surface-variant"
+                  ? "border-ink bg-ink text-paper"
+                  : "border-rule text-moss hover:border-edge hover:text-ink"
               }`}
             >
-              <StarIcon className="h-4 w-4" />
+              <StarIcon className="h-3 w-3" />
               Saved
             </button>
           </div>
         ) : null}
 
         {error ? (
-          <p className="border-b border-outline-variant px-4 py-2 text-body-small text-on-surface-variant" role="status">
+          <p className="border-b border-rule px-3 py-2 text-xs text-moss" role="status">
             {error}
           </p>
         ) : null}
@@ -475,15 +440,15 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
           id={listId}
           role="listbox"
           aria-label={results ? "Message results" : "Conversations and search actions"}
-          className="max-h-[min(58vh,26rem)] overflow-y-auto py-2"
+          className="max-h-[min(58vh,26rem)] overflow-y-auto py-1"
         >
           {query.trim() && !results && !loading ? (
-            <li className="px-4 pt-2 pb-1 text-label-medium text-on-surface-variant">
+            <li className="px-3 pt-2 pb-1 text-2xs text-moss">
               Conversations matching “{query.trim()}”
             </li>
           ) : null}
           {items.length === 0 ? (
-            <li className="px-4 py-6 text-center text-body-medium text-on-surface-variant">
+            <li className="px-3 py-6 text-center text-xs text-moss">
               {loading ? "Searching…" : "No results yet."}
             </li>
           ) : null}
@@ -493,16 +458,16 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
             if (item.kind === "chat") {
               body = (
                 <>
-                  <span className="truncate text-title-medium text-on-surface">{item.chat.title}</span>
-                  <span className="shrink-0 text-label-small text-on-surface-variant">
+                  <span className="truncate text-sm text-ink">{item.chat.title}</span>
+                  <span className="shrink-0 text-2xs text-moss">
                     {SOURCE_LABELS[chatSourceId(item.chat)]}
                   </span>
                 </>
               );
             } else if (item.kind === "search") {
               body = (
-                <span className="inline-flex items-center gap-2 text-body-large text-on-surface">
-                  <SearchIcon className="h-4 w-4 text-on-surface-variant" />
+                <span className="inline-flex items-center gap-2 text-sm text-ink">
+                  <SearchIcon className="h-3.5 w-3.5 text-moss" />
                   Search all messages for “{item.query}”
                 </span>
               );
@@ -510,14 +475,14 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
               body = (
                 <>
                   <span className="flex items-baseline gap-2">
-                    <span className="truncate text-title-small text-on-surface">
+                    <span className="truncate text-xs font-medium text-ink">
                       {item.title}
                     </span>
                     {item.starred ? (
-                      <StarIcon className="h-4 w-4 shrink-0 text-primary" />
+                      <StarIcon className="h-3 w-3 shrink-0 text-signal" />
                     ) : null}
                   </span>
-                  <span className="line-clamp-2 text-body-small text-on-surface-variant">
+                  <span className="line-clamp-2 text-xs leading-5 text-moss">
                     <Snippet value={item.snippet} />
                   </span>
                 </>
@@ -535,8 +500,8 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
                   tabIndex={-1}
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => activate(item)}
-                  className={`m3-state flex min-h-12 w-full flex-col justify-center gap-0.5 rounded-md px-4 py-2 text-left ${
-                    active ? "bg-secondary-container text-on-secondary-container" : "text-on-surface"
+                  className={`flex w-full min-h-11 flex-col justify-center gap-0.5 px-3 py-1.5 text-left ${
+                    active ? "bg-paper-sunk" : "hover:bg-paper-sunk"
                   }`}
                 >
                   {body}
@@ -546,11 +511,11 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
           })}
         </ul>
 
-        <div className="flex items-center justify-between gap-3 border-t border-outline-variant px-4 py-2 text-label-small text-on-surface-variant">
+        <div className="flex items-center justify-between gap-3 border-t border-rule px-3 py-1.5 text-2xs text-moss">
           <span>↑↓ navigate · Enter open · Esc close</span>
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded-xs border border-outline-variant px-1">⌘</kbd>
-            <kbd className="rounded-xs border border-outline-variant px-1">K</kbd>
+            <kbd className="rounded border border-rule px-1">⌘</kbd>
+            <kbd className="rounded border border-rule px-1">K</kbd>
           </span>
         </div>
       </div>

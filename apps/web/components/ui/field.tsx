@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 export const inputClass =
-  "block w-full min-h-14 rounded-xs border border-outline bg-surface px-4 py-3.5 text-body-large text-on-surface placeholder:text-on-surface-variant transition-colors focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-on-surface/12 disabled:bg-on-surface/12 disabled:text-on-surface/38";
+  "block w-full rounded-control border border-edge bg-paper-raised px-3 py-2.5 text-sm text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-1 focus-visible:ring-offset-paper";
 
 interface FieldProps {
   label: string;
@@ -21,28 +21,21 @@ export function Field({
   optional,
 }: FieldProps) {
   return (
-    <div className="group space-y-1.5">
+    <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-3">
-        <label
-          htmlFor={htmlFor}
-          className={`text-title-small transition-colors group-focus-within:text-primary ${
-            error ? "text-error" : "text-on-surface"
-          }`}
-        >
+        <label htmlFor={htmlFor} className="text-xs font-semibold text-ink">
           {label}
         </label>
-        {optional ? (
-          <span className="text-label-small text-on-surface-variant">optional</span>
-        ) : null}
+        {optional ? <span className="text-2xs text-moss">optional</span> : null}
       </div>
       {children}
       {hint && !error ? (
-        <p id={`${htmlFor}-hint`} className="text-body-small text-on-surface-variant">
+        <p id={`${htmlFor}-hint`} className="text-xs leading-5 text-moss">
           {hint}
         </p>
       ) : null}
       {error ? (
-        <p id={`${htmlFor}-error`} role="alert" className="text-body-small text-error">
+        <p id={`${htmlFor}-error`} role="alert" className="text-xs leading-5 text-danger">
           {error}
         </p>
       ) : null}

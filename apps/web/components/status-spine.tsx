@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
 import { useConnections } from "@/components/connections-provider";
@@ -186,13 +186,12 @@ function useCircuits({ onLock }: { onLock: () => void }): Circuit[] {
 export function StatusSpine({ onLock }: { onLock: () => void }) {
   const { user, locked } = useAuth();
   const circuits = useCircuits({ onLock });
-  const pathname = usePathname();
 
   return (
-    <aside className="hidden w-20 shrink-0 flex-col border-r border-outline-variant bg-surface-container text-on-surface md:flex">
+    <aside className="hidden w-14 shrink-0 flex-col bg-spine text-spine-ink md:flex xl:w-[72px]">
       <Link
         href="/app"
-        className="grid h-16 place-items-center text-title-large text-on-surface focus-visible:outline-primary"
+        className="font-display grid h-16 place-items-center text-xl leading-none font-semibold tracking-[-0.06em] text-spine-ink focus-visible:outline-spine-signal"
         aria-label="ppipac workspace"
       >
         pp
@@ -200,36 +199,20 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
 
       <Link
         href="/app/saved"
-        className="m3-state flex w-full flex-col items-center gap-1 px-1 py-2 text-on-surface-variant focus-visible:outline-primary"
+        className="flex w-full flex-col items-center gap-1 px-1 py-2 text-spine-soft hover:text-spine-ink focus-visible:outline-spine-signal"
         aria-label="Saved messages"
       >
-        <span
-          className={`grid h-8 w-14 place-items-center rounded-full transition-[background-color,color] duration-[var(--md-sys-motion-duration-medium2)] ease-[var(--md-sys-motion-easing-emphasized)] ${
-            pathname === "/app/saved"
-              ? "bg-secondary-container text-on-secondary-container"
-              : ""
-          }`}
-        >
-          <StarIcon className="h-5 w-5" />
-        </span>
-        <span className={`text-label-medium ${pathname === "/app/saved" ? "text-on-surface" : "text-on-surface-variant"}`}>Saved</span>
+        <StarIcon className="h-4 w-4" />
+        <span className="text-[10px] leading-none">Saved</span>
       </Link>
 
       <Link
         href="/app/rules"
-        className="m3-state flex w-full flex-col items-center gap-1 px-1 py-2 text-on-surface-variant focus-visible:outline-primary"
+        className="flex w-full flex-col items-center gap-1 px-1 py-2 text-spine-soft hover:text-spine-ink focus-visible:outline-spine-signal"
         aria-label="Automation rules"
       >
-        <span
-          className={`grid h-8 w-14 place-items-center rounded-full transition-[background-color,color] duration-[var(--md-sys-motion-duration-medium2)] ease-[var(--md-sys-motion-easing-emphasized)] ${
-            pathname === "/app/rules"
-              ? "bg-secondary-container text-on-secondary-container"
-              : ""
-          }`}
-        >
-          <RulesIcon className="h-5 w-5" />
-        </span>
-        <span className={`text-label-medium ${pathname === "/app/rules" ? "text-on-surface" : "text-on-surface-variant"}`}>Rules</span>
+        <RulesIcon className="h-4 w-4" />
+        <span className="text-[10px] leading-none">Rules</span>
       </Link>
 
       <div className="relative flex flex-1 flex-col items-center">
@@ -240,24 +223,24 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
               key={circuit.key}
               type="button"
               onClick={circuit.onAction}
-              className="group m3-state flex w-full flex-col items-center gap-1.5 px-1 py-3 text-center text-on-surface-variant focus-visible:outline-primary"
+              className="group flex w-full flex-col items-center gap-1.5 px-1 py-4 text-center text-spine-soft transition-colors hover:bg-[color-mix(in_srgb,var(--color-spine-ink)_7%,transparent)] hover:text-spine-ink focus-visible:outline-spine-signal"
               aria-label={`${circuit.name}: ${circuit.state}. ${circuit.action}`}
             >
               <span
-                className={`status-node rounded-full ${
+                className={`status-node ${
                   circuit.node === "error"
-                    ? "text-error"
+                    ? "text-spine-signal"
                     : circuit.node === "on"
-                      ? "text-primary"
-                      : "text-on-surface-variant"
+                      ? "text-spine-ink"
+                      : "text-spine-soft"
                 }`}
               >
                 <StateGlyph state={circuit.node} />
               </span>
-              <span className="text-label-small text-on-surface">
+              <span className="text-2xs leading-4 font-medium text-spine-ink">
                 {circuit.state}
               </span>
-              <span className="hidden text-label-small text-on-surface-variant xl:block">
+              <span className="hidden text-2xs leading-3 text-spine-soft xl:block">
                 {circuit.name}
               </span>
               <span className="sr-only">{circuit.action}</span>
@@ -266,27 +249,19 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
         </div>
       </div>
 
-      <div className="mt-auto flex flex-col items-center border-t border-outline-variant py-3">
+      <div className="mt-auto flex flex-col items-center border-t border-[color-mix(in_srgb,var(--color-spine-ink)_14%,transparent)] py-3">
         <Link
           href="/app/settings"
-          className="m3-state flex w-full flex-col items-center gap-1 px-1 py-2 text-on-surface-variant focus-visible:outline-primary"
+          className="flex w-full flex-col items-center gap-1 px-1 py-2 text-spine-soft hover:text-spine-ink focus-visible:outline-spine-signal"
           aria-label={`Account settings for ${user?.username ?? "this account"}`}
         >
-          <span
-            className={`grid h-8 w-14 place-items-center rounded-full transition-[background-color,color] duration-[var(--md-sys-motion-duration-medium2)] ease-[var(--md-sys-motion-easing-emphasized)] ${
-              pathname === "/app/settings"
-                ? "bg-secondary-container text-on-secondary-container"
-                : ""
-            }`}
-          >
-            <span className="grid h-7 w-7 place-items-center rounded-full bg-primary-container text-label-medium text-on-primary-container">
-              {initials(user?.username ?? "?")}
-            </span>
+          <span className="grid h-7 w-7 place-items-center rounded-full border border-spine-soft text-2xs font-semibold text-spine-ink">
+            {initials(user?.username ?? "?")}
           </span>
-          <span className={`hidden max-w-full truncate text-label-small xl:block ${pathname === "/app/settings" ? "text-on-surface" : "text-on-surface-variant"}`}>
+          <span className="hidden max-w-full truncate text-2xs xl:block">
             {user?.username ?? "Account"}
           </span>
-          <SettingsIcon className="h-4 w-4 xl:hidden" />
+          <SettingsIcon className="h-3 w-3 xl:hidden" />
         </Link>
       </div>
       <span className="sr-only">{locked ? "Vault locked" : "Vault unlocked"}</span>
@@ -314,10 +289,10 @@ export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
         : sources.state;
 
   return (
-    <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-outline-variant bg-surface px-3 pt-[env(safe-area-inset-top)] md:hidden">
+    <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-paper px-3 pt-[env(safe-area-inset-top)] md:hidden">
       <Link
         href="/app"
-        className="text-title-large text-on-surface"
+        className="font-display text-xl leading-none font-semibold tracking-[-0.05em]"
         aria-label="ppipac workspace"
       >
         ppipac
@@ -326,7 +301,7 @@ export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
         <button
           type="button"
           onClick={onOpenStatus}
-          className="flex min-h-12 items-center gap-2 rounded-full px-3 text-label-large text-on-surface-variant hover:text-on-surface"
+          className="flex min-h-11 items-center gap-2 rounded-control px-2.5 text-xs text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label={`Status: ${summary}. Open status panel.`}
         >
           <StateGlyph
@@ -344,28 +319,28 @@ export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
         </button>
         <Link
           href="/app/saved"
-          className="grid h-12 w-12 place-items-center rounded-full text-on-surface-variant hover:text-on-surface"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label="Saved messages"
         >
           <StarIcon className="h-5 w-5" />
         </Link>
         <Link
           href="/app/rules"
-          className="grid h-12 w-12 place-items-center rounded-full text-on-surface-variant hover:text-on-surface"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label="Automation rules"
         >
           <RulesIcon className="h-5 w-5" />
         </Link>
         <Link
           href="/app/sources"
-          className="grid h-12 w-12 place-items-center rounded-full text-on-surface-variant hover:text-on-surface"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label="Sources and accounts"
         >
           <BridgeIcon className="h-5 w-5" />
         </Link>
         <Link
           href="/app/settings"
-          className="grid h-12 w-12 place-items-center rounded-full text-on-surface-variant hover:text-on-surface"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label="Account settings"
         >
           <SettingsIcon className="h-5 w-5" />
@@ -393,21 +368,20 @@ export function StatusSheet({
       onClose={onClose}
       title="Status"
       description="The circuits that decide whether ppipac can work."
-      sheet
     >
-      <div className="divide-y divide-outline-variant">
+      <div className="divide-y divide-rule">
         {circuits.map((circuit) => (
           <div key={circuit.key} className="flex items-center gap-3 py-3">
             <span
-              className={`grid h-10 w-10 shrink-0 place-items-center rounded-full ${
-                circuit.node === "error" ? "bg-error-container text-on-error-container" : "bg-secondary-container text-on-secondary-container"
+              className={`grid h-8 w-8 shrink-0 place-items-center border border-rule ${
+                circuit.node === "error" ? "text-danger" : "text-ink"
               }`}
             >
               {circuit.icon}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-title-small text-on-surface">{circuit.name}</p>
-              <p className="text-body-small text-on-surface-variant">
+              <p className="text-sm font-medium text-ink">{circuit.name}</p>
+              <p className="text-xs text-moss">
                 {circuit.state} · {circuit.action}
               </p>
             </div>
@@ -417,7 +391,7 @@ export function StatusSheet({
                 circuit.onAction();
                 onClose();
               }}
-              className="min-h-10 shrink-0 rounded-full border border-outline px-4 text-label-large text-primary max-md:min-h-12"
+              className="min-h-11 shrink-0 rounded-control border border-edge px-3 text-xs font-medium text-ink hover:bg-paper-sunk"
             >
               {circuit.action}
             </button>
@@ -425,12 +399,12 @@ export function StatusSheet({
         ))}
       </div>
 
-      <div className="mt-5 border-t border-outline-variant pt-4">
-        <p className="text-body-small text-on-surface-variant">Signed in as {user?.username ?? "unknown"}</p>
+      <div className="mt-5 border-t border-rule pt-4">
+        <p className="text-xs text-moss">Signed in as {user?.username ?? "unknown"}</p>
         <Link
           href="/app/settings"
           onClick={onClose}
-          className="m3-state mt-1 inline-flex min-h-8 items-center rounded-full px-1 text-title-small text-primary underline underline-offset-4"
+          className="mt-1 inline-block text-sm font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
         >
           Account settings
         </Link>

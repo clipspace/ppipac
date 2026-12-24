@@ -176,13 +176,13 @@ export function PollCard({
         : [];
 
   return (
-    <div className="my-2 rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
-      <div className="flex flex-wrap items-center gap-2 text-label-small text-on-surface-variant">
-        <span className="rounded-sm border border-outline-variant px-2 py-0.5 text-label-medium text-on-surface-variant">
+    <div className="my-1 border-l-2 border-edge bg-paper px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2 text-2xs text-moss">
+        <span className="border border-rule px-1.5 py-0.5 text-ink">
           {statusLabel}
         </span>
         {resultsOnly ? (
-          <span className="rounded-sm border border-outline-variant px-2 py-0.5 text-label-medium text-on-surface-variant">
+          <span className="border border-rule px-1.5 py-0.5">
             {t("poll.resultsOnly")}
           </span>
         ) : null}
@@ -215,7 +215,7 @@ export function PollCard({
         ) : null}
       </div>
 
-      <p className="mt-2 text-title-medium text-on-surface">{poll.question}</p>
+      <p className="mt-2 font-serif text-md leading-6 text-ink">{poll.question}</p>
 
       <fieldset className="mt-2.5 space-y-1.5" disabled={!canVote || pending}>
         <legend className="sr-only">{t("poll.options")}</legend>
@@ -227,31 +227,31 @@ export function PollCard({
           const optionClass =
             displayState === "open"
               ? checkedNow
-                ? "cursor-pointer border-primary bg-secondary-container"
-                : "cursor-pointer border-outline-variant bg-surface hover:border-primary"
+                ? "cursor-pointer border-signal bg-paper-sunk"
+                : "cursor-pointer border-rule hover:border-signal hover:bg-paper-sunk"
               : displayState === "voted"
                 ? checkedNow
-                  ? "cursor-default border-transparent bg-surface-container-highest"
-                  : "cursor-default border-outline-variant bg-transparent"
-                : "cursor-default border-transparent bg-transparent";
+                  ? "cursor-default border-moss/40 bg-paper-sunk"
+                  : "cursor-default border-rule bg-transparent"
+                : "cursor-default border-rule bg-transparent";
           const markerClass = [
-            "grid h-4 w-4 shrink-0 place-items-center border-2 transition-colors",
-            poll.multiple ? "rounded-xs" : "rounded-full",
-            "peer-focus-visible:ring-2 peer-focus-visible:ring-primary peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-surface",
+            "grid h-3.5 w-3.5 shrink-0 place-items-center border transition-colors",
+            poll.multiple ? "rounded-[3px]" : "rounded-full",
+            "peer-focus-visible:ring-2 peer-focus-visible:ring-signal peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-paper",
             displayState === "open"
               ? checkedNow
-                ? "border-primary bg-primary text-on-primary"
-                : "border-outline bg-surface text-on-surface-variant group-hover:border-primary"
+                ? "border-signal bg-signal text-paper"
+                : "border-signal bg-paper-raised text-signal group-hover:border-ink"
               : displayState === "voted"
                 ? checkedNow
-                  ? "border-outline bg-outline-variant text-on-surface-variant"
-                  : "border-outline-variant bg-transparent text-on-surface-variant"
-                : "border-outline-variant bg-transparent text-transparent",
+                  ? "border-moss/60 bg-moss/25 text-moss"
+                  : "border-moss/40 bg-transparent text-moss"
+                : "border-moss/40 bg-transparent text-transparent",
           ].join(" ");
           return (
             <label
               key={option.id}
-              className={`m3-state group block rounded-sm border px-3 py-2.5 transition-colors ${optionClass}`}
+              className={`group block border px-2.5 py-2 transition-colors ${optionClass}`}
             >
               <span className="flex items-start gap-2">
                 <input
@@ -268,33 +268,35 @@ export function PollCard({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-body-medium text-on-surface">
+                    <span className="text-sm leading-5 text-ink">
                       {option.text}
                       {settledVoted && checkedNow ? (
-                        <span className="ml-2 rounded-sm border border-outline-variant px-1.5 py-0.5 text-label-small text-on-surface-variant">
+                        <span className="ml-2 border border-moss/40 px-1 py-0.5 text-2xs text-moss">
                           {t("poll.yourVote")}
                         </span>
                       ) : null}
                     </span>
-                    <span className="shrink-0 text-label-small tabular-nums text-on-surface-variant">
+                    <span className="shrink-0 text-2xs tabular-nums text-moss">
                       {percent}% · {count}
                     </span>
                   </span>
-                  <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-surface-container-highest" aria-hidden="true">
+                  <span className="mt-1 block h-1 bg-rule" aria-hidden="true">
                     <span
-                      className="m3-progress-bar block h-full rounded-full bg-primary"
+                      className={`block h-full ${
+                        poll.native ? "bg-edge" : "bg-ink"
+                      }`}
                       style={{ width: `${percent}%` }}
                     />
                   </span>
                   {names.length > 0 ? (
-                    <span className="mt-1 block text-label-small text-on-surface-variant">
+                    <span className="mt-1 block text-2xs leading-4 text-moss">
                       {names.slice(0, 6).join(", ")}
                       {names.length > 6
                         ? ` ${t("poll.andMore", { count: names.length - 6 })}`
                         : ""}
                     </span>
                   ) : poll.anonymous && count > 0 ? (
-                    <span className="mt-1 block text-label-small text-on-surface-variant">
+                    <span className="mt-1 block text-2xs leading-4 text-moss">
                       {t("poll.anonymousVotes")}
                     </span>
                   ) : null}
@@ -306,7 +308,7 @@ export function PollCard({
       </fieldset>
 
       {settledVoted ? (
-        <p className="mt-2 inline-flex items-center gap-1 text-label-small text-on-surface-variant">
+        <p className="mt-2 inline-flex items-center gap-1 text-2xs text-moss">
           <CheckIcon className="h-3 w-3" />
           {t("poll.voted")}
         </p>
@@ -333,13 +335,13 @@ export function PollCard({
             {closing ? t("poll.closing") : t("poll.close")}
           </Button>
         ) : null}
-        {closed ? <span className="text-label-small text-on-surface-variant">{t("poll.closed")}</span> : null}
+        {closed ? <span className="text-2xs text-moss">{t("poll.closed")}</span> : null}
       </div>
 
-      <p className="mt-2 text-label-small text-on-surface-variant">{voteHint()}</p>
+      <p className="mt-2 text-2xs leading-4 text-moss">{voteHint()}</p>
 
       {error ? (
-        <p role="alert" className="mt-1.5 text-label-small text-error">
+        <p role="alert" className="mt-1.5 text-2xs leading-5 text-danger">
           {error}
         </p>
       ) : null}
@@ -353,7 +355,7 @@ export function PollCard({
         tone="default"
         onConfirm={closePoll}
       >
-        <p className="text-body-medium text-on-surface-variant">
+        <p className="text-sm leading-6 text-moss">
           {poll.native
             ? t("poll.closeNativeNote", { source: sourceLabel })
             : t("poll.closeLocalNote")}

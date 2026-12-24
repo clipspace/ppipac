@@ -1,245 +1,383 @@
 @import "tailwindcss";
-@import "./m3-tokens.css";
 
-/* Material Design 3 baseline theme. Every palette, type, shape and motion
-   value comes from app/m3-tokens.css / lib/m3.ts. Tailwind's semantic aliases
-   map onto the M3 roles so components share one system in light and dark. */
-@theme inline {
-  --color-primary: var(--md-sys-color-primary);
-  --color-on-primary: var(--md-sys-color-on-primary);
-  --color-primary-container: var(--md-sys-color-primary-container);
-  --color-on-primary-container: var(--md-sys-color-on-primary-container);
-  --color-secondary: var(--md-sys-color-secondary);
-  --color-on-secondary: var(--md-sys-color-on-secondary);
-  --color-secondary-container: var(--md-sys-color-secondary-container);
-  --color-on-secondary-container: var(--md-sys-color-on-secondary-container);
-  --color-tertiary: var(--md-sys-color-tertiary);
-  --color-on-tertiary: var(--md-sys-color-on-tertiary);
-  --color-tertiary-container: var(--md-sys-color-tertiary-container);
-  --color-on-tertiary-container: var(--md-sys-color-on-tertiary-container);
-  --color-error: var(--md-sys-color-error);
-  --color-on-error: var(--md-sys-color-on-error);
-  --color-error-container: var(--md-sys-color-error-container);
-  --color-on-error-container: var(--md-sys-color-on-error-container);
-  --color-surface: var(--md-sys-color-surface);
-  --color-on-surface: var(--md-sys-color-on-surface);
-  --color-surface-variant: var(--md-sys-color-surface-variant);
-  --color-on-surface-variant: var(--md-sys-color-on-surface-variant);
-  --color-outline: var(--md-sys-color-outline);
-  --color-outline-variant: var(--md-sys-color-outline-variant);
-  --color-scrim: var(--md-sys-color-scrim);
-  --color-inverse-surface: var(--md-sys-color-inverse-surface);
-  --color-inverse-on-surface: var(--md-sys-color-inverse-on-surface);
-  --color-inverse-primary: var(--md-sys-color-inverse-primary);
-  --color-surface-dim: var(--md-sys-color-surface-dim);
-  --color-surface-bright: var(--md-sys-color-surface-bright);
-  --color-surface-container-lowest: var(--md-sys-color-surface-container-lowest);
-  --color-surface-container-low: var(--md-sys-color-surface-container-low);
-  --color-surface-container: var(--md-sys-color-surface-container);
-  --color-surface-container-high: var(--md-sys-color-surface-container-high);
-  --color-surface-container-highest: var(--md-sys-color-surface-container-highest);
-  --color-shadow: var(--md-sys-color-shadow);
-  --color-surface-tint: var(--md-sys-color-surface-tint);
-  --color-background: var(--md-sys-color-background);
-  --color-on-background: var(--md-sys-color-on-background);
-  --color-primary-fixed: var(--md-sys-color-primary-fixed);
-  --color-primary-fixed-dim: var(--md-sys-color-primary-fixed-dim);
-  --color-on-primary-fixed: var(--md-sys-color-on-primary-fixed);
-  --color-on-primary-fixed-variant: var(--md-sys-color-on-primary-fixed-variant);
-  --color-secondary-fixed: var(--md-sys-color-secondary-fixed);
-  --color-secondary-fixed-dim: var(--md-sys-color-secondary-fixed-dim);
-  --color-on-secondary-fixed: var(--md-sys-color-on-secondary-fixed);
-  --color-on-secondary-fixed-variant: var(--md-sys-color-on-secondary-fixed-variant);
-  --color-tertiary-fixed: var(--md-sys-color-tertiary-fixed);
-  --color-tertiary-fixed-dim: var(--md-sys-color-tertiary-fixed-dim);
-  --color-on-tertiary-fixed: var(--md-sys-color-on-tertiary-fixed);
-  --color-on-tertiary-fixed-variant: var(--md-sys-color-on-tertiary-fixed-variant);
+/* Racing green, cream and brass — the same desk as the ClipSpace showcase
+   (clipspace-web/src/app/globals.css). No gradients, no glass, no glow.
+   Dark is the only theme: a green baize ground, cream text, one brass lamp.
+   Token names are unchanged so every component keeps working. */
+@theme {
+  /* Ground: paper is the racing-green baize; raised is ClipSpace's surface;
+     wash is surface-2. Sunk sits below the ground for lists and archives. */
+  --color-paper: #131f1a;
+  --color-paper-sunk: #0f1813;
+  --color-paper-raised: #1b2a23;
+  --color-ink: #f2ede0;
+  --color-moss: #9daa9f;
+  --color-rule: #f2ede01a;
+  --color-edge: #7d8f82;
+  --color-signal: #d9a441;
+  --color-wash: #22332b;
+  --color-danger: #e8897d;
+  --color-spine: #0b1511;
+  --color-spine-ink: #f2ede0;
+  --color-spine-soft: #9daa9f;
+  --color-spine-signal: #e5b455;
 
-  /* Legacy semantic aliases now resolve to M3 roles. */
-  --color-paper: var(--md-sys-color-surface);
-  --color-paper-sunk: var(--md-sys-color-surface-container-low);
-  --color-paper-raised: var(--md-sys-color-surface-container-high);
-  --color-ink: var(--md-sys-color-on-surface);
-  --color-moss: var(--md-sys-color-on-surface-variant);
-  --color-rule: var(--md-sys-color-outline-variant);
-  --color-edge: var(--md-sys-color-outline);
-  --color-signal: var(--md-sys-color-primary);
-  --color-wash: var(--md-sys-color-secondary-container);
-  --color-danger: var(--md-sys-color-error);
-  --color-spine: var(--md-sys-color-surface-container);
-  --color-spine-ink: var(--md-sys-color-on-surface);
-  --color-spine-soft: var(--md-sys-color-on-surface-variant);
-  --color-spine-signal: var(--md-sys-color-primary);
-  --color-bubble-in: var(--md-sys-color-surface-container-high);
-  --color-bubble-in-ink: var(--md-sys-color-on-surface);
-  --color-bubble-in-soft: var(--md-sys-color-on-surface-variant);
-  --color-bubble-out: var(--md-sys-color-primary-container);
-  --color-bubble-out-ink: var(--md-sys-color-on-primary-container);
-  --color-bubble-out-soft: var(--md-sys-color-on-primary-container);
-  --color-backdrop: var(--md-sys-color-scrim);
+  /* Bubble surfaces. The house look keeps the editorial rows; the appearance
+     modes below opt into bubbles. Values are replaced per mode/scheme further
+     down this file and are mirrored in lib/appearance.ts. */
+  --color-bubble-in: #1b2a23;
+  --color-bubble-in-ink: #f2ede0;
+  --color-bubble-in-soft: #9daa9f;
+  --color-bubble-out: #22332b;
+  --color-bubble-out-ink: #f2ede0;
+  --color-bubble-out-soft: #c9c2b1;
+  --color-backdrop: #06100b;
 
-  --font-sans: var(--md-sys-typescale-font-family);
-  --font-serif: var(--md-sys-typescale-font-family);
-  --font-display: var(--md-sys-typescale-font-family);
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Instrument Sans is the body; Bricolage Grotesque is the display face.
+     --font-ui / --font-reading are aliases kept for older call sites. */
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-bricolage), var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --radius-control: 6px;
+  --radius-card: 12px;
 
-  --radius-xs: var(--md-sys-shape-corner-extra-small);
-  --radius-sm: var(--md-sys-shape-corner-small);
-  --radius-md: var(--md-sys-shape-corner-medium);
-  --radius-lg: var(--md-sys-shape-corner-large);
-  --radius-xl: var(--md-sys-shape-corner-extra-large);
-  --radius-2xl: var(--md-sys-shape-corner-extra-large);
-  --radius-3xl: var(--md-sys-shape-corner-extra-large);
-  --radius-full: var(--md-sys-shape-corner-full);
-  --radius-control: var(--md-sys-shape-corner-small);
-  --radius-card: var(--md-sys-shape-corner-medium);
-  --radius-panel: var(--md-sys-shape-corner-extra-large);
-  --radius-pill: var(--md-sys-shape-corner-full);
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.5rem;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.7;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.5rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 1.2;
+  --text-3xl: 2.5rem;
+  --text-3xl--line-height: 1.05;
+  --text-4xl: 3.25rem;
+  --text-4xl--line-height: 1;
+}
 
-  /* Exact M3 type scale utilities: text-display-large, text-title-medium, … */
-  --text-display-large: var(--md-sys-typescale-display-large-size);
-  --text-display-large--line-height: var(--md-sys-typescale-display-large-line-height);
-  --text-display-large--letter-spacing: var(--md-sys-typescale-display-large-tracking);
-  --text-display-large--font-weight: var(--md-sys-typescale-display-large-weight);
-  --text-display-medium: var(--md-sys-typescale-display-medium-size);
-  --text-display-medium--line-height: var(--md-sys-typescale-display-medium-line-height);
-  --text-display-medium--letter-spacing: var(--md-sys-typescale-display-medium-tracking);
-  --text-display-medium--font-weight: var(--md-sys-typescale-display-medium-weight);
-  --text-display-small: var(--md-sys-typescale-display-small-size);
-  --text-display-small--line-height: var(--md-sys-typescale-display-small-line-height);
-  --text-display-small--letter-spacing: var(--md-sys-typescale-display-small-tracking);
-  --text-display-small--font-weight: var(--md-sys-typescale-display-small-weight);
-  --text-headline-large: var(--md-sys-typescale-headline-large-size);
-  --text-headline-large--line-height: var(--md-sys-typescale-headline-large-line-height);
-  --text-headline-large--letter-spacing: var(--md-sys-typescale-headline-large-tracking);
-  --text-headline-large--font-weight: var(--md-sys-typescale-headline-large-weight);
-  --text-headline-medium: var(--md-sys-typescale-headline-medium-size);
-  --text-headline-medium--line-height: var(--md-sys-typescale-headline-medium-line-height);
-  --text-headline-medium--letter-spacing: var(--md-sys-typescale-headline-medium-tracking);
-  --text-headline-medium--font-weight: var(--md-sys-typescale-headline-medium-weight);
-  --text-headline-small: var(--md-sys-typescale-headline-small-size);
-  --text-headline-small--line-height: var(--md-sys-typescale-headline-small-line-height);
-  --text-headline-small--letter-spacing: var(--md-sys-typescale-headline-small-tracking);
-  --text-headline-small--font-weight: var(--md-sys-typescale-headline-small-weight);
-  --text-title-large: var(--md-sys-typescale-title-large-size);
-  --text-title-large--line-height: var(--md-sys-typescale-title-large-line-height);
-  --text-title-large--letter-spacing: var(--md-sys-typescale-title-large-tracking);
-  --text-title-large--font-weight: var(--md-sys-typescale-title-large-weight);
-  --text-title-medium: var(--md-sys-typescale-title-medium-size);
-  --text-title-medium--line-height: var(--md-sys-typescale-title-medium-line-height);
-  --text-title-medium--letter-spacing: var(--md-sys-typescale-title-medium-tracking);
-  --text-title-medium--font-weight: var(--md-sys-typescale-title-medium-weight);
-  --text-title-small: var(--md-sys-typescale-title-small-size);
-  --text-title-small--line-height: var(--md-sys-typescale-title-small-line-height);
-  --text-title-small--letter-spacing: var(--md-sys-typescale-title-small-tracking);
-  --text-title-small--font-weight: var(--md-sys-typescale-title-small-weight);
-  --text-body-large: var(--md-sys-typescale-body-large-size);
-  --text-body-large--line-height: var(--md-sys-typescale-body-large-line-height);
-  --text-body-large--letter-spacing: var(--md-sys-typescale-body-large-tracking);
-  --text-body-large--font-weight: var(--md-sys-typescale-body-large-weight);
-  --text-body-medium: var(--md-sys-typescale-body-medium-size);
-  --text-body-medium--line-height: var(--md-sys-typescale-body-medium-line-height);
-  --text-body-medium--letter-spacing: var(--md-sys-typescale-body-medium-tracking);
-  --text-body-medium--font-weight: var(--md-sys-typescale-body-medium-weight);
-  --text-body-small: var(--md-sys-typescale-body-small-size);
-  --text-body-small--line-height: var(--md-sys-typescale-body-small-line-height);
-  --text-body-small--letter-spacing: var(--md-sys-typescale-body-small-tracking);
-  --text-body-small--font-weight: var(--md-sys-typescale-body-small-weight);
-  --text-label-large: var(--md-sys-typescale-label-large-size);
-  --text-label-large--line-height: var(--md-sys-typescale-label-large-line-height);
-  --text-label-large--letter-spacing: var(--md-sys-typescale-label-large-tracking);
-  --text-label-large--font-weight: var(--md-sys-typescale-label-large-weight);
-  --text-label-medium: var(--md-sys-typescale-label-medium-size);
-  --text-label-medium--line-height: var(--md-sys-typescale-label-medium-line-height);
-  --text-label-medium--letter-spacing: var(--md-sys-typescale-label-medium-tracking);
-  --text-label-medium--font-weight: var(--md-sys-typescale-label-medium-weight);
-  --text-label-small: var(--md-sys-typescale-label-small-size);
-  --text-label-small--line-height: var(--md-sys-typescale-label-small-line-height);
-  --text-label-small--letter-spacing: var(--md-sys-typescale-label-small-tracking);
-  --text-label-small--font-weight: var(--md-sys-typescale-label-small-weight);
+:root {
+  color-scheme: dark;
+  --focus-ring: var(--color-signal);
 
-  /* Legacy size aliases remapped onto the M3 scale. */
-  --text-2xs: var(--md-sys-typescale-label-small-size);
-  --text-2xs--line-height: var(--md-sys-typescale-label-small-line-height);
-  --text-2xs--letter-spacing: var(--md-sys-typescale-label-small-tracking);
-  --text-2xs--font-weight: var(--md-sys-typescale-label-small-weight);
-  --text-xs: var(--md-sys-typescale-body-small-size);
-  --text-xs--line-height: var(--md-sys-typescale-body-small-line-height);
-  --text-xs--letter-spacing: var(--md-sys-typescale-body-small-tracking);
-  --text-xs--font-weight: var(--md-sys-typescale-body-small-weight);
-  --text-sm: var(--md-sys-typescale-body-medium-size);
-  --text-sm--line-height: var(--md-sys-typescale-body-medium-line-height);
-  --text-sm--letter-spacing: var(--md-sys-typescale-body-medium-tracking);
-  --text-sm--font-weight: var(--md-sys-typescale-body-medium-weight);
-  --text-base: var(--md-sys-typescale-body-large-size);
-  --text-base--line-height: var(--md-sys-typescale-body-large-line-height);
-  --text-base--letter-spacing: var(--md-sys-typescale-body-large-tracking);
-  --text-base--font-weight: var(--md-sys-typescale-body-large-weight);
-  --text-md: var(--md-sys-typescale-body-large-size);
-  --text-md--line-height: var(--md-sys-typescale-body-large-line-height);
-  --text-md--letter-spacing: var(--md-sys-typescale-body-large-tracking);
-  --text-md--font-weight: var(--md-sys-typescale-body-large-weight);
-  --text-lg: var(--md-sys-typescale-title-large-size);
-  --text-lg--line-height: var(--md-sys-typescale-title-large-line-height);
-  --text-lg--letter-spacing: var(--md-sys-typescale-title-large-tracking);
-  --text-lg--font-weight: var(--md-sys-typescale-title-large-weight);
-  --text-xl: var(--md-sys-typescale-title-large-size);
-  --text-xl--line-height: var(--md-sys-typescale-title-large-line-height);
-  --text-xl--letter-spacing: var(--md-sys-typescale-title-large-tracking);
-  --text-xl--font-weight: var(--md-sys-typescale-title-large-weight);
-  --text-2xl: var(--md-sys-typescale-headline-medium-size);
-  --text-2xl--line-height: var(--md-sys-typescale-headline-medium-line-height);
-  --text-2xl--letter-spacing: var(--md-sys-typescale-headline-medium-tracking);
-  --text-2xl--font-weight: var(--md-sys-typescale-headline-medium-weight);
-  --text-3xl: var(--md-sys-typescale-headline-large-size);
-  --text-3xl--line-height: var(--md-sys-typescale-headline-large-line-height);
-  --text-3xl--letter-spacing: var(--md-sys-typescale-headline-large-tracking);
-  --text-3xl--font-weight: var(--md-sys-typescale-headline-large-weight);
-  --text-4xl: var(--md-sys-typescale-display-small-size);
-  --text-4xl--line-height: var(--md-sys-typescale-display-small-line-height);
-  --text-4xl--letter-spacing: var(--md-sys-typescale-display-small-tracking);
-  --text-4xl--font-weight: var(--md-sys-typescale-display-small-weight);
+  /* Font aliases. The layout sets --font-body and --font-bricolage through
+     next/font; these keep `font-sans` / `font-serif` / `.message-body` working
+     without touching components. */
+  --font-ui: var(--font-body);
+  --font-reading: var(--font-body);
+  --font-reading-italic: var(--font-body);
+}
 
-  --default-transition-duration: var(--md-sys-motion-duration-short3);
-  --default-transition-timing-function: var(--md-sys-motion-easing-standard);
+/* ------------------------------------------------------------------------ *
+ * Appearance modes.
+ *
+ * Every token above is re-declared per mode and per scheme here. The values
+ * are mirrored in lib/appearance.ts (the picker previews and the tests read the
+ * registry, and lib/appearance.test.ts checks this file against it). A mode is
+ * a named colour choice only: no other app's logo, icon or wordmark is used.
+ *
+ * Sources of the numbers, per mode, are documented in lib/appearance.ts.
+ * The selectors sit on <html> so the whole shell — spine, sidebar, lists,
+ * bubbles, composer — follows without touching a single component.
+ * ------------------------------------------------------------------------ */
+/* YORD: yotim's yordDark / yordLight. Exact token values from lib/appearance.ts
+   and apps/mobile/lib/yord.ts; canvas/surface/ink/accent are unchanged. */
+html[data-appearance="yord"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #000000;
+  --color-paper-sunk: #0b0b0b;
+  --color-paper-raised: #100f11;
+  --color-ink: #ffffff;
+  --color-moss: #a4a3a6;
+  --color-rule: #212121;
+  --color-edge: #3a383b;
+  --color-signal: #ec2555;
+  --color-wash: #161417;
+  --color-danger: #ff6b81;
+  --color-spine: #070707;
+  --color-spine-ink: #ffffff;
+  --color-spine-soft: #c0b9bb;
+  --color-spine-signal: #ec2555;
+  --color-bubble-in: #100f11;
+  --color-bubble-in-ink: #ffffff;
+  --color-bubble-in-soft: #a4a3a6;
+  --color-bubble-out: #ec2555;
+  --color-bubble-out-ink: #000000;
+  --color-bubble-out-soft: #000000;
+  --color-backdrop: #000000;
+}
+
+html[data-appearance="yord"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #f5f4f5;
+  --color-paper-sunk: #f5f4f5;
+  --color-paper-raised: #ffffff;
+  --color-ink: #161519;
+  --color-moss: #6b6669;
+  --color-rule: #e3e1e2;
+  --color-edge: #d6d3d5;
+  --color-signal: #d4174a;
+  --color-wash: #f5f4f5;
+  --color-danger: #b8193f;
+  --color-spine: #070707;
+  --color-spine-ink: #ffffff;
+  --color-spine-soft: #c0b9bb;
+  --color-spine-signal: #f04a72;
+  --color-bubble-in: #ffffff;
+  --color-bubble-in-ink: #161519;
+  --color-bubble-in-soft: #6b6669;
+  --color-bubble-out: #d4174a;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #ffffff;
+  --color-backdrop: #000000;
+}
+
+html[data-appearance="ppipac"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #131f1a;
+  --color-paper-sunk: #0f1813;
+  --color-paper-raised: #1b2a23;
+  --color-ink: #f2ede0;
+  --color-moss: #9daa9f;
+  --color-rule: #f2ede01a;
+  --color-edge: #7d8f82;
+  --color-signal: #d9a441;
+  --color-wash: #22332b;
+  --color-danger: #e8897d;
+  --color-spine: #0b1511;
+  --color-spine-ink: #f2ede0;
+  --color-spine-soft: #9daa9f;
+  --color-spine-signal: #e5b455;
+  --color-bubble-in: #1b2a23;
+  --color-bubble-in-ink: #f2ede0;
+  --color-bubble-in-soft: #9daa9f;
+  --color-bubble-out: #22332b;
+  --color-bubble-out-ink: #f2ede0;
+  --color-bubble-out-soft: #c9c2b1;
+  --color-backdrop: #06100b;
+}
+
+html[data-appearance="ppipac"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #f4f0e4;
+  --color-paper-sunk: #eae5d6;
+  --color-paper-raised: #fbf8ef;
+  --color-ink: #17251e;
+  --color-moss: #55655c;
+  --color-rule: #17251e1f;
+  --color-edge: #8a9a90;
+  --color-signal: #8a5d0e;
+  --color-wash: #e3decb;
+  --color-danger: #b23a2e;
+  --color-spine: #0f1a14;
+  --color-spine-ink: #f2ede0;
+  --color-spine-soft: #9daa9f;
+  --color-spine-signal: #d9a441;
+  --color-bubble-in: #fbf8ef;
+  --color-bubble-in-ink: #17251e;
+  --color-bubble-in-soft: #55655c;
+  --color-bubble-out: #e3decb;
+  --color-bubble-out-ink: #17251e;
+  --color-bubble-out-soft: #55655c;
+  --color-backdrop: #0f1a14;
+}
+
+/* WhatsApp Desktop: #0B141A canvas, #111B21 / #202C33 panels, #00A884. */
+html[data-appearance="whatsapp"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #0b141a;
+  --color-paper-sunk: #111b21;
+  --color-paper-raised: #202c33;
+  --color-ink: #e9edef;
+  --color-moss: #8696aa;
+  --color-rule: #222d34;
+  --color-edge: #4a5560;
+  --color-signal: #00a884;
+  --color-wash: #202c33;
+  --color-danger: #f4677a;
+  --color-spine: #111b21;
+  --color-spine-ink: #e9edef;
+  --color-spine-soft: #8696aa;
+  --color-spine-signal: #00a884;
+  --color-bubble-in: #202c33;
+  --color-bubble-in-ink: #e9edef;
+  --color-bubble-in-soft: #8696aa;
+  --color-bubble-out: #005c4b;
+  --color-bubble-out-ink: #e9edef;
+  --color-bubble-out-soft: #a7c7bd;
+  --color-backdrop: #0b141a;
+}
+
+html[data-appearance="whatsapp"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #efeae2;
+  --color-paper-sunk: #f0f2f5;
+  --color-paper-raised: #ffffff;
+  --color-ink: #111b21;
+  --color-moss: #5a6a74;
+  --color-rule: #d9d3c8;
+  --color-edge: #b8c1c6;
+  --color-signal: #00745c;
+  --color-wash: #e9edef;
+  --color-danger: #c62828;
+  --color-spine: #f0f2f5;
+  --color-spine-ink: #111b21;
+  --color-spine-soft: #5a6a74;
+  --color-spine-signal: #00745c;
+  --color-bubble-in: #ffffff;
+  --color-bubble-in-ink: #111b21;
+  --color-bubble-in-soft: #5a6a74;
+  --color-bubble-out: #d9fdd3;
+  --color-bubble-out-ink: #111b21;
+  --color-bubble-out-soft: #4c6b52;
+  --color-backdrop: #111b21;
+}
+
+/* Beeper Desktop: neutral #1F1F1F, grey bubbles, blue accent, compact rows. */
+html[data-appearance="beeper"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #1f1f1f;
+  --color-paper-sunk: #171717;
+  --color-paper-raised: #2b2b2b;
+  --color-ink: #ededed;
+  --color-moss: #9e9e9e;
+  --color-rule: #ffffff1a;
+  --color-edge: #4d4d4d;
+  --color-signal: #5594ff;
+  --color-wash: #262626;
+  --color-danger: #ff6b6b;
+  --color-spine: #141414;
+  --color-spine-ink: #ededed;
+  --color-spine-soft: #9e9e9e;
+  --color-spine-signal: #5594ff;
+  --color-bubble-in: #2c2c2c;
+  --color-bubble-in-ink: #ededed;
+  --color-bubble-in-soft: #a8a8a8;
+  --color-bubble-out: #2b6be0;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #d3ddf5;
+  --color-backdrop: #0a0a0a;
+}
+
+html[data-appearance="beeper"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #ffffff;
+  --color-paper-sunk: #f7f7f7;
+  --color-paper-raised: #ffffff;
+  --color-ink: #1a1a1a;
+  --color-moss: #6e6e6e;
+  --color-rule: #00000014;
+  --color-edge: #c4c4c4;
+  --color-signal: #2563eb;
+  --color-wash: #f2f2f2;
+  --color-danger: #cf2a20;
+  --color-spine: #f7f7f7;
+  --color-spine-ink: #1a1a1a;
+  --color-spine-soft: #6e6e6e;
+  --color-spine-signal: #2563eb;
+  --color-bubble-in: #f0f0f0;
+  --color-bubble-in-ink: #1a1a1a;
+  --color-bubble-in-soft: #5f5f5f;
+  --color-bubble-out: #2563eb;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #dbe6fb;
+  --color-backdrop: #1a1a1a;
+}
+
+/* Instagram desktop DMs: white / #000, #EFEFEF / #262626 bubbles, #3797F0. */
+html[data-appearance="instagram"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #000000;
+  --color-paper-sunk: #000000;
+  --color-paper-raised: #262626;
+  --color-ink: #f5f5f5;
+  --color-moss: #a8a8a8;
+  --color-rule: #262626;
+  --color-edge: #363636;
+  --color-signal: #3797f0;
+  --color-wash: #121212;
+  --color-danger: #ff5566;
+  --color-spine: #000000;
+  --color-spine-ink: #f5f5f5;
+  --color-spine-soft: #a8a8a8;
+  --color-spine-signal: #3797f0;
+  --color-bubble-in: #262626;
+  --color-bubble-in-ink: #f5f5f5;
+  --color-bubble-in-soft: #a8a8a8;
+  --color-bubble-out: #1273d4;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #d6e6f9;
+  --color-backdrop: #000000;
+}
+
+html[data-appearance="instagram"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #ffffff;
+  --color-paper-sunk: #fafafa;
+  --color-paper-raised: #ffffff;
+  --color-ink: #262626;
+  --color-moss: #6b6b6b;
+  --color-rule: #dbdbdb;
+  --color-edge: #c7c7c7;
+  --color-signal: #1273d4;
+  --color-wash: #efefef;
+  --color-danger: #c62828;
+  --color-spine: #ffffff;
+  --color-spine-ink: #262626;
+  --color-spine-soft: #6b6b6b;
+  --color-spine-signal: #1273d4;
+  --color-bubble-in: #efefef;
+  --color-bubble-in-ink: #262626;
+  --color-bubble-in-soft: #737373;
+  --color-bubble-out: #1273d4;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #d6e6f9;
+  --color-backdrop: #262626;
 }
 
 @layer base {
   * {
-    border-color: var(--md-sys-color-outline-variant);
+    border-color: var(--color-rule);
   }
 
   html {
-    background: var(--md-sys-color-surface);
-    color: var(--md-sys-color-on-surface);
+    background: var(--color-paper);
     -webkit-text-size-adjust: 100%;
   }
 
   body {
-    background: var(--md-sys-color-surface);
-    color: var(--md-sys-color-on-surface);
-    font-family: var(--md-sys-typescale-font-family);
-    font-size: var(--md-sys-typescale-body-medium-size);
-    line-height: var(--md-sys-typescale-body-medium-line-height);
-    letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5rem;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
   }
 
   ::selection {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
+    background: var(--color-signal);
+    color: var(--color-paper);
   }
 
   :focus-visible {
-    outline: 2px solid var(--md-sys-color-primary);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
 
+  /* Display face for headings and the wordmark; body copy keeps Instrument
+     Sans. Long-form messages stay on the body face (see .message-body). */
   h1,
   h2,
   h3 {
-    font-family: var(--md-sys-typescale-font-family);
+    font-family: var(--font-display);
     text-wrap: balance;
   }
 
@@ -269,17 +407,12 @@
 
   hr {
     border: 0;
-    border-top: 1px solid var(--md-sys-color-outline-variant);
-  }
-
-  input[type="checkbox"],
-  input[type="radio"] {
-    accent-color: var(--md-sys-color-primary);
+    border-top: 1px solid var(--color-rule);
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--md-sys-color-outline-variant) transparent;
+    scrollbar-color: var(--color-rule) transparent;
   }
 
   ::-webkit-scrollbar {
@@ -288,9 +421,9 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: var(--md-sys-color-outline-variant);
-    border: 3px solid var(--md-sys-color-surface);
-    border-radius: var(--md-sys-shape-corner-full);
+    background: var(--color-rule);
+    border: 3px solid var(--color-paper);
+    border-radius: 999px;
   }
 
   ::-webkit-scrollbar-track {
@@ -299,483 +432,18 @@
 }
 
 @layer components {
-  /* M3 state layer: hover 8%, focus 10%, pressed 10%. Sits under content. */
-  button:not(:disabled),
-  [role="button"]:not([aria-disabled="true"]),
-  .m3-state {
-    position: relative;
-    isolation: isolate;
-  }
-
-  button:not(:disabled)::before,
-  [role="button"]:not([aria-disabled="true"])::before,
-  .m3-state::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
-    background: currentColor;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-linear);
-  }
-
-  button:not(:disabled):hover::before,
-  [role="button"]:not([aria-disabled="true"]):hover::before,
-  .m3-state:hover::before {
-    opacity: var(--md-sys-state-hover-opacity);
-    transition-duration: var(--md-sys-motion-duration-short2);
-  }
-
-  button:not(:disabled):focus-visible::before,
-  [role="button"]:not([aria-disabled="true"]):focus-visible::before,
-  .m3-state:focus-visible::before {
-    opacity: var(--md-sys-state-focus-opacity);
-    transition-duration: var(--md-sys-motion-duration-short2);
-  }
-
-  button:not(:disabled):active::before,
-  [role="button"]:not([aria-disabled="true"]):active::before,
-  .m3-state:active::before {
-    opacity: var(--md-sys-state-pressed-opacity);
-    transition-duration: var(--md-sys-motion-duration-short2);
-  }
-
-  /* Ripple: clipped to the component shape, under content, from pointer point. */
-  .m3-ripple-host {
-    position: relative;
-    overflow: hidden;
-    isolation: isolate;
-  }
-
-  .m3-ripple {
-    position: absolute;
-    z-index: -1;
-    border-radius: 50%;
-    background: currentColor;
-    opacity: 0;
-    transform: scale(0);
-    pointer-events: none;
-    animation: m3-ripple-in var(--md-sys-motion-duration-short2)
-      var(--md-sys-motion-easing-linear) forwards;
-  }
-
-  .m3-ripple--release {
-    animation: m3-ripple-out var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-linear) forwards;
-  }
-
-  @keyframes m3-ripple-in {
-    from {
-      opacity: 0;
-      transform: scale(0);
-    }
-    to {
-      opacity: var(--md-sys-state-pressed-opacity);
-      transform: scale(1);
-    }
-  }
-
-  @keyframes m3-ripple-out {
-    from {
-      opacity: var(--md-sys-state-pressed-opacity);
-    }
-    to {
-      opacity: 0;
-    }
-  }
-
-  /* Fade-through page enter: 300ms total, incoming 92% -> 100%. */
-  .m3-page {
-    animation: m3-fade-through var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-  }
-
-  @keyframes m3-fade-through {
-    0% {
-      opacity: 0;
-      transform: scale(0.92);
-    }
-    30% {
-      opacity: 0;
-      transform: scale(0.92);
-    }
-    100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-  }
-
-  /* Shared-axis enter for hierarchical panels/pages. */
-  .m3-shared-axis-y {
-    animation: m3-shared-axis-y var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-  }
-
-  @keyframes m3-shared-axis-y {
-    from {
-      opacity: 0;
-      transform: translateY(1.875rem);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  /* Dialog: scrim 32%, scale 0.9 -> 1 over medium2 emphasizedDecelerate. */
-  .m3-dialog-scrim {
-    background: color-mix(in srgb, var(--md-sys-color-scrim) 32%, transparent);
-    animation: m3-scrim-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-standard) backwards;
-  }
-
-  .m3-dialog-scrim.m3-leaving {
-    animation: m3-scrim-out var(--md-sys-motion-duration-medium1)
-      var(--md-sys-motion-easing-standard) both;
-  }
-
-  .m3-dialog-panel {
-    border-radius: var(--md-sys-shape-corner-extra-large);
-    background: var(--md-sys-color-surface-container-high);
-    color: var(--md-sys-color-on-surface);
-    box-shadow: var(--md-sys-elevation-level3);
-    animation: m3-dialog-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-  }
-
-  .m3-dialog-panel.m3-leaving {
-    animation: m3-dialog-out var(--md-sys-motion-duration-short4)
-      var(--md-sys-motion-easing-emphasized-accelerate) both;
-  }
-
-  @keyframes m3-scrim-in {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes m3-scrim-out {
-    from {
-      opacity: 1;
-    }
-    to {
-      opacity: 0;
-    }
-  }
-
-  @keyframes m3-dialog-in {
-    from {
-      opacity: 0;
-      transform: scale(0.9);
-    }
-    to {
-      opacity: 1;
-      transform: scale(1);
-    }
-  }
-
-  @keyframes m3-dialog-out {
-    from {
-      opacity: 1;
-      transform: scale(1);
-    }
-    to {
-      opacity: 0;
-      transform: scale(0.95);
-    }
-  }
-
-  /* Bottom sheet variant of the dialog on narrow screens. */
-  @media (max-width: 639px) {
-    .m3-bottom-sheet-scrim {
-      place-items: end stretch;
-      padding: 0;
-    }
-
-    .m3-bottom-sheet {
-      margin: 0;
-      width: 100%;
-      max-width: none;
-      max-height: 85dvh;
-      border-radius: var(--md-sys-shape-corner-extra-large-top);
-      animation: m3-sheet-up var(--md-sys-motion-duration-medium3)
-        var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-    }
-
-    .m3-bottom-sheet.m3-leaving {
-      animation: m3-sheet-up-out var(--md-sys-motion-duration-medium1)
-        var(--md-sys-motion-easing-emphasized-accelerate) both;
-    }
-  }
-
-  @keyframes m3-sheet-up {
-    from {
-      opacity: 0;
-      transform: translateY(100%);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes m3-sheet-up-out {
-    from {
-      opacity: 1;
-      transform: translateY(0);
-    }
-    to {
-      opacity: 0;
-      transform: translateY(100%);
-    }
-  }
-
-  /* Menus / pickers: scale 0.9 -> 1 + fade, anchored at the trigger. */
-  .m3-menu {
-    border-radius: var(--md-sys-shape-corner-extra-small);
-    background: var(--md-sys-color-surface-container);
-    color: var(--md-sys-color-on-surface);
-    box-shadow: var(--md-sys-elevation-level2);
-    transform-origin: var(--m3-menu-origin, top right);
-    animation: m3-menu-in var(--md-sys-motion-duration-short4)
-      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-  }
-
-  .m3-menu button {
-    border-radius: var(--md-sys-shape-corner-extra-small);
-  }
-
-  .m3-menu.m3-leaving {
-    animation: m3-menu-out var(--md-sys-motion-duration-short2)
-      var(--md-sys-motion-easing-emphasized-accelerate) both;
-  }
-
-  @keyframes m3-menu-in {
-    from {
-      opacity: 0;
-      transform: scale(0.9);
-    }
-    to {
-      opacity: 1;
-      transform: scale(1);
-    }
-  }
-
-  @keyframes m3-menu-out {
-    from {
-      opacity: 1;
-      transform: scale(1);
-    }
-    to {
-      opacity: 0;
-      transform: scale(0.9);
-    }
-  }
-
-  /* Search bar -> search view / command palette. */
-  .m3-search-view {
-    animation: m3-search-view-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized) backwards;
-  }
-
-  @keyframes m3-search-view-in {
-    from {
-      opacity: 0;
-      transform: translateY(-0.75rem) scale(0.96);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  .m3-search-view.m3-leaving {
-    animation: m3-search-view-out var(--md-sys-motion-duration-short4)
-      var(--md-sys-motion-easing-emphasized-accelerate) both;
-  }
-
-  @keyframes m3-search-view-out {
-    from {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-    to {
-      opacity: 0;
-      transform: translateY(-0.75rem) scale(0.96);
-    }
-  }
-
-  /* Side sheets / drawers: slide in from the edge. */
-  .m3-sheet-right {
-    animation: m3-sheet-right var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-    box-shadow: var(--md-sys-elevation-level1);
-  }
-
-  .m3-sheet-right.m3-leaving {
-    animation: m3-sheet-right-out var(--md-sys-motion-duration-medium1)
-      var(--md-sys-motion-easing-emphasized-accelerate) both;
-  }
-
-  @keyframes m3-sheet-right {
-    from {
-      transform: translateX(100%);
-      opacity: 0;
-    }
-    to {
-      transform: translateX(0);
-      opacity: 1;
-    }
-  }
-
-  @keyframes m3-sheet-right-out {
-    from {
-      transform: translateX(0);
-      opacity: 1;
-    }
-    to {
-      transform: translateX(100%);
-      opacity: 0;
-    }
-  }
-
-  /* Snackbar enter/exit. */
-  .m3-snackbar {
-    border-radius: var(--md-sys-shape-corner-extra-small);
-    background: var(--md-sys-color-inverse-surface);
-    color: var(--md-sys-color-inverse-on-surface);
-    box-shadow: var(--md-sys-elevation-level3);
-    animation: m3-snackbar-in var(--md-sys-motion-duration-medium1)
-      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
-  }
-
-  .m3-snackbar.m3-leaving {
-    animation: m3-snackbar-out var(--md-sys-motion-duration-short4)
-      var(--md-sys-motion-easing-emphasized-accelerate) both;
-  }
-
-  @keyframes m3-snackbar-in {
-    from {
-      opacity: 0;
-      transform: translateY(100%);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes m3-snackbar-out {
-    from {
-      opacity: 1;
-      transform: translateY(0);
-    }
-    to {
-      opacity: 0;
-      transform: translateY(100%);
-    }
-  }
-
-  /* List item appear: 300ms standardDecelerate, stagger 25ms first 8 items. */
-  .m3-list-item {
-    animation: m3-list-item-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-standard-decelerate) backwards;
-    animation-delay: calc(
-      var(--m3-list-index, 0) * var(--md-sys-motion-duration-short1) / 2
-    );
-  }
-
-  @keyframes m3-list-item-in {
-    from {
-      opacity: 0;
-      transform: translateY(0.5rem);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  .m3-reaction-pop {
-    animation: m3-reaction-pop var(--md-sys-motion-duration-short3)
-      var(--md-sys-motion-easing-emphasized);
-  }
-
-  @keyframes m3-reaction-pop {
-    0% {
-      transform: scale(1);
-    }
-    50% {
-      transform: scale(1.2);
-    }
-    100% {
-      transform: scale(1);
-    }
-  }
-
-  .m3-skeleton,
-  .skeleton {
-    background-color: var(--md-sys-color-surface-container-highest);
-    background-image: linear-gradient(
-      90deg,
-      transparent 0%,
-      color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent) 50%,
-      transparent 100%
-    );
-    background-size: 200% 100%;
-    border-radius: var(--md-sys-shape-corner-small);
-    animation: m3-shimmer var(--md-sys-motion-duration-extra-long1)
-      var(--md-sys-motion-easing-linear) infinite;
-  }
-
-  @keyframes m3-shimmer {
-    from {
-      background-position: 200% 0;
-    }
-    to {
-      background-position: -200% 0;
-    }
-  }
-
-  .m3-progress-bar {
-    transition: width var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-standard);
-  }
-
-  .m3-loading-dot {
-    animation: m3-loading-pulse var(--md-sys-motion-duration-extra-long4)
-      var(--md-sys-motion-easing-linear) infinite;
-  }
-
-  @keyframes m3-loading-pulse {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.25;
-    }
-  }
-
   .skip-link {
     position: fixed;
     top: 0.75rem;
     left: 0.75rem;
     z-index: 100;
     transform: translateY(-200%);
-    background: var(--md-sys-color-inverse-surface);
-    color: var(--md-sys-color-inverse-on-surface);
+    background: var(--color-ink);
+    color: var(--color-paper);
     padding: 0.625rem 0.875rem;
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
     font-weight: 500;
-    border-radius: var(--md-sys-shape-corner-small);
-    transition: transform var(--md-sys-motion-duration-short4)
-      var(--md-sys-motion-easing-emphasized-decelerate);
+    border-radius: var(--radius-control);
   }
 
   .skip-link:focus {
@@ -787,7 +455,7 @@
     height: 100dvh;
     min-height: 100dvh;
     overflow: hidden;
-    background: var(--md-sys-color-surface);
+    background: var(--color-paper);
   }
 
   .workspace-grid {
@@ -816,7 +484,7 @@
     bottom: 5rem;
     left: 1.6875rem;
     width: 1px;
-    background: var(--md-sys-color-outline-variant);
+    background: color-mix(in srgb, var(--color-spine-ink) 16%, transparent);
     pointer-events: none;
   }
 
@@ -833,211 +501,65 @@
     place-items: center;
     width: 1.5rem;
     height: 1.5rem;
-    background: var(--md-sys-color-surface-container);
+    background: var(--color-spine);
   }
 
   .message-body {
-    font-family: var(--md-sys-typescale-font-family);
-    font-size: var(--md-sys-typescale-body-large-size);
-    line-height: var(--md-sys-typescale-body-large-line-height);
-    letter-spacing: var(--md-sys-typescale-body-large-tracking);
+    font-family: var(--font-serif);
+    font-size: 1.0625rem;
+    line-height: 1.7;
+    letter-spacing: -0.006em;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
 
   .message-body a {
     text-decoration: underline;
-    text-decoration-color: currentColor;
+    text-decoration-color: var(--color-edge);
     text-underline-offset: 0.18em;
+  }
+
+  .message-body a:hover {
+    text-decoration-color: var(--color-signal);
   }
 
   .dialog-panel {
     margin: auto;
-    width: min(35rem, calc(100vw - 3rem));
-    max-height: min(44rem, calc(100dvh - 3rem));
+    width: min(30rem, calc(100vw - 2rem));
+    max-height: min(44rem, calc(100dvh - 2rem));
     overflow: auto;
-    background: var(--md-sys-color-surface-container-high);
-    color: var(--md-sys-color-on-surface);
-    border-radius: var(--md-sys-shape-corner-extra-large);
-    box-shadow: var(--md-sys-elevation-level3);
+    background: var(--color-paper-raised);
+    color: var(--color-ink);
+    border: 1px solid var(--color-edge);
+    border-radius: var(--radius-card);
     padding: 0;
   }
 
   dialog::backdrop {
-    background: color-mix(in srgb, var(--md-sys-color-scrim) 32%, transparent);
+    background: color-mix(in srgb, var(--color-backdrop) 62%, transparent);
   }
 
   .qr-frame {
-    background: var(--md-sys-color-surface-container-lowest);
+    background: var(--color-ink);
     padding: 0.75rem;
-    border: 1px solid var(--md-sys-color-outline-variant);
-    border-radius: var(--md-sys-shape-corner-small);
+    border: 1px solid var(--color-edge);
     line-height: 0;
   }
-}
 
-/* M3 chat bubbles: incoming surfaceContainerHigh, outgoing primaryContainer,
-   large 16 radius with a 4 tail corner. */
-.msg-group {
-  max-width: min(34rem, 82%);
-  margin-block: 0.5rem;
-  padding: 0.5rem 0.75rem 0.4rem;
-  border-radius: var(--md-sys-shape-corner-large);
-}
-
-.msg-group-in {
-  margin-right: auto;
-  background: var(--md-sys-color-surface-container-high);
-  color: var(--md-sys-color-on-surface);
-  border-bottom-left-radius: var(--md-sys-shape-corner-extra-small);
-}
-
-.msg-group-out {
-  margin-left: auto;
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  border-bottom-right-radius: var(--md-sys-shape-corner-extra-small);
-}
-
-.msg-group-in .msg-meta,
-.msg-group-in .msg-foot {
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.msg-group-out .msg-meta,
-.msg-group-out .msg-foot {
-  color: var(--md-sys-color-on-primary-container);
-}
-
-.msg-group .message-body {
-  color: inherit;
-}
-
-.msg-group-in .message-body a,
-.msg-group-in .msg-inline-link {
-  color: var(--md-sys-color-primary);
-}
-
-.msg-group-out .message-body a,
-.msg-group-out .msg-inline-link {
-  color: var(--md-sys-color-on-primary-container);
-  text-decoration: underline;
-}
-
-.msg-group-in .msg-sender {
-  color: var(--md-sys-color-primary);
-}
-
-.msg-group-out .msg-sender {
-  color: inherit;
-}
-
-.mention {
-  color: var(--md-sys-color-primary);
-  font-weight: 500;
-}
-
-.msg-group-in .mention {
-  color: var(--md-sys-color-primary);
-}
-
-.msg-group-out .mention {
-  color: var(--md-sys-color-on-primary-container);
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
-}
-
-.msg-group .msg-quote {
-  border-left: 2px solid currentColor;
-  color: inherit;
-}
-
-.msg-group .reaction-chip {
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface);
-  border-radius: var(--md-sys-shape-corner-full);
-}
-
-html[data-m3-scheme="dark"] .msg-group-in,
-html[data-m3-scheme="dark"] .msg-group-out {
-  box-shadow: none;
-}
-
-/* Reduced motion: collapse to instant or opacity-only short fades. */
-@media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
+  .skeleton {
+    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+    border-radius: 3px;
   }
+}
 
+@media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 1ms !important;
-    animation-delay: 0ms !important;
+    animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 1ms !important;
-    transition-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
-  }
-
-  .m3-ripple {
-    display: none !important;
-  }
-
-  .m3-page,
-  .m3-shared-axis-y,
-  .m3-dialog-scrim,
-  .m3-dialog-panel,
-  .m3-bottom-sheet,
-  .m3-menu,
-  .m3-search-view,
-  .m3-sheet-right,
-  .m3-snackbar,
-  .m3-list-item {
-    animation-name: m3-reduced-fade !important;
-    animation-duration: var(--md-sys-motion-duration-short2) !important;
-    animation-delay: 0ms !important;
-    animation-iteration-count: 1 !important;
-    animation-timing-function: var(--md-sys-motion-easing-linear) !important;
-  }
-
-  .m3-leaving {
-    animation-name: m3-reduced-fade-out !important;
-    animation-duration: var(--md-sys-motion-duration-short2) !important;
-    animation-delay: 0ms !important;
-    animation-iteration-count: 1 !important;
-    animation-timing-function: var(--md-sys-motion-easing-linear) !important;
-  }
-
-  .m3-reaction-pop,
-  .m3-skeleton,
-  .skeleton {
-    animation: none !important;
-  }
-
-  .m3-loading-dot {
-    animation: m3-loading-pulse
-      calc(var(--md-sys-motion-duration-extra-long4) * 2)
-      var(--md-sys-motion-easing-linear) infinite !important;
-  }
-
-  @keyframes m3-reduced-fade {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes m3-reduced-fade-out {
-    from {
-      opacity: 1;
-    }
-    to {
-      opacity: 0;
-    }
   }
 }
 
@@ -1052,6 +574,235 @@ html[data-m3-scheme="dark"] .msg-group-out {
 
   input:not([type="checkbox"]):not([type="radio"]),
   select {
-    min-height: 3rem;
+    min-height: 2.75rem;
   }
+}
+
+/* ------------------------------------------------------------------------ *
+ * Bubble layout for the appearance modes.
+ *
+ * The house look (ppipac) is the flat editorial column and is left alone. Every
+ * other mode groups a sender's run of messages into a bubble, aligned by
+ * direction. These rules are unlayered so they can override the Tailwind
+ * utilities already on the elements (a layered utility would win otherwise).
+ *
+ * Colours come from --color-bubble-* above, so a mode switch never needs a
+ * component change.
+ * ------------------------------------------------------------------------ */
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group {
+  max-width: min(34rem, 82%);
+  margin-block: 0.5rem;
+  padding: 0.5rem 0.75rem 0.4rem;
+  border-left: 0;
+  border-radius: 12px;
+  background: var(--color-bubble-in);
+  color: var(--color-bubble-in-ink);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in {
+  margin-right: auto;
+  background: var(--color-bubble-in);
+  color: var(--color-bubble-in-ink);
+  border-bottom-left-radius: 4px;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out {
+  margin-left: auto;
+  background: var(--color-bubble-out);
+  color: var(--color-bubble-out-ink);
+  border-bottom-right-radius: 4px;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-meta {
+  color: var(--color-bubble-in-soft);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-meta,
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-foot {
+  color: var(--color-bubble-out-soft);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .msg-foot {
+  color: var(--color-bubble-in-soft);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .message-body {
+  color: inherit;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .message-body a {
+  color: inherit;
+  text-decoration-color: currentColor;
+}
+
+/* Mentions stay legible on both bubble surfaces. */
+.mention {
+  color: var(--color-signal);
+  font-weight: 600;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .mention {
+  color: var(--color-bubble-out-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .mention {
+  color: var(--color-bubble-in-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+/* Desktop type: each client sets its own message size. */
+html[data-appearance="whatsapp"] .message-body {
+  font-size: 0.9rem;
+  line-height: 1.375;
+  letter-spacing: 0;
+}
+
+html[data-appearance="beeper"] .message-body {
+  font-size: 0.90625rem;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+html[data-appearance="instagram"] .message-body {
+  font-size: 0.9375rem;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+/* YORD sets its own type: Jost for body/interface and Unbounded for display. */
+html[data-appearance="yord"] {
+  --font-sans: var(--font-jost), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-jost), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-unbounded), var(--font-jost), ui-sans-serif, system-ui, sans-serif;
+  --font-ui: var(--font-jost);
+  --font-reading: var(--font-jost);
+  --font-reading-italic: var(--font-jost);
+}
+
+html[data-appearance="yord"] .message-body {
+  font-size: 0.90625rem;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+/* YORD bubbles are 16 px everywhere with no tail corner (mobile tailRadius 0). */
+html[data-appearance="yord"][data-appearance-scheme] .msg-group.msg-group {
+  border-radius: 16px;
+  padding: 0.5rem 0.75rem 0.4rem;
+}
+
+html[data-appearance="yord"][data-appearance-scheme] .msg-group.msg-group-in {
+  border-bottom-left-radius: 0;
+}
+
+html[data-appearance="yord"][data-appearance-scheme] .msg-group.msg-group-out {
+  border-bottom-right-radius: 0;
+}
+
+html[data-appearance="yord"] .dialog-panel {
+  border-radius: 16px;
+}
+
+html[data-appearance="yord"] .qr-frame {
+  border-radius: 0;
+}
+
+/* The YORD display face ships as Unbounded 700; align .font-display headings. */
+html[data-appearance="yord"] .font-display {
+  font-weight: 700;
+}
+
+/* Beeper extras: avatar shape, emoji-only bubbles and the chat wallpaper. */
+.avatar {
+  border-radius: 9999px;
+}
+
+html[data-avatar-shape="circle"] .avatar {
+  border-radius: 9999px;
+}
+
+html[data-avatar-shape="rounded"] .avatar {
+  border-radius: var(--radius-card);
+}
+
+html[data-avatar-shape="square"] .avatar {
+  border-radius: 0;
+}
+
+html[data-wallpaper="on"] .chat-wallpaper-surface {
+  background-image: var(--appearance-wallpaper, none);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+html[data-emoji-background="on"] .msg-group.msg-emoji-only {
+  background: transparent;
+  border-left-color: transparent;
+  color: var(--color-ink);
+}
+
+html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-meta,
+html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-foot {
+  color: var(--color-moss);
+}
+
+html[data-appearance="whatsapp"] .msg-group {
+  border-radius: 8px;
+}
+
+html[data-appearance="instagram"] .msg-group {
+  border-radius: 18px;
+  padding: 0.5rem 0.85rem 0.45rem;
+}
+
+html[data-appearance="instagram"] .msg-group-out {
+  border-bottom-right-radius: 6px;
+}
+
+html[data-appearance="instagram"] .msg-group-in {
+  border-bottom-left-radius: 6px;
+}
+
+/* Beeper Desktop runs a denser list. */
+html[data-appearance="beeper"] .chat-row {
+  padding-block: 0.5rem;
+}
+
+html[data-appearance="beeper"] .msg-group {
+  border-radius: 12px;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-inline-link {
+  color: inherit;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .msg-sender {
+  color: var(--color-bubble-in-ink);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-sender {
+  color: var(--color-bubble-out-ink);
+}
+
+html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-sender {
+  color: var(--color-ink);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote {
+  border-left-color: currentColor;
+  color: color-mix(in srgb, currentColor 82%, transparent);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote .font-medium {
+  color: inherit;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .reaction-chip {
+  border-color: color-mix(in srgb, currentColor 34%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 999px;
 }

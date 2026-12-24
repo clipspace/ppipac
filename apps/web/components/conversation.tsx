@@ -21,6 +21,7 @@ import {
   groupMessages,
 } from "@/lib/format";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
 import { isApiError, api } from "@/lib/api";
 import {
   groupedMediaForDisplay,
@@ -243,11 +244,11 @@ export function Conversation({
 
   if (!chatId) {
     return (
-      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center border-outline-variant bg-surface px-6 py-12 text-center md:border-r xl:border-r-0">
-        <p className="max-w-sm text-title-large leading-relaxed text-on-surface">
+      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center border-rule bg-paper px-6 py-12 text-center md:border-r xl:border-r-0">
+        <p className="max-w-sm font-serif text-xl leading-relaxed text-ink">
           Choose a conversation to read and reply.
         </p>
-        <p className="mt-3 max-w-sm text-body-medium text-on-surface-variant">
+        <p className="mt-3 max-w-sm text-sm leading-6 text-moss">
           Unread counts and source labels stay in the list. The reading column
           opens here.
         </p>
@@ -260,8 +261,8 @@ export function Conversation({
 
   if (chatsLoading && !chat) {
     return (
-      <section className="flex h-full min-h-0 flex-1 flex-col bg-surface" aria-busy="true">
-        <div className="h-16 shrink-0 border-b border-outline-variant" />
+      <section className="flex h-full min-h-0 flex-1 flex-col bg-paper" aria-busy="true">
+        <div className="h-16 shrink-0 border-b border-rule" />
         <div className="flex-1 space-y-5 px-5 py-8">
           <div className="skeleton h-3 w-24" />
           <div className="skeleton h-5 w-3/5" />
@@ -277,11 +278,11 @@ export function Conversation({
       const unreachable =
         isApiError(catalogError) && catalogError.kind === "server_unreachable";
       return (
-        <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-surface px-6 py-12 text-center">
-          <p className="text-headline-small text-on-surface">
+        <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-paper px-6 py-12 text-center">
+          <p className="text-xl font-semibold text-ink">
             {unreachable ? "The server cannot be reached" : "This conversation could not load"}
           </p>
-          <p className="mt-2 max-w-sm text-body-medium text-on-surface-variant">
+          <p className="mt-2 max-w-sm text-sm leading-6 text-moss">
             {unreachable
               ? "This conversation needs the chat list and its messages from the server. Check that ppipac is running, then try again."
               : catalogError.message}
@@ -294,15 +295,15 @@ export function Conversation({
       );
     }
     return (
-      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-surface px-6 py-12 text-center">
-        <p className="text-headline-small text-on-surface">Conversation not found</p>
-        <p className="mt-2 max-w-sm text-body-medium text-on-surface-variant">
+      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-paper px-6 py-12 text-center">
+        <p className="text-xl font-semibold text-ink">Conversation not found</p>
+        <p className="mt-2 max-w-sm text-sm leading-6 text-moss">
           It may have been removed, or it belongs to a different account. Go
           back to the list and choose another conversation.
         </p>
         <Link
           href="/app"
-          className="m3-state mt-5 inline-flex min-h-10 items-center rounded-full border border-outline px-6 text-label-large text-primary"
+          className="mt-5 inline-flex min-h-11 items-center rounded-control border border-edge px-3.5 text-sm font-medium text-ink hover:bg-paper-sunk"
         >
           Back to conversations
         </Link>
@@ -311,12 +312,12 @@ export function Conversation({
   }
 
   return (
-    <section className="m3-page flex h-full min-h-0 flex-1 flex-col bg-surface" aria-label="Conversation">
-      <header className="flex h-16 shrink-0 items-center gap-3 border-b border-outline-variant bg-surface px-3 sm:px-4">
+    <section className="flex h-full min-h-0 flex-1 flex-col bg-paper" aria-label="Conversation">
+      <header className="flex h-16 shrink-0 items-center gap-3 border-b border-rule px-3 sm:px-4">
         <button
           type="button"
           onClick={onBack}
-          className="grid h-12 w-12 shrink-0 place-items-center rounded-full text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface md:hidden"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink md:hidden"
           aria-label="Back to conversations"
         >
           <ChevronLeftIcon className="h-5 w-5" />
@@ -331,12 +332,12 @@ export function Conversation({
         />
 
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-title-large text-on-surface" title={chat.title}>
+          <h2 className="truncate text-md font-semibold text-ink" title={chat.title}>
             {chat.title}
           </h2>
-          <p className="truncate text-label-small text-on-surface-variant" aria-live="polite">
+          <p className="truncate text-2xs text-moss" aria-live="polite">
             {typing ? (
-              <span className="text-primary">typing…</span>
+              <span className="text-signal">typing…</span>
             ) : (
               <>
                 <SourceBadge source={source} className="mr-1.5 align-middle" />
@@ -352,7 +353,7 @@ export function Conversation({
           onClick={() => setSearchOpen((value) => !value)}
           aria-expanded={searchOpen}
           aria-label="Search this conversation"
-          className="grid h-12 w-12 place-items-center rounded-full text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
         >
           <SearchIcon className="h-4 w-4" />
         </button>
@@ -362,7 +363,7 @@ export function Conversation({
           onClick={onToggleDetails}
           aria-expanded={detailsOpen}
           aria-controls="conversation-details"
-          className="m3-state inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-label-large text-on-surface-variant hover:text-on-surface"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-control px-2.5 text-xs font-medium text-moss hover:bg-paper-sunk hover:text-ink"
         >
           <span className="hidden sm:inline">Details</span>
           <ChevronRightIcon className="h-4 w-4" />
@@ -370,9 +371,9 @@ export function Conversation({
       </header>
 
       {source === "local" ? (
-        <div className="shrink-0 border-b border-outline-variant bg-surface-container-low px-4 py-2 text-label-small text-on-surface-variant">
+        <div className="shrink-0 border-b border-rule bg-paper-sunk px-4 py-2 text-2xs leading-5 text-moss">
           <p>
-            <span className="font-medium text-on-surface">Server-local room.</span>{" "}
+            <span className="font-semibold text-ink">Server-local room.</span>{" "}
             Messages here never leave this server. Every account on this
             instance can read them.
           </p>
@@ -380,17 +381,17 @@ export function Conversation({
       ) : null}
 
       {searchOpen ? (
-        <div className="shrink-0 border-b border-outline-variant bg-surface-container-low px-3 py-2 sm:px-4">
+        <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-2 sm:px-4">
           <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2">
-            <SearchIcon className="h-4 w-4 shrink-0 text-on-surface-variant" />
+            <SearchIcon className="h-4 w-4 shrink-0 text-moss" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search loaded messages"
               aria-label="Search loaded messages"
-              className="min-h-12 w-full rounded-xs border-0 bg-transparent text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
+              className="min-h-9 w-full border-0 bg-transparent text-sm text-ink placeholder:text-moss/80 focus-visible:outline-none"
             />
-            <span className="shrink-0 text-label-small text-on-surface-variant">
+            <span className="shrink-0 text-2xs text-moss">
               {normalizedQuery
                 ? `${visibleMessages.length} ${visibleMessages.length === 1 ? "match" : "matches"}`
                 : "Loaded messages only"}
@@ -401,7 +402,7 @@ export function Conversation({
                 setQuery("");
                 setSearchOpen(false);
               }}
-              className="min-h-10 shrink-0 rounded-full px-3 text-label-large text-primary max-md:min-h-12"
+              className="min-h-9 shrink-0 rounded-control px-2 text-2xs text-moss hover:bg-paper hover:text-ink"
             >
               Close
             </button>
@@ -415,7 +416,7 @@ export function Conversation({
         aria-live={loading ? "off" : "polite"}
         aria-relevant="additions"
         aria-label={`Messages with ${chat.title}`}
-        className="min-h-0 flex-1 overflow-y-auto bg-surface px-4 py-4 sm:px-6"
+        className="chat-wallpaper-surface min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
       >
         <div className="mx-auto w-full max-w-[72ch]">
           {loading ? (
@@ -433,10 +434,10 @@ export function Conversation({
             </div>
           ) : error ? (
             <div className="py-8">
-              <p className="text-title-small text-on-surface">
+              <p className="text-sm font-medium text-ink">
                 This conversation could not load.
               </p>
-              <p className="mt-1 text-body-small text-on-surface-variant">{error.message}</p>
+              <p className="mt-1 text-xs leading-5 text-moss">{error.message}</p>
               <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
                 <RetryIcon className="h-4 w-4" />
                 Try again
@@ -456,19 +457,19 @@ export function Conversation({
                   </Button>
                 </div>
               ) : messages.length > 0 ? (
-                <p className="mb-5 text-center text-label-small text-on-surface-variant">
+                <p className="mb-5 text-center text-2xs text-moss">
                   Beginning of the archived conversation
                 </p>
               ) : null}
 
               {messages.length === 0 && !hasMore ? (
                 <div className="py-10 text-center">
-                  <p className="text-title-large text-on-surface">
+                  <p className="font-serif text-lg text-ink">
                     {source === "local"
                       ? "The ppipac lobby is quiet."
                       : "No messages yet."}
                   </p>
-                  <p className="mt-2 text-body-medium text-on-surface-variant">
+                  <p className="mt-2 text-sm text-moss">
                     {source === "local"
                       ? "Write the first message below. Every account on this instance can read it, and it never leaves this server."
                       : `Write the first message below. Replies from ${SOURCE_LABELS[source]} appear here when the bridge is connected.`}
@@ -478,8 +479,8 @@ export function Conversation({
 
               {normalizedQuery && visibleMessages.length === 0 ? (
                 <div className="py-8 text-center">
-                  <p className="text-title-small text-on-surface">No loaded messages match.</p>
-                  <p className="mt-1 text-body-small text-on-surface-variant">
+                  <p className="text-sm font-medium text-ink">No loaded messages match.</p>
+                  <p className="mt-1 text-xs leading-5 text-moss">
                     Search covers the messages loaded in this conversation. Load older
                     messages, then search again.
                   </p>
@@ -489,9 +490,9 @@ export function Conversation({
               {visibleDays.map((day) => (
                 <div key={day.key}>
                   <div className="my-5 flex items-center gap-3">
-                    <span className="h-px flex-1 bg-outline-variant" aria-hidden="true" />
-                    <span className="text-label-medium text-on-surface-variant">{day.label}</span>
-                    <span className="h-px flex-1 bg-outline-variant" aria-hidden="true" />
+                    <span className="h-px flex-1 bg-rule" aria-hidden="true" />
+                    <span className="text-2xs font-medium text-moss">{day.label}</span>
+                    <span className="h-px flex-1 bg-rule" aria-hidden="true" />
                   </div>
 
                   {day.groups.map((group) => {
@@ -504,6 +505,11 @@ export function Conversation({
                     const firstMessage =
                       groupMessages[0] ?? groupMessages[lastIndex]!;
                     const sender = senderName(firstMessage, chat);
+                    const emojiOnlyGroup =
+                      groupMessages.length > 0 &&
+                      groupMessages.every((message) =>
+                        isPlainEmojiOnlyMessage(message),
+                      );
                     const showSenderAvatar =
                       !outgoing &&
                       (chat.kind === "group" || chat.kind === "channel") &&
@@ -511,11 +517,13 @@ export function Conversation({
                     return (
                       <div
                         key={group.key}
-                        className={`msg-group ${
-                          outgoing ? "msg-group-out" : "msg-group-in"
-                        }`}
+                        className={`${
+                          outgoing
+                            ? "msg-group msg-group-out my-2 border-l-2 border-edge bg-wash px-3 py-1.5"
+                            : "msg-group msg-group-in my-2 px-0.5 py-1.5"
+                        }${emojiOnlyGroup ? " msg-emoji-only" : ""}`}
                       >
-                        <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-label-small">
+                        <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
                           {showSenderAvatar ? (
                             <Avatar
                               name={sender}
@@ -526,7 +534,7 @@ export function Conversation({
                               className="self-center"
                             />
                           ) : null}
-                          <span className="msg-sender text-title-small">
+                          <span className="msg-sender font-medium text-ink">
                             {sender}
                           </span>
                           <time dateTime={group.timestamp}>

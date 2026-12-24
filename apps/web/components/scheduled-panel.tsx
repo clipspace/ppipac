@@ -102,21 +102,21 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
     const canManage =
       item.status === "pending" || item.status === "blocked_locked";
     return (
-      <li key={item.id} className="border-b border-outline-variant px-1 py-3">
+      <li key={item.id} className="border-b border-rule/70 px-1 py-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="truncate text-label-large text-on-surface">
+            <p className="truncate text-xs font-medium text-ink">
               {item.text ?? "Attachment"}
             </p>
-            <p className="mt-0.5 text-label-small text-on-surface-variant">
+            <p className="mt-0.5 text-2xs text-moss">
               {formatDueTime(item.send_at)} · {relativeDueTime(item.send_at)} ·{" "}
               {STATUS_COPY[item.status]}
             </p>
             {item.last_error ? (
-              <p className="mt-0.5 text-label-small text-error">{item.last_error}</p>
+              <p className="mt-0.5 text-2xs text-danger">{item.last_error}</p>
             ) : null}
           </div>
-          <span className="shrink-0 text-label-small text-on-surface-variant">
+          <span className="shrink-0 text-2xs text-moss">
             {item.status === "blocked_locked" ? "Locked" : ""}
           </span>
         </div>
@@ -216,25 +216,25 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
       description="Messages queued on the server, plus your reminders. Nothing here is sent while the vault is locked."
       width="md"
     >
-      <div className="flex flex-wrap items-center gap-2 border-b border-outline-variant pb-2">
+      <div className="flex items-center gap-4 border-b border-rule">
         {(["scheduled", "reminders"] as const).map((value) => (
           <button
             key={value}
             type="button"
             onClick={() => setTab(value)}
             aria-pressed={tab === value}
-            className={`m3-state min-h-8 rounded-sm border px-3 text-label-large capitalize max-md:min-h-12 ${
+            className={`-mb-px min-h-9 border-b-2 px-0.5 text-xs font-medium capitalize ${
               tab === value
-                ? "border-transparent bg-secondary-container text-on-secondary-container"
-                : "border-outline bg-surface text-on-surface-variant"
+                ? "border-ink text-ink"
+                : "border-transparent text-moss hover:text-ink"
             }`}
           >
             {value === "scheduled" ? "Scheduled" : "Reminders"}
             {value === "scheduled" && pending.length > 0 ? (
-              <span className="ml-1 text-label-medium">{pending.length}</span>
+              <span className="ml-1.5 text-signal">{pending.length}</span>
             ) : null}
             {value === "reminders" && openReminders.length > 0 ? (
-              <span className="ml-1 text-label-medium">{openReminders.length}</span>
+              <span className="ml-1.5 text-signal">{openReminders.length}</span>
             ) : null}
           </button>
         ))}
@@ -250,18 +250,18 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
       </div>
 
       {error ? (
-        <p role="alert" className="mt-2 rounded-md bg-error-container px-4 py-3 text-body-small text-on-error-container">
+        <p role="alert" className="mt-2 border-l-2 border-danger pl-2 text-2xs text-danger">
           {error}
         </p>
       ) : null}
 
       {loading ? (
-        <p className="py-6 text-center text-body-small text-on-surface-variant" aria-live="polite">
+        <p className="py-6 text-center text-xs text-moss" aria-live="polite">
           Loading…
         </p>
       ) : tab === "scheduled" ? (
         scheduled.length === 0 ? (
-          <p className="py-6 text-center text-body-small text-on-surface-variant">
+          <p className="py-6 text-center text-xs text-moss">
             Nothing scheduled. Use the clock next to Send to queue a message.
           </p>
         ) : (
@@ -269,7 +269,7 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
             <ul aria-label="Scheduled messages">{pending.map(renderScheduled)}</ul>
             {past.length > 0 ? (
               <details className="mt-2">
-                <summary className="cursor-pointer py-2 text-title-small text-on-surface-variant">
+                <summary className="cursor-pointer py-2 text-2xs font-semibold text-moss">
                   History ({past.length})
                 </summary>
                 <ul aria-label="Scheduled message history">
@@ -280,19 +280,19 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
           </div>
         )
       ) : reminders.length === 0 ? (
-        <p className="py-6 text-center text-body-small text-on-surface-variant">
+        <p className="py-6 text-center text-xs text-moss">
           No reminders. Use a message menu to add one.
         </p>
       ) : (
         <ul className="max-h-[60vh] overflow-y-auto" aria-label="Reminders">
           {reminders.map((reminder) => (
-            <li key={reminder.id} className="border-b border-outline-variant px-1 py-3">
+            <li key={reminder.id} className="border-b border-rule/70 px-1 py-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate text-label-large text-on-surface">
+                  <p className="truncate text-xs font-medium text-ink">
                     {reminder.note ?? "Message reminder"}
                   </p>
-                  <p className="mt-0.5 text-label-small text-on-surface-variant">
+                  <p className="mt-0.5 text-2xs text-moss">
                     {reminder.done_at
                       ? `Done ${formatDueTime(reminder.done_at)}`
                       : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}${reminder.fired_at ? " · Missed" : ""}`}

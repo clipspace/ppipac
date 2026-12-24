@@ -20,14 +20,14 @@ export function LanguageSwitcher({
   return (
     <label
       htmlFor={id}
-      className={`flex flex-wrap items-center gap-2 text-label-large text-on-surface-variant ${className}`}
+      className={`flex flex-wrap items-center gap-2 text-xs text-moss ${className}`}
     >
       <span>{t(labelKey)}</span>
       <select
         id={id}
         value={locale}
         onChange={(event) => setLocale(event.target.value as Locale)}
-        className="min-h-10 rounded-xs border border-outline bg-surface px-3 py-1.5 pr-8 text-body-medium text-on-surface focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
+        className="rounded-control border border-rule bg-paper py-1 pr-6 pl-2 text-xs text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
       >
         {locales.map((entry) => (
           <option key={entry.code} value={entry.code}>

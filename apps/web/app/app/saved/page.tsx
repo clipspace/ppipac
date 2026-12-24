@@ -105,22 +105,22 @@ function SavedBody() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="m3-page mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-10">
-        <header className="border-b border-outline-variant pb-5">
+      <div className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-10">
+        <header className="border-b border-rule pb-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h1 className="text-headline-medium text-on-surface">Saved</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-ink">Saved</h1>
             <Link
               href="/app"
-              className="m3-state inline-flex min-h-8 items-center rounded-full px-2 text-label-large text-primary underline underline-offset-4"
+              className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
             >
               Back to conversations
             </Link>
           </div>
-          <p className="mt-1 max-w-2xl text-body-medium text-on-surface-variant">
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-moss">
             Messages you keep for later, across every source. Saving is local to
             this ppipac server and never tells the other network.
           </p>
-          <p className="mt-2 text-body-small text-on-surface-variant" aria-live="polite">
+          <p className="mt-2 text-xs text-moss" aria-live="polite">
             {loading
               ? "Reading saved messages…"
               : `${messages.length} saved ${messages.length === 1 ? "message" : "messages"}`}
@@ -129,8 +129,8 @@ function SavedBody() {
 
         {error ? (
           <div className="py-10">
-            <p className="text-title-small text-on-surface">Saved messages could not load.</p>
-            <p className="mt-1 text-body-small text-on-surface-variant">{error}</p>
+            <p className="text-sm font-medium text-ink">Saved messages could not load.</p>
+            <p className="mt-1 text-xs leading-5 text-moss">{error}</p>
             <Button variant="secondary" size="sm" className="mt-3" onClick={() => void load()}>
               Try again
             </Button>
@@ -143,8 +143,8 @@ function SavedBody() {
           </div>
         ) : messages.length === 0 ? (
           <div className="py-12 text-center">
-            <p className="text-title-large text-on-surface">Nothing saved yet.</p>
-            <p className="mx-auto mt-2 max-w-md text-body-medium text-on-surface-variant">
+            <p className="font-serif text-lg text-ink">Nothing saved yet.</p>
+            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-moss">
               Open a conversation, use the message menu, and choose “Save message”.
               Saved items then appear here with a jump back to their conversation.
             </p>
@@ -154,7 +154,7 @@ function SavedBody() {
           </div>
         ) : (
           <>
-          <ul className="divide-y divide-outline-variant">
+          <ul className="divide-y divide-rule">
             {messages.map((message) => {
               const chat = chatById.get(message.chat_id);
               const source = chat ? chatSourceId(chat) : "whatsapp";
@@ -166,12 +166,12 @@ function SavedBody() {
                     <SourceBadge source={source} />
                     <Link
                       href={`/app/chat/${message.chat_id}`}
-                      className="m3-state min-h-8 max-w-full truncate rounded-full px-1 text-title-small text-primary underline underline-offset-4"
+                      className="min-h-8 max-w-full truncate text-sm font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
                     >
                       {label}
                     </Link>
                     <span
-                      className="text-label-small text-on-surface-variant"
+                      className="text-2xs text-moss"
                       title="Message time on the source network"
                     >
                       Sent {new Date(message.timestamp).toLocaleString()}
@@ -181,25 +181,25 @@ function SavedBody() {
                       onClick={() => void remove(message)}
                       disabled={removingId === message.id}
                       aria-label="Remove from saved"
-                      className="ml-auto inline-flex min-h-10 items-center gap-1 rounded-full px-3 text-label-large text-primary disabled:opacity-38"
+                      className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-2xs text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-60"
                     >
-                      <StarIcon className="h-3.5 w-3.5 text-primary" />
+                      <StarIcon className="h-3.5 w-3.5 text-signal" />
                       {removingId === message.id ? "Removing…" : "Saved"}
                     </button>
                   </div>
-                  <p className="mt-2 whitespace-pre-wrap break-words text-body-medium text-on-surface">
+                  <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-ink">
                     {message.deleted
                       ? "Deleted message — content is retained privately on your server."
                       : messageSnippet(message) || "Attachment"}
                   </p>
                   {message.media && !message.deleted ? (
-                    <p className="mt-1 text-label-small text-on-surface-variant">
+                    <p className="mt-1 text-2xs text-moss">
                       {message.media.kind} attachment
                       {message.media.view_once ? " · view once (archived)" : ""}
                     </p>
                   ) : null}
                   {beta.poll ? (
-                    <p className="mt-1 text-label-small text-on-surface-variant">
+                    <p className="mt-1 text-2xs text-moss">
                       Poll · {beta.poll.question}
                     </p>
                   ) : null}

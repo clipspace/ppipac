@@ -50,40 +50,38 @@ export function NotificationLevelPicker({
             onClick={() => onSelect(option)}
             className={
               compact
-                ? `m3-state flex min-h-12 w-full items-center gap-3 rounded-xs px-3 text-left text-body-large disabled:opacity-38 ${
-                    active
-                      ? "bg-secondary-container text-on-secondary-container"
-                      : "text-on-surface"
+                ? `flex min-h-9 w-full items-center gap-2 px-2.5 text-left text-xs hover:bg-paper-sunk disabled:opacity-50 ${
+                    active ? "font-semibold text-ink" : "text-moss"
                   }`
-                : `m3-state flex w-full items-start gap-3 rounded-md border px-4 py-3 text-left transition-colors disabled:opacity-38 ${
+                : `flex w-full items-start gap-2.5 rounded-control border px-3 py-2 text-left transition-colors disabled:opacity-50 ${
                     active
-                      ? "border-transparent bg-secondary-container text-on-secondary-container"
-                      : "border-outline-variant bg-surface text-on-surface"
+                      ? "border-signal bg-paper-raised"
+                      : "border-rule bg-paper hover:border-edge"
                   }`
             }
           >
             <span
               className={`mt-0.5 grid shrink-0 place-items-center ${
-                compact ? "h-5 w-5" : "h-8 w-8 rounded-full border border-current"
-              } ${active ? (compact ? "text-primary" : "text-on-secondary-container") : "text-on-surface-variant"}`}
+                compact ? "h-5 w-5" : "h-7 w-7 rounded-full border border-rule"
+              } ${active ? "text-signal" : "text-moss"}`}
               aria-hidden="true"
             >
               {option === "none" ? (
-                <BellOffIcon className="h-4 w-4" />
+                <BellOffIcon className="h-3.5 w-3.5" />
               ) : (
-                <BellIcon className="h-4 w-4" />
+                <BellIcon className="h-3.5 w-3.5" />
               )}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-title-small text-current">{label}</span>
+              <span className="block text-xs font-medium text-ink">{label}</span>
               {!compact ? (
-                <span className="mt-0.5 block text-body-small text-current">
+                <span className="mt-0.5 block text-2xs leading-5 text-moss">
                   {hint}
                 </span>
               ) : null}
             </span>
             {active ? (
-              <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-current" />
+              <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-signal" />
             ) : null}
           </button>
         );

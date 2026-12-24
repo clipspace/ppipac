@@ -1,11 +1,49 @@
 import type { Metadata, Viewport } from "next";
+import {
+  Bricolage_Grotesque,
+  Instrument_Sans,
+  Jost,
+  Unbounded,
+} from "next/font/google";
 
-import { M3ThemeProvider } from "@/components/m3-theme-provider";
+import { AppearanceProvider } from "@/components/appearance-provider";
 import { Providers } from "@/components/providers";
+import { appearanceBootScript } from "@/lib/appearance";
 import { I18nProvider } from "@/lib/i18n/provider";
-import { META_THEME_COLOR, schemeBootScript } from "@/lib/m3";
 
 import "./globals.css";
+
+/* The same pair as the ClipSpace showcase: Bricolage Grotesque for display,
+   Instrument Sans for the interface and the reading column. globals.css maps
+   these onto --font-ui / --font-reading so existing components are untouched. */
+const bricolage = Bricolage_Grotesque({
+  variable: "--font-bricolage",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+const instrument = Instrument_Sans({
+  variable: "--font-body",
+  subsets: ["latin"],
+  style: ["normal", "italic"],
+  display: "swap",
+});
+
+/* YORD's type pair: Jost for body/interface, Unbounded for display. The
+   variables are only used by html[data-appearance="yord"] in globals.css. */
+const jost = Jost({
+  variable: "--font-jost",
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  display: "swap",
+});
+
+const unbounded = Unbounded({
+  variable: "--font-unbounded",
+  subsets: ["latin"],
+  weight: ["700"],
+  display: "swap",
+});
 
 function metadataBase(): URL {
   const candidate =
@@ -72,7 +110,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: META_THEME_COLOR.light,
+  themeColor: "#0b0b0b",
 };
 
 export default function RootLayout({
@@ -81,32 +119,26 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      data-m3-scheme="light"
+      data-appearance="yord"
+      data-appearance-scheme="dark"
       suppressHydrationWarning
+      className={`${instrument.variable} ${bricolage.variable} ${jost.variable} ${unbounded.variable}`}
     >
-      <head>
-        {/* Pre-paint scheme boot: reads only ppipac.m3.scheme, deletes legacy
-            appearance keys, sets data-m3-scheme before the first paint. */}
+      <body className="min-h-dvh bg-paper font-sans text-ink antialiased">
+        {/* Runs before the rest of the body is painted, so the stored
+            appearance is already on <html> and there is no flash of the house
+            theme. Keep in sync with lib/appearance.ts. */}
         <script
-          id="m3-scheme-boot"
-          dangerouslySetInnerHTML={{ __html: schemeBootScript() }}
+          id="appearance-boot"
+          dangerouslySetInnerHTML={{ __html: appearanceBootScript() }}
         />
-        <link
-          rel="preload"
-          href="/fonts/roboto/roboto-latin.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
-      </head>
-      <body className="min-h-dvh bg-surface font-sans text-on-surface antialiased">
         <a className="skip-link" href="#main">
           Skip to content
         </a>
         <I18nProvider>
-          <M3ThemeProvider>
+          <AppearanceProvider>
             <Providers>{children}</Providers>
-          </M3ThemeProvider>
+          </AppearanceProvider>
         </I18nProvider>
       </body>
     </html>

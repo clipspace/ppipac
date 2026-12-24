@@ -54,14 +54,18 @@ function ContactAvatar({ contact }: { contact: DirectoryContact }) {
         loading="lazy"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="h-10 w-10 shrink-0 rounded-full border border-outline-variant bg-surface-container-high object-cover"
+        className="h-10 w-10 shrink-0 rounded-full border border-rule bg-paper-sunk object-cover"
       />
     );
   }
+  const key =
+    contact.remote_id ?? contact.user_id ?? contact.username ?? contact.title;
+  const hue = [...key].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 360;
   return (
     <span
       aria-hidden="true"
-      className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-secondary-container text-label-large text-on-secondary-container"
+      className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-xs font-semibold text-paper"
+      style={{ backgroundColor: `hsl(${hue} 32% 36%)` }}
     >
       {initials(contact.title)}
     </span>
@@ -256,32 +260,32 @@ export function NewChatDialog({
               void startDirectory(contact, keyName);
             }
           }}
-          className="m3-state flex min-h-14 w-full items-center gap-4 rounded-md px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-38"
+          className="flex min-h-14 w-full items-center gap-3 px-1 py-2 text-left hover:bg-paper-sunk disabled:cursor-not-allowed disabled:opacity-60"
         >
           <ContactAvatar contact={contact} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-title-medium text-on-surface">
+            <span className="block truncate text-sm font-medium text-ink">
               {contact.title}
             </span>
-            <span className="block truncate text-body-small text-on-surface-variant">
+            <span className="block truncate text-2xs text-moss">
               {includeSource
                 ? `${SOURCE_LABELS[contact.source]} · ${subtitle}`
                 : subtitle}
             </span>
             {action === "existing_only" ? (
-              <span className="mt-0.5 block text-body-small text-on-surface-variant">
+              <span className="mt-0.5 block text-2xs text-moss">
                 {t("newChat.existingOnly", {
                   source: SOURCE_LABELS[contact.source],
                 })}
               </span>
             ) : null}
             {rowErrorText(keyName) ? (
-              <span className="mt-0.5 block text-body-small text-error" role="alert">
+              <span className="mt-0.5 block text-2xs text-danger" role="alert">
                 {rowErrorText(keyName)}
               </span>
             ) : null}
           </span>
-          <span className="shrink-0 text-label-large text-primary">
+          <span className="shrink-0 text-2xs font-medium text-moss">
             {busyKey === keyName ? t("newChat.searching") : actionLabel(action)}
           </span>
         </button>
@@ -303,7 +307,7 @@ export function NewChatDialog({
     >
       <div className="space-y-4">
         <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-on-surface-variant" />
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-moss" />
           <input
             autoFocus
             type="search"
@@ -315,7 +319,7 @@ export function NewChatDialog({
             placeholder={t("newChat.placeholder")}
             aria-label={t("newChat.placeholder")}
             maxLength={NEW_CHAT_QUERY_MAX_LENGTH}
-            className="block min-h-14 w-full rounded-full border border-transparent bg-surface-container-high py-3 pr-4 pl-12 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
+            className="block w-full rounded-control border border-rule bg-paper py-2 pr-2.5 pl-8 text-sm text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
           />
         </div>
 
@@ -334,10 +338,10 @@ export function NewChatDialog({
         ) : null}
 
         {errorKey && !loading ? (
-          <div className="rounded-md border border-error bg-error-container px-4 py-3 text-body-small text-on-error-container">
+          <div className="rounded-control border border-danger/40 px-3 py-2 text-xs text-danger">
             <p>{t(errorKey)}</p>
             <Button
-              variant="text"
+              variant="quiet"
               size="sm"
               className="mt-1 -ml-2"
               onClick={() => setReload((value) => value + 1)}
@@ -348,43 +352,43 @@ export function NewChatDialog({
         ) : null}
 
         {response?.partial ? (
-          <p className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3 text-body-small text-on-surface-variant">
+          <p className="rounded-control border border-rule bg-paper px-3 py-2 text-2xs text-moss">
             {t("newChat.partial")}
           </p>
         ) : null}
 
         {response && trimmedQuery !== "" ? (
-          <p className="text-title-small text-primary uppercase">
+          <p className="text-2xs font-semibold tracking-wide text-moss uppercase">
             {t("newChat.resultsFor", { query: trimmedQuery })}
           </p>
         ) : null}
 
         {smsE164 && smsKey ? (
-          <ul className="border-t border-outline-variant">
+          <ul className="border-t border-rule">
             <li>
               <button
                 type="button"
                 disabled={busyKey !== null}
                 onClick={() => void startSms(smsE164, smsKey)}
-                className="m3-state flex min-h-14 w-full items-center gap-4 rounded-md px-3 py-2 text-left disabled:opacity-38"
+                className="flex min-h-14 w-full items-center gap-3 px-1 py-2 text-left hover:bg-paper-sunk disabled:opacity-60"
               >
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-surface-container-highest text-label-medium text-on-surface-variant">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-rule text-2xs font-semibold text-moss">
                   SMS
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-title-medium text-on-surface">
+                  <span className="block truncate text-sm font-medium text-ink">
                     {t("newChat.smsRowTitle", { phone: formatPhone(smsE164) })}
                   </span>
-                  <span className="block text-body-small text-on-surface-variant">
+                  <span className="block text-2xs text-moss">
                     {t("newChat.smsRowSubtitle")}
                   </span>
                   {rowErrorText(smsKey) ? (
-                    <span className="mt-0.5 block text-body-small text-error" role="alert">
+                    <span className="mt-0.5 block text-2xs text-danger" role="alert">
                       {rowErrorText(smsKey)}
                     </span>
                   ) : null}
                 </span>
-                <span className="shrink-0 text-label-large text-primary">
+                <span className="shrink-0 text-2xs font-medium text-moss">
                   {t("newChat.actionCreate")}
                 </span>
               </button>
@@ -395,10 +399,10 @@ export function NewChatDialog({
         {response && trimmedQuery === "" ? (
           response.contacts.length > 0 ? (
             <section>
-              <p className="pb-1 text-title-small text-primary uppercase">
+              <p className="pb-1 text-2xs font-semibold tracking-wide text-moss uppercase">
                 {t("newChat.recent")}
               </p>
-              <ul className="border-t border-outline-variant">
+              <ul className="border-t border-rule">
                 {response.contacts.map((contact, index) => (
                   <DirectoryRow
                     key={`recent:${directoryContactKey(contact)}:${index}`}
@@ -411,10 +415,10 @@ export function NewChatDialog({
             </section>
           ) : (
             <div className="py-4 text-center">
-              <p className="text-title-small text-on-surface">
+              <p className="text-sm font-medium text-ink">
                 {t("newChat.emptyTitle")}
               </p>
-              <p className="mt-1 text-body-small text-on-surface-variant">
+              <p className="mt-1 text-xs leading-5 text-moss">
                 {t("newChat.emptyBody")}
               </p>
             </div>
@@ -424,10 +428,10 @@ export function NewChatDialog({
         {response && trimmedQuery !== ""
           ? sections.map((section) => (
               <section key={section.source}>
-                <p className="flex items-center gap-2 pb-1 text-title-small text-primary uppercase">
+                <p className="flex items-center gap-2 pb-1 text-2xs font-semibold tracking-wide text-moss uppercase">
                   {SOURCE_LABELS[section.source]}
                 </p>
-                <ul className="border-t border-outline-variant">
+                <ul className="border-t border-rule">
                   {section.contacts.map((contact, index) => {
                     const keyName = `${directoryContactKey(contact)}:${index}`;
                     return (
@@ -446,34 +450,34 @@ export function NewChatDialog({
 
         {localUsername && localKey && trimmedQuery !== "" ? (
           <section>
-            <p className="pb-1 text-title-small text-primary uppercase">
+            <p className="pb-1 text-2xs font-semibold tracking-wide text-moss uppercase">
               {SOURCE_LABELS.local}
             </p>
-            <ul className="border-t border-outline-variant">
+            <ul className="border-t border-rule">
               <li>
                 <button
                   type="button"
                   disabled={busyKey !== null}
                   onClick={() => void startLocal(localUsername, localKey)}
-                  className="m3-state flex min-h-14 w-full items-center gap-4 rounded-md px-3 py-2 text-left disabled:opacity-38"
+                  className="flex min-h-14 w-full items-center gap-3 px-1 py-2 text-left hover:bg-paper-sunk disabled:opacity-60"
                 >
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary-container text-label-large text-on-primary-container">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-rule text-xs font-semibold text-moss">
                     {initials(localUsername)}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-title-medium text-on-surface">
+                    <span className="block truncate text-sm font-medium text-ink">
                       {t("newChat.ppipacRowTitle", { username: localUsername })}
                     </span>
-                    <span className="block text-body-small text-on-surface-variant">
+                    <span className="block text-2xs text-moss">
                       {t("newChat.ppipacRowSubtitle")}
                     </span>
                     {rowErrorText(localKey) ? (
-                      <span className="mt-0.5 block text-body-small text-error" role="alert">
+                      <span className="mt-0.5 block text-2xs text-danger" role="alert">
                         {rowErrorText(localKey)}
                       </span>
                     ) : null}
                   </span>
-                  <span className="shrink-0 text-label-large text-primary">
+                  <span className="shrink-0 text-2xs font-medium text-moss">
                     {t("newChat.actionCreate")}
                   </span>
                 </button>
@@ -484,17 +488,17 @@ export function NewChatDialog({
 
         {response && trimmedQuery !== "" && !hasContent ? (
           <div className="py-4 text-center">
-            <p className="text-title-small text-on-surface">
+            <p className="text-sm font-medium text-ink">
               {t("newChat.noResultsTitle")}
             </p>
-            <p className="mt-1 text-body-small text-on-surface-variant">
+            <p className="mt-1 text-xs leading-5 text-moss">
               {t("newChat.noResultsBody", { query: trimmedQuery })}
             </p>
           </div>
         ) : null}
 
-        <section className="border-t border-outline-variant pt-3">
-          <p className="pb-1 text-title-small text-primary uppercase">
+        <section className="border-t border-rule pt-3">
+          <p className="pb-1 text-2xs font-semibold tracking-wide text-moss uppercase">
             {t("newChat.quickActions")}
           </p>
           <div className="mb-1">
@@ -527,7 +531,7 @@ export function NewChatDialog({
                   placeholder="+420 777 123 456"
                   aria-label={t("newChat.smsQuickAction")}
                   maxLength={32}
-                  className="block min-h-12 min-w-0 flex-1 rounded-xs border border-outline bg-surface px-3 py-2 text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
+                  className="block min-w-0 flex-1 rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
                 />
                 <Button
                   type="submit"
@@ -541,13 +545,14 @@ export function NewChatDialog({
               <button
                 type="button"
                 onClick={() => setSmsOpen(true)}
-                className="m3-state flex min-h-12 w-full items-center gap-3 rounded-full border border-outline bg-surface px-4 text-left text-label-large text-primary">
-                <CheckIcon className="h-4 w-4" />
+                className="flex min-h-10 w-full items-center gap-2 rounded-control border border-dashed border-rule px-2.5 text-left text-xs text-moss hover:border-edge hover:text-ink"
+              >
+                <CheckIcon className="h-3.5 w-3.5" />
                 {t("newChat.smsQuickAction")}
               </button>
             )}
             {smsFormError || rowErrorText("sms-form") ? (
-              <p role="alert" className="mt-1 text-label-small text-error">
+              <p role="alert" className="mt-1 text-2xs text-danger">
                 {t(smsFormError ?? rowError?.messageKey ?? "newChat.errGeneric")}
               </p>
             ) : null}
@@ -569,7 +574,7 @@ export function NewChatDialog({
                 placeholder={t("chat.directPlaceholder")}
                 aria-label={t("chat.directPlaceholder")}
                 maxLength={64}
-                className="block min-h-12 min-w-0 flex-1 rounded-xs border border-outline bg-surface px-3 py-2 text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
+                className="block min-w-0 flex-1 rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
               />
               <Button
                 type="submit"
@@ -583,9 +588,9 @@ export function NewChatDialog({
             <button
               type="button"
               onClick={() => setLocalOpen(true)}
-              className="m3-state flex min-h-12 w-full items-center gap-3 rounded-full border border-outline bg-surface px-4 text-left text-label-large text-primary"
+              className="flex min-h-10 w-full items-center gap-2 rounded-control border border-dashed border-rule px-2.5 text-left text-xs text-moss hover:border-edge hover:text-ink"
             >
-              <CheckIcon className="h-4 w-4" />
+              <CheckIcon className="h-3.5 w-3.5" />
               {t("newChat.ppipacQuickAction")}
             </button>
           )}
