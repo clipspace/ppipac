@@ -40,20 +40,20 @@ export default async function LegalDocumentPage({
   const source = await readLegalDoc(doc);
 
   return (
-    <main id="main" tabIndex={-1} className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-12">
+    <main id="main" tabIndex={-1} className="m3-page mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-12">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <Link
           href="/legal"
-          className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+          className="m3-state rounded-full px-1 text-label-large text-primary underline underline-offset-4"
         >
           ← All documents
         </Link>
-        <p className="text-2xs text-moss">{doc.file}</p>
+        <p className="text-label-small text-on-surface-variant">{doc.file}</p>
       </div>
 
-      <div className="mt-5 border-l-2 border-signal bg-wash px-4 py-3 text-xs leading-5 text-moss">
+      <div className="mt-5 rounded-md bg-tertiary-container px-4 py-3 text-body-medium text-on-tertiary-container">
         <p>
-          <span className="font-semibold text-ink">Template, not legal advice.</span>{" "}
+          <span className="font-medium text-on-tertiary-container">Template, not legal advice.</span>{" "}
           The operator of this instance must replace the placeholders, delete
           what does not apply, and verify that the text matches the deployment.
           ppipac is not certified for HIPAA, medical, financial, or any other
@@ -65,7 +65,7 @@ export default async function LegalDocumentPage({
         <LegalMarkdown source={source} />
       </article>
 
-      <div className="mt-10 border-t border-rule pt-5">
+      <div className="mt-10 border-t border-outline-variant pt-5">
         <LegalLinks />
       </div>
     </main>

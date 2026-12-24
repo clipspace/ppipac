@@ -60,7 +60,7 @@ function LoginForm() {
             {t("auth.newHere")}{" "}
             <Link
               href="/register"
-              className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
+              className="text-primary underline underline-offset-4"
             >
               {t("auth.createAccount")}
             </Link>
@@ -99,7 +99,7 @@ function LoginForm() {
         </Field>
 
         {error ? (
-          <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+          <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
             {error}
           </p>
         ) : null}

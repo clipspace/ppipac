@@ -23,7 +23,7 @@ export function ConnectionGlyph({ status }: { status: AccountStatus }) {
     <svg
       viewBox="0 0 12 12"
       className={`h-3 w-3 ${
-        node === "error" ? "text-danger" : "text-current"
+        node === "error" ? "text-error" : "text-current"
       }`}
       aria-hidden="true"
       focusable="false"
@@ -78,11 +78,11 @@ export function ConnectionState({
   className?: string;
 }) {
   return (
-    <span className={`inline-flex items-center gap-1.5 text-2xs text-moss ${className}`}>
+    <span className={`inline-flex items-center gap-1.5 text-label-small text-on-surface-variant ${className}`}>
       <ConnectionGlyph status={status} />
       <span>{accountStatusLabel(status)}</span>
       {mock ? (
-        <span className="border border-signal px-1 text-2xs text-signal">
+        <span className="rounded-sm border border-outline-variant px-2 py-0.5 text-label-small text-on-surface-variant">
           Mock
         </span>
       ) : null}

@@ -171,9 +171,9 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   if (status === "gone") {
     if (!isViewOnce) {
       return (
-        <div className="border border-rule bg-paper px-3 py-3">
-          <p className="text-xs text-ink">This media is no longer available.</p>
-          <p className="mt-1 text-2xs leading-5 text-moss">
+        <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
+          <p className="text-body-small text-on-surface">This media is no longer available.</p>
+          <p className="mt-1 text-label-small text-on-surface-variant">
             The server returned 410 Gone. The message remains in the history, but
             the file cannot be downloaded.
           </p>
@@ -181,9 +181,9 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       );
     }
     return (
-      <div className="border border-rule bg-paper px-3 py-3">
-        <p className="text-xs text-ink">This view-once media has already been opened.</p>
-        <p className="mt-1 text-2xs leading-5 text-moss">
+      <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
+        <p className="text-body-small text-on-surface">This view-once media has already been opened.</p>
+        <p className="mt-1 text-label-small text-on-surface-variant">
           It is archived on the server. Reveal it to keep it in this history.
         </p>
         {!revealed ? (
@@ -209,7 +209,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (status === "locked") {
     return (
-      <div className="border border-rule bg-paper px-3 py-3 text-xs text-moss">
+      <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3 text-body-small text-on-surface-variant">
         Vault locked. Unlock to view this media.
       </div>
     );
@@ -217,12 +217,12 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (isViewOnce && !opened && !revealed && !message.viewed_at && !archivedCopy) {
     return (
-      <div className="border border-rule bg-paper px-3 py-4">
-        <p className="flex items-center gap-2 text-xs font-medium text-ink">
+      <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
+        <p className="flex items-center gap-2 text-label-large text-on-surface">
           <EyeIcon className="h-4 w-4" />
           View once · {media.kind}
         </p>
-        <p className="mt-1 text-2xs leading-5 text-moss">
+        <p className="mt-1 text-label-small text-on-surface-variant">
           Opening records the view. The media is then served once; after that it
           becomes an archived copy you can reveal.
         </p>
@@ -241,9 +241,9 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (isViewOnce && !opened && !revealed && !archivedCopy) {
     return (
-      <div className="border border-rule bg-paper px-3 py-3">
-        <p className="text-xs text-ink">Opened once.</p>
-        <p className="mt-1 text-2xs leading-5 text-moss">
+      <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
+        <p className="text-body-small text-on-surface">Opened once.</p>
+        <p className="mt-1 text-label-small text-on-surface-variant">
           The one-time copy is consumed. You can reveal the archived copy from
           your server.
         </p>
@@ -273,7 +273,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   ) {
     return (
       <div
-        className="skeleton w-full border border-rule"
+        className="skeleton w-full border border-outline-variant"
         style={{
           aspectRatio:
             media.width && media.height
@@ -288,7 +288,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (status === "error") {
     return (
-      <div className="border border-rule bg-paper px-3 py-3 text-xs text-moss">
+      <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3 text-body-small text-on-surface-variant">
         {error ?? "This media could not be loaded."}
       </div>
     );
@@ -296,15 +296,15 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (media.kind === "document") {
     return (
-      <div className="flex items-center gap-3 border border-rule bg-paper px-3 py-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center border border-rule text-ink">
+      <div className="flex items-center gap-3 rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-secondary-container text-on-secondary-container">
           <FileIcon className="h-5 w-5" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm text-ink" title={media.file_name ?? undefined}>
+          <p className="truncate text-body-medium text-on-surface" title={media.file_name ?? undefined}>
             {media.file_name ?? "Document"}
           </p>
-          <p className="text-2xs text-moss">
+          <p className="text-label-small text-on-surface-variant">
             {formatBytes(media.size_bytes)}
             {dimensions ? ` · ${dimensions}` : ""}
           </p>
@@ -313,7 +313,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
           <a
             href={url}
             download={media.file_name ?? undefined}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-edge px-2.5 text-xs font-medium text-ink hover:bg-paper-sunk"
+            className="m3-state inline-flex min-h-10 items-center gap-1.5 rounded-full border border-outline px-4 text-label-large text-primary"
           >
             <DownloadIcon className="h-4 w-4" />
             Download
@@ -330,7 +330,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (!url) {
     return (
-      <div className="border border-rule bg-paper px-3 py-3 text-xs text-moss">
+      <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3 text-body-small text-on-surface-variant">
         Media is not available.
       </div>
     );
@@ -348,11 +348,11 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
             src={url}
             alt={description}
             loading="lazy"
-            className="block max-h-[28rem] w-auto max-w-full border border-rule bg-paper-sunk object-contain"
+            className="block max-h-[28rem] w-auto max-w-full rounded-md border border-outline-variant bg-surface-container-low object-contain"
             style={aspect ? { aspectRatio: aspect } : undefined}
           />
           {media.file_name ? (
-            <figcaption className="mt-1 text-2xs text-moss">
+            <figcaption className="mt-1 text-label-small text-on-surface-variant">
               {media.file_name}
               {dimensions ? ` · ${dimensions}` : ""}
             </figcaption>
@@ -371,16 +371,16 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       );
     case "video":
       return (
-        <div className="max-w-full border border-rule">
+        <div className="max-w-full overflow-hidden rounded-md border border-outline-variant">
           <video
             src={url}
             controls
             preload="metadata"
-            className="block max-h-[28rem] w-full bg-black"
+            className="block max-h-[28rem] w-full bg-scrim"
             style={aspect ? { aspectRatio: aspect } : undefined}
             aria-label={description}
           />
-          <p className="flex items-center gap-2 border-t border-rule bg-paper px-2 py-1 text-2xs text-moss">
+          <p className="flex items-center gap-2 border-t border-outline-variant bg-surface px-2 py-1 text-label-small text-on-surface-variant">
             <PlayIcon className="h-3 w-3" />
             {media.file_name ?? "Video"}
             {media.duration_ms ? ` · ${formatDuration(media.duration_ms)}` : ""}
@@ -406,7 +406,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
     }
     default:
       return (
-        <a href={url} download={media.file_name ?? undefined} className="text-sm underline">
+        <a href={url} download={media.file_name ?? undefined} className="text-body-medium text-primary underline">
           Download {media.file_name ?? "media"}
         </a>
       );
@@ -463,8 +463,8 @@ function VoicePlayer({
   }
 
   return (
-    <div className="border border-rule bg-paper px-3 py-2">
-      <div className="flex items-center gap-2 text-2xs text-moss">
+    <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-2">
+      <div className="flex items-center gap-2 text-label-small text-on-surface-variant">
         <span className="inline-flex items-center gap-1">
           <ImageIcon className="h-3.5 w-3.5" />
           Voice message
@@ -498,7 +498,7 @@ function VoicePlayer({
         <button
           type="button"
           onClick={toggle}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-edge text-ink hover:bg-paper-sunk max-md:h-11 max-md:w-11"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary text-on-primary max-md:h-12 max-md:w-12"
           aria-label={playing ? "Pause voice message" : "Play voice message"}
         >
           {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
@@ -510,7 +510,7 @@ function VoicePlayer({
               <span
                 key={index}
                 className={`w-full ${
-                  index / bars.length <= progress ? "bg-ink" : "bg-rule"
+                  index / bars.length <= progress ? "bg-primary" : "bg-outline-variant"
                 }`}
                 style={{ height: `${height}%` }}
               />
@@ -533,7 +533,7 @@ function VoicePlayer({
         <button
           type="button"
           onClick={cycleSpeed}
-          className="min-h-8 shrink-0 rounded-control border border-rule px-1.5 text-2xs tabular-nums text-moss hover:border-edge hover:text-ink max-md:min-h-11"
+          className="min-h-10 shrink-0 rounded-full border border-outline px-3 text-label-medium tabular-nums text-on-surface-variant hover:text-on-surface max-md:min-h-12"
           aria-label={`Playback speed ${speed} times. Change speed.`}
         >
           {speed}x
@@ -541,7 +541,7 @@ function VoicePlayer({
         <a
           href={url}
           download={fileName ?? "voice-message"}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12"
           aria-label="Download voice message"
         >
           <DownloadIcon className="h-4 w-4" />
@@ -549,17 +549,17 @@ function VoicePlayer({
       </div>
 
       {transcript ? (
-        <div className="mt-1.5 border-t border-rule pt-1.5">
+        <div className="mt-1.5 border-t border-outline-variant pt-1.5">
           <button
             type="button"
             onClick={() => setTranscriptOpen((value) => !value)}
             aria-expanded={transcriptOpen}
-            className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+            className="text-label-large text-primary underline underline-offset-4"
           >
             {transcriptOpen ? "Hide transcript" : "Show transcript"}
           </button>
           {transcriptOpen ? (
-            <p className="mt-1 text-xs leading-5 text-ink">{transcript}</p>
+            <p className="mt-1 text-body-small text-on-surface">{transcript}</p>
           ) : null}
         </div>
       ) : null}
@@ -585,8 +585,8 @@ function RevealConfirm({
   onCancel: () => void;
 }) {
   return (
-    <div className="mt-3 border-t border-rule pt-3">
-      <p className="text-2xs leading-5 text-moss">
+    <div className="mt-3 border-t border-outline-variant pt-3">
+      <p className="text-label-small text-on-surface-variant">
         Reveal archived media? This was meant to be viewed once. Revealing keeps
         it in your history and is recorded by the server.
       </p>

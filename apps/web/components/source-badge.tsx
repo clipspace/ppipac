@@ -11,7 +11,7 @@ export function SourceBadge({ source, className = "" }: SourceBadgeProps) {
   const local = source === "local";
   return (
     <span
-      className={`inline-flex items-center gap-1 border border-rule px-1.5 py-0.5 text-2xs leading-4 font-medium text-moss ${className}`}
+      className={`inline-flex min-h-6 items-center gap-1 rounded-sm border border-outline px-2 py-0.5 text-label-medium text-on-surface-variant ${className}`}
       title={
         local
           ? "Source: ppipac (server-local)"

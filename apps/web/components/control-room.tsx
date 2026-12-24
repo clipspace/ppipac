@@ -81,7 +81,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
           <MobileBar onOpenStatus={() => setStatusOpen(true)} />
 
           {!online ? (
-            <div className="flex shrink-0 items-center gap-2 border-b border-rule bg-paper-sunk px-4 py-2 text-xs text-ink">
+            <div className="flex shrink-0 items-center gap-2 border-b border-outline-variant bg-tertiary-container px-4 py-2.5 text-body-small text-on-tertiary-container">
               <WifiOffIcon className="h-4 w-4 shrink-0" />
               <span>
                 You are offline. New messages and media will fail until the

@@ -460,21 +460,21 @@ function RulesBody() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-10">
-        <header className="border-b border-rule pb-5">
+      <div className="m3-page mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-10">
+        <header className="border-b border-outline-variant pb-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-ink">
-              <RulesIcon className="h-5 w-5 text-moss" />
+            <h1 className="flex items-center gap-2 text-headline-medium text-on-surface">
+              <RulesIcon className="h-6 w-6 text-on-surface-variant" />
               Rules
             </h1>
             <Link
               href="/app"
-              className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+              className="m3-state inline-flex min-h-8 items-center rounded-full px-2 text-label-large text-primary underline underline-offset-4"
             >
               Back to conversations
             </Link>
           </div>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-moss">
+          <p className="mt-1 max-w-2xl text-body-medium text-on-surface-variant">
             Rules run on the server when a message arrives, including history
             imports and messages you send. They never leave this instance except
             through an explicit signed webhook.
@@ -483,8 +483,8 @@ function RulesBody() {
 
         {error ? (
           <div className="py-10">
-            <p className="text-sm font-medium text-ink">Rules could not load.</p>
-            <p className="mt-1 text-xs leading-5 text-moss">{error}</p>
+            <p className="text-title-small text-on-surface">Rules could not load.</p>
+            <p className="mt-1 text-body-small text-on-surface-variant">{error}</p>
             <Button variant="secondary" size="sm" className="mt-3" onClick={() => void load()}>
               Try again
             </Button>
@@ -498,7 +498,7 @@ function RulesBody() {
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3 py-5">
-              <p className="text-xs text-moss" aria-live="polite">
+              <p className="text-body-small text-on-surface-variant" aria-live="polite">
                 {rules.length === 0
                   ? "No rules yet."
                   : `${rules.length} ${rules.length === 1 ? "rule" : "rules"} · evaluated top to bottom`}
@@ -517,25 +517,25 @@ function RulesBody() {
             </div>
 
             {rules.length === 0 ? (
-              <div className="rounded-panel border border-rule bg-paper-raised px-5 py-8 text-center">
-                <p className="font-serif text-lg text-ink">Nothing automated yet.</p>
-                <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-moss">
+              <div className="rounded-md border border-outline-variant bg-surface-container-low px-6 py-8 text-center shadow-[var(--md-sys-elevation-level1)]">
+                <p className="text-title-large text-on-surface">Nothing automated yet.</p>
+                <p className="mx-auto mt-2 max-w-md text-body-medium text-on-surface-variant">
                   Start with a label: every message from a source that contains a
                   word gets tagged, and the chat shows it in the list.
                 </p>
               </div>
             ) : (
-              <ul className="divide-y divide-rule">
+              <ul className="divide-y divide-outline-variant">
                 {rules.map((rule, index) => (
                   <li key={rule.id} className="py-4">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-2xs text-moss">#{index + 1}</span>
-                      <span className="text-sm font-semibold text-ink">{rule.name}</span>
+                      <span className="text-label-small text-on-surface-variant">#{index + 1}</span>
+                      <span className="text-title-small text-on-surface">{rule.name}</span>
                       <span
-                        className={`rounded-pill border px-2 py-0.5 text-2xs ${
+                        className={`rounded-sm border px-2 py-1 text-label-medium ${
                           rule.enabled
-                            ? "border-signal text-signal"
-                            : "border-edge text-moss"
+                            ? "border-transparent bg-secondary-container text-on-secondary-container"
+                            : "border-outline text-on-surface-variant"
                         }`}
                       >
                         {rule.enabled ? "Enabled" : "Paused"}
@@ -597,10 +597,10 @@ function RulesBody() {
                         </Button>
                       </div>
                     </div>
-                    <p className="mt-2 text-xs leading-5 text-moss">
+                    <p className="mt-2 text-body-small text-on-surface-variant">
                       When {describeGroup(rule.conditions)}
                     </p>
-                    <p className="mt-0.5 text-xs leading-5 text-moss">
+                    <p className="mt-0.5 text-body-small text-on-surface-variant">
                       Then{" "}
                       {rule.actions.actions
                         .map((action) =>
@@ -611,9 +611,9 @@ function RulesBody() {
                         .join(", ")}
                     </p>
                     {runs?.ruleId === rule.id ? (
-                      <div className="mt-3 rounded-control border border-rule bg-paper-sunk px-3 py-2">
+                      <div className="mt-3 rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
                         <div className="flex items-center justify-between">
-                          <p className="text-2xs font-semibold text-ink">
+                          <p className="text-title-small text-on-surface">
                             Recent activity
                           </p>
                           <Button
@@ -625,20 +625,20 @@ function RulesBody() {
                           </Button>
                         </div>
                         {runs.runs.length === 0 ? (
-                          <p className="mt-1 text-2xs text-moss">
+                          <p className="mt-1 text-label-small text-on-surface-variant">
                             No matched messages yet. Runs record only matches.
                           </p>
                         ) : (
-                          <ul className="mt-1 divide-y divide-rule">
+                          <ul className="mt-1 divide-y divide-outline-variant">
                             {runs.runs.map((run) => (
-                              <li key={run.id} className="py-1.5 text-2xs text-moss">
-                                <span className="text-ink">
+                              <li key={run.id} className="py-1.5 text-label-small text-on-surface-variant">
+                                <span className="text-on-surface">
                                   {new Date(run.at).toLocaleString()}
                                 </span>
                                 {" · "}
                                 {run.actions.join(", ") || "no actions"}
                                 {run.error ? (
-                                  <span className="ml-2 inline-flex items-center gap-1 text-danger">
+                                  <span className="ml-2 inline-flex items-center gap-1 text-error">
                                     <AlertIcon className="h-3 w-3" />
                                     {run.error}
                                   </span>
@@ -655,9 +655,9 @@ function RulesBody() {
             )}
 
             {builder ? (
-              <section className="mt-8 rounded-panel border border-rule bg-paper-raised px-5 py-6">
+              <section className="mt-8 rounded-md border border-outline-variant bg-surface-container-low px-6 py-6 shadow-[var(--md-sys-elevation-level1)]">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-md font-semibold text-ink">
+                  <h2 className="text-title-large text-on-surface">
                     {builder.id ? "Edit rule" : "New rule"}
                   </h2>
                   <Button
@@ -689,7 +689,7 @@ function RulesBody() {
                   </Field>
 
                   <div className="flex flex-wrap items-center gap-3">
-                    <label className="flex items-center gap-2 text-xs text-moss">
+                    <label className="flex items-center gap-2 text-body-small text-on-surface-variant">
                       <input
                         type="checkbox"
                         checked={builder.enabled}
@@ -699,10 +699,10 @@ function RulesBody() {
                       />
                       Enabled
                     </label>
-                    <label className="flex items-center gap-2 text-xs text-moss">
+                    <label className="flex items-center gap-2 text-body-small text-on-surface-variant">
                       Match
                       <select
-                        className="rounded-control border border-edge bg-paper px-2 py-1 text-xs text-ink"
+                        className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                         value={builder.mode}
                         onChange={(event) => {
                           setBuilder({
@@ -719,7 +719,7 @@ function RulesBody() {
                   </div>
 
                   <div>
-                    <p className="text-xs font-semibold text-ink">Conditions</p>
+                    <p className="text-title-small text-primary">Conditions</p>
                     <ul className="mt-2 space-y-2">
                       {builder.conditions.map((condition, index) => (
                         <li
@@ -728,7 +728,7 @@ function RulesBody() {
                         >
                           <select
                             aria-label="Condition field"
-                            className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                            className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                             value={condition.field}
                             onChange={(event) => {
                               const field = event.target.value as RuleField;
@@ -747,7 +747,7 @@ function RulesBody() {
                           </select>
                           <select
                             aria-label="Condition operator"
-                            className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                            className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                             value={condition.op}
                             onChange={(event) =>
                               updateCondition(index, {
@@ -764,7 +764,7 @@ function RulesBody() {
                           {fieldHasValue(condition.field) ? (
                             <select
                               aria-label="Condition value"
-                              className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                              className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                               value={condition.value}
                               onChange={(event) =>
                                 updateCondition(index, { value: event.target.value })
@@ -776,7 +776,7 @@ function RulesBody() {
                           ) : (
                             <input
                               aria-label="Condition value"
-                              className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                              className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                               value={condition.value}
                               onChange={(event) =>
                                 updateCondition(index, { value: event.target.value })
@@ -829,14 +829,14 @@ function RulesBody() {
                   </div>
 
                   <div>
-                    <p className="text-xs font-semibold text-ink">Actions</p>
+                    <p className="text-title-small text-primary">Actions</p>
                     <ul className="mt-2 space-y-2">
                       {builder.actions.map((action, index) => (
-                        <li key={index} className="space-y-2 border-b border-rule pb-2">
+                        <li key={index} className="space-y-2 border-b border-outline-variant pb-2">
                           <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                             <select
                               aria-label="Action type"
-                              className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                              className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                               value={action.type}
                               onChange={(event) =>
                                 updateAction(index, {
@@ -855,7 +855,7 @@ function RulesBody() {
                             action.type === "supersede" ? (
                               <input
                                 aria-label="Action label"
-                                className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                                className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                                 value={action.label}
                                 maxLength={40}
                                 onChange={(event) =>
@@ -866,7 +866,7 @@ function RulesBody() {
                             ) : action.type === "forward" ? (
                               <select
                                 aria-label="Forward destination"
-                                className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                                className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                                 value={action.chat_id}
                                 onChange={(event) =>
                                   updateAction(index, { chat_id: event.target.value })
@@ -880,7 +880,7 @@ function RulesBody() {
                                 ))}
                               </select>
                             ) : (
-                              <span className="self-center text-2xs text-moss">
+                              <span className="self-center text-label-small text-on-surface-variant">
                                 Runs without extra options.
                               </span>
                             )}
@@ -905,7 +905,7 @@ function RulesBody() {
                             <div className="grid gap-2 sm:grid-cols-2">
                               <input
                                 aria-label="Webhook URL"
-                                className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                                className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                                 value={action.url}
                                 onChange={(event) =>
                                   updateAction(index, { url: event.target.value })
@@ -915,7 +915,7 @@ function RulesBody() {
                               <input
                                 aria-label="Webhook secret"
                                 type="password"
-                                className="rounded-control border border-edge bg-paper px-2 py-1.5 text-xs text-ink"
+                                className="min-h-10 rounded-xs border border-outline bg-surface px-2.5 py-1.5 text-body-medium text-on-surface"
                                 value={action.secret}
                                 onChange={(event) =>
                                   updateAction(index, { secret: event.target.value })
@@ -943,7 +943,7 @@ function RulesBody() {
                   </div>
 
                   {builderError ? (
-                    <p role="alert" className="text-xs leading-5 text-danger">
+                    <p role="alert" className="text-body-small text-error">
                       {builderError}
                     </p>
                   ) : null}
@@ -962,20 +962,20 @@ function RulesBody() {
                   </div>
 
                   {preview ? (
-                    <div className="rounded-control border border-rule bg-paper-sunk px-3 py-2">
-                      <p className="text-2xs font-semibold text-ink">
+                    <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-3">
+                      <p className="text-title-small text-on-surface">
                         {preview.matched} of {preview.sampled} recent messages match
                       </p>
                       {preview.samples.length === 0 ? (
-                        <p className="mt-1 text-2xs text-moss">
+                        <p className="mt-1 text-label-small text-on-surface-variant">
                           Nothing matched. Preview uses only the newest messages on
                           this server.
                         </p>
                       ) : (
-                        <ul className="mt-1 divide-y divide-rule">
+                        <ul className="mt-1 divide-y divide-outline-variant">
                           {preview.samples.map((sample) => (
-                            <li key={sample.message_id} className="py-1.5 text-2xs text-moss">
-                              <span className="text-ink">{sample.chat_title}</span>
+                            <li key={sample.message_id} className="py-1.5 text-label-small text-on-surface-variant">
+                              <span className="text-on-surface">{sample.chat_title}</span>
                               {" · "}
                               {sample.preview || "Attachment"}
                               {" · "}

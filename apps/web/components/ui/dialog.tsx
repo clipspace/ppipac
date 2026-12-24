@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { CloseIcon } from "@/components/ui/icons";
+import { M3_MOTION } from "@/lib/m3";
 
 interface ModalProps {
   open: boolean;
@@ -38,6 +39,24 @@ export function Modal({
   if (instanceRef.current === 0) instanceRef.current = ++modalSequence;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  // Keep the dialog mounted for the 200ms emphasized-accelerate exit.
+  const [rendered, setRendered] = useState(open);
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setLeaving(false);
+      return;
+    }
+    if (!rendered) return;
+    setLeaving(true);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setLeaving(false);
+    }, M3_MOTION.duration.short4);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
 
   useEffect(() => {
     if (!open) return;
@@ -89,13 +108,15 @@ export function Modal({
     };
   }, [open]);
 
-  if (!open || typeof document === "undefined") return null;
+  if ((!open && !rendered) || typeof document === "undefined") return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto bg-[color-mix(in_srgb,#0a120c_55%,transparent)] p-4"
+      className={`m3-dialog-scrim fixed inset-0 z-[60] grid place-items-center overflow-y-auto p-4 ${
+        leaving ? "m3-leaving" : ""
+      }`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && open) onClose();
       }}
     >
       <div
@@ -105,17 +126,17 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`my-auto w-full rounded-card border border-edge bg-paper-raised ${
-          width === "md" ? "max-w-xl" : "max-w-md"
-        }`}
+        className={`m3-dialog-panel my-auto w-full ${
+          leaving ? "m3-leaving" : ""
+        } ${width === "md" ? "max-w-[42rem]" : "max-w-[35rem]"}`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-rule px-5 py-4">
+        <div className="flex items-start justify-between gap-4 px-6 pt-6">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-lg font-semibold tracking-tight">
+            <h2 id={titleId} className="text-headline-small text-on-surface">
               {title}
             </h2>
             {description ? (
-              <p id={descriptionId} className="mt-1 text-sm text-moss">
+              <p id={descriptionId} className="mt-2 text-body-medium text-on-surface-variant">
                 {description}
               </p>
             ) : null}
@@ -123,18 +144,20 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="-mr-2 -mt-1 grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+            className="-mt-1 -mr-2 grid h-10 w-10 shrink-0 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12"
             aria-label="Close"
           >
-            <CloseIcon className="h-4 w-4" />
+            <CloseIcon className="h-5 w-5" />
           </button>
         </div>
-        <div className="px-5 py-5">{children}</div>
+        <div className="px-6 py-4 text-body-medium text-on-surface">{children}</div>
         {footer ? (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-rule px-5 py-4">
+          <div className="flex flex-wrap items-center justify-end gap-2 px-6 pb-6 pt-2">
             {footer}
           </div>
-        ) : null}
+        ) : (
+          <div className="pb-2" />
+        )}
       </div>
     </div>,
     document.body,

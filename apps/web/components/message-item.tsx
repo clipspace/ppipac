@@ -34,7 +34,9 @@ import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
 import { canRetryMessage } from "@/lib/send-resilience";
 import { sendErrorTranslationKey } from "@/lib/send-error";
+import { M3_MOTION } from "@/lib/m3";
 import { usePreferences } from "@/lib/use-preferences";
+import { usePresence } from "@/lib/use-presence";
 
 interface MessageItemProps {
   message: Message;
@@ -104,6 +106,7 @@ export function MessageItem({
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuPresence = usePresence(menuOpen, M3_MOTION.duration.short2);
   const [remindOpen, setRemindOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [revealConfirmOpen, setRevealConfirmOpen] = useState(false);
@@ -132,13 +135,13 @@ export function MessageItem({
 
   if (message.kind === "system") {
     return (
-      <li className="my-3 flex items-center gap-3 text-center text-2xs text-moss">
-        <span className="h-px flex-1 bg-rule" aria-hidden="true" />
+      <li className="my-3 flex items-center gap-3 text-center text-label-small text-on-surface-variant">
+        <span className="h-px flex-1 bg-outline-variant" aria-hidden="true" />
         <span className="max-w-[48ch]">
           {message.text ?? "System notice"}
-          <span className="ml-2 text-moss/80">{formatTime(message.timestamp)}</span>
+          <span className="ml-2 text-on-surface-variant">{formatTime(message.timestamp)}</span>
         </span>
-        <span className="h-px flex-1 bg-rule" aria-hidden="true" />
+        <span className="h-px flex-1 bg-outline-variant" aria-hidden="true" />
       </li>
     );
   }
@@ -230,13 +233,13 @@ export function MessageItem({
       data-message-id={message.id}
       className={`group/message relative scroll-mt-24 py-1 ${
         highlighted
-          ? "-mx-2 rounded-control bg-signal/10 px-2 ring-1 ring-signal/40 transition-colors"
+          ? "-mx-2 rounded-md bg-secondary-container px-2 ring-2 ring-primary transition-colors"
           : ""
       }`}
     >
       {message.reply_to ? (
-        <div className="msg-quote mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
-          <span className="font-medium text-ink">
+        <div className="msg-quote mb-1 pl-2.5 text-label-small leading-5">
+          <span className="font-medium text-on-surface">
             {replyMessage
               ? replyMessage.direction === "outgoing"
                 ? "You"
@@ -255,9 +258,9 @@ export function MessageItem({
       ) : null}
 
       {hidden ? (
-        <div className="border-l-2 border-rule py-1 pl-3">
-          <p className="text-sm text-moss">Message deleted</p>
-          <p className="mt-0.5 text-2xs leading-5 text-moss">
+        <div className="rounded-md bg-surface-container-low px-4 py-3">
+          <p className="text-body-small text-on-surface-variant">Message deleted</p>
+          <p className="mt-0.5 text-label-small text-on-surface-variant">
             {message.deleted_reason === "deleted_for_everyone"
               ? "Deleted for everyone. A copy stays on your server."
               : "Hidden here. A copy stays on your server."}
@@ -301,7 +304,7 @@ export function MessageItem({
           ) : null}
 
           {!poll && (message.kind as string) === "poll" ? (
-            <p className="my-1 border-l-2 border-rule pl-2.5 text-sm text-moss">
+            <p className="my-1 border-l-2 border-outline-variant pl-2.5 text-body-medium text-on-surface-variant">
               Poll details are not available in this message payload.
             </p>
           ) : null}
@@ -354,14 +357,14 @@ export function MessageItem({
             );
             const canToggle =
               Boolean(onReact) && capabilities.reactions && !message.deleted;
-            const className = `reaction-chip inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
-              mine ? "border-edge bg-paper-sunk" : "border-rule bg-paper"
-            }${canToggle ? " hover:border-edge hover:bg-paper-sunk" : ""}`;
+            const className = `reaction-chip m3-reaction-pop inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-label-medium ${
+              canToggle ? "m3-state" : ""
+            }${mine ? " ring-1 ring-current" : ""}`;
             const label = `${count} ${count === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`;
             const content = (
               <>
                 <span aria-hidden="true">{emoji}</span>
-                <span className="text-2xs text-moss">{count}</span>
+                <span className="text-label-small">{count}</span>
                 <span className="sr-only">
                   {label}
                   {mine ? ". Press to remove your reaction." : ""}
@@ -399,9 +402,9 @@ export function MessageItem({
         </div>
       ) : null}
 
-      <div className="msg-foot mt-1 flex min-h-6 items-center gap-2 text-2xs text-moss">
+      <div className="msg-foot mt-1 flex min-h-6 items-center gap-2 text-label-small">
         {message.deleted && !hidden ? (
-          <span className="text-danger">Deleted · revealed</span>
+          <span className="text-error">Deleted · revealed</span>
         ) : null}
         {message.edited_at ? <span>Edited</span> : null}
         {message.raw_metadata &&
@@ -415,7 +418,7 @@ export function MessageItem({
 
         {outgoing && showDelivery ? (
           failed ? (
-            <span className="inline-flex items-center gap-1 text-danger">
+            <span className="inline-flex items-center gap-1 text-error">
               <AlertIcon className="h-3 w-3" />
               {STATUS_COPY.failed}
             </span>
@@ -438,7 +441,7 @@ export function MessageItem({
           <button
             type="button"
             onClick={() => onRetry(message)}
-            className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+            className="inline-flex min-h-6 items-center gap-1 text-error underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
           >
             <RetryIcon className="h-3 w-3" />
             Retry
@@ -446,14 +449,14 @@ export function MessageItem({
         ) : null}
 
         {captionPending ? (
-          <span className="inline-flex items-center gap-1 text-moss">
+          <span className="inline-flex items-center gap-1 text-on-surface-variant">
             Caption {STATUS_COPY.pending.toLowerCase()}
           </span>
         ) : null}
 
         {captionFailed ? (
           <>
-            <span className="inline-flex items-center gap-1 text-danger">
+            <span className="inline-flex items-center gap-1 text-error">
               <AlertIcon className="h-3 w-3" />
               Caption {STATUS_COPY.failed.toLowerCase()}
             </span>
@@ -461,7 +464,7 @@ export function MessageItem({
               <button
                 type="button"
                 onClick={() => caption && onRetry(caption)}
-                className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+                className="inline-flex min-h-6 items-center gap-1 text-error underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
               >
                 <RetryIcon className="h-3 w-3" />
                 {t("common.tryAgain")}
@@ -474,7 +477,7 @@ export function MessageItem({
           <button
             type="button"
             onClick={() => onOpenThread(message)}
-            className="msg-inline-link inline-flex min-h-6 items-center gap-1 text-ink underline decoration-rule underline-offset-2 hover:decoration-signal"
+            className="msg-inline-link inline-flex min-h-6 items-center gap-1 text-on-surface underline decoration-outline-variant underline-offset-2 hover:decoration-primary"
           >
             <ThreadIcon className="h-3.5 w-3.5" />
             {threadReplies} {threadReplies === 1 ? "reply" : "replies"}
@@ -490,7 +493,7 @@ export function MessageItem({
             <button
               type="button"
               onClick={() => setMenuOpen((value) => !value)}
-              className="grid h-7 w-7 place-items-center rounded-control text-moss opacity-0 transition-opacity hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
+              className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant opacity-0 transition-opacity hover:text-on-surface focus-visible:opacity-100 group-hover/message:opacity-100 max-md:h-12 max-md:w-12 max-md:opacity-100"
               aria-label="Message actions"
               aria-expanded={menuOpen}
               aria-haspopup="menu"
@@ -498,16 +501,18 @@ export function MessageItem({
               <MoreIcon className="h-4 w-4" />
             </button>
 
-            {menuOpen ? (
+            {menuPresence.mounted ? (
               <div
                 role="menu"
-                className="absolute right-0 top-full z-20 mt-1 w-48 border border-edge bg-paper-raised py-1 shadow-none"
+                className={`m3-menu absolute right-0 top-full z-20 mt-1 w-52 py-2 ${
+                  menuPresence.leaving ? "m3-leaving" : ""
+                }`}
               >
                 {canReply ? (
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-on-surface"
                     onClick={() => {
                       onReply(message);
                       setMenuOpen(false);
@@ -521,7 +526,7 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-on-surface"
                     onClick={() => {
                       onOpenThread(message);
                       setMenuOpen(false);
@@ -535,14 +540,14 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-on-surface"
                     onClick={() => {
                       setMenuOpen(false);
                       void onStar(message, !message.starred);
                     }}
                   >
                     <StarIcon
-                      className={`h-3.5 w-3.5${message.starred ? " text-signal" : ""}`}
+                      className={`h-3.5 w-3.5${message.starred ? " text-primary" : ""}`}
                     />
                     {message.starred ? "Remove from saved" : "Save message"}
                   </button>
@@ -552,7 +557,7 @@ export function MessageItem({
                     <button
                       type="button"
                       role="menuitem"
-                      className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                      className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-on-surface"
                       onClick={() => setRemindOpen((value) => !value)}
                       aria-expanded={remindOpen}
                     >
@@ -583,7 +588,7 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-on-surface"
                     onClick={copyText}
                   >
                     Copy text
@@ -593,7 +598,7 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-on-surface"
                     onClick={() => {
                       onEdit(message);
                       setMenuOpen(false);
@@ -607,7 +612,7 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-danger hover:bg-paper-sunk max-md:min-h-11"
+                    className="m3-state flex min-h-12 w-full items-center gap-3 px-3 text-left text-body-large text-error"
                     onClick={() => {
                       setDeleteOpen(true);
                       setMenuOpen(false);
@@ -624,17 +629,17 @@ export function MessageItem({
       </div>
 
       {error ? (
-        <p role="alert" className="mt-1 text-2xs text-danger">
+        <p role="alert" className="mt-1 text-label-small text-error">
           {error}
         </p>
       ) : null}
       {failed ? (
-        <p className="mt-0.5 text-2xs leading-5 text-danger">
+        <p className="mt-0.5 text-label-small text-error">
           {t(failedDetailKey ?? "message.sendError.generic")}
         </p>
       ) : null}
       {captionFailed ? (
-        <p className="mt-0.5 text-2xs leading-5 text-danger">
+        <p className="mt-0.5 text-label-small text-error">
           {t(captionDetailKey ?? "message.sendError.generic")}
         </p>
       ) : null}
@@ -660,12 +665,12 @@ export function MessageItem({
             type="button"
             onClick={() => void handleDelete(false)}
             disabled={deleting !== null}
-            className="w-full border border-edge px-3 py-3 text-left hover:bg-paper disabled:opacity-50"
+            className="m3-state w-full rounded-md border border-outline-variant bg-surface px-4 py-3 text-left disabled:opacity-38"
           >
-            <span className="block text-sm font-medium text-ink">
+            <span className="block text-title-small text-on-surface">
               {deleting === "me" ? "Deleting…" : "Delete for me"}
             </span>
-            <span className="mt-0.5 block text-xs leading-5 text-moss">
+            <span className="mt-0.5 block text-body-small text-on-surface-variant">
               Hides it in ppipac. A copy stays on your server.
             </span>
           </button>
@@ -675,14 +680,14 @@ export function MessageItem({
               type="button"
               onClick={() => void handleDelete(true)}
               disabled={deleting !== null}
-              className="w-full border border-danger/60 px-3 py-3 text-left hover:bg-[color-mix(in_srgb,var(--color-danger)_8%,transparent)] disabled:opacity-50"
+              className="m3-state w-full rounded-md border border-error bg-surface px-4 py-3 text-left disabled:opacity-38"
             >
-              <span className="block text-sm font-medium text-danger">
+              <span className="block text-title-small text-error">
                 {deleting === "everyone"
                   ? "Deleting for everyone…"
                   : "Delete for everyone"}
               </span>
-              <span className="mt-0.5 block text-xs leading-5 text-moss">
+              <span className="mt-0.5 block text-body-small text-on-surface-variant">
                 Also asks {SOURCE_LABELS[source]} to revoke it for other people. A
                 copy stays on your server.
               </span>
@@ -690,7 +695,7 @@ export function MessageItem({
           ) : null}
 
           {error ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p role="alert" className="text-body-small text-error">
               {error}
             </p>
           ) : null}

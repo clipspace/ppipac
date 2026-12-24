@@ -3,6 +3,7 @@
 import QRCode from "react-qr-code";
 import { useEffect, useMemo, useState } from "react";
 
+import { useM3Theme } from "@/components/m3-theme-provider";
 import { useRealtime } from "@/components/realtime-provider";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
@@ -10,6 +11,7 @@ import { Modal } from "@/components/ui/dialog";
 import { AlertIcon, RetryIcon } from "@/components/ui/icons";
 import { ApiError, api } from "@/lib/api";
 import { formatPhone } from "@/lib/format";
+import { M3_COLORS } from "@/lib/m3";
 
 interface WhatsAppPanelProps {
   open: boolean;
@@ -58,6 +60,8 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
     qr,
     clearQr,
   } = useRealtime();
+  const { resolvedScheme } = useM3Theme();
+  const qrColors = M3_COLORS[resolvedScheme];
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -143,31 +147,31 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
         width="md"
       >
         <div className="space-y-5">
-          <div className="flex items-center justify-between gap-4 border-b border-rule pb-4">
+          <div className="flex items-center justify-between gap-4 border-b border-outline-variant pb-4">
             <div>
-              <p className="text-sm font-medium text-ink">{statusLabel(state)}</p>
-              <p className="mt-0.5 text-xs text-moss">
+              <p className="text-title-small text-on-surface">{statusLabel(state)}</p>
+              <p className="mt-0.5 text-body-small text-on-surface-variant">
                 {connected && bridgeStatus?.phone_number
                   ? formatPhone(bridgeStatus.phone_number)
                   : "Baileys bridge · phase 1"}
               </p>
             </div>
             <span
-              className={`inline-flex items-center gap-1.5 border px-2 py-1 text-2xs ${
+              className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1 text-label-medium ${
                 state === "error"
-                  ? "border-danger text-danger"
+                  ? "border-error text-error"
                   : state === "connected"
-                    ? "border-edge text-ink"
-                    : "border-rule text-moss"
+                    ? "border-primary-container bg-primary-container text-on-primary-container"
+                    : "border-outline text-on-surface-variant"
               }`}
             >
               <span
                 aria-hidden="true"
-                className={`h-1.5 w-1.5 ${
+                className={`h-2 w-2 rounded-full ${
                   state === "connected"
-                    ? "bg-ink"
+                    ? "bg-primary"
                     : state === "error"
-                      ? "bg-danger"
+                      ? "bg-error"
                       : "border border-current"
                 }`}
               />
@@ -176,18 +180,18 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
           </div>
 
           {loading ? (
-            <p className="text-sm text-moss" aria-live="polite">
+            <p className="text-body-medium text-on-surface-variant" aria-live="polite">
               Reading bridge status…
             </p>
           ) : null}
 
           {unavailable ? (
-            <div className="border-l-2 border-signal pl-3">
-              <p className="flex items-center gap-2 text-sm font-medium text-ink">
+            <div className="rounded-md bg-tertiary-container px-4 py-3 text-on-tertiary-container">
+              <p className="flex items-center gap-2 text-title-small">
                 <AlertIcon className="h-4 w-4" />
                 The bridge is not reachable
               </p>
-              <p className="mt-1 text-sm leading-6 text-moss">
+              <p className="mt-1 text-body-medium">
                 Start the WhatsApp bridge service, then try again. ppipac can
                 still show stored conversations while it is down.
               </p>
@@ -206,7 +210,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
 
           {!unavailable && connected ? (
             <div className="space-y-4">
-              <p className="text-sm leading-6 text-moss">
+              <p className="text-body-medium text-on-surface-variant">
                 This server is linked to WhatsApp. New messages arrive in the
                 workspace while the vault is unlocked. If the vault locks, the
                 bridge stops and WhatsApp holds new messages until you unlock.
@@ -230,27 +234,27 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
                       <QRCode
                         value={qr.qr}
                         size={256}
-                        bgColor="#f2ede0"
-                        fgColor="#131f1a"
+                        bgColor={qrColors.surfaceContainerLowest}
+                        fgColor={qrColors.onSurface}
                         style={{ width: "100%", height: "auto" }}
                         aria-label="WhatsApp pairing QR code"
                       />
                     </div>
                   </div>
-                  <p className="text-center text-sm text-moss" aria-live="polite">
+                  <p className="text-center text-body-medium text-on-surface-variant" aria-live="polite">
                     Scan in WhatsApp under Linked devices. Code expires in{" "}
-                    <span className="tabular-nums text-ink">{countdown(expiresIn)}</span>.
+                    <span className="tabular-nums text-on-surface">{countdown(expiresIn)}</span>.
                   </p>
-                  <p className="text-center text-2xs leading-5 text-moss">
+                  <p className="text-center text-label-small text-on-surface-variant">
                     This code is a credential. Do not share a screenshot.
                   </p>
                 </div>
               ) : null}
 
               {qrExpired ? (
-                <div className="border border-rule bg-paper px-4 py-4 text-center">
-                  <p className="text-sm font-medium text-ink">The code expired</p>
-                  <p className="mt-1 text-xs leading-5 text-moss">
+                <div className="border border-outline-variant bg-surface px-4 py-4 text-center">
+                  <p className="text-title-small text-on-surface">The code expired</p>
+                  <p className="mt-1 text-body-small text-on-surface-variant">
                     Pairing codes are short-lived. Get a fresh code to continue.
                   </p>
                   <Button
@@ -267,7 +271,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
 
               {!qr && !starting ? (
                 <div className="space-y-3">
-                  <p className="text-sm leading-6 text-moss">
+                  <p className="text-body-medium text-on-surface-variant">
                     {state === "pairing"
                       ? "Pairing is open. Waiting for the bridge to send a QR code…"
                       : "Connect your WhatsApp account to bring conversations into ppipac. This server appears as a linked device."}
@@ -287,7 +291,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
               ) : null}
 
               {starting && !qr ? (
-                <p className="text-xs text-moss" aria-live="polite">
+                <p className="text-body-small text-on-surface-variant" aria-live="polite">
                   Asking the bridge for a pairing code…
                 </p>
               ) : null}
@@ -295,18 +299,18 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
           ) : null}
 
           {bridgeStatus?.last_error && state === "error" ? (
-            <p className="border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+            <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-small text-on-error-container">
               {bridgeStatus.last_error}
             </p>
           ) : null}
 
           {error ? (
-            <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+            <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
               {error}
             </p>
           ) : null}
 
-          <p className="border-t border-rule pt-4 text-2xs leading-5 text-moss">
+          <p className="border-t border-outline-variant pt-4 text-label-small text-on-surface-variant">
             WhatsApp is a transport you do not control. ppipac stores the
             messages on your server, but Meta still sees them as a linked
             device. Account bans are possible with unofficial clients.
@@ -322,7 +326,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
         confirmLabel="Unlink WhatsApp"
         onConfirm={unlink}
       >
-        <p className="text-sm leading-6 text-moss">
+        <p className="text-body-medium text-on-surface-variant">
           Existing conversations stay in your archive. New messages will not
           arrive until you pair again with a QR code. You can relink at any
           time.

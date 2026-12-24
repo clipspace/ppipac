@@ -25,23 +25,23 @@ function SourcesBody() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8 sm:py-10">
-        <header className="border-b border-rule pb-5">
+      <div className="m3-page mx-auto w-full max-w-4xl px-5 py-8 sm:px-8 sm:py-10">
+        <header className="border-b border-outline-variant pb-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight text-ink">Sources</h1>
+            <h1 className="text-headline-medium text-on-surface">Sources</h1>
             <Link
               href="/app"
-              className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+              className="m3-state inline-flex min-h-8 items-center rounded-full px-2 text-label-large text-primary underline underline-offset-4"
             >
               Back to conversations
             </Link>
           </div>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-moss">
+          <p className="mt-1 max-w-2xl text-body-medium text-on-surface-variant">
             Connect the networks you use. Each account is a separate line: its
             status, credentials, and limits stay visible. WhatsApp is one source
             here, not the whole product.
           </p>
-          <p className="mt-2 text-xs text-moss" aria-live="polite">
+          <p className="mt-2 text-body-small text-on-surface-variant" aria-live="polite">
             {loading ? "Reading accounts…" : connectionsSummary(accounts)}
           </p>
         </header>

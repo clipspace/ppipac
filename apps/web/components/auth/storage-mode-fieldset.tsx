@@ -24,22 +24,22 @@ export function StorageModeFieldset({
   const { t } = useI18n();
 
   return (
-    <div className="border-t border-rule pt-5">
-      <p className="text-sm leading-6 text-ink">{t("auth.storageQuestion")}</p>
-      <p className="mt-1 text-xs leading-5 text-moss">
+    <div className="border-t border-outline-variant pt-5">
+      <p className="text-body-large text-on-surface">{t("auth.storageQuestion")}</p>
+      <p className="mt-1 text-body-small text-on-surface-variant">
         {t("auth.storageExplain")}
       </p>
 
       <fieldset className="mt-4">
-        <legend className="text-xs font-semibold text-ink">
+        <legend className="text-title-small text-primary">
           {t("auth.storageHeading")}
         </legend>
         <div className="mt-2 space-y-2">
           <label
-            className={`flex cursor-pointer items-start gap-3 border px-3 py-3 transition-colors ${
+            className={`m3-state flex cursor-pointer items-start gap-3 rounded-md border px-4 py-3 transition-colors ${
               mode === "encrypted"
-                ? "border-ink bg-paper"
-                : "border-rule hover:bg-paper"
+                ? "border-transparent bg-secondary-container text-on-secondary-container"
+                : "border-outline-variant bg-surface text-on-surface"
             }`}
           >
             <input
@@ -48,23 +48,23 @@ export function StorageModeFieldset({
               value="encrypted"
               checked={mode === "encrypted"}
               onChange={() => onChange("encrypted")}
-              className="mt-1 h-4 w-4 accent-ink"
+              className="mt-1 h-4 w-4 accent-primary"
             />
             <span className="min-w-0">
-              <span className="block text-sm font-semibold text-ink">
+              <span className="block text-title-medium text-current">
                 {t("auth.storageEncryptedAtRest")}
               </span>
-              <span className="mt-0.5 block text-xs leading-5 text-moss">
+              <span className="mt-0.5 block text-body-medium text-current">
                 {t("auth.storageEncryptedHint")}
               </span>
             </span>
           </label>
 
           <label
-            className={`flex cursor-pointer items-start gap-3 border px-3 py-3 transition-colors ${
+            className={`m3-state flex cursor-pointer items-start gap-3 rounded-md border px-4 py-3 transition-colors ${
               mode === "plain"
-                ? "border-ink bg-paper"
-                : "border-rule hover:bg-paper"
+                ? "border-transparent bg-secondary-container text-on-secondary-container"
+                : "border-outline-variant bg-surface text-on-surface"
             }`}
           >
             <input
@@ -73,13 +73,13 @@ export function StorageModeFieldset({
               value="plain"
               checked={mode === "plain"}
               onChange={() => onChange("plain")}
-              className="mt-1 h-4 w-4 accent-ink"
+              className="mt-1 h-4 w-4 accent-primary"
             />
             <span className="min-w-0">
-              <span className="block text-sm font-semibold text-ink">
+              <span className="block text-title-medium text-current">
                 {t("auth.storagePlainOption")}
               </span>
-              <span className="mt-0.5 block text-xs leading-5 text-moss">
+              <span className="mt-0.5 block text-body-medium text-current">
                 {t("auth.storagePlainHint")}
               </span>
             </span>

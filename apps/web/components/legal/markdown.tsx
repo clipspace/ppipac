@@ -41,14 +41,14 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
         return (
           <code
             key={key}
-            className="rounded-[2px] bg-paper-sunk px-1 py-0.5 font-mono text-[0.8125rem] text-ink"
+            className="rounded-xs bg-surface-container-highest px-1 py-0.5 font-mono text-body-small text-on-surface"
           >
             {node.value}
           </code>
         );
       case "strong":
         return (
-          <strong key={key} className="font-semibold text-ink">
+          <strong key={key} className="font-medium text-on-surface">
             {renderInline(node.children, key)}
           </strong>
         );
@@ -64,7 +64,7 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="underline decoration-edge underline-offset-[0.18em] hover:decoration-signal"
+              className="text-primary underline underline-offset-[0.18em]"
             >
               {renderInline(node.children, key)}
             </a>
@@ -74,7 +74,7 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
           <Link
             key={key}
             href={href}
-            className="underline decoration-edge underline-offset-[0.18em] hover:decoration-signal"
+            className="text-primary underline underline-offset-[0.18em]"
           >
             {renderInline(node.children, key)}
           </Link>
@@ -85,10 +85,10 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
 }
 
 function headingClass(level: number): string {
-  if (level === 1) return "text-3xl font-semibold tracking-[-0.03em] text-ink";
+  if (level === 1) return "text-headline-large text-on-surface";
   if (level === 2)
-    return "mt-10 border-t border-rule pt-7 text-xl font-semibold tracking-tight text-ink";
-  return "mt-7 text-md font-semibold text-ink";
+    return "mt-10 border-t border-outline-variant pt-7 text-headline-small text-on-surface";
+  return "mt-7 text-title-medium text-on-surface";
 }
 
 function renderBlock(block: BlockNode, index: number): ReactNode {
@@ -118,7 +118,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
     }
     case "paragraph":
       return (
-        <p key={key} className="mt-4 text-sm leading-6 text-moss">
+        <p key={key} className="mt-4 text-body-medium text-on-surface-variant">
           {renderInline(parseInline(block.text), key)}
         </p>
       );
@@ -127,7 +127,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
       return (
         <Tag
           key={key}
-          className={`mt-4 space-y-1.5 pl-5 text-sm leading-6 text-moss ${
+          className={`mt-4 space-y-1.5 pl-5 text-body-medium text-on-surface-variant ${
             block.ordered ? "list-decimal" : "list-disc"
           }`}
         >
@@ -143,7 +143,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
       return (
         <blockquote
           key={key}
-          className="mt-4 border-l-2 border-signal pl-4 text-sm leading-6 text-moss"
+          className="mt-4 border-l-2 border-primary pl-4 text-body-medium text-on-surface-variant"
         >
           {renderInline(parseInline(block.text), key)}
         </blockquote>
@@ -152,7 +152,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
       return (
         <pre
           key={key}
-          className="mt-4 overflow-x-auto border border-rule bg-paper-sunk p-3 text-xs leading-5 text-ink"
+          className="mt-4 overflow-x-auto rounded-md border border-outline-variant bg-surface-container-low p-3 text-body-small text-on-surface"
         >
           <code>{block.code}</code>
         </pre>
@@ -160,13 +160,13 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
     case "table":
       return (
         <div key={key} className="mt-4 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs leading-5 text-moss">
+          <table className="w-full border-collapse text-left text-body-small text-on-surface-variant">
             <thead>
-              <tr className="border-b border-edge">
+              <tr className="border-b border-outline">
                 {block.head.map((cell, cellIndex) => (
                   <th
                     key={`${key}-h-${cellIndex}`}
-                    className="px-2 py-2 align-bottom font-semibold text-ink first:pl-0"
+                    className="px-2 py-2 align-bottom font-medium text-on-surface first:pl-0"
                   >
                     {renderInline(parseInline(cell), `${key}-h-${cellIndex}`)}
                   </th>
@@ -175,7 +175,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
             </thead>
             <tbody>
               {block.rows.map((row, rowIndex) => (
-                <tr key={`${key}-r-${rowIndex}`} className="border-b border-rule align-top">
+                <tr key={`${key}-r-${rowIndex}`} className="border-b border-outline-variant align-top">
                   {row.map((cell, cellIndex) => (
                     <td
                       key={`${key}-r-${rowIndex}-${cellIndex}`}
@@ -194,7 +194,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
         </div>
       );
     case "hr":
-      return <hr key={key} className="my-8 border-rule" />;
+      return <hr key={key} className="my-8 border-outline-variant" />;
   }
 }
 

@@ -99,7 +99,7 @@ function RegisterForm() {
         lede={t("auth.registrationClosedLede")}
       >
         <div className="space-y-5">
-          <p className="border-l-2 border-signal pl-3 text-sm leading-6 text-ink">
+          <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-medium text-on-tertiary-container">
             {t("auth.registrationClosedHint")}
           </p>
           <Link href="/login" className={buttonClass("primary", "md", "w-full")}>
@@ -119,7 +119,7 @@ function RegisterForm() {
           {t("auth.alreadyHaveAccount")}{" "}
           <Link
             href="/login"
-            className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
+            className="text-primary underline underline-offset-4"
           >
             {t("auth.signIn")}
           </Link>
@@ -143,7 +143,7 @@ function RegisterForm() {
             aria-describedby="register-username-hint"
           />
         </Field>
-        <p id="register-username-hint" className="-mt-3 text-xs leading-5 text-moss">
+        <p id="register-username-hint" className="-mt-3 text-body-small text-on-surface-variant">
           {t("auth.usernameHint")}
         </p>
 
@@ -160,7 +160,7 @@ function RegisterForm() {
             aria-describedby="register-password-hint"
           />
         </Field>
-        <p id="register-password-hint" className="-mt-3 text-xs leading-5 text-moss">
+        <p id="register-password-hint" className="-mt-3 text-body-small text-on-surface-variant">
           {t("auth.passwordMinError")}
         </p>
 
@@ -180,17 +180,17 @@ function RegisterForm() {
         <StorageModeFieldset mode={mode} onChange={setMode} />
 
         {mode === "encrypted" ? (
-          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+          <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
             {t("auth.encryptedModeNote")}
           </p>
         ) : (
-          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+          <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
             {t("auth.plainModeNote")}
           </p>
         )}
 
         {error ? (
-          <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+          <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
             {error}
           </p>
         ) : null}

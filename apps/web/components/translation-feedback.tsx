@@ -63,7 +63,7 @@ export function TranslationFeedback({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className={`text-xs text-moss underline decoration-edge underline-offset-4 hover:text-ink ${className}`}
+          className={`m3-state inline-flex min-h-8 items-center rounded-full px-2 text-label-large text-primary underline underline-offset-4 ${className}`}
         >
           {t("common.suggestBetterTranslation")}
         </button>
@@ -94,7 +94,7 @@ export function TranslationFeedback({
       >
         <div className="space-y-4">
           <label className="block space-y-1.5">
-            <span className="block text-xs font-semibold text-ink">
+            <span className="block text-title-small text-on-surface">
               {t("feedback.key")}
             </span>
             <select
@@ -102,7 +102,7 @@ export function TranslationFeedback({
               onChange={(event) =>
                 setKey(event.target.value as TranslationKey)
               }
-              className="block w-full rounded-control border border-edge bg-paper-raised px-3 py-2.5 text-sm text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="block min-h-14 w-full rounded-xs border border-outline bg-surface px-4 py-3.5 text-body-large text-on-surface focus-visible:border-primary focus-visible:outline-none"
             >
               {TRANSLATION_KEYS.map((entry) => (
                 <option key={entry} value={entry}>
@@ -113,16 +113,16 @@ export function TranslationFeedback({
           </label>
 
           <div className="space-y-1.5">
-            <span className="block text-xs font-semibold text-ink">
+            <span className="block text-title-small text-on-surface">
               {t("common.currentText")}
             </span>
-            <p className="rounded-control border border-rule bg-paper-sunk px-3 py-2 text-sm leading-6 text-ink">
+            <p className="rounded-md border border-outline-variant bg-surface-container-highest px-4 py-3 text-body-medium text-on-surface">
               {current || "—"}
             </p>
           </div>
 
           <label className="block space-y-1.5">
-            <span className="block text-xs font-semibold text-ink">
+            <span className="block text-title-small text-on-surface">
               {t("common.suggestedTranslation")}
             </span>
             <textarea
@@ -134,7 +134,7 @@ export function TranslationFeedback({
             />
           </label>
 
-          <p className="text-xs leading-5 text-moss">{t("common.githubIssueNote")}</p>
+          <p className="text-body-small text-on-surface-variant">{t("common.githubIssueNote")}</p>
         </div>
       </Modal>
     </>

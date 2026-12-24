@@ -228,8 +228,8 @@ export function Avatar({
   const decorative = !label;
   const toneClass =
     tone === "unread"
-      ? "border-ink bg-ink text-paper"
-      : "border-rule bg-paper-sunk text-moss";
+      ? "border-transparent bg-primary-container text-on-primary-container"
+      : "border-transparent bg-surface-container-highest text-on-surface-variant";
 
   function failImage() {
     if (!cacheKey) return;
@@ -277,7 +277,7 @@ export function Avatar({
             if (cacheKey) setDirectLoadedKey(cacheKey);
           }}
           onError={failImage}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
+          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-[var(--md-sys-motion-duration-short3)] ${
             directImageReady ? "opacity-100" : "opacity-0"
           }`}
         />

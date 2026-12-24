@@ -21,12 +21,6 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { api, isApiError } from "@/lib/api";
-import {
-  normalizeCustomEmojiPalette,
-  parseCustomEmojiPalette,
-  parseEmojiListInput,
-  serializeCustomEmojiPalette,
-} from "@/lib/custom-emoji-palette";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   AUTO_LOCK_MAX_MINUTES,
@@ -45,88 +39,6 @@ const INCOGNITO_NOTE_ID = "pref-incognito-note";
 
 function controlId(key: PreferenceKey): string {
   return `pref-${key.replace(/\./g, "-")}`;
-}
-
-function CustomEmojiPaletteControl({
-  value,
-  disabled,
-  onSave,
-}: {
-  value: unknown;
-  disabled: boolean;
-  onSave: (wire: string) => void;
-}) {
-  const { t } = useI18n();
-  const palette = parseCustomEmojiPalette(value);
-  const [enabled, setEnabled] = useState(palette.enabled);
-  const [quick, setQuick] = useState(palette.quick.join(" "));
-  const [emojis, setEmojis] = useState(palette.emojis.join(" "));
-
-  useEffect(() => {
-    const next = parseCustomEmojiPalette(value);
-    setEnabled(next.enabled);
-    setQuick(next.quick.join(" "));
-    setEmojis(next.emojis.join(" "));
-  }, [value]);
-
-  function save() {
-    const normalized = normalizeCustomEmojiPalette({
-      enabled,
-      quick: parseEmojiListInput(quick),
-      emojis: parseEmojiListInput(emojis),
-    });
-    onSave(serializeCustomEmojiPalette(normalized));
-  }
-
-  return (
-    <div className="mt-2 space-y-2">
-      <label className="flex items-center gap-2 text-xs text-ink">
-        <input
-          type="checkbox"
-          checked={enabled}
-          disabled={disabled}
-          onChange={(event) => setEnabled(event.target.checked)}
-          className="h-4 w-4 accent-ink"
-        />
-        {t("prefs.customEmoji.enabled")}
-      </label>
-      <div>
-        <label className="block text-2xs font-medium text-moss">
-          {t("prefs.customEmoji.quick")}
-          <input
-            value={quick}
-            disabled={disabled}
-            onChange={(event) => setQuick(event.target.value)}
-            className="mt-1 block w-full rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink focus-visible:border-signal focus-visible:outline-none"
-            placeholder="👍 ❤️ 😂"
-          />
-        </label>
-      </div>
-      <div>
-        <label className="block text-2xs font-medium text-moss">
-          {t("prefs.customEmoji.emojis")}
-          <input
-            value={emojis}
-            disabled={disabled}
-            onChange={(event) => setEmojis(event.target.value)}
-            className="mt-1 block w-full rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink focus-visible:border-signal focus-visible:outline-none"
-            placeholder="🔥 🎉"
-          />
-        </label>
-      </div>
-      <p className="text-2xs leading-5 text-moss">
-        {t("prefs.customEmoji.inputHint")}
-      </p>
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={disabled}
-        onClick={save}
-      >
-        {t("prefs.customEmoji.save")}
-      </Button>
-    </div>
-  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -253,7 +165,7 @@ export function PreferencesPanel() {
   if (state === "error" || !values) {
     return (
       <div className="mt-3 space-y-3">
-        <p role="alert" className="text-sm leading-6 text-danger">
+        <p role="alert" className="text-body-medium text-error">
           {t("prefs.loadFailed")}
         </p>
         <Button variant="secondary" onClick={() => void load()}>
@@ -267,49 +179,18 @@ export function PreferencesPanel() {
 
   return (
     <div className="mt-4 space-y-6">
-      <p className="text-xs leading-5 text-moss">{t("prefs.pendingNote")}</p>
+      <p className="text-body-medium text-on-surface-variant">{t("prefs.pendingNote")}</p>
       {PREFERENCE_GROUPS.map((group, index) => (
         <fieldset
           key={group.id}
-          className={index === 0 ? "" : "border-t border-rule pt-5"}
+          className={index === 0 ? "" : "border-t border-outline-variant pt-5"}
         >
-          <legend className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase">
+          <legend className="text-title-small text-primary">
             {t(`prefs.group.${group.id}` as TranslationKey)}
           </legend>
 
-          <div className="mt-1 divide-y divide-rule">
+          <div className="mt-1 divide-y divide-outline-variant">
             {group.keys.map((key) => {
-              if (key === "messaging.custom_emoji_palette") {
-                const labelId = `${controlId(key)}-label`;
-                const hintId = `${controlId(key)}-hint`;
-                const hint = hintFor(key);
-                const busy = saving.includes(key);
-                const locked = busy || isPreferencePending(key);
-                return (
-                  <div key={key} className="py-3">
-                    <p id={labelId} className="text-sm font-medium text-ink">
-                      {t(`prefs.${key}` as TranslationKey)}
-                    </p>
-                    {hint ? (
-                      <p id={hintId} className="mt-0.5 text-xs leading-5 text-moss">
-                        {hint}
-                      </p>
-                    ) : null}
-                    <CustomEmojiPaletteControl
-                      value={values[key]}
-                      disabled={locked}
-                      onSave={(wire) =>
-                        void commit("messaging.custom_emoji_palette", wire)
-                      }
-                    />
-                    {errors[key] ? (
-                      <p role="alert" className="mt-1 text-xs leading-5 text-danger">
-                        {errors[key]}
-                      </p>
-                    ) : null}
-                  </div>
-                );
-              }
               // Other string preferences without enum options have no generic
               // control here, so skip them.
               if (
@@ -340,11 +221,11 @@ export function PreferencesPanel() {
                   <div className="min-w-0">
                     <p
                       id={labelId}
-                      className="text-sm font-medium text-ink"
+                      className="text-body-large text-on-surface"
                     >
                       {t(`prefs.${key}` as TranslationKey)}
                       {pending ? (
-                        <span className="ml-2 rounded-full border border-rule px-1.5 py-0.5 align-middle text-2xs font-semibold tracking-[0.08em] text-moss">
+                        <span className="ml-2 rounded-sm border border-outline-variant px-1.5 py-0.5 align-middle text-label-small text-on-surface-variant">
                           0.5.0
                         </span>
                       ) : null}
@@ -352,7 +233,7 @@ export function PreferencesPanel() {
                     {hint ? (
                       <p
                         id={hintId}
-                        className="mt-0.5 text-xs leading-5 text-moss"
+                        className="mt-0.5 text-body-medium text-on-surface-variant"
                       >
                         {hint}
                       </p>
@@ -360,7 +241,7 @@ export function PreferencesPanel() {
                     {error ? (
                       <p
                         role="alert"
-                        className="mt-1 text-xs leading-5 text-danger"
+                        className="mt-1 text-body-small text-error"
                       >
                         {error}
                       </p>
@@ -406,7 +287,7 @@ export function PreferencesPanel() {
                       onChange={(event) =>
                         void commit(key, event.target.value)
                       }
-                      className="rounded-control border border-rule bg-paper py-1.5 pr-6 pl-2 text-xs text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed"
+                      className="min-h-10 rounded-xs border border-outline bg-surface py-2 pr-8 pl-3 text-body-medium text-on-surface focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-38"
                     >
                       {(PREFERENCE_ENUM_OPTIONS[key] ?? []).map((option) => (
                         <option key={option} value={option}>
@@ -423,7 +304,7 @@ export function PreferencesPanel() {
           {group.id === "privacy" && incognito ? (
             <p
               id={INCOGNITO_NOTE_ID}
-              className="mt-2 border-l-2 border-signal pl-3 text-xs leading-5 text-moss"
+              className="mt-2 rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container"
             >
               {t("prefs.incognitoNote")}
             </p>
@@ -466,22 +347,22 @@ function Switch({
       disabled={disabled}
       onClick={onToggle}
       className={[
-        "relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
+        "relative mt-0.5 inline-flex h-8 w-[52px] shrink-0 items-center rounded-full border-2 transition-colors",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
         "disabled:cursor-not-allowed",
         checked
-          ? "border-signal bg-signal"
-          : "border-edge bg-paper-sunk",
-        disabled ? "opacity-50" : "",
+          ? "border-primary bg-primary"
+          : "border-outline bg-surface-container-highest",
+        disabled ? "opacity-38" : "",
       ].join(" ")}
     >
       <span
         aria-hidden="true"
         className={[
-          "inline-block h-4 w-4 transform rounded-full transition-transform",
+          "pointer-events-none absolute top-1/2 -translate-y-1/2 transform rounded-full transition-[left,width,height,background-color] duration-[var(--md-sys-motion-duration-short4)] ease-[var(--md-sys-motion-easing-emphasized)]",
           checked
-            ? "translate-x-6 bg-paper"
-            : "translate-x-1 bg-moss",
+            ? "left-[1.25rem] h-7 w-7 bg-on-primary"
+            : "left-0.5 h-6 w-6 bg-outline",
         ].join(" ")}
       />
     </button>
@@ -544,7 +425,7 @@ function AutoLockInput({
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={handleKeyDown}
-      className="block w-24 rounded-control border border-edge bg-paper-raised px-3 py-2 text-right text-sm text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-1 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-50"
+      className="block min-h-12 w-24 rounded-xs border border-outline bg-surface-container-high px-3 py-2 text-right text-body-medium text-on-surface focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-38"
     />
   );
 }

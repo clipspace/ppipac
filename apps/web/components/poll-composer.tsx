@@ -153,7 +153,7 @@ export function PollComposer({
         </Field>
 
         <fieldset>
-          <legend className="text-xs font-semibold text-ink">
+          <legend className="text-title-small text-primary">
             {t("pollComposer.options", {
               count: draft.options.length,
               max: MAX_POLL_OPTIONS,
@@ -176,7 +176,7 @@ export function PollComposer({
                     aria-invalid={Boolean(errors[`option-${index}`])}
                   />
                   {errors[`option-${index}`] ? (
-                    <p role="alert" className="mt-1 text-2xs text-danger">
+                    <p role="alert" className="mt-1 text-label-small text-error">
                       {errors[`option-${index}`]}
                     </p>
                   ) : null}
@@ -185,7 +185,7 @@ export function PollComposer({
                   type="button"
                   onClick={() => removeOption(index)}
                   disabled={!canRemovePollOption(draft)}
-                  className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:h-11 max-md:w-11"
+                  className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-full text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface disabled:opacity-38 max-md:h-12 max-md:w-12"
                   aria-label={t("pollComposer.removeOption", { number: index + 1 })}
                 >
                   <CloseIcon className="h-4 w-4" />
@@ -194,7 +194,7 @@ export function PollComposer({
             ))}
           </div>
           {errors.options ? (
-            <p role="alert" className="mt-2 text-2xs text-danger">
+            <p role="alert" className="mt-2 text-label-small text-error">
               {errors.options}
             </p>
           ) : null}
@@ -208,7 +208,7 @@ export function PollComposer({
             <PlusIcon className="h-4 w-4" />
             {t("pollComposer.addOption")}
           </Button>
-          <p className="mt-1 text-2xs text-moss">
+          <p className="mt-1 text-label-small text-on-surface-variant">
             {t("pollComposer.limits", {
               min: MIN_POLL_OPTIONS,
               max: MAX_POLL_OPTIONS,
@@ -216,35 +216,35 @@ export function PollComposer({
           </p>
         </fieldset>
 
-        <div className="space-y-2 border-t border-rule pt-3">
-          <label className="flex items-start gap-2 text-sm text-ink">
+        <div className="space-y-2 border-t border-outline-variant pt-3">
+          <label className="flex items-start gap-2 text-body-medium text-on-surface">
             <input
               type="checkbox"
               checked={draft.multiple}
               onChange={(event) =>
                 setDraft((current) => ({ ...current, multiple: event.target.checked }))
               }
-              className="mt-1 h-4 w-4 accent-ink"
+              className="mt-1 h-4 w-4 accent-primary"
             />
             <span>
               {t("pollComposer.multiple")}
-              <span className="mt-0.5 block text-2xs text-moss">
+              <span className="mt-0.5 block text-label-small text-on-surface-variant">
                 {t("pollComposer.multipleHint")}
               </span>
             </span>
           </label>
-          <label className="flex items-start gap-2 text-sm text-ink">
+          <label className="flex items-start gap-2 text-body-medium text-on-surface">
             <input
               type="checkbox"
               checked={draft.anonymous}
               onChange={(event) =>
                 setDraft((current) => ({ ...current, anonymous: event.target.checked }))
               }
-              className="mt-1 h-4 w-4 accent-ink"
+              className="mt-1 h-4 w-4 accent-primary"
             />
             <span>
               {t("pollComposer.anonymous")}
-              <span className="mt-0.5 block text-2xs text-moss">
+              <span className="mt-0.5 block text-label-small text-on-surface-variant">
                 {t("pollComposer.anonymousHint")}
               </span>
             </span>
@@ -270,12 +270,12 @@ export function PollComposer({
           />
         </Field>
 
-        <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
+        <p className="rounded-md bg-surface-container-low px-4 py-3 text-label-small text-on-surface-variant">
           {kindDetail}
         </p>
 
         {formError ? (
-          <p role="alert" className="text-xs leading-5 text-danger">
+          <p role="alert" className="text-body-small text-error">
             {formError}
           </p>
         ) : null}

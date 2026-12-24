@@ -7,6 +7,7 @@ import { ConnectionState } from "@/components/connection-state";
 import { SourceBadge } from "@/components/source-badge";
 import { useConnections } from "@/components/connections-provider";
 import { useControlRoom } from "@/components/control-room";
+import { useM3Theme } from "@/components/m3-theme-provider";
 import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
@@ -17,6 +18,7 @@ import {
   RetryIcon,
 } from "@/components/ui/icons";
 import { api, isApiError } from "@/lib/api";
+import { M3_COLORS } from "@/lib/m3";
 import {
   accountNeedsStart,
   accountSecondaryLabel,
@@ -150,12 +152,12 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
     <div className={compact ? "py-2" : "py-2"}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm leading-6 text-moss">
+          <p className="text-body-medium text-on-surface-variant">
             Each source has its own bridge and its own limits. ppipac only shows
             actions the bridge advertises.
           </p>
           {!accountsAvailable && !loading ? (
-            <p className="mt-2 border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+            <p className="mt-2 rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
               {sourcesAvailable
                 ? "This server lists sources but does not expose account management yet. WhatsApp pairing still works."
                 : "This server does not expose the multi-source account API yet. WhatsApp pairing still works."}
@@ -181,23 +183,23 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
       </div>
 
       {error ? (
-        <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+        <p role="alert" className="mt-3 rounded-md bg-error-container px-4 py-3 text-body-small text-on-error-container">
           {error}
         </p>
       ) : null}
       {actionError ? (
-        <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+        <p role="alert" className="mt-3 rounded-md bg-error-container px-4 py-3 text-body-small text-on-error-container">
           {actionError}
         </p>
       ) : null}
 
       {loading && sources.length === 0 ? (
-        <p className="mt-4 text-sm text-moss" aria-live="polite">
+        <p className="mt-4 text-body-medium text-on-surface-variant" aria-live="polite">
           Reading sources…
         </p>
       ) : null}
 
-      <div className="mt-2 divide-y divide-rule">
+      <div className="mt-2 divide-y divide-outline-variant">
         {sources.map((source) => {
           const sourceAccounts = accountsForSource(source.id);
           return (
@@ -206,12 +208,12 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                 <div className="min-w-0">
                   <h3
                     id={`source-${source.id}`}
-                    className="flex flex-wrap items-center gap-2 text-md font-semibold text-ink"
+                    className="flex flex-wrap items-center gap-2 text-title-medium text-on-surface"
                   >
                     {source.label}
                     <SourceBadge source={source.id} />
                   </h3>
-                  <p className="mt-1 max-w-prose text-xs leading-5 text-moss">
+                  <p className="mt-1 max-w-prose text-body-small text-on-surface-variant">
                     {source.description}
                   </p>
                   {source.docs_url ? (
@@ -219,7 +221,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                       href={source.docs_url}
                       target="_blank"
                       rel="noreferrer noopener"
-                      className="mt-1 inline-flex items-center gap-1 text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+                      className="m3-state mt-1 inline-flex min-h-8 items-center gap-1 rounded-full px-2 text-label-large text-primary underline underline-offset-4"
                     >
                       Setup documentation
                       <ExternalIcon className="h-3 w-3" />
@@ -228,7 +230,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                 </div>
 
                 {source.id === "sms" ? (
-                  <span className="text-2xs text-moss">Managed on your phone</span>
+                  <span className="text-label-small text-on-surface-variant">Managed on your phone</span>
                 ) : (
                   <Button
                     variant="secondary"
@@ -257,7 +259,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
 
               <div className="mt-3">
                 {sourceAccounts.length === 0 ? (
-                  <p className="text-xs text-moss">
+                  <p className="text-body-small text-on-surface-variant">
                     {source.id === "sms" ? (
                       "Text-only SMS is managed by your server's phone gateway. Pair a phone in the mobile app."
                     ) : (
@@ -270,7 +272,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                     )}
                   </p>
                 ) : (
-                  <ul className="divide-y divide-rule border-t border-rule">
+                  <ul className="divide-y divide-outline-variant border-t border-outline-variant">
                     {sourceAccounts.map((account) => (
                       <AccountRow
                         key={account.id}
@@ -347,7 +349,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
           setConfirm(null);
         }}
       >
-        <p className="text-sm leading-6 text-moss">
+        <p className="text-body-medium text-on-surface-variant">
           {confirm?.account.display_name} will stop receiving new messages. You can
           start it again only after supplying credentials again. This is separate
           from logging out of ppipac itself.
@@ -371,14 +373,14 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
           }
         }}
       >
-        <p className="text-sm leading-6 text-moss">
+        <p className="text-body-medium text-on-surface-variant">
           Removing {confirm?.account.display_name} cannot be undone from the web
           client. The network may still hold data according to its own retention
           rules.
         </p>
       </ConfirmDialog>
 
-      <p className="mt-4 border-t border-rule pt-4 text-2xs leading-5 text-moss">
+      <p className="mt-4 border-t border-outline-variant pt-4 text-label-small text-on-surface-variant">
         Credentials are sent once to your server, stored encrypted at rest, and
         never returned by the public API. A bridge receives them only while
         starting. Mock accounts are labelled wherever they appear.
@@ -410,15 +412,15 @@ function AccountRow({
     <li className="py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+          <p className="flex flex-wrap items-center gap-2 text-title-small text-on-surface">
             {account.display_name}
             {mock ? (
-              <span className="border border-signal px-1 text-2xs font-normal text-signal">
+              <span className="rounded-sm border border-outline-variant px-2 py-0.5 text-label-small text-on-surface-variant">
                 Mock bridge
               </span>
             ) : null}
           </p>
-          <p className="mt-0.5 text-2xs text-moss">
+          <p className="mt-0.5 text-label-small text-on-surface-variant">
             {accountSecondaryLabel(account)}
             {account.remote_account_id ? "" : " · local label"}
           </p>
@@ -428,12 +430,12 @@ function AccountRow({
             className="mt-1"
           />
           {account.last_error ? (
-            <p className="mt-1 max-w-prose text-2xs leading-5 text-danger">
+            <p className="mt-1 max-w-prose text-label-small text-error">
               {account.last_error}
             </p>
           ) : null}
           {mock ? (
-            <p className="mt-1 text-2xs leading-5 text-moss">
+            <p className="mt-1 text-label-small text-on-surface-variant">
               Simulated bridge. Messages stay local and do not reach the network.
             </p>
           ) : null}
@@ -479,17 +481,17 @@ function CapabilityList({ account }: { account: BridgeAccount }) {
 
   return (
     <details className="mt-2">
-      <summary className="cursor-pointer text-2xs text-moss hover:text-ink">
+      <summary className="cursor-pointer text-label-small text-on-surface-variant hover:text-on-surface">
         Capabilities and limits
       </summary>
-      <div className="mt-1.5 space-y-1 text-2xs leading-5 text-moss">
+      <div className="mt-1.5 space-y-1 text-label-small text-on-surface-variant">
         <p>
-          <span className="font-medium text-ink">Available: </span>
+          <span className="font-medium text-on-surface">Available: </span>
           {available.map((key) => CAPABILITY_LABELS[key]).join(", ") || "None advertised"}
         </p>
         {missing.length > 0 ? (
           <p>
-            <span className="font-medium text-ink">Unavailable: </span>
+            <span className="font-medium text-on-surface">Unavailable: </span>
             {missing.join(", ")}
           </p>
         ) : null}
@@ -516,6 +518,8 @@ function ConnectDialog({
   onLoginAbandoned: () => void;
 }) {
   const { t } = useI18n();
+  const { resolvedScheme } = useM3Theme();
+  const qrColors = M3_COLORS[resolvedScheme];
   const [displayName, setDisplayName] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<SignInMode>("bot");
@@ -863,11 +867,11 @@ function ConnectDialog({
     >
       {showQr ? (
         <div className="space-y-4">
-          <div className="space-y-1 border-l-2 border-signal pl-3">
-            <p className="text-sm font-medium text-ink">
+          <div className="space-y-1 rounded-md border-l-2 border-primary bg-surface-container-low px-4 py-3">
+            <p className="text-title-small text-on-surface">
               Scan this code with the {source.label} app
             </p>
-            <p className="text-xs leading-5 text-moss">
+            <p className="text-body-small text-on-surface-variant">
               Open Discord on your phone, tap your avatar, then Scan QR code. No
               password or token is typed here.
             </p>
@@ -880,18 +884,18 @@ function ConnectDialog({
                   <QRCode
                     value={qrFlow.qr}
                     size={256}
-                    bgColor="#f2ede0"
-                    fgColor="#131f1a"
+                    bgColor={qrColors.surfaceContainerLowest}
+                    fgColor={qrColors.onSurface}
                     style={{ width: "100%", height: "auto" }}
                     aria-label="Discord sign-in QR code"
                   />
                 </div>
               </div>
-              <p className="text-center text-sm text-moss" aria-live="polite">
+              <p className="text-center text-body-medium text-on-surface-variant" aria-live="polite">
                 Code expires in{" "}
-                <span className="tabular-nums text-ink">{qrCountdown(qrLeft)}</span>.
+                <span className="tabular-nums text-on-surface">{qrCountdown(qrLeft)}</span>.
               </p>
-              <p className="text-center text-2xs leading-5 text-moss">
+              <p className="text-center text-label-small text-on-surface-variant">
                 This code is a credential. Do not share a screenshot.
               </p>
             </div>
@@ -899,9 +903,9 @@ function ConnectDialog({
 
           {qrFlow.phase === "expired" ||
           (qrFlow.phase === "pending" && qrLeft === 0) ? (
-            <div className="border border-rule bg-paper px-4 py-4 text-center">
-              <p className="text-sm font-medium text-ink">The code expired</p>
-              <p className="mt-1 text-xs leading-5 text-moss">
+            <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-4 text-center">
+              <p className="text-title-small text-on-surface">The code expired</p>
+              <p className="mt-1 text-body-small text-on-surface-variant">
                 Sign-in codes are short-lived. Get a fresh one to continue.
               </p>
               <Button
@@ -918,7 +922,7 @@ function ConnectDialog({
 
           {qrFlow.phase === "error" ? (
             <div className="space-y-3">
-              <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+              <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
                 {qrFlow.error ?? "The QR sign-in failed."}
               </p>
               <Button
@@ -933,34 +937,34 @@ function ConnectDialog({
           ) : null}
 
           {qrError ? (
-            <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+            <p role="alert" className="rounded-md bg-error-container px-4 py-3 text-body-medium text-on-error-container">
               {qrError}
             </p>
           ) : null}
 
-          <p className="border-t border-rule pt-4 text-2xs leading-5 text-moss">
+          <p className="border-t border-outline-variant pt-4 text-label-small text-on-surface-variant">
             The code links this server to your account the same way the phone app
             links a device. Cancelling leaves the saved account disconnected.
           </p>
         </div>
       ) : showLogin ? (
         <div className="space-y-4">
-          <div className="space-y-1 border-l-2 border-signal pl-3">
-            <p className="text-sm font-medium text-ink">
+          <div className="space-y-1 border-l-2 border-primary pl-3">
+            <p className="text-title-small text-on-surface">
               {t("connections.login.title")}
             </p>
-            <p className="text-xs leading-5 text-moss">
+            <p className="text-body-small text-on-surface-variant">
               {pendingAccount.last_error ?? t("connections.login.pending")}
             </p>
           </div>
 
           {login.detail ? (
-            <p className="text-xs leading-5 text-ink" aria-live="polite">
+            <p className="text-body-small text-on-surface" aria-live="polite">
               {login.detail}
             </p>
           ) : null}
           {loginMessage ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p role="alert" className="text-body-small text-error">
               {loginMessage}
             </p>
           ) : null}
@@ -1028,7 +1032,7 @@ function ConnectDialog({
           ) : null}
 
           {login.phase === "connected" ? (
-            <p className="border-l-2 border-ink pl-3 text-xs leading-5 text-ink">
+            <p className="rounded-md bg-tertiary-container px-4 py-3 text-body-small text-on-tertiary-container">
               {t("connections.login.connected")}
             </p>
           ) : null}
@@ -1042,7 +1046,7 @@ function ConnectDialog({
         >
           {modeSelector ? (
             <fieldset>
-              <legend className="text-xs font-semibold text-ink">
+              <legend className="text-title-small text-primary">
                 {t("connections.mode")}
               </legend>
               <div
@@ -1062,21 +1066,21 @@ function ConnectDialog({
                       disabled={disabled || pending}
                       onClick={() => chooseMode(option)}
                       className={[
-                        "rounded-control border px-3 py-2 text-left transition-colors",
+                        "m3-state rounded-md border px-4 py-3 text-left transition-colors",
                         active
-                          ? "border-ink bg-ink text-paper"
-                          : "border-edge text-ink hover:border-signal",
-                        disabled ? "cursor-not-allowed opacity-50" : "",
+                          ? "border-transparent bg-secondary-container text-on-secondary-container"
+                          : "border-outline-variant bg-surface text-on-surface",
+                        disabled ? "cursor-not-allowed opacity-38" : "",
                       ].join(" ")}
                     >
-                      <span className="block text-xs font-semibold">
+                      <span className="block text-title-small">
                         {option === "bot"
                           ? t("connections.modeBot")
                           : t("connections.modeUser")}
                       </span>
                       <span
-                        className={`mt-0.5 block text-2xs ${
-                          active ? "text-paper/75" : "text-moss"
+                        className={`mt-0.5 block text-body-small ${
+                          active ? "text-on-secondary-container" : "text-on-surface-variant"
                         }`}
                       >
                         {option === "bot"
@@ -1088,7 +1092,7 @@ function ConnectDialog({
                 })}
               </div>
               {!canUseOwnAccount ? (
-                <p className="mt-1.5 text-xs leading-5 text-moss">
+                <p className="mt-1.5 text-body-small text-on-surface-variant">
                   {t("connections.modeUnavailable")}
                 </p>
               ) : null}
@@ -1111,7 +1115,7 @@ function ConnectDialog({
           </Field>
 
           {canUseQr && mode === "user" ? (
-            <div className="space-y-2 border-y border-rule py-3">
+            <div className="space-y-2 border-y border-outline-variant py-3">
               <Button
                 variant="secondary"
                 type="button"
@@ -1121,7 +1125,7 @@ function ConnectDialog({
               >
                 {qrBusy ? "Starting the QR sign-in…" : "Connect with a QR code"}
               </Button>
-              <p className="text-2xs leading-5 text-moss">
+              <p className="text-label-small text-on-surface-variant">
                 Scan it with the {source.label} app on your phone. Nothing is
                 typed here. Otherwise sign in with the details below.
               </p>
@@ -1205,11 +1209,11 @@ function ConnectDialog({
           })}
 
           {needsRiskAcknowledgement ? (
-            <div className="space-y-2 border-l-2 border-signal pl-3">
-              <p className="text-xs leading-5 text-ink">
+            <div className="space-y-2 border-l-2 border-primary pl-3">
+              <p className="text-body-small text-on-surface">
                 {t("connections.unofficialWarning")}
               </p>
-              <label className="flex items-start gap-2 text-xs leading-5 text-ink">
+              <label className="flex items-start gap-2 text-body-small text-on-surface">
                 <input
                   type="checkbox"
                   checked={riskAccepted}
@@ -1217,26 +1221,26 @@ function ConnectDialog({
                     setRiskAccepted(event.target.checked);
                     setFormError(null);
                   }}
-                  className="mt-1 h-4 w-4 accent-ink"
+                  className="mt-1 h-4 w-4 accent-primary"
                 />
                 <span>{t("connections.unofficialAcknowledge")}</span>
               </label>
               {!riskAccepted ? (
-                <p className="text-2xs leading-5 text-moss">
+                <p className="text-label-small text-on-surface-variant">
                   {t("connections.acknowledgeRequired")}
                 </p>
               ) : null}
             </div>
           ) : null}
 
-          <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
+          <p className="border-l-2 border-outline-variant pl-3 text-label-small text-on-surface-variant">
             Credentials are sent once over the connection to your server and stored
             encrypted. They are never shown again, and the public API never returns
             them. A bridge can receive them only while it starts.
           </p>
 
           {formError ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p role="alert" className="text-body-small text-error">
               {formError}
             </p>
           ) : null}

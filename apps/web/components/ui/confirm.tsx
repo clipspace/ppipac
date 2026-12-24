@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/dialog";
+import { useI18n } from "@/lib/i18n";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -27,6 +28,7 @@ export function ConfirmDialog({
   tone = "danger",
 }: ConfirmDialogProps) {
   const [pending, setPending] = useState(false);
+  const { t } = useI18n();
 
   async function handleConfirm() {
     setPending(true);
@@ -48,11 +50,11 @@ export function ConfirmDialog({
       description={description}
       footer={
         <>
-          <Button variant="quiet" onClick={onClose} disabled={pending}>
-            Cancel
+          <Button variant="text" onClick={onClose} disabled={pending}>
+            {t("common.cancel")}
           </Button>
           <Button
-            variant={tone === "danger" ? "danger" : "primary"}
+            variant={tone === "danger" ? "danger" : "text"}
             onClick={handleConfirm}
             disabled={pending}
           >
