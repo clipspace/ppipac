@@ -676,6 +676,19 @@ function hasMp4Magic(buffer: Buffer): boolean {
   );
 }
 
+/**
+ * Instagram voice `audio.duration` is in milliseconds (some payloads may also
+ * carry `duration_ms`). Return integer milliseconds or null for invalid input;
+ * clamp to a sane upper bound so corrupt payloads cannot poison the row.
+ */
+function instagramVoiceDurationMs(audio: Json | null): number | null {
+  if (audio === null) return null;
+  const raw = asNumber(audio["duration_ms"]) ?? asNumber(audio["duration"]);
+  if (raw === null || !Number.isFinite(raw) || raw <= 0) return null;
+  const MAX_VOICE_DURATION_MS = 60 * 60 * 1_000;
+  return Math.min(Math.round(raw), MAX_VOICE_DURATION_MS);
+}
+
 /** Instagram sends microseconds in most item timestamps, seconds in a few. */
 function igTimestamp(value: unknown): number {
   const raw = asNumber(value);
@@ -2895,7 +2908,7 @@ export class InstagramUserSession implements MetaSession {
         asRecord(asRecord(item["voice_media"])?.["media"])?.["audio"],
       );
       const url = asString(audio?.["audio_src"]);
-      const durationSeconds = asNumber(audio?.["duration"]);
+      const durationMs = instagramVoiceDurationMs(audio);
       if (url !== null && base.historical !== true) {
         await this.emitDownloadedMedia(
           thread,
@@ -2905,7 +2918,7 @@ export class InstagramUserSession implements MetaSession {
           metadata,
           timestamp,
           false,
-          durationSeconds === null ? null : Math.round(durationSeconds * 1_000),
+          durationMs,
           null,
           null,
           generation,

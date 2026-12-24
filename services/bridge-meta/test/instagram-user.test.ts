@@ -401,7 +401,13 @@ class FakeInstagram {
 function context(
   credentials: Record<string, unknown>,
   configOverrides: Partial<MetaConfig> = {},
-  uploads?: Array<{ viewOnce: boolean; kind: string; voiceNote?: boolean }>,
+  uploads?: Array<{
+    viewOnce: boolean;
+    kind: string;
+    voiceNote?: boolean;
+    durationMs?: number | null;
+    mimeType?: string;
+  }>,
   serverOverride?: ServerClient,
 ): AdapterSessionContext {
   const server: ServerClient = serverOverride ?? {
@@ -418,6 +424,8 @@ function context(
         viewOnce: input.viewOnce,
         kind: input.kind,
         voiceNote: input.voiceNote,
+        durationMs: input.durationMs,
+        mimeType: input.mimeType,
       });
       return {
         id: "media-1",
@@ -1360,6 +1368,8 @@ describe("InstagramUserSession", () => {
       viewOnce: boolean;
       kind: string;
       voiceNote?: boolean;
+      durationMs?: number | null;
+      mimeType?: string;
     }> = [];
     const session = new InstagramUserSession(
       context({}, {}, uploads),
@@ -1375,7 +1385,7 @@ describe("InstagramUserSession", () => {
         media: {
           audio: {
             audio_src: "https://scontent.cdninstagram.com/voice.m4a",
-            duration: 1.5,
+            duration: 32707,
           },
         },
       },
@@ -1384,7 +1394,8 @@ describe("InstagramUserSession", () => {
       async () =>
         new Response(mp4Bytes(), {
           status: 200,
-          headers: { "content-type": "audio/mp4" },
+          // Meta's CDN mislabels m4a voice notes as video/mp4; sniffing fixes it.
+          headers: { "content-type": "video/mp4" },
         }),
     );
     try {
@@ -1394,7 +1405,13 @@ describe("InstagramUserSession", () => {
       fetchSpy.mockRestore();
     }
     expect(uploads).toEqual([
-      { kind: "audio", viewOnce: false, voiceNote: true },
+      {
+        kind: "audio",
+        viewOnce: false,
+        voiceNote: true,
+        durationMs: 32707,
+        mimeType: "audio/mp4",
+      },
     ]);
     const messages = events
       .filter((event) => event.type === "message")
@@ -1410,6 +1427,73 @@ describe("InstagramUserSession", () => {
     });
     expect(messages[0]?.message).not.toHaveProperty("text");
     expect(messages[0]?.raw_metadata).toMatchObject({ item_type: "voice_media" });
+    await session.stop();
+  });
+
+  it("treats Instagram voice durations as milliseconds and validates them", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const uploads: Array<{ durationMs?: number | null }> = [];
+    const session = new InstagramUserSession(
+      context({}, {}, uploads),
+      () => client.asClient(),
+    );
+    await startSynced(session);
+    const voice = (
+      id: string,
+      audioExtra: Json,
+      timestamp: string,
+    ): Json => ({
+      item_id: id,
+      user_id: 7,
+      timestamp,
+      item_type: "voice_media",
+      voice_media: {
+        media: {
+          audio: {
+            audio_src: `https://scontent.cdninstagram.com/${id}.m4a`,
+            ...audioExtra,
+          },
+        },
+      },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(mp4Bytes(), {
+          status: 200,
+          headers: { "content-type": "video/mp4" },
+        }),
+    );
+    try {
+      client.pages = [
+        [
+          thread([
+            voice("short", { duration: 800 }, "1700000002000000"),
+            voice("long", { duration: 900_000 }, "1700000002000001"),
+            voice(
+              "alias",
+              { duration: 999, duration_ms: 4_321 },
+              "1700000002000002",
+            ),
+            voice("absent", {}, "1700000002000003"),
+            voice("zero", { duration: 0 }, "1700000002000004"),
+            voice("huge", { duration: 99_000_000 }, "1700000002000005"),
+          ]),
+        ],
+      ];
+      await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(uploads.map((upload) => upload.durationMs)).toEqual([
+      800,
+      900_000,
+      4_321,
+      null,
+      null,
+      3_600_000,
+    ]);
     await session.stop();
   });
 
@@ -1438,7 +1522,7 @@ describe("InstagramUserSession", () => {
         media: {
           audio: {
             audio_src: "https://scontent.cdninstagram.com/voice.m4a",
-            duration: 1.5,
+            duration: 32707,
           },
         },
       },
