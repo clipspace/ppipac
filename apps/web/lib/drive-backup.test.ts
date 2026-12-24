@@ -10,6 +10,7 @@ import {
   formatDriveBackupSize,
   formatDriveBackupTime,
   isSafeDriveAuthUrl,
+  isReconnectCode,
   parseDriveCallbackQuery,
   parseRetentionKeep,
 } from "@/lib/drive-backup";
@@ -120,6 +121,12 @@ describe("Drive error mappings", () => {
     expect(driveErrorKey("google_reconnect_required")).toBe(
       "settings.backupDrive.error.reconnect",
     );
+    expect(driveErrorKey("invalid_grant")).toBe(
+      "settings.backupDrive.error.reconnect",
+    );
+    expect(isReconnectCode("invalid_grant")).toBe(true);
+    expect(isReconnectCode("INVALID_GRANT")).toBe(true);
+    expect(isReconnectCode("drive_rate_limited")).toBe(false);
     expect(driveErrorKey("drive_auth_failed")).toBe(
       "settings.backupDrive.error.reconnect",
     );
@@ -278,7 +285,7 @@ describe("Drive backup API wiring", () => {
     await expect(api.driveBackupConnect()).resolves.toEqual({
       auth_url: "https://accounts.google.com/o/oauth2/v2/auth",
     });
-    await api.driveBackupConnect("/app/settings?x=1");
+    await api.driveBackupConnect("https://ppipac.example/app/settings?x=1");
     await expect(api.driveBackupDisconnect()).resolves.toMatchObject({
       connected: true,
     });
@@ -310,7 +317,7 @@ describe("Drive backup API wiring", () => {
     ]);
     expect(JSON.parse(String(calls[1]?.[1].body))).toEqual({});
     expect(JSON.parse(String(calls[2]?.[1].body))).toEqual({
-      return_to: "/app/settings?x=1",
+      return_to: "https://ppipac.example/app/settings?x=1",
     });
     expect(calls[3]?.[1].method).toBe("POST");
     expect(calls[4]?.[1].method).toBe("POST");

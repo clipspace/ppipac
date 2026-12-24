@@ -102,6 +102,7 @@ const DRIVE_ERROR_KEYS: Record<string, TranslationKey> = {
   plain_mode_unsupported: "settings.backupDrive.error.plainMode",
   reconnect_required: "settings.backupDrive.error.reconnect",
   google_reconnect_required: "settings.backupDrive.error.reconnect",
+  invalid_grant: "settings.backupDrive.error.reconnect",
   drive_auth_failed: "settings.backupDrive.error.reconnect",
   locked: "settings.backupDrive.error.locked",
   vault_locked: "settings.backupDrive.error.locked",
@@ -131,6 +132,18 @@ export function driveErrorKeyFor(error: unknown): TranslationKey {
     return driveErrorKey(error.code);
   }
   return driveErrorKey(null);
+}
+
+const RECONNECT_CODES = new Set([
+  "reconnect_required",
+  "google_reconnect_required",
+  "invalid_grant",
+  "drive_auth_failed",
+]);
+
+/** Whether the stored Google token needs a fresh OAuth consent. */
+export function isReconnectCode(code: string | null | undefined): boolean {
+  return Boolean(code && RECONNECT_CODES.has(code.trim().toLowerCase()));
 }
 
 /** Only follow Google's HTTPS OAuth page from the server-supplied auth_url. */

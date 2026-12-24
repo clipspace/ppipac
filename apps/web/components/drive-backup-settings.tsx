@@ -37,6 +37,7 @@ import {
   driveErrorKeyFor,
   formatDriveBackupSize,
   formatDriveBackupTime,
+  isReconnectCode,
   isSafeDriveAuthUrl,
   parseDriveCallbackQuery,
   parseRetentionKeep,
@@ -47,16 +48,6 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 type LoadState = "loading" | "ready" | "error";
 type SettingsBusy = "auto_enabled" | "include_media" | "retention" | null;
 type ListState = "idle" | "loading" | "ready" | "error";
-
-const RECONNECT_CODES = new Set([
-  "reconnect_required",
-  "google_reconnect_required",
-  "drive_auth_failed",
-]);
-
-function isReconnectCode(code: string | null | undefined): boolean {
-  return Boolean(code && RECONNECT_CODES.has(code));
-}
 
 function backupFinished(
   previous: DriveBackupStatus | null,
