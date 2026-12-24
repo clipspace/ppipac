@@ -2189,6 +2189,7 @@ export const de: Record<TranslationKey, string> = {
   "slack.signInAgain": "Erneut anmelden",
   "slack.finishing": "Dein Slack-Arbeitsbereich wird verbunden…",
   "slack.hideHeader": "Kopfzeile ausblenden",
+  "discord.hideHeader": "Kopfzeile ausblenden",
   "discord.signInTitle": "Bei Discord anmelden",
   "discord.hint": "Melde dich in ppipacs Browser bei Discord an. Dein Passwort, hCaptcha und eventuelle Überprüfungen bleiben auf der Seite von Discord; ppipac liest das Sitzungstoken erst, nachdem du angemeldet bist. Wenn das nicht funktioniert, verwende manuell dein Passwort oder einen Token.",
   "discord.loading": "Discord wird geladen…",

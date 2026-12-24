@@ -2194,6 +2194,7 @@ export const it: Record<TranslationKey, string> = {
   "slack.signInAgain": "Accedi di nuovo",
   "slack.finishing": "Collegamento del tuo spazio di lavoro Slack…",
   "slack.hideHeader": "Nascondi intestazione",
+  "discord.hideHeader": "Nascondi intestazione",
   "discord.signInTitle": "Accedi a Discord",
   "discord.hint": "Accedi a Discord nel browser di ppipac. La tua password, l'hCaptcha e qualsiasi verifica restano nella pagina di Discord; ppipac legge solo il token di sessione dopo l'accesso. Se non funziona, usa manualmente la password o un token.",
   "discord.loading": "Caricamento di Discord…",

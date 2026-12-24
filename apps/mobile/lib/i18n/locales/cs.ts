@@ -2175,6 +2175,7 @@ export const cs: Record<TranslationKey, string> = {
   "slack.signInAgain": "Přihlásit se znovu",
   "slack.finishing": "Propojuji pracovní prostředí Slacku…",
   "slack.hideHeader": "Skrýt záhlaví",
+  "discord.hideHeader": "Skrýt záhlaví",
   "discord.signInTitle": "Přihlásit se do Discordu",
   "discord.hint": "Přihlaste se do Discordu v prohlížeči ppipac. Heslo, hCaptcha i případné ověření zůstávají na stránce Discordu; ppipac po přihlášení přečte jen token relace. Když to nefunguje, použijte ručně heslo nebo token.",
   "discord.loading": "Načítám Discord…",

@@ -2109,6 +2109,7 @@ export const genz: Record<TranslationKey, string> = {
   "slack.signInAgain": "Sign in again 🔁",
   "slack.finishing": "Connecting your Slack workspace… hang tight ⏳",
   "slack.hideHeader": "Hide header 🙈",
+  "discord.hideHeader": "Hide header 🙈",
   "discord.signInTitle": "Sign in to Discord 👋",
   "discord.hint": "Sign in to Discord in ppipac's browser. Your password, hCaptcha and any verification stay on Discord's page; ppipac only reads the session token once you're signed in. If that flops, use your password or a token manually. 👀",
   "discord.loading": "Loading Discord… hang tight ⏳",

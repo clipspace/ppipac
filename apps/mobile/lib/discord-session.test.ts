@@ -638,6 +638,7 @@ describe("Discord error copy and recovery", () => {
     const keys = [
       "accounts.signInWithDiscord",
       "discord.signInTitle",
+      "discord.hideHeader",
       "discord.hint",
       "discord.loading",
       "discord.detecting",
@@ -667,6 +668,9 @@ describe("Discord error copy and recovery", () => {
     }
     expect(translate("cs", "discord.signInTitle")).not.toBe(
       translate("en", "discord.signInTitle"),
+    );
+    expect(translate("cs", "discord.hideHeader")).not.toBe(
+      translate("en", "discord.hideHeader"),
     );
     expect(translate("cs", "accounts.signInWithDiscord")).not.toBe(
       translate("en", "accounts.signInWithDiscord"),

@@ -2120,6 +2120,7 @@ export const ko: Record<TranslationKey, string> = {
   "slack.signInAgain": "다시 로그인",
   "slack.finishing": "Slack 워크스페이스 연결 중…",
   "slack.hideHeader": "헤더 숨기기",
+  "discord.hideHeader": "헤더 숨기기",
   "discord.signInTitle": "Discord 로그인",
   "discord.hint": "ppipac의 브라우저에서 Discord에 로그인하세요. 비밀번호, hCaptcha 및 모든 인증은 Discord 페이지에 남으며, ppipac은 로그인 후 세션 토큰만 읽습니다. 실패하면 비밀번호나 토큰을 직접 사용하세요.",
   "discord.loading": "Discord 불러오는 중…",

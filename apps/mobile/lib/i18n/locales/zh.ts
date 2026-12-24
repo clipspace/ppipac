@@ -2120,6 +2120,7 @@ export const zh: Record<TranslationKey, string> = {
   "slack.signInAgain": "重新登录",
   "slack.finishing": "正在连接你的 Slack 工作区…",
   "slack.hideHeader": "隐藏标题栏",
+  "discord.hideHeader": "隐藏标题栏",
   "discord.signInTitle": "登录 Discord",
   "discord.hint": "在 ppipac 的浏览器中登录 Discord。你的密码、hCaptcha 和任何验证都会留在 Discord 页面上；ppipac 只会在你登录后读取会话令牌。如果失败，请手动使用密码或令牌。",
   "discord.loading": "正在加载 Discord…",

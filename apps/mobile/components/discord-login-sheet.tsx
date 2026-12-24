@@ -49,6 +49,11 @@ import {
   type DiscordWebSession,
 } from "@/lib/discord-session";
 import { useI18n } from "@/lib/i18n";
+import {
+  loginChromeVisible,
+  loginFloatingControlsVisible,
+  loginFloatingIssueVisible,
+} from "@/lib/login-chrome";
 import { colors, radius } from "@/lib/theme";
 
 type WebViewHandle = {
@@ -194,6 +199,7 @@ export function DiscordLoginSheet({
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const [phase, setPhase] = useState<DiscordLoginPhase>("signingIn");
+  const [chromeHidden, setChromeHidden] = useState(false);
   const [startUrl, setStartUrl] = useState(DISCORD_LOGIN_URL);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -259,8 +265,10 @@ export function DiscordLoginSheet({
       setProbeNonce(makeNonce());
       setStorageNonce(makeNonce());
       updateRecovery(discordRecoveryReset);
+      setChromeHidden(false);
       return;
     }
+    setChromeHidden(false);
     setPhase("signingIn");
     setStartUrl(DISCORD_LOGIN_URL);
     currentUrlRef.current = DISCORD_LOGIN_URL;
@@ -448,9 +456,27 @@ export function DiscordLoginSheet({
   const probeScript = discordPageProbeScript(probeNonce);
   const freshSessionScript = discordFreshSessionScript(storageNonce);
   const generation = recovery.generation;
+  const hideChrome = !loginChromeVisible(chromeHidden);
+  const showFloatingControls = loginFloatingControlsVisible(
+    chromeHidden,
+    phase,
+  );
   const collapsedError = recovery.stopped
     ? t("discord.browserStoppedHint")
     : error;
+  const collapsedNotice =
+    collapsedError ??
+    (timedOut && phase === "signingIn" ? t("discord.timeout") : null);
+  const showFloatingNotice = loginFloatingIssueVisible(
+    chromeHidden,
+    phase,
+    Boolean(collapsedNotice),
+  );
+  const floatingNoticeTone =
+    recovery.stopped || (!collapsedError && timedOut) ? "warn" : "danger";
+  // Keep the floating pills inside the top safe area, clear of the status bar.
+  const floatingTop = insets.top + 8;
+  const floatingNoticeTop = floatingTop + 48 + 8;
 
   return (
     <Modal
@@ -465,7 +491,7 @@ export function DiscordLoginSheet({
             styles.fullscreen,
             {
               paddingTop: insets.top,
-              paddingBottom: insets.bottom,
+              paddingBottom: chromeHidden ? 0 : insets.bottom,
             },
           ]}
           pointerEvents={phase === "detected" ? "none" : "auto"}
@@ -474,68 +500,72 @@ export function DiscordLoginSheet({
             phase === "detected" ? "no-hide-descendants" : "auto"
           }
         >
-          <View style={styles.header}>
-            <IconButton
-              icon="back"
-              label={t("common.back")}
-              onPress={cancel}
-            />
-            <AppText variant="section" style={styles.headerTitle}>
-              {t("discord.signInTitle")}
-            </AppText>
-            <IconButton
-              icon="close"
-              label={t("common.cancel")}
-              onPress={cancel}
-            />
-          </View>
-          <View style={styles.notes}>
-            <AppText variant="micro" style={styles.hint}>
-              {t("discord.hint")}
-            </AppText>
-            {!Browser ? (
-              <Notice tone="warn">{t("discord.unavailable")}</Notice>
-            ) : recovery.stopped ? (
-              <Notice
-                tone="warn"
-                action={
-                  <TextButton onPress={reloadBrowser}>
-                    {t("discord.reload")}
-                  </TextButton>
-                }
-              >
-                {t("discord.browserStoppedHint")}
-              </Notice>
-            ) : null}
-            {timedOut && phase === "signingIn" ? (
-              <Notice
-                tone="warn"
-                action={
-                  <TextButton onPress={reloadBrowser}>
-                    {t("discord.reload")}
-                  </TextButton>
-                }
-              >
-                {t("discord.timeout")}
-              </Notice>
-            ) : null}
-            {error ? <Notice tone="danger">{error}</Notice> : null}
-            {reading ? (
-              <Notice tone="offline">{t("discord.finishing")}</Notice>
-            ) : null}
-            {phase === "signingIn" && !captured ? (
-              <AppText variant="micro" style={styles.hint}>
-                {loading ? t("discord.loading") : t("discord.detecting")}
-              </AppText>
-            ) : null}
-            <TextButton
-              onPress={useManualFallback}
-              disabled={reading}
-              color={colors.moss}
-            >
-              {t("discord.manualFallback")}
-            </TextButton>
-          </View>
+          {hideChrome ? null : (
+            <>
+              <View style={styles.header}>
+                <IconButton
+                  icon="back"
+                  label={t("common.back")}
+                  onPress={cancel}
+                />
+                <AppText variant="section" style={styles.headerTitle}>
+                  {t("discord.signInTitle")}
+                </AppText>
+                <IconButton
+                  icon="close"
+                  label={t("discord.hideHeader")}
+                  onPress={() => setChromeHidden(true)}
+                />
+              </View>
+              <View style={styles.notes}>
+                <AppText variant="micro" style={styles.hint}>
+                  {t("discord.hint")}
+                </AppText>
+                {!Browser ? (
+                  <Notice tone="warn">{t("discord.unavailable")}</Notice>
+                ) : recovery.stopped ? (
+                  <Notice
+                    tone="warn"
+                    action={
+                      <TextButton onPress={reloadBrowser}>
+                        {t("discord.reload")}
+                      </TextButton>
+                    }
+                  >
+                    {t("discord.browserStoppedHint")}
+                  </Notice>
+                ) : null}
+                {timedOut && phase === "signingIn" ? (
+                  <Notice
+                    tone="warn"
+                    action={
+                      <TextButton onPress={reloadBrowser}>
+                        {t("discord.reload")}
+                      </TextButton>
+                    }
+                  >
+                    {t("discord.timeout")}
+                  </Notice>
+                ) : null}
+                {error ? <Notice tone="danger">{error}</Notice> : null}
+                {reading ? (
+                  <Notice tone="offline">{t("discord.finishing")}</Notice>
+                ) : null}
+                {phase === "signingIn" && !captured ? (
+                  <AppText variant="micro" style={styles.hint}>
+                    {loading ? t("discord.loading") : t("discord.detecting")}
+                  </AppText>
+                ) : null}
+                <TextButton
+                  onPress={useManualFallback}
+                  disabled={reading}
+                  color={colors.moss}
+                >
+                  {t("discord.manualFallback")}
+                </TextButton>
+              </View>
+            </>
+          )}
           {!Browser ? null : recovery.stopped ? (
             <View style={styles.stopped}>
               <AppText variant="meta">
@@ -543,7 +573,7 @@ export function DiscordLoginSheet({
               </AppText>
             </View>
           ) : (
-            <View style={styles.webWrap}>
+            <View key="discord-browser-wrap" style={styles.webWrap}>
               <Browser
                 key={`discord-browser-${generation}`}
                 ref={webRef}
@@ -675,6 +705,54 @@ export function DiscordLoginSheet({
           )}
         </View>
 
+        {showFloatingControls ? (
+          <>
+            <View style={[styles.floatingBack, { top: floatingTop }]}>
+              <View style={styles.floatingSurface}>
+                <IconButton
+                  icon="back"
+                  label={t("common.back")}
+                  onPress={cancel}
+                />
+              </View>
+            </View>
+            <View style={[styles.floatingActions, { top: floatingTop }]}>
+              <View style={styles.floatingSurface}>
+                <IconButton
+                  icon="copy"
+                  label={t("discord.manualFallback")}
+                  onPress={useManualFallback}
+                  disabled={reading}
+                />
+              </View>
+              <View style={styles.floatingSurface}>
+                <IconButton
+                  icon="chevronDown"
+                  label={t("common.show")}
+                  onPress={() => setChromeHidden(false)}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
+
+        {showFloatingNotice && collapsedNotice ? (
+          <View style={[styles.floatingNotice, { top: floatingNoticeTop }]}>
+            <View style={styles.floatingNoticeSurface}>
+              <Notice
+                tone={floatingNoticeTone}
+                action={
+                  <TextButton onPress={reloadBrowser}>
+                    {t("discord.reload")}
+                  </TextButton>
+                }
+              >
+                {collapsedNotice}
+              </Notice>
+            </View>
+          </View>
+        ) : null}
+
         {phase === "detected" ? (
           <View
             style={[
@@ -774,6 +852,51 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   web: { flex: 1, backgroundColor: colors.paper },
+  floatingBack: {
+    position: "absolute",
+    left: 12,
+    zIndex: 10,
+    elevation: 10,
+  },
+  floatingActions: {
+    position: "absolute",
+    right: 12,
+    flexDirection: "row",
+    gap: 8,
+    zIndex: 10,
+    elevation: 10,
+  },
+  floatingSurface: {
+    backgroundColor: colors.paperRaised,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  floatingNotice: {
+    position: "absolute",
+    left: 12,
+    right: 12,
+    zIndex: 9,
+    elevation: 9,
+  },
+  floatingNoticeSurface: {
+    backgroundColor: colors.paperRaised,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 5,
+  },
   spinner: {
     position: "absolute",
     top: 0,

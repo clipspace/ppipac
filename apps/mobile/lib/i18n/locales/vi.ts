@@ -2177,6 +2177,7 @@ export const vi: Record<TranslationKey, string> = {
   "slack.signInAgain": "Đăng nhập lại",
   "slack.finishing": "Đang kết nối không gian làm việc Slack…",
   "slack.hideHeader": "Ẩn thanh tiêu đề",
+  "discord.hideHeader": "Ẩn thanh tiêu đề",
   "discord.signInTitle": "Đăng nhập vào Discord",
   "discord.hint": "Đăng nhập vào Discord trong trình duyệt của ppipac. Mật khẩu, hCaptcha và mọi bước xác minh đều ở trên trang Discord; ppipac chỉ đọc token phiên sau khi bạn đăng nhập. Nếu cách đó không được, hãy dùng mật khẩu hoặc token thủ công.",
   "discord.loading": "Đang tải Discord…",

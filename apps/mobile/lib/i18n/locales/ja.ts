@@ -2177,6 +2177,7 @@ export const ja: Record<TranslationKey, string> = {
   "slack.signInAgain": "もう一度サインイン",
   "slack.finishing": "Slack ワークスペースを接続しています…",
   "slack.hideHeader": "ヘッダーを非表示",
+  "discord.hideHeader": "ヘッダーを非表示",
   "discord.signInTitle": "Discord にサインイン",
   "discord.hint": "ppipac のブラウザーで Discord にサインインしてください。パスワード、hCaptcha、その他の認証はすべて Discord のページ内に留まり、ppipac はサインイン後にセッショントークンのみを読み取ります。うまくいかない場合は、パスワードまたはトークンを手動で使用してください。",
   "discord.loading": "Discord を読み込んでいます…",

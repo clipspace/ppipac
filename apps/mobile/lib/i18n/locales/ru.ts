@@ -2190,6 +2190,7 @@ export const ru: Record<TranslationKey, string> = {
   "slack.signInAgain": "Войти снова",
   "slack.finishing": "Подключение рабочего пространства Slack…",
   "slack.hideHeader": "Скрыть заголовок",
+  "discord.hideHeader": "Скрыть заголовок",
   "discord.signInTitle": "Вход в Discord",
   "discord.hint": "Войдите в Discord в браузере ppipac. Ваш пароль, hCaptcha и любая проверка остаются на странице Discord; ppipac читает токен сеанса только после входа. Если это не сработает, используйте пароль или токен вручную.",
   "discord.loading": "Загрузка Discord…",

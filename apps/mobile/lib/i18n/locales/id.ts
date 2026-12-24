@@ -2177,6 +2177,7 @@ export const id: Record<TranslationKey, string> = {
   "slack.signInAgain": "Masuk kembali",
   "slack.finishing": "Menghubungkan ruang kerja Slack-mu…",
   "slack.hideHeader": "Sembunyikan header",
+  "discord.hideHeader": "Sembunyikan header",
   "discord.signInTitle": "Masuk ke Discord",
   "discord.hint": "Masuk ke Discord di peramban ppipac. Kata sandi, hCaptcha, dan verifikasi apa pun tetap di halaman Discord; ppipac hanya membaca token sesi setelah kamu masuk. Jika itu gagal, gunakan kata sandi atau token secara manual.",
   "discord.loading": "Memuat Discord…",

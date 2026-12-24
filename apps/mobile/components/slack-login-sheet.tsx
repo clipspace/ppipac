@@ -55,6 +55,11 @@ import {
   type SlackWebSession,
 } from "@/lib/slack-session";
 import { useI18n } from "@/lib/i18n";
+import {
+  loginChromeVisible,
+  loginFloatingControlsVisible,
+  loginFloatingIssueVisible,
+} from "@/lib/login-chrome";
 import { colors, radius } from "@/lib/theme";
 
 type WebViewHandle = {
@@ -199,6 +204,7 @@ export function SlackLoginSheet({
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const [phase, setPhase] = useState<SlackLoginPhase>("workspace");
+  const [chromeHidden, setChromeHidden] = useState(false);
   const [workspaceInput, setWorkspaceInput] = useState("");
   const [startUrl, setStartUrl] = useState(SLACK_LOGIN_URL);
   const [error, setError] = useState<string | null>(null);
@@ -266,10 +272,12 @@ export function SlackLoginSheet({
       checking.current = false;
       resetCaptureState();
       updateRecovery(slackRecoveryReset);
+      setChromeHidden(false);
       return;
     }
     activeCheck.current += 1;
     checking.current = false;
+    setChromeHidden(false);
     setPhase("workspace");
     setWorkspaceInput(initialWorkspace ?? "");
     setStartUrl(SLACK_LOGIN_URL);
@@ -534,9 +542,27 @@ export function SlackLoginSheet({
   const Browser = slackBrowserAvailable ? WebView : null;
   const generation = recovery.generation;
   const workspaceLabel = captured ? slackWorkspaceLabel(captured) : null;
+  const hideChrome = !loginChromeVisible(chromeHidden);
+  const showFloatingControls = loginFloatingControlsVisible(
+    chromeHidden,
+    phase,
+  );
   const collapsedError = recovery.stopped
     ? t("slack.browserStoppedHint")
     : error;
+  const collapsedNotice =
+    collapsedError ??
+    (timedOut && phase === "signingIn" ? t("slack.timeout") : null);
+  const showFloatingNotice = loginFloatingIssueVisible(
+    chromeHidden,
+    phase,
+    Boolean(collapsedNotice),
+  );
+  const floatingNoticeTone =
+    recovery.stopped || (!collapsedError && timedOut) ? "warn" : "danger";
+  // Keep the floating pills inside the top safe area, clear of the status bar.
+  const floatingTop = insets.top + 8;
+  const floatingNoticeTop = floatingTop + 48 + 8;
 
   if (phase === "workspace") {
     return (
@@ -631,7 +657,7 @@ export function SlackLoginSheet({
             styles.fullscreen,
             {
               paddingTop: insets.top,
-              paddingBottom: insets.bottom,
+              paddingBottom: chromeHidden ? 0 : insets.bottom,
             },
           ]}
           pointerEvents={phase === "detected" ? "none" : "auto"}
@@ -640,65 +666,69 @@ export function SlackLoginSheet({
             phase === "detected" ? "no-hide-descendants" : "auto"
           }
         >
-          <View style={styles.header}>
-            <IconButton
-              icon="back"
-              label={t("common.back")}
-              onPress={cancel}
-            />
-            <AppText variant="section" style={styles.headerTitle}>
-              {t("slack.signInTitle")}
-            </AppText>
-            <IconButton
-              icon="close"
-              label={t("common.cancel")}
-              onPress={cancel}
-            />
-          </View>
-          <View style={styles.notes}>
-            <AppText variant="micro" style={styles.hint}>
-              {t("slack.hint")}
-            </AppText>
-            {!Browser ? (
-              <Notice tone="warn">{t("slack.unavailable")}</Notice>
-            ) : recovery.stopped ? (
-              <Notice
-                tone="warn"
-                action={
-                  <TextButton onPress={reloadBrowser}>
-                    {t("slack.reload")}
+          {hideChrome ? null : (
+            <>
+              <View style={styles.header}>
+                <IconButton
+                  icon="back"
+                  label={t("common.back")}
+                  onPress={cancel}
+                />
+                <AppText variant="section" style={styles.headerTitle}>
+                  {t("slack.signInTitle")}
+                </AppText>
+                <IconButton
+                  icon="close"
+                  label={t("slack.hideHeader")}
+                  onPress={() => setChromeHidden(true)}
+                />
+              </View>
+              <View style={styles.notes}>
+                <AppText variant="micro" style={styles.hint}>
+                  {t("slack.hint")}
+                </AppText>
+                {!Browser ? (
+                  <Notice tone="warn">{t("slack.unavailable")}</Notice>
+                ) : recovery.stopped ? (
+                  <Notice
+                    tone="warn"
+                    action={
+                      <TextButton onPress={reloadBrowser}>
+                        {t("slack.reload")}
+                      </TextButton>
+                    }
+                  >
+                    {t("slack.browserStoppedHint")}
+                  </Notice>
+                ) : null}
+                {timedOut && phase === "signingIn" ? (
+                  <Notice
+                    tone="warn"
+                    action={
+                      <TextButton onPress={reloadBrowser}>
+                        {t("slack.reload")}
+                      </TextButton>
+                    }
+                  >
+                    {t("slack.timeout")}
+                  </Notice>
+                ) : null}
+                {error ? <Notice tone="danger">{error}</Notice> : null}
+                {phase === "signingIn" && !captured ? (
+                  <AppText variant="micro" style={styles.hint}>
+                    {t("slack.detecting")}
+                  </AppText>
+                ) : null}
+                {phase === "signingIn" ? (
+                  <TextButton onPress={useManualFallback} color={colors.moss}>
+                    {t("slack.manualFallback")}
                   </TextButton>
-                }
-              >
-                {t("slack.browserStoppedHint")}
-              </Notice>
-            ) : null}
-            {timedOut && phase === "signingIn" ? (
-              <Notice
-                tone="warn"
-                action={
-                  <TextButton onPress={reloadBrowser}>
-                    {t("slack.reload")}
-                  </TextButton>
-                }
-              >
-                {t("slack.timeout")}
-              </Notice>
-            ) : null}
-            {error ? <Notice tone="danger">{error}</Notice> : null}
-            {phase === "signingIn" && !captured ? (
-              <AppText variant="micro" style={styles.hint}>
-                {t("slack.detecting")}
-              </AppText>
-            ) : null}
-            {phase === "signingIn" ? (
-              <TextButton onPress={useManualFallback} color={colors.moss}>
-                {t("slack.manualFallback")}
-              </TextButton>
-            ) : null}
-          </View>
+                ) : null}
+              </View>
+            </>
+          )}
           {!Browser ? null : (
-            <View style={styles.webWrap}>
+            <View key="slack-browser-wrap" style={styles.webWrap}>
               <Browser
                 key={`slack-browser-${generation}`}
                 ref={webRef}
@@ -828,6 +858,53 @@ export function SlackLoginSheet({
           )}
         </View>
 
+        {showFloatingControls ? (
+          <>
+            <View style={[styles.floatingBack, { top: floatingTop }]}>
+              <View style={styles.floatingSurface}>
+                <IconButton
+                  icon="back"
+                  label={t("common.back")}
+                  onPress={cancel}
+                />
+              </View>
+            </View>
+            <View style={[styles.floatingActions, { top: floatingTop }]}>
+              <View style={styles.floatingSurface}>
+                <IconButton
+                  icon="copy"
+                  label={t("slack.manualFallback")}
+                  onPress={useManualFallback}
+                />
+              </View>
+              <View style={styles.floatingSurface}>
+                <IconButton
+                  icon="chevronDown"
+                  label={t("common.show")}
+                  onPress={() => setChromeHidden(false)}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
+
+        {showFloatingNotice && collapsedNotice ? (
+          <View style={[styles.floatingNotice, { top: floatingNoticeTop }]}>
+            <View style={styles.floatingNoticeSurface}>
+              <Notice
+                tone={floatingNoticeTone}
+                action={
+                  <TextButton onPress={reloadBrowser}>
+                    {t("slack.reload")}
+                  </TextButton>
+                }
+              >
+                {collapsedNotice}
+              </Notice>
+            </View>
+          </View>
+        ) : null}
+
         {phase === "detected" ? (
           <View
             style={[
@@ -929,6 +1006,51 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   web: { flex: 1, backgroundColor: colors.paper },
+  floatingBack: {
+    position: "absolute",
+    left: 12,
+    zIndex: 10,
+    elevation: 10,
+  },
+  floatingActions: {
+    position: "absolute",
+    right: 12,
+    flexDirection: "row",
+    gap: 8,
+    zIndex: 10,
+    elevation: 10,
+  },
+  floatingSurface: {
+    backgroundColor: colors.paperRaised,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  floatingNotice: {
+    position: "absolute",
+    left: 12,
+    right: 12,
+    zIndex: 9,
+    elevation: 9,
+  },
+  floatingNoticeSurface: {
+    backgroundColor: colors.paperRaised,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 5,
+  },
   spinner: {
     position: "absolute",
     top: 0,

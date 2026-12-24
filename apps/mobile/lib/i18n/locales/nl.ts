@@ -2177,6 +2177,7 @@ export const nl: Record<TranslationKey, string> = {
   "slack.signInAgain": "Opnieuw aanmelden",
   "slack.finishing": "Je Slack-werkruimte wordt verbonden…",
   "slack.hideHeader": "Koptekst verbergen",
+  "discord.hideHeader": "Koptekst verbergen",
   "discord.signInTitle": "Aanmelden bij Discord",
   "discord.hint": "Meld je in de browser van ppipac aan bij Discord. Je wachtwoord, hCaptcha en eventuele verificatie blijven op de pagina van Discord; ppipac leest pas na aanmelding het sessietoken. Als dat niet lukt, gebruik je handmatig je wachtwoord of een token.",
   "discord.loading": "Discord laden…",

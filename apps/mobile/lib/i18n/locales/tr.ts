@@ -2177,6 +2177,7 @@ export const tr: Record<TranslationKey, string> = {
   "slack.signInAgain": "Yeniden giriş yap",
   "slack.finishing": "Slack çalışma alanınız bağlanıyor…",
   "slack.hideHeader": "Başlığı gizle",
+  "discord.hideHeader": "Başlığı gizle",
   "discord.signInTitle": "Discord'a giriş yap",
   "discord.hint": "Discord'a ppipac'in tarayıcısında giriş yapın. Parolanız, hCaptcha ve tüm doğrulamalar Discord'un sayfasında kalır; ppipac oturum belirtecini yalnızca siz giriş yaptıktan sonra okur. Bu başarısız olursa parolanızı veya bir belirteci elle kullanın.",
   "discord.loading": "Discord yükleniyor…",

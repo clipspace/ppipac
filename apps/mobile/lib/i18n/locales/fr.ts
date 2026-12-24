@@ -2195,6 +2195,7 @@ export const fr: Record<TranslationKey, string> = {
   "slack.signInAgain": "Se reconnecter",
   "slack.finishing": "Connexion de votre espace de travail Slack…",
   "slack.hideHeader": "Masquer l'en-tête",
+  "discord.hideHeader": "Masquer l'en-tête",
   "discord.signInTitle": "Se connecter à Discord",
   "discord.hint": "Connectez-vous à Discord dans le navigateur de ppipac. Votre mot de passe, hCaptcha et toute vérification restent sur la page de Discord ; ppipac lit uniquement le jeton de session une fois que vous êtes connecté. Si cela échoue, utilisez votre mot de passe ou un jeton manuellement.",
   "discord.loading": "Chargement de Discord…",
