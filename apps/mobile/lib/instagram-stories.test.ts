@@ -13,6 +13,8 @@ import {
   STORY_IMAGE_DURATION_MS,
   STORY_VIDEO_FALLBACK_DURATION_MS,
   STORIES_SEEN_TTL_MS,
+  STORY_SWIPE_NAV_DISTANCE,
+  STORY_SWIPE_NAV_VELOCITY,
   firstUnseenStoryUserIndex,
   isStoryItemSeen,
   isStoryUserSeen,
@@ -27,6 +29,7 @@ import {
   selectStoriesCacheEntry,
   serializeStoriesCacheMap,
   serializeStoriesSeen,
+  storyAvatarUrl,
   storyItemDurationMs,
   storyNextPosition,
   storyOpenUrl,
@@ -36,6 +39,8 @@ import {
   storyRemainingMs,
   storySeenKey,
   storyStartPosition,
+  storySwipeDragOffset,
+  storySwipeNavigation,
   storySwipeShouldClose,
   storyTapAction,
   type StoriesSeenMap,
@@ -359,6 +364,69 @@ describe("viewer navigation across users", () => {
   });
 });
 
+describe("stories profile pictures", () => {
+  it("keeps avatar URLs https-only and upgrades legacy http links", () => {
+    expect(storyAvatarUrl("https://cdn.example/a.jpg")).toBe(
+      "https://cdn.example/a.jpg",
+    );
+    expect(storyAvatarUrl("http://cdn.example/a.jpg")).toBe(
+      "https://cdn.example/a.jpg",
+    );
+    expect(storyAvatarUrl("HTTP://cdn.example/a.jpg?x=1")).toBe(
+      "https://cdn.example/a.jpg?x=1",
+    );
+    expect(storyAvatarUrl("javascript:alert(1)")).toBeNull();
+    expect(storyAvatarUrl("file:///tmp/a.jpg")).toBeNull();
+    expect(storyAvatarUrl("https://u:p@cdn.example/a.jpg")).toBeNull();
+    expect(storyAvatarUrl("https://cdn.example/a b.jpg")).toBeNull();
+    expect(storyAvatarUrl("https:///missing-host")).toBeNull();
+    expect(storyAvatarUrl("")).toBeNull();
+    expect(storyAvatarUrl(null)).toBeNull();
+  });
+
+  it("preserves and sanitizes avatar_url on tray users", () => {
+    const page = normalizeInstagramStoriesPage({
+      tray: [
+        {
+          user: {
+            pk: "1",
+            username: "alice",
+            full_name: "Alice",
+            avatar_url: "http://cdn.example/a.jpg",
+          },
+          items: [
+            { id: "a1", media_type: "image", url: "https://cdn.example/a1.jpg" },
+          ],
+        },
+        {
+          user: {
+            pk: "2",
+            username: "bob",
+            profile_pic_url: "https://cdn.example/b.jpg",
+          },
+          items: [
+            { id: "b1", media_type: "image", url: "https://cdn.example/b1.jpg" },
+          ],
+        },
+        {
+          user: {
+            pk: "3",
+            username: "carol",
+            avatar_url: "javascript:alert(1)",
+          },
+          items: [
+            { id: "c1", media_type: "image", url: "https://cdn.example/c1.jpg" },
+          ],
+        },
+      ],
+    });
+    expect(page.tray).toHaveLength(3);
+    expect(page.tray[0]?.user.avatar_url).toBe("https://cdn.example/a.jpg");
+    expect(page.tray[1]?.user.avatar_url).toBe("https://cdn.example/b.jpg");
+    expect(page.tray[2]?.user.avatar_url).toBeNull();
+  });
+});
+
 describe("story timing, taps and swipe dismissal", () => {
   it("uses 5s for images and duration_ms/fallback for videos", () => {
     expect(storyItemDurationMs(storyItem("a"))).toBe(STORY_IMAGE_DURATION_MS);
@@ -400,6 +468,43 @@ describe("story timing, taps and swipe dismissal", () => {
     expect(storySwipeShouldClose(-200, -3)).toBe(false);
     expect(storySwipeShouldClose(40, 0.2)).toBe(false);
     expect(storySwipeShouldClose(NaN, NaN)).toBe(false);
+  });
+
+  it("resolves horizontal swipes by distance or flick velocity", () => {
+    expect(storySwipeNavigation(-STORY_SWIPE_NAV_DISTANCE, 0)).toBe("next");
+    expect(storySwipeNavigation(STORY_SWIPE_NAV_DISTANCE, 10)).toBe(
+      "previous",
+    );
+    expect(
+      storySwipeNavigation(-50, 0, -STORY_SWIPE_NAV_VELOCITY, 0),
+    ).toBe("next");
+    expect(
+      storySwipeNavigation(20, 0, STORY_SWIPE_NAV_VELOCITY, 0),
+    ).toBe("previous");
+    expect(storySwipeNavigation(-59, 0, 0, 0)).toBe("none");
+    expect(storySwipeNavigation(-20, 0, 0, 0)).toBe("none");
+    expect(storySwipeNavigation(-200, 0, 400, 0)).toBe("next");
+    expect(storySwipeNavigation(-70, 0, 0, 0, 40, 100)).toBe("next");
+  });
+
+  it("keeps vertical gestures, bad input and opposite flicks from navigating", () => {
+    expect(storySwipeNavigation(-30, 80, -600, 0)).toBe("none");
+    expect(storySwipeNavigation(-20, 40, -600, 0)).toBe("none");
+    expect(
+      storySwipeNavigation(-20, 0, -STORY_SWIPE_NAV_VELOCITY, -700),
+    ).toBe("none");
+    expect(storySwipeNavigation(NaN, 0)).toBe("none");
+    expect(storySwipeNavigation(-50, NaN)).toBe("none");
+    expect(storySwipeNavigation(59, 0, -500, 0)).toBe("none");
+    expect(storySwipeNavigation(-10, 0, -500, 0)).toBe("next");
+  });
+
+  it("rubber-bands the drag when there is no target in that direction", () => {
+    expect(storySwipeDragOffset(80, true)).toBe(80);
+    expect(storySwipeDragOffset(-50, true)).toBe(-50);
+    expect(storySwipeDragOffset(80, false)).toBeCloseTo(24);
+    expect(storySwipeDragOffset(-80, false, 0.5)).toBeCloseTo(-40);
+    expect(storySwipeDragOffset(NaN, false)).toBe(0);
   });
 
   it("builds the Instagram story URL and relative time safely", () => {

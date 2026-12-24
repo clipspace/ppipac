@@ -43,11 +43,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
-import { initials } from "@/lib/format";
+import { InitialsAvatar } from "@/components/initials-avatar";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import {
   isStoryUserSeen,
+  storyAvatarUrl,
   storyItemDurationMs,
   storyNextPosition,
   storyOpenUrl,
@@ -55,6 +56,8 @@ import {
   storyPreviousPosition,
   storyRelativeTime,
   storyRemainingMs,
+  storySwipeDragOffset,
+  storySwipeNavigation,
   storySwipeShouldClose,
   storyTapAction,
   type StoriesSeenMap,
@@ -308,11 +311,13 @@ export function ExperimentalStoriesViewer({
     () => AppState.currentState === "active" || AppState.currentState === null,
   );
   const [holding, setHolding] = useState(false);
+  const [swiping, setSwiping] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
   const [muted, setMuted] = useState(true);
   const [loadedImageKey, setLoadedImageKey] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<StoryMediaError | null>(null);
   const progress = useSharedValue(0);
+  const dragX = useSharedValue(0);
   const dragY = useSharedValue(0);
   const progressRowWidth = useSharedValue(0);
   const progressItemCount = useSharedValue(1);
@@ -328,6 +333,13 @@ export function ExperimentalStoriesViewer({
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
   closeRef.current = onClose;
+  const windowWidthRef = useRef(windowWidth);
+  windowWidthRef.current = windowWidth;
+  const dragAxisRef = useRef<"horizontal" | "vertical" | null>(null);
+  const canGoPreviousRef = useRef(false);
+  const performSwipeRef = useRef<(direction: "next" | "previous") => void>(
+    () => {},
+  );
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -376,13 +388,16 @@ export function ExperimentalStoriesViewer({
         : 0;
     cancelAnimation(progress);
     progress.value = 0;
+    dragX.value = 0;
     dragY.value = 0;
+    dragAxisRef.current = null;
     viewedRef.current = new Set();
     imageElapsedRef.current = 0;
     imageStartedAtRef.current = null;
     autoDoneKeyRef.current = "";
     setPosition({ userIndex: safeUserIndex, itemIndex: safeItem });
     setHolding(false);
+    setSwiping(false);
     setUserPaused(false);
     setMuted(true);
     setMediaError(null);
@@ -396,6 +411,7 @@ export function ExperimentalStoriesViewer({
     if (!visible || !itemKey) return;
     cancelAnimation(progress);
     progress.value = 0;
+    dragX.value = 0;
     imageElapsedRef.current = 0;
     imageStartedAtRef.current = null;
     autoDoneKeyRef.current = "";
@@ -403,7 +419,8 @@ export function ExperimentalStoriesViewer({
     setMediaError(null);
     setUserPaused(false);
     setHolding(false);
-  }, [itemKey, visible, progress]);
+    setSwiping(false);
+  }, [itemKey, visible, progress, dragX]);
 
   useEffect(() => {
     if (visible && (!currentUser || !currentItem)) onClose();
@@ -445,6 +462,37 @@ export function ExperimentalStoriesViewer({
     setPosition(next);
   }, [currentItem, currentUser, position.userIndex, safeItemIndex, tray]);
 
+  const previousPosition = useMemo(
+    () =>
+      currentUser && currentItem
+        ? storyPreviousPosition(tray, {
+            userIndex: position.userIndex,
+            itemIndex: safeItemIndex,
+          })
+        : null,
+    [
+      currentItem,
+      currentUser,
+      position.userIndex,
+      safeItemIndex,
+      tray,
+    ],
+  );
+  const canGoPrevious = Boolean(
+    previousPosition &&
+      (previousPosition.userIndex !== position.userIndex ||
+        previousPosition.itemIndex !== safeItemIndex),
+  );
+  canGoPreviousRef.current = canGoPrevious;
+  performSwipeRef.current = (direction) => {
+    setSwiping(false);
+    if (direction === "next") {
+      handleNext();
+      return;
+    }
+    if (canGoPrevious) handlePrevious();
+  };
+
   const finishRef = useRef(handleNext);
   finishRef.current = handleNext;
   /**
@@ -458,7 +506,8 @@ export function ExperimentalStoriesViewer({
     finishRef.current();
   }, []);
 
-  const paused = holding || userPaused || !appActive || mediaError !== null;
+  const paused =
+    holding || swiping || userPaused || !appActive || mediaError !== null;
   const itemDuration = storyItemDurationMs(currentItem);
   const isImageItem = currentItem?.media_type === "image";
 
@@ -595,31 +644,67 @@ export function ExperimentalStoriesViewer({
     : null;
   const nextVideoUrl =
     nextItem?.media_type === "video" ? nextItem.url : null;
+  const nextAvatarUrl = storyAvatarUrl(
+    !nextStep.done ? tray[nextStep.position.userIndex]?.user.avatar_url : null,
+  );
   useEffect(() => {
     if (!visible) return;
     if (nextPosterUrl) void Image.prefetch(nextPosterUrl).catch(() => {});
+    if (nextAvatarUrl) void Image.prefetch(nextAvatarUrl).catch(() => {});
     if (nextVideoUrl) {
       void ensureCachedFeedMedia(nextVideoUrl, "video").catch(() => {});
     }
-  }, [nextItem?.id, nextPosterUrl, nextVideoUrl, visible]);
+  }, [nextItem?.id, nextPosterUrl, nextAvatarUrl, nextVideoUrl, visible]);
 
   const panResponder = useRef(
     PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gesture) =>
-        gesture.dy > 12 && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.2,
-      onMoveShouldSetPanResponderCapture: (_, gesture) =>
-        gesture.dy > 12 && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.2,
+      onMoveShouldSetPanResponder: (_, gesture) => {
+        const absX = Math.abs(gesture.dx);
+        const absY = Math.abs(gesture.dy);
+        if (absX > 12 && absX > absY * 1.2) return true;
+        return gesture.dy > 12 && absY > absX * 1.2;
+      },
+      onMoveShouldSetPanResponderCapture: (_, gesture) => {
+        const absX = Math.abs(gesture.dx);
+        const absY = Math.abs(gesture.dy);
+        if (absX > 12 && absX > absY * 1.2) return true;
+        return gesture.dy > 12 && absY > absX * 1.2;
+      },
       onPanResponderGrant: () => {
+        dragAxisRef.current = null;
         setHolding(false);
+        setSwiping(true);
       },
       onPanResponderMove: (_, gesture) => {
+        let axis = dragAxisRef.current;
+        if (axis === null) {
+          const absX = Math.abs(gesture.dx);
+          const absY = Math.abs(gesture.dy);
+          if (absX === 0 && absY === 0) return;
+          axis = absX >= absY ? "horizontal" : "vertical";
+          dragAxisRef.current = axis;
+        }
+        if (axis === "horizontal") {
+          const hasTarget = gesture.dx > 0 ? canGoPreviousRef.current : true;
+          dragX.value = storySwipeDragOffset(gesture.dx, hasTarget);
+          dragY.value = 0;
+          return;
+        }
+        dragX.value = 0;
         if (gesture.dy > 0) dragY.value = gesture.dy;
       },
       onPanResponderRelease: (_, gesture) => {
         setHolding(false);
-        if (storySwipeShouldClose(gesture.dy, gesture.vy)) {
+        const axis = dragAxisRef.current;
+        dragAxisRef.current = null;
+        const vertical =
+          Math.abs(gesture.dy) > Math.abs(gesture.dx) &&
+          storySwipeShouldClose(gesture.dy, gesture.vy);
+        if (vertical) {
           swipeAtRef.current = Date.now();
+          dragX.value = 0;
           if (reducedMotionRef.current) {
+            setSwiping(false);
             dragY.value = 0;
             closeRef.current();
             return;
@@ -636,15 +721,71 @@ export function ExperimentalStoriesViewer({
           );
           return;
         }
-        dragY.value = reducedMotionRef.current
-          ? 0
-          : withTiming(0, {
-              duration: m3Durations.medium1,
-              easing: motion.easing.emphasized,
-            });
+        const direction =
+          axis === "vertical"
+            ? ("none" as const)
+            : storySwipeNavigation(
+                gesture.dx,
+                gesture.dy,
+                gesture.vx * 1000,
+                gesture.vy * 1000,
+              );
+        if (
+          direction !== "none" &&
+          (direction === "next" || canGoPreviousRef.current)
+        ) {
+          swipeAtRef.current = Date.now();
+          dragY.value = 0;
+          if (reducedMotionRef.current) {
+            dragX.value = 0;
+            performSwipeRef.current(direction);
+            return;
+          }
+          const target =
+            direction === "next"
+              ? -windowWidthRef.current
+              : windowWidthRef.current;
+          dragX.value = withTiming(
+            target,
+            {
+              duration: m3Durations.short3,
+              easing: motion.easing.emphasizedAccelerate,
+            },
+            (finished) => {
+              if (finished) runOnJS(performSwipeRef.current)(direction);
+            },
+          );
+          return;
+        }
+        if (reducedMotionRef.current) {
+          dragX.value = 0;
+          dragY.value = 0;
+          setSwiping(false);
+          return;
+        }
+        setSwiping(false);
+        dragX.value = withTiming(0, {
+          duration: m3Durations.medium1,
+          easing: motion.easing.emphasized,
+        });
+        dragY.value = withTiming(0, {
+          duration: m3Durations.medium1,
+          easing: motion.easing.emphasized,
+        });
       },
       onPanResponderTerminate: () => {
         setHolding(false);
+        setSwiping(false);
+        dragAxisRef.current = null;
+        if (reducedMotionRef.current) {
+          dragX.value = 0;
+          dragY.value = 0;
+          return;
+        }
+        dragX.value = withTiming(0, {
+          duration: m3Durations.medium1,
+          easing: motion.easing.emphasized,
+        });
         dragY.value = withTiming(0, {
           duration: m3Durations.medium1,
           easing: motion.easing.emphasized,
@@ -654,7 +795,7 @@ export function ExperimentalStoriesViewer({
   ).current;
 
   const dragStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: dragY.value }],
+    transform: [{ translateX: dragX.value }, { translateY: dragY.value }],
     opacity: 1 - Math.min(0.45, Math.max(0, dragY.value) / 700),
   }));
   const progressStyle = useAnimatedStyle(() => {
@@ -757,11 +898,7 @@ export function ExperimentalStoriesViewer({
           ? t("experimental.stories.playbackFailed")
           : "";
 
-  const avatarUrl = currentUser?.user.avatar_url ?? null;
-  const [avatarFailed, setAvatarFailed] = useState(false);
-  useEffect(() => {
-    setAvatarFailed(false);
-  }, [avatarUrl]);
+  const avatarUrl = storyAvatarUrl(currentUser?.user.avatar_url);
 
   return (
     <Modal
@@ -776,21 +913,22 @@ export function ExperimentalStoriesViewer({
         <StatusBar style={resolvedScheme === "light" ? "dark" : "light"} />
       ) : null}
       {visible && currentUser && currentItem ? (
-        <Animated.View
-          style={[styles.root, dragStyle]}
-          {...panResponder.panHandlers}
-        >
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            accessibilityRole="button"
-            accessibilityLabel={mediaLabel}
-            onPress={handleTap}
-            onPressIn={() => {
-              pressStartRef.current = Date.now();
-              setHolding(true);
-            }}
-            onPressOut={() => setHolding(false)}
+        <View style={styles.root}>
+          <Animated.View
+            style={[styles.sheet, dragStyle]}
+            {...panResponder.panHandlers}
           >
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              accessibilityRole="button"
+              accessibilityLabel={mediaLabel}
+              onPress={handleTap}
+              onPressIn={() => {
+                pressStartRef.current = Date.now();
+                setHolding(true);
+              }}
+              onPressOut={() => setHolding(false)}
+            >
             {currentItem.media_type === "image" && imageUri ? (
               <>
                 <Image
@@ -821,7 +959,7 @@ export function ExperimentalStoriesViewer({
                 playbackId={`story:${currentUser.user.pk || currentUser.user.username}:${currentItem.id}`}
                 active={visible}
                 appActive={appActive}
-                paused={holding || userPaused || mediaError !== null}
+                paused={holding || swiping || userPaused || mediaError !== null}
                 muted={muted}
                 progress={progress}
                 onEnded={() => completeItem(itemKey)}
@@ -880,30 +1018,19 @@ export function ExperimentalStoriesViewer({
                   { borderColor: userSeen ? colors.outlineVariant : colors.primary },
                 ]}
               >
-                <View style={styles.headerRingInner}>
-                  {avatarUrl && !avatarFailed ? (
-                    <Image
-                      source={{ uri: avatarUrl }}
-                      style={styles.headerAvatar}
-                      contentFit="cover"
-                      onError={() => setAvatarFailed(true)}
-                      accessibilityIgnoresInvertColors
-                    />
-                  ) : (
-                    <AppText
-                      variant="micro"
-                      color={STORY_INK}
-                      style={styles.headerAvatarInitials}
-                    >
-                      {initials(
-                        (isSelf ? t("experimental.stories.yourStory") : "") ||
-                          currentUser.user.full_name ||
-                          username ||
-                          "?",
-                      )}
-                    </AppText>
-                  )}
-                </View>
+                <InitialsAvatar
+                  title={
+                    (isSelf ? t("experimental.stories.yourStory") : "") ||
+                    fullName ||
+                    username ||
+                    "?"
+                  }
+                  colorKey={username || currentUser.user.pk || "instagram"}
+                  size={30}
+                  uri={avatarUrl}
+                  priority="normal"
+                  transition={160}
+                />
               </View>
               <View style={styles.headerCopy} pointerEvents="none">
                 <AppText
@@ -966,7 +1093,8 @@ export function ExperimentalStoriesViewer({
               </AppText>
             </View>
           ) : null}
-        </Animated.View>
+          </Animated.View>
+        </View>
       ) : null}
     </Modal>
   );
@@ -976,6 +1104,9 @@ const styles = createStyles(() => ({
   root: {
     flex: 1,
     backgroundColor: STORY_BG,
+  },
+  sheet: {
+    flex: 1,
   },
   center: {
     position: "absolute",
@@ -1033,21 +1164,9 @@ const styles = createStyles(() => ({
     height: 38,
     borderRadius: radius.full,
     borderWidth: 2,
-    padding: 2,
-    backgroundColor: withAlpha(m3Media.scrim, 0.35),
-  },
-  headerRingInner: {
-    flex: 1,
-    borderRadius: radius.medium,
-    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: withAlpha(m3Media.ink, 0.2),
-  },
-  headerAvatar: { width: "100%", height: "100%" },
-  headerAvatarInitials: {
-    fontFamily: fonts.uiMedium,
-    textAlign: "center",
+    backgroundColor: withAlpha(m3Media.scrim, 0.35),
   },
   headerCopy: { flex: 1, minWidth: 0 },
   headerName: { fontFamily: fonts.uiSemibold },

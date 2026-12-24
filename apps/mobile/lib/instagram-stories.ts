@@ -32,6 +32,14 @@ export const STORY_TAP_RIGHT_RATIO = 2 / 3;
 export const STORY_SWIPE_CLOSE_DISTANCE = 90;
 export const STORY_SWIPE_CLOSE_VELOCITY = 0.9;
 
+/** Horizontal story swipe: distance (dp) or flick velocity (dp/s). */
+export const STORY_SWIPE_NAV_DISTANCE = 60;
+export const STORY_SWIPE_NAV_VELOCITY = 500;
+/** Vertical travel must stay below this share of the horizontal travel. */
+export const STORY_SWIPE_VERTICAL_RATIO = 1.25;
+/** Drag resistance when there is no previous story in that direction. */
+export const STORY_SWIPE_EDGE_RESISTANCE = 0.3;
+
 /** Local seen history: 24 hours, capped so the JSON stays small. */
 export const STORIES_SEEN_STORAGE_KEY = "feed.storiesSeen.v1";
 export const STORIES_SEEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -68,6 +76,7 @@ export type StoryNextStep =
   | { done: false; position: StoryPosition };
 
 export type StoryTapAction = "previous" | "next" | "toggle";
+export type StorySwipeDirection = "previous" | "next" | "none";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -89,6 +98,27 @@ function optionalText(value: unknown): string | null {
 function httpUrl(value: unknown): string | null {
   const next = optionalText(value);
   return next !== null && /^https?:\/\//i.test(next) ? next : null;
+}
+
+/**
+ * Story profile pictures are shown over the media, so only absolute https URLs
+ * are accepted; legacy http CDN links are upgraded in place and malformed,
+ * credential-bearing or non-http URLs are dropped.
+ */
+export function storyAvatarUrl(value: unknown): string | null {
+  const next = optionalText(value);
+  if (next === null) return null;
+  const match = /^https?:\/\/([^/?#\s]+)/i.exec(next);
+  if (!match) return null;
+  const authority = match[1] ?? "";
+  if (
+    !authority ||
+    authority.includes("@") ||
+    /[\s<>"']/.test(next)
+  ) {
+    return null;
+  }
+  return next.replace(/^http:\/\//i, "https://");
 }
 
 function positiveNumber(value: unknown): number | null {
@@ -169,7 +199,11 @@ export function normalizeInstagramStoriesTrayItem(
   const rawUser = asRecord(record.user);
   if (!rawUser) return null;
   if (!cleanString(rawUser.username) && !cleanString(rawUser.pk)) return null;
-  const user = normalizeInstagramAuthor(rawUser);
+  const author = normalizeInstagramAuthor(rawUser);
+  const user = {
+    ...author,
+    avatar_url: storyAvatarUrl(author.avatar_url),
+  };
   const rawItems = Array.isArray(record.items) ? record.items : [];
   const items: InstagramStoryItem[] = [];
   const seen = new Set<string>();
@@ -540,6 +574,63 @@ export function storySwipeShouldClose(
     Number.isFinite(vy) &&
     vy >= thresholdVelocity
   );
+}
+
+/**
+ * Resolve a horizontal story swipe from the release gesture. Swipe left is the
+ * next story/user, swipe right is the previous one; mostly-vertical gestures
+ * stay reserved for swipe-down dismissal. Velocity is in dp/s.
+ */
+export function storySwipeNavigation(
+  dx: number,
+  dy: number,
+  vx: number = 0,
+  vy: number = 0,
+  thresholdDistance: number = STORY_SWIPE_NAV_DISTANCE,
+  thresholdVelocity: number = STORY_SWIPE_NAV_VELOCITY,
+  verticalRatio: number = STORY_SWIPE_VERTICAL_RATIO,
+): StorySwipeDirection {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return "none";
+  const distance =
+    Number.isFinite(thresholdDistance) && thresholdDistance > 0
+      ? thresholdDistance
+      : STORY_SWIPE_NAV_DISTANCE;
+  const velocity =
+    Number.isFinite(thresholdVelocity) && thresholdVelocity > 0
+      ? thresholdVelocity
+      : STORY_SWIPE_NAV_VELOCITY;
+  const ratio =
+    Number.isFinite(verticalRatio) && verticalRatio > 0
+      ? verticalRatio
+      : STORY_SWIPE_VERTICAL_RATIO;
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+  if (absDy > 0 && absDy * ratio > absDx) return "none";
+  if (absDx >= distance) return dx < 0 ? "next" : "previous";
+  const speedX = Number.isFinite(vx) ? vx : 0;
+  const speedY = Number.isFinite(vy) ? vy : 0;
+  const absSpeedX = Math.abs(speedX);
+  if (absSpeedX < velocity) return "none";
+  if (Math.abs(speedY) > 0 && Math.abs(speedY) * ratio > absSpeedX) {
+    return "none";
+  }
+  if (absDx >= 10 && Math.sign(dx) !== Math.sign(speedX)) return "none";
+  return speedX < 0 ? "next" : "previous";
+}
+
+/** Finger-following horizontal offset with rubber banding at the start edge. */
+export function storySwipeDragOffset(
+  dx: number,
+  hasTarget: boolean,
+  edgeResistance: number = STORY_SWIPE_EDGE_RESISTANCE,
+): number {
+  if (!Number.isFinite(dx)) return 0;
+  if (hasTarget) return dx;
+  const resistance =
+    Number.isFinite(edgeResistance) && edgeResistance > 0 && edgeResistance <= 1
+      ? edgeResistance
+      : STORY_SWIPE_EDGE_RESISTANCE;
+  return dx * resistance;
 }
 
 export function storyOpenUrl(

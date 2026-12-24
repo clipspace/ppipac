@@ -9,25 +9,24 @@ import { m3Durations } from "@/lib/m3-motion";
  * rings. While the first request is in flight a quiet skeleton holds the row.
  */
 
-import { useEffect, useRef, useState } from "react";
-import {
-  Animated,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-} from "react-native";
-import { Image } from "expo-image";
+import { useEffect, useRef } from "react";
+import { Animated, Pressable, ScrollView, StyleSheet, View } from "react-native";
 
 import { AppText } from "@/components/ui/app-text";
-import { isStoryUserSeen, type StoriesSeenMap } from "@/lib/instagram-stories";
-import { initials } from "@/lib/format";
+import { InitialsAvatar } from "@/components/initials-avatar";
+import {
+  isStoryUserSeen,
+  storyAvatarUrl,
+  type StoriesSeenMap,
+} from "@/lib/instagram-stories";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import type { InstagramStoriesTrayItem } from "@/lib/types";
 
 const SKELETON_COUNT = 5;
+/** 68dp ring − 2×2.5dp border − 2×3dp gap. */
+const TRAY_AVATAR_SIZE = 57;
 
 export interface ExperimentalStoriesTrayProps {
   tray: readonly InstagramStoriesTrayItem[];
@@ -78,29 +77,15 @@ function TraySkeleton() {
 }
 
 function TrayAvatar({ item }: { item: InstagramStoriesTrayItem }) {
-  useThemeVersion();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-  }, [item.user.avatar_url]);
-  const name = item.user.full_name || item.user.username;
-  if (!item.user.avatar_url || failed) {
-    return (
-      <View style={styles.avatarFallback}>
-        <AppText variant="micro" color={colors.muted}>
-          {initials(name || "?")}
-        </AppText>
-      </View>
-    );
-  }
+  const name = item.user.full_name || item.user.username || "?";
   return (
-    <Image
-      source={{ uri: item.user.avatar_url }}
-      style={styles.avatarImage}
-      contentFit="cover"
-      transition={120}
-      onError={() => setFailed(true)}
-      accessibilityIgnoresInvertColors
+    <InitialsAvatar
+      title={name}
+      colorKey={item.user.username || item.user.pk || name}
+      size={TRAY_AVATAR_SIZE}
+      uri={storyAvatarUrl(item.user.avatar_url)}
+      priority="normal"
+      transition={160}
     />
   );
 }
@@ -205,21 +190,13 @@ const styles = createStyles(() => ({
     padding: 3.5,
   },
   ringInner: {
-    flex: 1,
+    width: TRAY_AVATAR_SIZE,
+    height: TRAY_AVATAR_SIZE,
     borderRadius: radius.full,
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.wash,
-  },
-  avatarImage: {
-    width: "100%",
-    height: "100%",
-  },
-  avatarFallback: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
   },
   label: {
     marginTop: 6,
