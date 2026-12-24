@@ -63,6 +63,10 @@ pub struct Config {
     pub internal_max_upload_bytes: usize,
     /// Hard budget for inline rule evaluation, in milliseconds.
     pub rules_timeout_ms: u64,
+    /// Overall budget for lazy account-session self-heal on send, in
+    /// milliseconds. Kept under the mobile API request timeout so a slow
+    /// sidecar start returns a clear error instead of hanging the handler.
+    pub send_self_heal_timeout_ms: u64,
     /// Test-only escape hatch for the avatar proxy: tests bind mock CDNs on
     /// loopback, while production requires TLS CDN allowlisted hosts with
     /// public resolved addresses. Never loaded from the environment.
@@ -161,6 +165,10 @@ impl Config {
         if !(100..=10_000).contains(&rules_timeout_ms) {
             anyhow::bail!("RULES_TIMEOUT_MS must be between 100 and 10000");
         }
+        let send_self_heal_timeout_ms = parse_env("SEND_SELF_HEAL_TIMEOUT_MS", 15_000_u64)?;
+        if !(100..=19_000).contains(&send_self_heal_timeout_ms) {
+            anyhow::bail!("SEND_SELF_HEAL_TIMEOUT_MS must be between 100 and 19000");
+        }
         let search_index_max_messages = parse_env("SEARCH_INDEX_MAX_MESSAGES", 200_000_usize)?;
         let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
 
@@ -250,6 +258,7 @@ impl Config {
             max_upload_bytes,
             internal_max_upload_bytes,
             rules_timeout_ms,
+            send_self_heal_timeout_ms,
             avatar_allow_private_network: false,
             search_index_max_messages,
             rust_log,
@@ -320,6 +329,11 @@ impl Config {
     }
 
     #[must_use]
+    pub fn send_self_heal_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.send_self_heal_timeout_ms.max(1))
+    }
+
+    #[must_use]
     pub fn session_ttl(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.session_ttl_days) * 24 * 60 * 60)
     }
@@ -349,6 +363,7 @@ impl Config {
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             internal_max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rules_timeout_ms: 1_500,
+            send_self_heal_timeout_ms: 15_000,
             avatar_allow_private_network: true,
             search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),
@@ -394,6 +409,7 @@ impl fmt::Debug for Config {
             .field("max_upload_bytes", &self.max_upload_bytes)
             .field("internal_max_upload_bytes", &self.internal_max_upload_bytes)
             .field("rules_timeout_ms", &self.rules_timeout_ms)
+            .field("send_self_heal_timeout_ms", &self.send_self_heal_timeout_ms)
             .field(
                 "avatar_allow_private_network",
                 &self.avatar_allow_private_network,

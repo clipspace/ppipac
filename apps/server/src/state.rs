@@ -57,6 +57,9 @@ pub struct AppState {
     /// Last self-heal start attempt per account and whether it made the
     /// session ready, so a burst of concurrent sends shares one start result.
     pub account_session_attempts: Arc<Mutex<HashMap<uuid::Uuid, (Instant, bool)>>>,
+    /// Per-(media, width) single-flight gates for thumbnail variant generation,
+    /// so concurrent image requests do not decode the original repeatedly.
+    pub thumbnail_variant_locks: Arc<Mutex<HashMap<(uuid::Uuid, u32), Arc<AsyncMutex<()>>>>>,
     /// Per-user vault backup runtime: upload locks, change watches and cached
     /// Google access tokens (never persisted).
     pub backup: Arc<crate::backup::BackupRuntime>,
@@ -161,6 +164,7 @@ impl AppState {
             account_credentials_locks: Arc::new(Mutex::new(HashMap::new())),
             account_session_locks: Arc::new(Mutex::new(HashMap::new())),
             account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
+            thumbnail_variant_locks: Arc::new(Mutex::new(HashMap::new())),
             backup: Arc::new(crate::backup::BackupRuntime::new()),
         };
         state.spawn_unlock_listener();
@@ -200,6 +204,7 @@ impl AppState {
             account_credentials_locks: Arc::clone(&self.account_credentials_locks),
             account_session_locks: Arc::clone(&self.account_session_locks),
             account_session_attempts: Arc::clone(&self.account_session_attempts),
+            thumbnail_variant_locks: Arc::clone(&self.thumbnail_variant_locks),
             backup: Arc::clone(&self.backup),
         }
     }
@@ -255,6 +260,33 @@ impl AppState {
             Err(poisoned) => poisoned.into_inner(),
         };
         attempts.insert(account_id, (Instant::now(), ready));
+    }
+
+    /// Forget a cached self-heal result after an explicit user stop/logout/
+    /// delete/start or a bridge disconnect, so the next send re-evaluates.
+    pub fn clear_account_session_attempt(&self, account_id: uuid::Uuid) {
+        let mut attempts = match self.account_session_attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        attempts.remove(&account_id);
+    }
+
+    /// Single-flight gate for generating one `(media, width)` thumbnail
+    /// variant. Entries are intentionally retained like the account locks.
+    pub async fn thumbnail_variant_lock(
+        &self,
+        media_id: uuid::Uuid,
+        width: u32,
+    ) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.thumbnail_variant_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry((media_id, width))
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
     }
 
     /// Drop one user's cached local directory snapshot after creating a chat.

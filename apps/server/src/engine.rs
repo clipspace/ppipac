@@ -765,6 +765,12 @@ impl RuleEngine {
             let delivery = if let (Some(account), Some(remote_id)) =
                 (account.as_ref(), target.remote_id.as_deref())
             {
+                // Rules engine retry worker deliberately has no AppState/User
+                // storage handles here (OwnedServices only holds DB, WS, search
+                // and bridges). Session self-heal is therefore wired on the
+                // HTTP/scheduler/caption paths; follow-up: carry the storage
+                // and account-session gates into RuleEngine retries if rule
+                // forwards need lazy Meta resume too.
                 services
                     .bridge_for(source)
                     .send_account(
@@ -860,6 +866,9 @@ impl RuleEngine {
                 chat: &target,
                 source,
                 account: account.as_ref(),
+                // See the forward note above: RuleEngine retries have no
+                // AppState session gates/storage manager, so self-heal is
+                // intentionally skipped here (follow-up).
                 state: None,
                 user: None,
             };

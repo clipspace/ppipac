@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::multipart::Multipart;
@@ -80,6 +80,65 @@ const CHATS_PAGE_MAX_LIMIT: u32 = 500;
 /// `1280` is the sharper chat-bubble preview generated from the original
 /// media, never upscaled from the 512 px base thumbnail.
 const THUMBNAIL_VARIANT_WIDTHS: [u32; 4] = [128, 256, 512, 1280];
+/// Keep thumbnail decode limits and source guards aligned with ingest.
+const THUMBNAIL_SOURCE_MAX_EDGE: u32 = 8192;
+const THUMBNAIL_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const THUMBNAIL_VARIANT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+mod thumbnail_generation_test_hook {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    pub(super) struct Counters {
+        pub(super) generated: AtomicUsize,
+        pub(super) original_reads: AtomicUsize,
+    }
+
+    static COUNTERS: OnceLock<Mutex<HashMap<Uuid, Arc<Counters>>>> = OnceLock::new();
+
+    pub(super) fn arm(media_id: Uuid) -> Arc<Counters> {
+        let counters = Arc::new(Counters::default());
+        COUNTERS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("thumbnail hook map")
+            .insert(media_id, Arc::clone(&counters));
+        counters
+    }
+
+    pub(super) fn disarm(media_id: Uuid) {
+        COUNTERS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("thumbnail hook map")
+            .remove(&media_id);
+    }
+
+    fn counters(media_id: Uuid) -> Option<Arc<Counters>> {
+        COUNTERS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("thumbnail hook map")
+            .get(&media_id)
+            .cloned()
+    }
+
+    pub(super) fn record_generated(media_id: Uuid) {
+        if let Some(counters) = counters(media_id) {
+            counters.generated.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn record_original_read(media_id: Uuid) {
+        if let Some(counters) = counters(media_id) {
+            counters.original_reads.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Conservative server-side upload normalization caps for public photo uploads.
 const UPLOAD_IMAGE_MAX_EDGE: u32 = 4096;
 const UPLOAD_IMAGE_RECOMPRESS_BYTES: usize = 2 * 1024 * 1024;
@@ -7618,18 +7677,22 @@ fn bridge_start_error_detail(source: Source, error: &crate::bridge::BridgeError)
     format!("{}: {}", source.label(), one_line_detail(&detail))
 }
 
-/// Stable machine classification for a failed bridge start. Transport/5xx are
-/// transient and may be retried on unlock; config/rejected failures need the
-/// user to fix or reconnect the account.
+/// Stable machine classification for a failed bridge start. Transport,
+/// transient HTTP statuses (5xx, 429, 423) and structured rejected envelopes
+/// with those statuses are retryable on the next unlock; permanent config or
+/// 4xx account rejections stay stopped.
 fn bridge_error_code(error: &crate::bridge::BridgeError) -> &'static str {
+    use crate::bridge::BridgeError;
+    const fn transient_status(status: u16) -> bool {
+        status >= 500 || matches!(status, 423 | 429)
+    }
     match error {
-        crate::bridge::BridgeError::Transport(_) => "temporarily_unavailable",
-        crate::bridge::BridgeError::Status { status }
-            if *status >= 500 || *status == 429 || *status == 423 =>
-        {
+        BridgeError::Transport(_) => "temporarily_unavailable",
+        BridgeError::Status { status } if transient_status(*status) => "temporarily_unavailable",
+        BridgeError::Rejected { status, .. } if transient_status(*status) => {
             "temporarily_unavailable"
         }
-        crate::bridge::BridgeError::Config(_) => "config_error",
+        BridgeError::Config(_) => "config_error",
         _ => "bridge_error",
     }
 }
@@ -7641,6 +7704,22 @@ fn is_transient_account_error(code: Option<&str>) -> bool {
         code,
         Some("temporarily_unavailable" | "rate_limited" | "network_error" | "transient")
     )
+}
+
+/// Whether an account row should be auto-resumed when the vault unlocks.
+/// Meta rows with stored credentials resume even from `disconnected` (old
+/// sidecars reported that on shutdown) unless the explicit user-disconnect
+/// marker is set; other sources keep their historical behavior.
+fn should_resume_account(account: &BridgeAccount) -> bool {
+    if account.user_disconnected {
+        return false;
+    }
+    let meta_account = matches!(account.source, Source::Instagram | Source::Facebook);
+    match account.status {
+        AccountStatus::Disconnected => meta_account,
+        AccountStatus::Connected | AccountStatus::Connecting => true,
+        AccountStatus::Error => is_transient_account_error(account.last_error_code.as_deref()),
+    }
 }
 
 /// Collapse a bridge message to one line and cap it at
@@ -7656,10 +7735,11 @@ fn one_line_detail(detail: &str) -> String {
     truncated
 }
 
-/// True when a bridge send failed because the account's live session is not
-/// running (for example after a sidecar restart). Only structured rejections
-/// with an inactive/not-connected message qualify, so real provider failures
-/// are never retried into a second send.
+/// True when a bridge send failed *before dispatch* because the account's
+/// live session is not running (for example after a sidecar restart). Only the
+/// exact inactive-session rejections from `/accounts/:id/send` qualify;
+/// provider errors such as a missing thread/chat 404 must never trigger a
+/// start or a retry.
 fn is_account_session_inactive_error(error: &crate::bridge::BridgeError) -> bool {
     let crate::bridge::BridgeError::Rejected {
         status,
@@ -7669,26 +7749,101 @@ fn is_account_session_inactive_error(error: &crate::bridge::BridgeError) -> bool
     else {
         return false;
     };
-    if !matches!(*status, 404 | 503) && code.as_deref() != Some("not_found") {
-        return false;
+    let text = message
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match *status {
+        404 => {
+            matches!(code.as_deref(), None | Some("not_found"))
+                && (text.contains("session is not active")
+                    || text.contains("account is not active")
+                    || text.contains("session is not connected"))
+        }
+        503 => {
+            matches!(
+                code.as_deref(),
+                None | Some("bridge_unavailable") | Some("not_connected")
+            ) && (text.contains("is not connected") || text.contains("session not connected"))
+        }
+        _ => false,
     }
-    let text = message.as_deref().unwrap_or_default().to_ascii_lowercase();
-    text.contains("not active")
-        || text.contains("not connected")
-        || text.contains("session is not")
-        || text.contains("account not found")
 }
 
-/// Start one account session at most once for a burst of concurrent sends.
-/// Returns true when a retry is worth attempting (the bridge session is up).
+/// Poll the account state (and the bridge status endpoint) until the freshly
+/// started session reports connected, fails, or the self-heal budget expires.
+async fn wait_for_account_connected(
+    state: &AppState,
+    user_id: Uuid,
+    source: Source,
+    account_id: Uuid,
+    deadline: tokio::time::Instant,
+) -> bool {
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+    loop {
+        let stored = match state.db.get_bridge_account(user_id, account_id).await {
+            Ok(Some(account)) => Some(account),
+            Ok(None) => return false,
+            Err(_) => None,
+        };
+        if let Some(account) = stored.as_ref() {
+            if account.user_disconnected {
+                return false;
+            }
+            match account.status {
+                AccountStatus::Connected => return true,
+                AccountStatus::Error | AccountStatus::Disconnected => return false,
+                AccountStatus::Connecting => {}
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        // Some bridges only answer `/status` and do not push a connection
+        // event synchronously; poll both, bounded by the same deadline.
+        let status = match tokio::time::timeout_at(
+            deadline,
+            state.bridge_for(source).account_status(account_id),
+        )
+        .await
+        {
+            Ok(Ok(status)) => Some(status),
+            Ok(Err(_)) => None,
+            Err(_) => return false,
+        };
+        if let Some(status) = status {
+            let status_state = AccountStatus::from_bridge_state(&status.state);
+            if let Some(account) = stored.as_ref() {
+                match status_state {
+                    AccountStatus::Connected => {
+                        let _ = refresh_account_status(state, user_id, account, &status).await;
+                        return true;
+                    }
+                    AccountStatus::Error | AccountStatus::Disconnected => return false,
+                    AccountStatus::Connecting => {}
+                }
+            }
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(POLL_INTERVAL.min(remaining)).await;
+    }
+}
+
+/// Start one account session at most once for a burst of concurrent sends,
+/// bounded by the configured self-heal budget. Returns true only when the
+/// session is actually connected and a retry is worth attempting.
 async fn ensure_account_session_for_send(
     state: &AppState,
     user: &crate::models::User,
     account: &BridgeAccount,
 ) -> bool {
+    let deadline = tokio::time::Instant::now() + state.config.send_self_heal_budget();
     let lock = state.account_session_lock(account.id).await;
-    let timeout = crate::bridge::BRIDGE_START_TIMEOUT;
-    let Ok(_guard) = tokio::time::timeout(timeout, lock.lock()).await else {
+    let Ok(_guard) = tokio::time::timeout_at(deadline, lock.lock()).await else {
         tracing::debug!("account session self-heal lock timed out");
         return false;
     };
@@ -7716,32 +7871,42 @@ async fn ensure_account_session_for_send(
         source = current.source.as_str(),
         "account session inactive on send; attempting to start it once"
     );
-    let ready =
-        match tokio::time::timeout(timeout, start_account_bridge(state, user, &current)).await {
-            Ok(Ok(updated)) => matches!(
-                updated.status,
-                AccountStatus::Connected | AccountStatus::Connecting
-            ),
-            Ok(Err(error)) => {
-                tracing::debug!(
-                    code = error.code(),
-                    "send self-heal could not start account"
-                );
-                false
-            }
-            Err(_) => {
-                tracing::warn!("send self-heal account start timed out");
-                false
-            }
-        };
+    let started = match tokio::time::timeout_at(
+        deadline,
+        start_account_bridge(state, user, &current),
+    )
+    .await
+    {
+        Ok(Ok(updated)) => Some(updated),
+        Ok(Err(error)) => {
+            tracing::debug!(
+                code = error.code(),
+                "send self-heal could not start account"
+            );
+            None
+        }
+        Err(_) => {
+            tracing::warn!("send self-heal account start timed out");
+            None
+        }
+    };
+    let ready = match started {
+        Some(updated) if updated.status == AccountStatus::Connected => true,
+        Some(updated) if updated.status == AccountStatus::Connecting => {
+            wait_for_account_connected(state, user.id, current.source, current.id, deadline).await
+        }
+        _ => false,
+    };
     state.record_account_session_attempt(current.id, ready);
     ready
 }
 
-/// Send through an account bridge; on a session-inactive rejection, start the
-/// account once and retry exactly once with the same stored row/request. The
-/// retry keeps the same `client_id`, so the bridge can dedupe, and the caller
-/// never inserts a second message row.
+/// Send through an account bridge; on an explicit session-inactive rejection
+/// (which the bridge returns before dispatching a message), start the account
+/// once and retry at most once with the same stored request/row. bridge-meta
+/// and bridge-chat do not dedupe `client_id`; retrying is safe only because the
+/// classification above proves the first request never reached the session.
+/// The caller never inserts a second message row.
 pub(crate) async fn send_account_with_self_heal(
     state: &AppState,
     user: &crate::models::User,
@@ -7784,23 +7949,27 @@ pub(crate) async fn resume_accounts(state: &AppState, user: &crate::models::User
         }
     };
     for account in accounts {
-        if account.user_disconnected {
+        if !should_resume_account(&account) {
             continue;
         }
-        let meta_account = matches!(account.source, Source::Instagram | Source::Facebook);
-        if account.status == AccountStatus::Disconnected && !meta_account {
+        // Re-read under the per-account session gate before starting: a user
+        // stop/delete that landed after the list snapshot must win and the
+        // bridge start must not race it.
+        let lock = state.account_session_lock(account.id).await;
+        let _guard = lock.lock().await;
+        let current = match state.db.get_bridge_account(user.id, account.id).await {
+            Ok(Some(current)) => current,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::debug!(error = %error, "could not reload bridge account to resume");
+                continue;
+            }
+        };
+        if !should_resume_account(&current) {
             continue;
         }
-        // Legacy Meta rows (and old bridges) persisted `disconnected` on a
-        // graceful sidecar shutdown/restart. A Meta account with stored
-        // credentials resumes unless the user explicitly stopped it; other
-        // sources keep their historical `disconnected` behavior.
-        if account.status == AccountStatus::Error
-            && !is_transient_account_error(account.last_error_code.as_deref())
-        {
-            continue;
-        }
-        if let Err(error) = start_account_bridge(state, user, &account).await {
+        state.clear_account_session_attempt(current.id);
+        if let Err(error) = start_account_bridge(state, user, &current).await {
             tracing::debug!(error = %error, "could not resume bridge account");
         }
     }
@@ -7955,6 +8124,8 @@ async fn start_account(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<BridgeAccount>, AppError> {
+    let lock = state.account_session_lock(id).await;
+    let _guard = lock.lock().await;
     let account = state
         .db
         .get_bridge_account(session.user.id, id)
@@ -7977,6 +8148,7 @@ async fn start_account(
     } else {
         account
     };
+    state.clear_account_session_attempt(id);
     let account = start_account_bridge(&state, &session.user, &account).await?;
     Ok(Json(account))
 }
@@ -8103,17 +8275,22 @@ async fn run_account_login(
 
     if result.state == "connected" {
         persist_login_credentials(&state, &storage, &account, result.credentials.as_ref()).await?;
-        let account = state
-            .db
-            .update_bridge_account(
-                user.id,
-                account.id,
-                BridgeAccountUpdate {
-                    user_disconnected: Some(false),
-                    ..BridgeAccountUpdate::default()
-                },
-            )
-            .await?;
+        {
+            let lock = state.account_session_lock(account.id).await;
+            let _guard = lock.lock().await;
+            let account = state
+                .db
+                .update_bridge_account(
+                    user.id,
+                    account.id,
+                    BridgeAccountUpdate {
+                        user_disconnected: Some(false),
+                        ..BridgeAccountUpdate::default()
+                    },
+                )
+                .await?;
+            state.clear_account_session_attempt(account.id);
+        }
         // Starting the bridge can synchronise a provider inbox and take many
         // seconds. The sign-in itself is already finished and the credentials
         // are stored, so do not hold the login response open — the background
@@ -8123,23 +8300,34 @@ async fn run_account_login(
         let user = user.clone();
         let account = account.clone();
         tokio::spawn(async move {
-            if let Err(error) = start_account_bridge(&state, &user, &account).await {
+            let lock = state.account_session_lock(account.id).await;
+            let _guard = lock.lock().await;
+            let Ok(Some(current)) = state.db.get_bridge_account(user.id, account.id).await else {
+                return;
+            };
+            // A stop issued after the login response must win over this
+            // background start.
+            if current.user_disconnected {
+                return;
+            }
+            state.clear_account_session_attempt(current.id);
+            if let Err(error) = start_account_bridge(&state, &user, &current).await {
                 tracing::warn!(
                     code = error.code(),
-                    source = account.source.as_str(),
+                    source = current.source.as_str(),
                     error = %error,
                     "bridge start after login failed"
                 );
                 let detail = format!(
                     "{}: {}",
-                    account.source.label(),
+                    current.source.label(),
                     one_line_detail(error.message())
                 );
                 match state
                     .db
                     .update_bridge_account(
                         user.id,
-                        account.id,
+                        current.id,
                         BridgeAccountUpdate {
                             status: Some(AccountStatus::Error),
                             last_error: Some(Some(detail)),
@@ -8300,6 +8488,8 @@ async fn account_login_qr_status(
         .map_err(login_bridge_error)?;
     if result.state == "connected" {
         persist_login_credentials(&state, &storage, &account, result.credentials.as_ref()).await?;
+        let lock = state.account_session_lock(account.id).await;
+        let _guard = lock.lock().await;
         let account = state
             .db
             .update_bridge_account(
@@ -8311,6 +8501,7 @@ async fn account_login_qr_status(
                 },
             )
             .await?;
+        state.clear_account_session_attempt(account.id);
         let updated = start_account_bridge(&state, &session.user, &account).await?;
         broadcast_account(&state, session.user.id, &updated);
     }
@@ -8385,18 +8576,11 @@ async fn stop_account(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<BridgeAccount>, AppError> {
-    let account = state
-        .db
-        .get_bridge_account(session.user.id, id)
-        .await?
-        .ok_or_else(|| AppError::account_not_found("account not found"))?;
-    if let Err(error) = state
-        .bridge_for(account.source)
-        .stop_account(account.id)
-        .await
-    {
-        tracing::debug!(kind = ?error, "bridge stop failed");
-    }
+    let lock = state.account_session_lock(id).await;
+    let _guard = lock.lock().await;
+    // Mark the explicit stop before talking to the bridge so a queued
+    // `connection: connected` event cannot beat the stop and resurrect the
+    // row while the flag is set.
     let account = state
         .db
         .update_bridge_account(
@@ -8411,6 +8595,15 @@ async fn stop_account(
             },
         )
         .await?;
+    state.clear_account_session_attempt(id);
+    drop(_guard);
+    if let Err(error) = state
+        .bridge_for(account.source)
+        .stop_account(account.id)
+        .await
+    {
+        tracing::debug!(kind = ?error, "bridge stop failed");
+    }
     broadcast_account(&state, session.user.id, &account);
     Ok(Json(account))
 }
@@ -8420,18 +8613,13 @@ async fn logout_account(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<BridgeAccount>, AppError> {
+    let lock = state.account_session_lock(id).await;
+    let _guard = lock.lock().await;
     let account = state
         .db
         .get_bridge_account(session.user.id, id)
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
-    if let Err(error) = state
-        .bridge_for(account.source)
-        .logout_account(account.id)
-        .await
-    {
-        tracing::debug!(kind = ?error, "bridge logout failed");
-    }
     let storage = state.storage_for(&session.user).await?;
     storage.delete_account_credentials(account.id)?;
     let account = state
@@ -8449,6 +8637,15 @@ async fn logout_account(
             },
         )
         .await?;
+    state.clear_account_session_attempt(id);
+    drop(_guard);
+    if let Err(error) = state
+        .bridge_for(account.source)
+        .logout_account(account.id)
+        .await
+    {
+        tracing::debug!(kind = ?error, "bridge logout failed");
+    }
     broadcast_account(&state, session.user.id, &account);
     Ok(Json(account))
 }
@@ -8497,11 +8694,14 @@ async fn delete_account(
     // Resolve storage before deleting anything: if the vault is locked, the
     // request fails without leaving chats behind.
     let storage = state.storage_for(&session.user).await?;
+    let lock = state.account_session_lock(id).await;
+    let _guard = lock.lock().await;
     let account = state
         .db
         .get_bridge_account(session.user.id, id)
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    state.clear_account_session_attempt(id);
     if let Err(error) = state
         .bridge_for(account.source)
         .stop_account(account.id)
@@ -12849,9 +13049,10 @@ async fn notify_message_picture(
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(media_id).await? else {
         return Err(unavailable());
     };
-    let (mime_type, bytes) = thumbnail_variant_bytes(&storage, media_id, width, mime_type, bytes)
-        .await
-        .map_err(|_| unavailable())?;
+    let (mime_type, bytes) =
+        thumbnail_variant_bytes(&state, &storage, &media, width, mime_type, bytes)
+            .await
+            .map_err(|_| unavailable())?;
     Ok(cached_bytes_response(
         &headers,
         &mime_type,
@@ -13797,9 +13998,21 @@ fn thumbnail_width_param(query: &HashMap<String, String>) -> Result<Option<u32>,
     }
 }
 
+fn can_generate_high_res_thumbnail(media: &Media) -> bool {
+    media.kind == MediaKind::Image
+        && media.size_bytes <= THUMBNAIL_SOURCE_MAX_BYTES
+        && media
+            .width
+            .is_none_or(|width| width <= THUMBNAIL_SOURCE_MAX_EDGE)
+        && media
+            .height
+            .is_none_or(|height| height <= THUMBNAIL_SOURCE_MAX_EDGE)
+}
+
 async fn thumbnail_variant_bytes(
+    state: &AppState,
     storage: &UserStorage,
-    id: Uuid,
+    media: &Media,
     width: Option<u32>,
     mime_type: String,
     bytes: Vec<u8>,
@@ -13812,23 +14025,48 @@ async fn thumbnail_variant_bytes(
     if width == 512 {
         return Ok((mime_type, bytes));
     }
-    if let Some((cached_mime, cached)) = storage.read_media_thumbnail_variant(id, width).await? {
+    if let Some((cached_mime, cached)) = storage
+        .read_media_thumbnail_variant(media.id, width)
+        .await?
+    {
+        return Ok((cached_mime, cached));
+    }
+    // Videos/non-images keep their base poster: never decrypt the original
+    // media just to discover it cannot be decoded as an image.
+    if width > 512 && !can_generate_high_res_thumbnail(media) {
+        return Ok((mime_type, bytes));
+    }
+    // Coalesce concurrent uncached generation for the same media/width so a
+    // burst of chat bubbles decodes the original only once.
+    let lock = state.thumbnail_variant_lock(media.id, width).await;
+    let Ok(_guard) = tokio::time::timeout(THUMBNAIL_VARIANT_LOCK_TIMEOUT, lock.lock()).await else {
+        tracing::debug!("thumbnail variant generation lock timed out");
+        return Ok((mime_type, bytes));
+    };
+    if let Some((cached_mime, cached)) = storage
+        .read_media_thumbnail_variant(media.id, width)
+        .await?
+    {
         return Ok((cached_mime, cached));
     }
     if width > 512 {
-        // Larger previews must come from the original encrypted media, not an
-        // upscale of the 512 px base thumbnail. Videos and undecodable sources
-        // keep the base poster fallback rather than failing the request.
-        if let Ok((media, original)) = storage.read_media_bytes(id).await {
-            if media.kind == MediaKind::Image {
-                if let Some(resized) = high_res_thumbnail_from_original(original, width, 85).await {
-                    if let Err(error) = storage
-                        .store_media_thumbnail_variant(id, width, &resized)
-                        .await
+        if can_generate_high_res_thumbnail(media) {
+            #[cfg(test)]
+            thumbnail_generation_test_hook::record_original_read(media.id);
+            let original = storage.read_media_bytes(media.id).await;
+            if let Ok((media_row, original)) = original {
+                if media_row.kind == MediaKind::Image {
+                    if let Some(resized) =
+                        high_res_thumbnail_from_original(media.id, original, width, 85).await
                     {
-                        tracing::debug!(%error, "could not cache thumbnail size variant");
+                        if let Err(error) = storage
+                            .store_media_thumbnail_variant(media.id, width, &resized)
+                            .await
+                        {
+                            tracing::debug!(%error, "could not cache thumbnail size variant");
+                        }
+                        return Ok(("image/jpeg".to_owned(), resized));
                     }
-                    return Ok(("image/jpeg".to_owned(), resized));
                 }
             }
         }
@@ -13837,7 +14075,7 @@ async fn thumbnail_variant_bytes(
     match shrink_image_fit(bytes.clone(), width, 75).await {
         Ok(Some((resized, resized_mime))) => {
             if let Err(error) = storage
-                .store_media_thumbnail_variant(id, width, &resized)
+                .store_media_thumbnail_variant(media.id, width, &resized)
                 .await
             {
                 tracing::debug!(%error, "could not cache thumbnail size variant");
@@ -13854,16 +14092,19 @@ async fn thumbnail_variant_bytes(
 /// image bytes as JPEG at `quality`. The longest edge is bounded by `max_edge`
 /// and smaller originals are never upscaled.
 async fn high_res_thumbnail_from_original(
+    _media_id: Uuid,
     bytes: Vec<u8>,
     max_edge: u32,
     quality: u8,
 ) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    thumbnail_generation_test_hook::record_generated(_media_id);
     tokio::task::spawn_blocking(move || {
         use image::ImageEncoder as _;
 
         let mut limits = image::Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
+        limits.max_image_width = Some(THUMBNAIL_SOURCE_MAX_EDGE);
+        limits.max_image_height = Some(THUMBNAIL_SOURCE_MAX_EDGE);
         limits.max_alloc = Some(64 * 1024 * 1024);
         let image = crate::storage::decode_image_oriented(&bytes, limits)?;
         let longest = image.width().max(image.height());
@@ -13931,7 +14172,8 @@ async fn media_thumbnail(
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
         return Err(AppError::not_found("thumbnail not available"));
     };
-    let (mime_type, bytes) = thumbnail_variant_bytes(&storage, id, width, mime_type, bytes).await?;
+    let (mime_type, bytes) =
+        thumbnail_variant_bytes(&state, &storage, &media, width, mime_type, bytes).await?;
     Ok(cached_bytes_response(
         &headers,
         &mime_type,
@@ -14947,6 +15189,8 @@ async fn bridge_events(
         "connection" => {
             let data = parse_event_data::<ConnectionEvent>(envelope.data, "connection")?;
             if let Some(account_id) = context.account_id {
+                let lock = state.account_session_lock(account_id).await;
+                let _guard = lock.lock().await;
                 let status = AccountStatus::from_bridge_state(&data.state);
                 let stored = state
                     .db
@@ -14954,61 +15198,76 @@ async fn bridge_events(
                     .await?
                     .ok_or_else(|| AppError::account_not_found("unknown account"))?
                     .1;
-                // Account bridges send `remote_account_id`; WhatsApp sends
-                // `phone_number`. Keep the stored id when the event omits both
-                // instead of clearing it on every status change.
-                let remote_account_id = data
-                    .remote_account_id
-                    .clone()
-                    .or_else(|| data.phone_number.clone());
-                let capabilities = match data.capabilities.as_ref() {
-                    Some(reported) => Some(stored.capabilities.merge_reported(reported).map_err(
-                        |error| AppError::bad_request(format!("invalid capabilities: {error}")),
-                    )?),
-                    None => None,
-                };
-                let updated = state
-                    .db
-                    .update_bridge_account(
+                if stored.user_disconnected && status != AccountStatus::Disconnected {
+                    tracing::debug!(
+                        account_id = %account_id,
+                        "ignoring stale bridge connection event after explicit user stop"
+                    );
+                } else {
+                    if status != AccountStatus::Connected {
+                        state.clear_account_session_attempt(account_id);
+                    }
+                    // Account bridges send `remote_account_id`; WhatsApp sends
+                    // `phone_number`. Keep the stored id when the event omits both
+                    // instead of clearing it on every status change.
+                    let remote_account_id = data
+                        .remote_account_id
+                        .clone()
+                        .or_else(|| data.phone_number.clone());
+                    let capabilities = match data.capabilities.as_ref() {
+                        Some(reported) => Some(
+                            stored
+                                .capabilities
+                                .merge_reported(reported)
+                                .map_err(|error| {
+                                    AppError::bad_request(format!("invalid capabilities: {error}"))
+                                })?,
+                        ),
+                        None => None,
+                    };
+                    let updated = state
+                        .db
+                        .update_bridge_account(
+                            user_id,
+                            account_id,
+                            BridgeAccountUpdate {
+                                status: Some(status),
+                                last_error: Some(data.last_error.clone()),
+                                last_error_code: Some(data.last_error_code.clone()),
+                                remote_account_id: remote_account_id.clone().map(Some),
+                                display_name: bridge_reported_display_name(
+                                    &stored,
+                                    data.display_name.as_deref(),
+                                ),
+                                capabilities,
+                                ..BridgeAccountUpdate::default()
+                            },
+                        )
+                        .await?;
+                    state.ws.broadcast(
                         user_id,
-                        account_id,
-                        BridgeAccountUpdate {
-                            status: Some(status),
-                            last_error: Some(data.last_error.clone()),
-                            last_error_code: Some(data.last_error_code.clone()),
-                            remote_account_id: remote_account_id.clone().map(Some),
-                            display_name: bridge_reported_display_name(
-                                &stored,
-                                data.display_name.as_deref(),
-                            ),
-                            capabilities,
-                            ..BridgeAccountUpdate::default()
-                        },
-                    )
-                    .await?;
-                state.ws.broadcast(
-                    user_id,
-                    json!({
-                        "type": "connection",
-                        "data": {
-                            "account_id": account_id,
-                            "source": context.source,
-                            "status": status,
-                            "last_error": data.last_error,
-                            "last_error_code": data.last_error_code,
-                            "remote_account_id": remote_account_id,
+                        json!({
+                            "type": "connection",
+                            "data": {
+                                "account_id": account_id,
+                                "source": context.source,
+                                "status": status,
+                                "last_error": data.last_error,
+                                "last_error_code": data.last_error_code,
+                                "remote_account_id": remote_account_id,
+                            }
+                        }),
+                    );
+                    broadcast_account(&state, user_id, &updated);
+                    if status == AccountStatus::Connected {
+                        let cleared = storage.clear_all_avatar_missing();
+                        if cleared > 0 {
+                            tracing::debug!(
+                                cleared,
+                                account_id = %account_id,
+                                "cleared cached avatar misses after reconnect"
+                            );
                         }
-                    }),
-                );
-                broadcast_account(&state, user_id, &updated);
-                if status == AccountStatus::Connected {
-                    let cleared = storage.clear_all_avatar_missing();
-                    if cleared > 0 {
-                        tracing::debug!(
-                            cleared,
-                            account_id = %account_id,
-                            "cleared cached avatar misses after reconnect"
-                        );
                     }
                 }
             } else {
@@ -25508,10 +25767,13 @@ mod tests {
             .expect("message");
 
         let thumbnail_uri = format!("/api/v1/media/{media_id}/thumbnail");
+        let large_thumbnail_uri = format!("/api/v1/media/{media_id}/thumbnail?w=1280");
         let full_uri = format!("/api/v1/media/{media_id}");
 
         // Unopened: not even the bounded thumbnail is served ahead of the tap.
         let (status, body) = server.json(get_request(&thumbnail_uri, &token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, body) = server.json(get_request(&large_thumbnail_uri, &token)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
         // Unopened: the full file stays behind the commit.
@@ -25541,6 +25803,10 @@ mod tests {
         assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
         assert!(thumbnail.starts_with(&[0xff, 0xd8, 0xff]));
         assert_ne!(thumbnail, content);
+        let (status, headers, large) = server.raw(get_request(&large_thumbnail_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert!(large.starts_with(&[0xff, 0xd8, 0xff]));
         let (status, body) = server.json(get_request(&full_uri, &token)).await;
         assert_eq!(status, StatusCode::GONE, "{body}");
         let (status, _headers, revealed) = server
@@ -25619,7 +25885,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::GONE, "{body}");
         let (status, _headers, _body) = server
-            .raw(get_request(&format!("{uri}/thumbnail"), &token))
+            .raw(get_request(&format!("{uri}/thumbnail?w=1280"), &token))
             .await;
         assert_eq!(status, StatusCode::GONE);
 
@@ -26174,6 +26440,7 @@ mod tests {
         let app = Router::new()
             .route("/accounts/{id}/start", start_route)
             .route("/accounts/{id}/stop", post(|| async { StatusCode::OK }))
+            .route("/accounts/{id}/logout", post(|| async { StatusCode::OK }))
             .route("/accounts/{id}/send", send_route);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -26743,6 +27010,742 @@ mod tests {
             "a user-stopped account must not be auto-started by send"
         );
         assert_eq!(bridge.sends.lock().expect("sends").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resume_retries_transient_rejected_starts_and_skips_permanent_rejections() {
+        use std::collections::HashMap;
+
+        let calls: Arc<std::sync::Mutex<HashMap<String, usize>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let calls_route = Arc::clone(&calls);
+        let start_route = post(move |Json(body): Json<Value>| {
+            let calls = Arc::clone(&calls_route);
+            async move {
+                let username = body
+                    .pointer("/credentials/username")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let index = {
+                    let mut map = calls.lock().expect("calls");
+                    let entry = map.entry(username.clone()).or_insert(0);
+                    let index = *entry;
+                    *entry += 1;
+                    index
+                };
+                if username == "transient" && index == 0 {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "error": {
+                                "code": "graph_api_error",
+                                "message": "Meta Graph API failed temporarily",
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                if username == "permanent" {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": {
+                                "code": "login_required",
+                                "message": "session rejected",
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                Json(json!({
+                    "state": "connected",
+                    "connected": true,
+                    "remote_account_id": "ig-user",
+                    "display_name": "IG User",
+                    "last_error": null,
+                    "updated_at": "2026-12-02T18:00:00Z",
+                }))
+                .into_response()
+            }
+        });
+        let app = Router::new().route("/accounts/{id}/start", start_route);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (_token, user) = register_encrypted_unlocked(&server, "ig-resume-rejected").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let mut accounts = Vec::new();
+        for (label, username) in [("Transient IG", "transient"), ("Permanent IG", "permanent")] {
+            let account = server
+                .state
+                .db
+                .create_bridge_account(
+                    user.id,
+                    Source::Instagram,
+                    label,
+                    Some("ig-user"),
+                    AccountStatus::Disconnected,
+                    Capabilities::instagram_user(),
+                    None,
+                )
+                .await
+                .expect("account");
+            storage
+                .write_account_credentials(
+                    account.id,
+                    Source::Instagram,
+                    &json!({
+                        "mode": "user",
+                        "username": username,
+                        "ig_user_id": "42",
+                        "session": format!("{username}-session"),
+                    }),
+                )
+                .expect("creds");
+            accounts.push(account);
+        }
+
+        // First unlock: both starts hit the real Rejected path; the 502 is
+        // classified transient, the 400 permanent.
+        resume_accounts(&server.state, &user).await;
+        let transient = server
+            .state
+            .db
+            .get_bridge_account(user.id, accounts[0].id)
+            .await
+            .expect("query")
+            .expect("account");
+        let permanent = server
+            .state
+            .db
+            .get_bridge_account(user.id, accounts[1].id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(transient.status, AccountStatus::Error);
+        assert_eq!(
+            transient.last_error_code.as_deref(),
+            Some("temporarily_unavailable")
+        );
+        assert_eq!(permanent.status, AccountStatus::Error);
+        assert_eq!(permanent.last_error_code.as_deref(), Some("bridge_error"));
+        assert_eq!(
+            calls.lock().expect("calls").get("transient").copied(),
+            Some(1)
+        );
+        assert_eq!(
+            calls.lock().expect("calls").get("permanent").copied(),
+            Some(1)
+        );
+
+        // Second unlock retries only the transient account and connects.
+        resume_accounts(&server.state, &user).await;
+        let transient = server
+            .state
+            .db
+            .get_bridge_account(user.id, accounts[0].id)
+            .await
+            .expect("query")
+            .expect("account");
+        let permanent = server
+            .state
+            .db
+            .get_bridge_account(user.id, accounts[1].id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(transient.status, AccountStatus::Connected);
+        assert_eq!(permanent.status, AccountStatus::Error);
+        assert_eq!(
+            calls.lock().expect("calls").get("transient").copied(),
+            Some(2)
+        );
+        assert_eq!(
+            calls.lock().expect("calls").get("permanent").copied(),
+            Some(1),
+            "permanent rejection stays stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_stop_wins_over_late_connected_event_and_resume_snapshot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let gate = StartGate::new();
+        let gate_route = gate.clone();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let starts_route = Arc::clone(&starts);
+        let app = Router::new()
+            .route(
+                "/accounts/{id}/start",
+                post(move || {
+                    let starts = Arc::clone(&starts_route);
+                    async move {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "state": "connected",
+                            "connected": true,
+                            "remote_account_id": "ig-user",
+                            "display_name": "IG User",
+                            "last_error": null,
+                            "updated_at": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{id}/stop",
+                post(move || {
+                    let gate = gate_route.clone();
+                    async move {
+                        gate.wait().await;
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-stop-race").await;
+        let (account_id, _chat_id) =
+            seed_instagram_send_account(&server, &user, AccountStatus::Connected).await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+
+        // Stop marks the account before its bridge call; while that call is
+        // held open, a stale `connection: connected` event must be ignored.
+        let app = server.app.clone();
+        let token_clone = token.clone();
+        let stop_id = account_id;
+        let stop_task = tokio::spawn(async move {
+            let response = app
+                .oneshot(json_request(
+                    Method::POST,
+                    &format!("/api/v1/accounts/{stop_id}/stop"),
+                    &json!({}),
+                    Some(&token_clone),
+                ))
+                .await
+                .expect("stop response");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("stop body");
+            let body: Value = serde_json::from_slice(&bytes).expect("stop json");
+            (status, body)
+        });
+        gate.entered().await;
+        let (status, body) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account_id,
+                Source::Instagram,
+                "evt-stop-race-connected",
+                json!({"state": "connected"}),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Disconnected);
+        assert!(stored.user_disconnected);
+        gate.release();
+        let (status, body) = stop_task.await.expect("stop join");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "disconnected");
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Disconnected);
+        assert!(stored.user_disconnected);
+
+        // Resume snapshot sees resumable, then a user stop lands before the
+        // session gate is acquired; the re-read under lock must prevent start.
+        server
+            .state
+            .db
+            .update_bridge_account(
+                user.id,
+                account_id,
+                BridgeAccountUpdate {
+                    status: Some(AccountStatus::Disconnected),
+                    user_disconnected: Some(false),
+                    ..BridgeAccountUpdate::default()
+                },
+            )
+            .await
+            .expect("make resumable");
+        let lock = server.state.account_session_lock(account_id).await;
+        let guard = lock.lock().await;
+        let resume_state = Arc::new(server.state.detached());
+        let resume_user = user.clone();
+        let resume = tokio::spawn(async move {
+            resume_accounts(&resume_state, &resume_user).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        server
+            .state
+            .db
+            .update_bridge_account(
+                user.id,
+                account_id,
+                BridgeAccountUpdate {
+                    status: Some(AccountStatus::Disconnected),
+                    user_disconnected: Some(true),
+                    ..BridgeAccountUpdate::default()
+                },
+            )
+            .await
+            .expect("stop between snapshot and start");
+        drop(guard);
+        resume.await.expect("resume join");
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            0,
+            "resume must re-read the account under lock and skip a stopped one"
+        );
+    }
+
+    #[test]
+    fn self_heal_inactive_session_classification_is_explicit() {
+        use crate::bridge::BridgeError;
+        let rejected = |status: u16, code: &str, message: &str| BridgeError::Rejected {
+            status,
+            code: Some(code.to_owned()),
+            message: Some(message.to_owned()),
+        };
+        assert!(is_account_session_inactive_error(&rejected(
+            404,
+            "not_found",
+            "Meta account session is not active",
+        )));
+        assert!(is_account_session_inactive_error(&rejected(
+            404,
+            "not_found",
+            "account is not active",
+        )));
+        assert!(is_account_session_inactive_error(&rejected(
+            503,
+            "bridge_unavailable",
+            "Meta account is not connected",
+        )));
+        assert!(!is_account_session_inactive_error(&rejected(
+            404,
+            "not_found",
+            "thread not found",
+        )));
+        assert!(!is_account_session_inactive_error(&rejected(
+            404,
+            "not_found",
+            "account not found",
+        )));
+        assert!(!is_account_session_inactive_error(&rejected(
+            502,
+            "not_found",
+            "Meta account session is not active",
+        )));
+    }
+
+    #[tokio::test]
+    async fn send_does_not_self_heal_generic_not_found_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let starts = Arc::new(AtomicUsize::new(0));
+        let starts_route = Arc::clone(&starts);
+        let sends: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sends_route = Arc::clone(&sends);
+        let app = Router::new()
+            .route(
+                "/accounts/{id}/start",
+                post(move || {
+                    let starts = Arc::clone(&starts_route);
+                    async move {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "state": "connected",
+                            "connected": true,
+                            "remote_account_id": "ig-user",
+                            "last_error": null,
+                            "updated_at": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{id}/send",
+                post(move |Json(body): Json<Value>| {
+                    let sends = Arc::clone(&sends_route);
+                    async move {
+                        sends.lock().expect("sends").push(body);
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({
+                                "error": {
+                                    "code": "not_found",
+                                    "message": "thread not found",
+                                }
+                            })),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-generic-404").await;
+        let (_account_id, chat_id) =
+            seed_instagram_send_account(&server, &user, AccountStatus::Connected).await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello", "client_id": "generic-404"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["status"], "failed", "{body}");
+        assert_eq!(
+            body["raw_metadata"]["send_error"]["message"], "thread not found",
+            "{body}"
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        assert_eq!(sends.lock().expect("sends").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn send_self_heal_polls_connecting_until_connected_before_retry() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let connected = Arc::new(AtomicBool::new(false));
+        let connected_status = Arc::clone(&connected);
+        let connected_send = Arc::clone(&connected);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let starts_route = Arc::clone(&starts);
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let status_calls_route = Arc::clone(&status_calls);
+        let sends: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sends_route = Arc::clone(&sends);
+        let app = Router::new()
+            .route(
+                "/accounts/{id}/start",
+                post(move || {
+                    let starts = Arc::clone(&starts_route);
+                    async move {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "state": "connecting",
+                            "connected": false,
+                            "remote_account_id": "ig-user",
+                            "last_error": null,
+                            "updated_at": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{id}/status",
+                get(move || {
+                    let calls = Arc::clone(&status_calls_route);
+                    let connected = Arc::clone(&connected_status);
+                    async move {
+                        let index = calls.fetch_add(1, Ordering::SeqCst);
+                        let ready = if index >= 1 {
+                            connected.store(true, Ordering::SeqCst);
+                            true
+                        } else {
+                            false
+                        };
+                        Json(json!({
+                            "state": if ready { "connected" } else { "connecting" },
+                            "connected": ready,
+                            "remote_account_id": "ig-user",
+                            "last_error": null,
+                            "updated_at": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{id}/send",
+                post(move |Json(body): Json<Value>| {
+                    let sends = Arc::clone(&sends_route);
+                    let connected = Arc::clone(&connected_send);
+                    async move {
+                        let index = {
+                            let mut sends = sends.lock().expect("sends");
+                            sends.push(body);
+                            sends.len()
+                        };
+                        if !connected.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({
+                                    "error": {
+                                        "code": "not_found",
+                                        "message": "Meta account session is not active",
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({
+                            "remote_message_id": format!("ig-{index}"),
+                            "timestamp": "2026-12-02T18:00:00Z",
+                        }))
+                        .into_response()
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-connecting-heal").await;
+        let (account_id, chat_id) =
+            seed_instagram_send_account(&server, &user, AccountStatus::Connected).await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello", "client_id": "connecting-heal"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_ne!(body["status"], "failed", "{body}");
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert_eq!(sends.lock().expect("sends").len(), 2);
+        assert!(status_calls.load(Ordering::SeqCst) >= 2);
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Connected);
+
+        // A bridge disconnect clears the cached self-heal readiness.
+        server
+            .state
+            .record_account_session_attempt(account_id, true);
+        let (status, body) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account_id,
+                Source::Instagram,
+                "evt-connect-cache-clear",
+                json!({"state": "disconnected"}),
+                &server.state.config.bridge_token_meta.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            server.state.account_session_recent_attempt(account_id),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn send_self_heal_budget_returns_error_instead_of_hanging() {
+        let sends: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sends_route = Arc::clone(&sends);
+        let app = Router::new()
+            .route(
+                "/accounts/{id}/start",
+                post(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    Json(json!({
+                        "state": "connected",
+                        "connected": true,
+                        "remote_account_id": "ig-user",
+                        "last_error": null,
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                }),
+            )
+            .route(
+                "/accounts/{id}/send",
+                post(move |Json(body): Json<Value>| {
+                    let sends = Arc::clone(&sends_route);
+                    async move {
+                        sends.lock().expect("sends").push(body);
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({
+                                "error": {
+                                    "code": "not_found",
+                                    "message": "Meta account session is not active",
+                                }
+                            })),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+            config.send_self_heal_timeout_ms = 150;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-heal-budget").await;
+        let (account_id, chat_id) =
+            seed_instagram_send_account(&server, &user, AccountStatus::Connected).await;
+        let started = std::time::Instant::now();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello", "client_id": "budget-heal"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["status"], "failed", "{body}");
+        assert_eq!(
+            body["raw_metadata"]["send_error"]["code"], "not_found",
+            "{body}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "self-heal budget must bound the request: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(sends.lock().expect("sends").len(), 1);
+        assert_eq!(
+            server.state.account_session_recent_attempt(account_id),
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_account_actions_clear_cached_self_heal_attempts() {
+        let (bridge_url, _bridge) = mock_self_heal_bridge(false, 0).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-clear-attempt").await;
+        let (account_id, _chat_id) =
+            seed_instagram_send_account(&server, &user, AccountStatus::Connected).await;
+
+        server
+            .state
+            .record_account_session_attempt(account_id, false);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/stop"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            server.state.account_session_recent_attempt(account_id),
+            None
+        );
+
+        server
+            .state
+            .record_account_session_attempt(account_id, false);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            server.state.account_session_recent_attempt(account_id),
+            None
+        );
+
+        server
+            .state
+            .record_account_session_attempt(account_id, false);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/logout"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            server.state.account_session_recent_attempt(account_id),
+            None
+        );
+
+        server
+            .state
+            .record_account_session_attempt(account_id, false);
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/accounts/{account_id}"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            server.state.account_session_recent_attempt(account_id),
+            None
+        );
     }
 
     #[tokio::test]
@@ -28483,6 +29486,228 @@ mod tests {
                 .await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{width}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn media_thumbnail_1280_skips_video_original_decrypt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clip = dir.path().join("clip.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=10",
+                "-t",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "mpeg4",
+                "-y",
+            ])
+            .arg(&clip)
+            .status();
+        let bytes = match status {
+            Ok(status) if status.success() => std::fs::read(&clip).expect("clip"),
+            _ => return,
+        };
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "thumbvid1280").await;
+        let (status, body) = server
+            .json(upload_request_mime(
+                "/api/v1/media",
+                &token,
+                &bytes,
+                "video/mp4",
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["thumbnail_available"], true);
+        let media_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let counters = thumbnail_generation_test_hook::arm(media_id);
+
+        let (status, _headers, base) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, headers, large) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=1280"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert_eq!(large, base, "video w=1280 keeps the base poster fallback");
+        assert_eq!(
+            counters
+                .original_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "video preview must not decrypt the full original"
+        );
+        assert_eq!(
+            counters.generated.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        thumbnail_generation_test_hook::disarm(media_id);
+    }
+
+    #[tokio::test]
+    async fn media_thumbnail_1280_coalesces_generation_and_falls_back_safely() {
+        use std::sync::atomic::Ordering;
+
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "thumbcoalesce").await;
+        let png = solid_png(1600, 800);
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let counters = thumbnail_generation_test_hook::arm(media_id);
+        let uri = format!("/api/v1/media/{media_id}/thumbnail?w=1280");
+        let (first, second) = tokio::join!(
+            server.raw(get_request(&uri, &token)),
+            server.raw(get_request(&uri, &token)),
+        );
+        assert_eq!(first.0, StatusCode::OK);
+        assert_eq!(second.0, StatusCode::OK);
+        assert_eq!(first.2, second.2);
+        let image = image::load_from_memory(&first.2).expect("large image");
+        assert_eq!((image.width(), image.height()), (1280, 640));
+        assert_eq!(
+            counters.original_reads.load(Ordering::SeqCst),
+            1,
+            "concurrent requests share one original decrypt"
+        );
+        assert_eq!(
+            counters.generated.load(Ordering::SeqCst),
+            1,
+            "concurrent requests share one thumbnail encode"
+        );
+        thumbnail_generation_test_hook::disarm(media_id);
+
+        // HEAD serves the same headers without a body.
+        let head = Request::builder()
+            .method(Method::HEAD)
+            .uri(&uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("head request");
+        let (status, headers, head_body) = server.raw(head).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert_eq!(
+            headers
+                .get(CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<usize>().ok()),
+            Some(first.2.len())
+        );
+        assert!(head_body.is_empty(), "HEAD must not send a body");
+
+        // A corrupt original falls back to the stored 512 thumbnail.
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let corrupt_id = body["media"]["id"].as_str().expect("media id").to_owned();
+        let (status, _headers, base) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{corrupt_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let paths = UserPaths::new(&server.state.config.data_dir, "thumbcoalesce").expect("paths");
+        std::fs::write(
+            paths.media_file(&corrupt_id).expect("media path"),
+            b"not an image any more",
+        )
+        .expect("corrupt original");
+        let (status, headers, fallback) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{corrupt_id}/thumbnail?w=1280"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert_eq!(fallback, base);
+        assert!(!paths
+            .media_thumbnail_variant_file(&corrupt_id, 1280)
+            .expect("variant path")
+            .exists());
+
+        // Oversized metadata skips decrypting the original entirely; the
+        // decode helper itself also rejects oversized dimensions.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let oversized = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("oversized.png".to_owned()),
+                    width: Some(9000),
+                    height: Some(800),
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: false,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &png,
+            )
+            .await
+            .expect("oversized media");
+        let (status, _headers, oversized_base) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{}/thumbnail", oversized.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let oversized_counters = thumbnail_generation_test_hook::arm(oversized.id);
+        let (status, _headers, oversized_large) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{}/thumbnail?w=1280", oversized.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(oversized_large, oversized_base);
+        assert_eq!(
+            oversized_counters
+                .original_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            oversized_counters
+                .generated
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        thumbnail_generation_test_hook::disarm(oversized.id);
+        assert!(
+            high_res_thumbnail_from_original(Uuid::new_v4(), solid_png(9000, 1), 1280, 85)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -31157,6 +32382,13 @@ mod tests {
         let (status, body) = server
             .json(get_request(
                 &format!("/api/v1/media/{media_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail?w=1280"),
                 &token,
             ))
             .await;
