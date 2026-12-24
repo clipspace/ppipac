@@ -6,6 +6,8 @@ import * as Sharing from "expo-sharing";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
+import { Rule } from "@/components/ui/rule";
+import { DriveBackupSection } from "@/components/settings/drive-backup-section";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { createStyles, useThemeVersion, colors } from "@/lib/theme";
@@ -79,6 +81,8 @@ export function BackupSection() {
       >
         {exporting ? t("settings.backup.preparing") : t("settings.backup.download")}
       </Button>
+      <Rule />
+      <DriveBackupSection />
     </View>
   );
 }

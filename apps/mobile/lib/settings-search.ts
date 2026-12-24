@@ -94,6 +94,13 @@ export const SECTION_ROW_KEYS: Record<
   ],
   backup: [
     { label: "Download backup" },
+    "settings.backupDrive.title",
+    "settings.backupDrive.connect",
+    "settings.backupDrive.reconnect",
+    "settings.backupDrive.backUpNow",
+    "settings.backupDrive.autoTitle",
+    "settings.backupDrive.mediaTitle",
+    "settings.backupDrive.retentionTitle",
   ],
   feedback: [
     { label: "Send feedback" },
@@ -268,6 +275,12 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "backup",
     "plaintext",
     "json",
+    "google",
+    "google drive",
+    "drive",
+    "encrypted",
+    "vault",
+    "sync",
   ],
   feedback: [
     "email",

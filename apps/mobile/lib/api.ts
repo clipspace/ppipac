@@ -17,6 +17,11 @@ import type {
   ChatMediaPage,
   ChatParticipant,
   ChatParticipantsResponse,
+  DriveBackupList,
+  DriveBackupStatus,
+  DriveConnectRequest,
+  DriveConnectResponse,
+  DriveSettingsPatch,
   EncryptedVault,
   ChatsResponse,
   EnableRuleRequest,
@@ -82,6 +87,10 @@ import {
   type GroupParticipantAction,
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
+import {
+  normalizeDriveBackupList,
+  normalizeDriveBackupStatus,
+} from "./drive-backup";
 import {
   normalizeDirectorySearchResponse,
   normalizeDirectStartResponse,
@@ -296,6 +305,18 @@ function requireClient(): ApiClient {
     throw new ApiError(0, "not_configured", translateCurrent("err.noServerConfigured"));
   }
   return client;
+}
+
+function driveStatusOrThrow(raw: unknown): DriveBackupStatus {
+  const status = normalizeDriveBackupStatus(raw);
+  if (!status) {
+    throw new ApiError(
+      500,
+      "invalid_response",
+      "Google Drive backup response was invalid",
+    );
+  }
+  return status;
 }
 
 /** Watch authenticated failures for session expiry and auto-lock. */
@@ -1887,6 +1908,90 @@ export const api = {
     }
     return response;
   },
+
+  /* ------------------------------------------ Google Drive encrypted backup */
+
+  driveBackupStatus: (signal?: AbortSignal): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().get<unknown>(
+        `${API}/backup/drive/status`,
+        signal ? { signal } : {},
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveBackupConnect: async (
+    returnTo?: string,
+  ): Promise<DriveConnectResponse> => {
+    const body: DriveConnectRequest = returnTo
+      ? { return_to: returnTo }
+      : {};
+    const raw = await guarded(() =>
+      requireClient().post<DriveConnectResponse>(
+        `${API}/backup/drive/connect`,
+        body,
+      ),
+    );
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      typeof raw.auth_url !== "string" ||
+      !raw.auth_url.trim()
+    ) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        "Google Drive connection response was invalid",
+      );
+    }
+    return raw;
+  },
+
+  driveBackupDisconnect: (): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().post<unknown>(
+        `${API}/backup/drive/disconnect`,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveBackupRun: (): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().post<unknown>(
+        `${API}/backup/drive/run`,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveBackupList: (
+    signal?: AbortSignal,
+  ): Promise<DriveBackupList> =>
+    guarded(async () => {
+      const raw = await requireClient().get<unknown>(
+        `${API}/backup/drive/backups`,
+        signal ? { signal } : {},
+      );
+      const list = normalizeDriveBackupList(raw);
+      if (!list) {
+        throw new ApiError(
+          500,
+          "invalid_response",
+          "Google Drive backup list response was invalid",
+        );
+      }
+      return list;
+    }),
+
+  driveBackupUpdateSettings: (
+    patch: DriveSettingsPatch,
+  ): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().patch<unknown>(
+        `${API}/backup/drive/settings`,
+        patch,
+      );
+      return driveStatusOrThrow(raw);
+    }),
 
   /* ----------------------------------------------------------- bootstrap/sync */
 

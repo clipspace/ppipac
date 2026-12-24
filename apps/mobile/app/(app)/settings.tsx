@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ScrollView,
   StyleSheet,
   TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import Constants from "expo-constants";
 
 import { Section } from "@/components/settings/section";
@@ -18,6 +18,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { currentBuildNumber } from "@/lib/app-update";
+import { parseDriveCallbackParams } from "@/lib/drive-backup";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { filterSettingsSections } from "@/lib/settings-search";
@@ -61,6 +62,35 @@ export default function SettingsScreen() {
   const { preferences, unavailable } = useSettingsPreferences();
   const devicePrefs = useDevicePrefs();
   const [query, setQuery] = useState("");
+
+  // Google Drive OAuth returns to `ppipac://settings?drive=connected|error`.
+  // Open the Backup section with the same params so its one-shot notice runs
+  // there instead of being lost on the settings index.
+  const driveParams = useLocalSearchParams<{
+    drive?: string | string[];
+    reason?: string | string[];
+  }>();
+  const driveCallback = parseDriveCallbackParams({
+    drive: driveParams.drive,
+    reason: driveParams.reason,
+  });
+  const driveCallbackKey = driveCallback
+    ? `${driveCallback.result}|${driveCallback.reason ?? ""}`
+    : null;
+  const redirectedDriveCallback = useRef<string | null>(null);
+  useEffect(() => {
+    if (!driveCallback || !driveCallbackKey) return;
+    if (redirectedDriveCallback.current === driveCallbackKey) return;
+    redirectedDriveCallback.current = driveCallbackKey;
+    router.replace({
+      pathname: "/(app)/settings/[section]",
+      params: {
+        section: "backup",
+        drive: driveCallback.result,
+        ...(driveCallback.reason ? { reason: driveCallback.reason } : {}),
+      },
+    });
+  }, [driveCallbackKey, driveCallback?.result, driveCallback?.reason, router]);
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const build = currentBuildNumber();
