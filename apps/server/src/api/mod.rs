@@ -83,6 +83,8 @@ const THUMBNAIL_VARIANT_WIDTHS: [u32; 4] = [128, 256, 512, 1280];
 /// Keep thumbnail decode limits and source guards aligned with ingest.
 const THUMBNAIL_SOURCE_MAX_EDGE: u32 = 8192;
 const THUMBNAIL_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Small allowance for encrypted-file framing on the on-disk size guard.
+const THUMBNAIL_SOURCE_DISK_MAX_BYTES: u64 = THUMBNAIL_SOURCE_MAX_BYTES + 1024 * 1024;
 const THUMBNAIL_VARIANT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 mod thumbnail_generation_test_hook {
@@ -7677,10 +7679,51 @@ fn bridge_start_error_detail(source: Source, error: &crate::bridge::BridgeError)
     format!("{}: {}", source.label(), one_line_detail(&detail))
 }
 
+/// Permanent Meta auth/config rejections come back as HTTP 502
+/// `bridge_unavailable` when bridge-meta wraps GraphApiError or a missing
+/// token. Inspect the safe bridge-authored message so a permanent 401/403 or
+/// Graph OAuth code is not retried on every vault unlock.
+fn bridge_rejection_is_permanent_auth(code: Option<&str>, message: Option<&str>) -> bool {
+    if matches!(
+        code,
+        Some("login_required" | "checkpoint_required" | "config_error")
+    ) {
+        return true;
+    }
+    if code != Some("bridge_unavailable") {
+        return false;
+    }
+    let text = message.unwrap_or_default().to_ascii_lowercase();
+    if text.contains("access token is missing") {
+        return true;
+    }
+    if let Some(http_status) = text
+        .split_once("meta graph api request failed (http ")
+        .and_then(|(_, rest)| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<u16>().ok()
+        })
+    {
+        if (400..500).contains(&http_status) && !matches!(http_status, 408 | 425 | 429) {
+            return true;
+        }
+    }
+    if let Some((_, rest)) = text.split_once(", code ") {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if digits
+            .parse::<u32>()
+            .is_ok_and(|code| matches!(code, 10 | 102 | 190 | 200))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Stable machine classification for a failed bridge start. Transport,
-/// transient HTTP statuses (5xx, 429, 423) and structured rejected envelopes
-/// with those statuses are retryable on the next unlock; permanent config or
-/// 4xx account rejections stay stopped.
+/// transient HTTP statuses (5xx, 429, 423), structured rejected envelopes with
+/// those statuses, and sidecar shutdown rejections are retryable on the next
+/// unlock; permanent config/auth or 4xx account rejections stay stopped.
 fn bridge_error_code(error: &crate::bridge::BridgeError) -> &'static str {
     use crate::bridge::BridgeError;
     const fn transient_status(status: u16) -> bool {
@@ -7689,8 +7732,26 @@ fn bridge_error_code(error: &crate::bridge::BridgeError) -> &'static str {
     match error {
         BridgeError::Transport(_) => "temporarily_unavailable",
         BridgeError::Status { status } if transient_status(*status) => "temporarily_unavailable",
-        BridgeError::Rejected { status, .. } if transient_status(*status) => {
-            "temporarily_unavailable"
+        BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => {
+            if bridge_rejection_is_permanent_auth(code.as_deref(), message.as_deref()) {
+                "bridge_error"
+            } else if transient_status(*status)
+                || matches!(
+                    code.as_deref(),
+                    Some("bridge_unavailable" | "temporarily_unavailable" | "rate_limited")
+                )
+                || message
+                    .as_deref()
+                    .is_some_and(|message| message.to_ascii_lowercase().contains("shutting down"))
+            {
+                "temporarily_unavailable"
+            } else {
+                "bridge_error"
+            }
         }
         BridgeError::Config(_) => "config_error",
         _ => "bridge_error",
@@ -8596,7 +8657,6 @@ async fn stop_account(
         )
         .await?;
     state.clear_account_session_attempt(id);
-    drop(_guard);
     if let Err(error) = state
         .bridge_for(account.source)
         .stop_account(account.id)
@@ -8638,7 +8698,6 @@ async fn logout_account(
         )
         .await?;
     state.clear_account_session_attempt(id);
-    drop(_guard);
     if let Err(error) = state
         .bridge_for(account.source)
         .logout_account(account.id)
@@ -14017,8 +14076,6 @@ async fn thumbnail_variant_bytes(
     mime_type: String,
     bytes: Vec<u8>,
 ) -> Result<(String, Vec<u8>), AppError> {
-    let mut mime_type = mime_type;
-    let mut bytes = bytes;
     let Some(width) = width else {
         return Ok((mime_type, bytes));
     };
@@ -14039,10 +14096,29 @@ async fn thumbnail_variant_bytes(
     // Coalesce concurrent uncached generation for the same media/width so a
     // burst of chat bubbles decodes the original only once.
     let lock = state.thumbnail_variant_lock(media.id, width).await;
-    let Ok(_guard) = tokio::time::timeout(THUMBNAIL_VARIANT_LOCK_TIMEOUT, lock.lock()).await else {
-        tracing::debug!("thumbnail variant generation lock timed out");
-        return Ok((mime_type, bytes));
+    let guard = match tokio::time::timeout(THUMBNAIL_VARIANT_LOCK_TIMEOUT, lock.lock()).await {
+        Ok(guard) => guard,
+        Err(_) => {
+            state.release_thumbnail_variant_lock(media.id, width, &lock);
+            tracing::debug!("thumbnail variant generation lock timed out");
+            return Ok((mime_type, bytes));
+        }
     };
+    let result = thumbnail_variant_bytes_locked(storage, media, width, mime_type, bytes).await;
+    drop(guard);
+    state.release_thumbnail_variant_lock(media.id, width, &lock);
+    result
+}
+
+async fn thumbnail_variant_bytes_locked(
+    storage: &UserStorage,
+    media: &Media,
+    width: u32,
+    mime_type: String,
+    bytes: Vec<u8>,
+) -> Result<(String, Vec<u8>), AppError> {
+    let mut mime_type = mime_type;
+    let mut bytes = bytes;
     if let Some((cached_mime, cached)) = storage
         .read_media_thumbnail_variant(media.id, width)
         .await?
@@ -14050,7 +14126,11 @@ async fn thumbnail_variant_bytes(
         return Ok((cached_mime, cached));
     }
     if width > 512 {
-        if can_generate_high_res_thumbnail(media) {
+        if can_generate_high_res_thumbnail(media)
+            && storage
+                .media_file_len(media.id)
+                .is_some_and(|length| length <= THUMBNAIL_SOURCE_DISK_MAX_BYTES)
+        {
             #[cfg(test)]
             thumbnail_generation_test_hook::record_original_read(media.id);
             let original = storage.read_media_bytes(media.id).await;
@@ -27058,6 +27138,30 @@ mod tests {
                     )
                         .into_response();
                 }
+                if username == "oauth" {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "error": {
+                                "code": "bridge_unavailable",
+                                "message": "Meta Graph API request failed (HTTP 401, code 190, subcode 463)",
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                if username == "shutdown" && index == 0 {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "error": {
+                                "code": "not_found",
+                                "message": "bridge is shutting down",
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
                 Json(json!({
                     "state": "connected",
                     "connected": true,
@@ -27084,7 +27188,12 @@ mod tests {
         let (_token, user) = register_encrypted_unlocked(&server, "ig-resume-rejected").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let mut accounts = Vec::new();
-        for (label, username) in [("Transient IG", "transient"), ("Permanent IG", "permanent")] {
+        for (label, username) in [
+            ("Transient IG", "transient"),
+            ("Shutdown IG", "shutdown"),
+            ("Permanent IG", "permanent"),
+            ("OAuth IG", "oauth"),
+        ] {
             let account = server
                 .state
                 .db
@@ -27114,66 +27223,70 @@ mod tests {
             accounts.push(account);
         }
 
-        // First unlock: both starts hit the real Rejected path; the 502 is
-        // classified transient, the 400 permanent.
+        // First unlock: every start hits the real Rejected path; 502 and a
+        // shutting-down 404 are transient, 400 and Graph OAuth 401 are
+        // permanent.
         resume_accounts(&server.state, &user).await;
-        let transient = server
-            .state
-            .db
-            .get_bridge_account(user.id, accounts[0].id)
-            .await
-            .expect("query")
-            .expect("account");
-        let permanent = server
-            .state
-            .db
-            .get_bridge_account(user.id, accounts[1].id)
-            .await
-            .expect("query")
-            .expect("account");
-        assert_eq!(transient.status, AccountStatus::Error);
+        let mut stored = Vec::new();
+        for account in &accounts {
+            stored.push(
+                server
+                    .state
+                    .db
+                    .get_bridge_account(user.id, account.id)
+                    .await
+                    .expect("query")
+                    .expect("account"),
+            );
+        }
+        assert_eq!(stored[0].status, AccountStatus::Error);
         assert_eq!(
-            transient.last_error_code.as_deref(),
+            stored[0].last_error_code.as_deref(),
             Some("temporarily_unavailable")
         );
-        assert_eq!(permanent.status, AccountStatus::Error);
-        assert_eq!(permanent.last_error_code.as_deref(), Some("bridge_error"));
+        assert_eq!(stored[1].status, AccountStatus::Error);
         assert_eq!(
-            calls.lock().expect("calls").get("transient").copied(),
-            Some(1)
+            stored[1].last_error_code.as_deref(),
+            Some("temporarily_unavailable")
         );
+        assert_eq!(stored[2].status, AccountStatus::Error);
+        assert_eq!(stored[2].last_error_code.as_deref(), Some("bridge_error"));
+        assert_eq!(stored[3].status, AccountStatus::Error);
         assert_eq!(
-            calls.lock().expect("calls").get("permanent").copied(),
-            Some(1)
+            stored[3].last_error_code.as_deref(),
+            Some("bridge_error"),
+            "permanent Graph OAuth failure is not transient"
         );
+        for username in ["transient", "shutdown", "permanent", "oauth"] {
+            assert_eq!(calls.lock().expect("calls").get(username).copied(), Some(1));
+        }
 
-        // Second unlock retries only the transient account and connects.
+        // Second unlock retries only the transient accounts and connects.
         resume_accounts(&server.state, &user).await;
-        let transient = server
-            .state
-            .db
-            .get_bridge_account(user.id, accounts[0].id)
-            .await
-            .expect("query")
-            .expect("account");
-        let permanent = server
-            .state
-            .db
-            .get_bridge_account(user.id, accounts[1].id)
-            .await
-            .expect("query")
-            .expect("account");
-        assert_eq!(transient.status, AccountStatus::Connected);
-        assert_eq!(permanent.status, AccountStatus::Error);
-        assert_eq!(
-            calls.lock().expect("calls").get("transient").copied(),
-            Some(2)
-        );
-        assert_eq!(
-            calls.lock().expect("calls").get("permanent").copied(),
-            Some(1),
-            "permanent rejection stays stopped"
-        );
+        let stored: Vec<_> = {
+            let mut stored = Vec::new();
+            for account in &accounts {
+                stored.push(
+                    server
+                        .state
+                        .db
+                        .get_bridge_account(user.id, account.id)
+                        .await
+                        .expect("query")
+                        .expect("account"),
+                );
+            }
+            stored
+        };
+        assert_eq!(stored[0].status, AccountStatus::Connected);
+        assert_eq!(stored[1].status, AccountStatus::Connected);
+        assert_eq!(stored[2].status, AccountStatus::Error);
+        assert_eq!(stored[3].status, AccountStatus::Error);
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.get("transient").copied(), Some(2));
+        assert_eq!(calls.get("shutdown").copied(), Some(2));
+        assert_eq!(calls.get("permanent").copied(), Some(1));
+        assert_eq!(calls.get("oauth").copied(), Some(1));
     }
 
     #[tokio::test]
@@ -27251,18 +27364,32 @@ mod tests {
             (status, body)
         });
         gate.entered().await;
-        let (status, body) = server
-            .json(account_event_request(
-                "connection",
-                user.id,
-                account_id,
-                Source::Instagram,
-                "evt-stop-race-connected",
-                json!({"state": "connected"}),
-                &meta_token,
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        // The stop handler now holds the per-account session lock across the
+        // bridge call; the stale connection event waits for it, then sees the
+        // explicit user-disconnect marker and is ignored.
+        let event_app = server.app.clone();
+        let event_request = account_event_request(
+            "connection",
+            user.id,
+            account_id,
+            Source::Instagram,
+            "evt-stop-race-connected",
+            json!({"state": "connected"}),
+            &meta_token,
+        );
+        let event_task = tokio::spawn(async move {
+            let response = event_app
+                .oneshot(event_request)
+                .await
+                .expect("event response");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("event body");
+            let body: Value = serde_json::from_slice(&bytes).expect("event json");
+            (status, body)
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let stored = server
             .state
             .db
@@ -27276,6 +27403,8 @@ mod tests {
         let (status, body) = stop_task.await.expect("stop join");
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "disconnected");
+        let (status, body) = event_task.await.expect("event join");
+        assert_eq!(status, StatusCode::OK, "{body}");
         let stored = server
             .state
             .db
@@ -27331,6 +27460,163 @@ mod tests {
             0,
             "resume must re-read the account under lock and skip a stopped one"
         );
+    }
+
+    #[tokio::test]
+    async fn stop_and_logout_hold_session_lock_across_bridge_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn send(app: Router, request: Request<Body>) -> (StatusCode, Value) {
+            let response = app.oneshot(request).await.expect("response");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, body)
+        }
+
+        let stop_gate = StartGate::new();
+        let stop_route_gate = stop_gate.clone();
+        let logout_gate = StartGate::new();
+        let logout_route_gate = logout_gate.clone();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let starts_route = Arc::clone(&starts);
+        let app = Router::new()
+            .route(
+                "/accounts/{id}/start",
+                post(move || {
+                    let starts = Arc::clone(&starts_route);
+                    async move {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "state": "connected",
+                            "connected": true,
+                            "remote_account_id": "ig-user",
+                            "last_error": null,
+                            "updated_at": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{id}/stop",
+                post(move || {
+                    let gate = stop_route_gate.clone();
+                    async move {
+                        gate.wait().await;
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{id}/logout",
+                post(move || {
+                    let gate = logout_route_gate.clone();
+                    async move {
+                        gate.wait().await;
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "ig-action-lock").await;
+        let (account_id, _chat_id) =
+            seed_instagram_send_account(&server, &user, AccountStatus::Connected).await;
+
+        // Manual start queues behind stop until the stop bridge call finishes,
+        // so the sidecar cannot receive stop after start.
+        let stop_task = tokio::spawn(send(
+            server.app.clone(),
+            json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/stop"),
+                &json!({}),
+                Some(&token),
+            ),
+        ));
+        stop_gate.entered().await;
+        let start_task = tokio::spawn(send(
+            server.app.clone(),
+            json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/start"),
+                &json!({}),
+                Some(&token),
+            ),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            0,
+            "manual start must wait for the stop handler lock"
+        );
+        stop_gate.release();
+        let (stop_status, stop_body) = stop_task.await.expect("stop join");
+        assert_eq!(stop_status, StatusCode::OK, "{stop_body}");
+        let (start_status, start_body) = start_task.await.expect("start join");
+        assert_eq!(start_status, StatusCode::OK, "{start_body}");
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Connected);
+        assert!(!stored.user_disconnected);
+
+        // Logout similarly holds the lock across its bridge call: a concurrent
+        // manual start cannot call /start before /logout completes.
+        let logout_task = tokio::spawn(send(
+            server.app.clone(),
+            json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/logout"),
+                &json!({}),
+                Some(&token),
+            ),
+        ));
+        logout_gate.entered().await;
+        let start_after_logout = tokio::spawn(send(
+            server.app.clone(),
+            json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/start"),
+                &json!({}),
+                Some(&token),
+            ),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        logout_gate.release();
+        let (logout_status, logout_body) = logout_task.await.expect("logout join");
+        assert_eq!(logout_status, StatusCode::OK, "{logout_body}");
+        let _ = start_after_logout.await.expect("start after logout join");
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            1,
+            "no bridge start may interleave with logout"
+        );
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account_id)
+            .await
+            .expect("query")
+            .expect("account");
+        assert_eq!(stored.status, AccountStatus::Disconnected);
     }
 
     #[test]
@@ -29595,7 +29881,59 @@ mod tests {
             1,
             "concurrent requests share one thumbnail encode"
         );
+        assert!(
+            server
+                .state
+                .thumbnail_variant_locks
+                .lock()
+                .expect("thumb locks")
+                .is_empty(),
+            "idle generation lock entries are evicted after completion"
+        );
         thumbnail_generation_test_hook::disarm(media_id);
+
+        // A corrupt metadata `size_bytes` cannot force a huge decrypt: the
+        // actual on-disk file length is checked before reading the original.
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let disk_guard_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let paths = UserPaths::new(&server.state.config.data_dir, "thumbcoalesce").expect("paths");
+        let disk_path = paths
+            .media_file(&disk_guard_id.to_string())
+            .expect("media path");
+        let huge = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&disk_path)
+            .expect("open media")
+            .set_len(THUMBNAIL_SOURCE_MAX_BYTES + 2 * 1024 * 1024);
+        assert!(huge.is_ok());
+        let disk_counters = thumbnail_generation_test_hook::arm(disk_guard_id);
+        let (status, _headers, guarded) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{disk_guard_id}/thumbnail?w=1280"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let guarded_image = image::load_from_memory(&guarded).expect("base image");
+        assert_eq!((guarded_image.width(), guarded_image.height()), (512, 256));
+        assert_eq!(
+            disk_counters.original_reads.load(Ordering::SeqCst),
+            0,
+            "oversized on-disk original must not be decrypted"
+        );
+        assert_eq!(disk_counters.generated.load(Ordering::SeqCst), 0);
+        assert!(server
+            .state
+            .thumbnail_variant_locks
+            .lock()
+            .expect("thumb locks")
+            .is_empty());
+        thumbnail_generation_test_hook::disarm(disk_guard_id);
 
         // HEAD serves the same headers without a body.
         let head = Request::builder()
@@ -29629,7 +29967,6 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK);
-        let paths = UserPaths::new(&server.state.config.data_dir, "thumbcoalesce").expect("paths");
         std::fs::write(
             paths.media_file(&corrupt_id).expect("media path"),
             b"not an image any more",

@@ -5265,6 +5265,15 @@ impl UserStorage {
             .is_some_and(|path| path.exists())
     }
 
+    /// Actual stored size on disk (ciphertext in encrypted mode), used as a
+    /// defence-in-depth guard before decrypting an original for a thumbnail
+    /// variant when the metadata row could be stale or corrupt.
+    #[must_use]
+    pub fn media_file_len(&self, id: Uuid) -> Option<u64> {
+        let path = self.paths.media_file(&id.to_string())?;
+        std::fs::metadata(path).ok().map(|metadata| metadata.len())
+    }
+
     /// Remove the encrypted media file and its generated thumbnail. The
     /// metadata row is retained so a later purge/audit feature can see that
     /// it existed.

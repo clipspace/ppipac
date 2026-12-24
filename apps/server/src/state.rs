@@ -273,7 +273,8 @@ impl AppState {
     }
 
     /// Single-flight gate for generating one `(media, width)` thumbnail
-    /// variant. Entries are intentionally retained like the account locks.
+    /// variant. Callers take a clone and call [`Self::release_thumbnail_variant_lock`]
+    /// after the generation guard is dropped so idle entries do not accumulate.
     pub async fn thumbnail_variant_lock(
         &self,
         media_id: uuid::Uuid,
@@ -287,6 +288,28 @@ impl AppState {
             .entry((media_id, width))
             .or_insert_with(|| Arc::new(AsyncMutex::new(())))
             .clone()
+    }
+
+    /// Drop the map entry once the last caller for this `(media, width)` is
+    /// done. Strong count `2` means only the map and this finishing caller
+    /// remain (no waiters / concurrent lock holders).
+    pub fn release_thumbnail_variant_lock(
+        &self,
+        media_id: uuid::Uuid,
+        width: u32,
+        lock: &Arc<AsyncMutex<()>>,
+    ) {
+        let key = (media_id, width);
+        let mut locks = match self.thumbnail_variant_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let remove = locks.get(&key).is_some_and(|existing| {
+            Arc::ptr_eq(existing, lock) && Arc::strong_count(existing) == 2
+        });
+        if remove {
+            locks.remove(&key);
+        }
     }
 
     /// Drop one user's cached local directory snapshot after creating a chat.
