@@ -6,6 +6,164 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### YORD restore, 0.9.x releases, Instagram reliability/voice, 1280px previews and camera ultra-wide (`9d64038`..`3048b13`, 2026-12-24 evening)
+
+Branch `beta` at `3048b13` + docs; full stack deployed 2026-12-24 23:23 CET
+(backup `/tmp/opencode/ppipac-deploy-20261224-231840/`). Tests: server **661
+passed / 1 ignored** after `3048b13`; bridge-meta **282**; whatsapp-bridge
+**303**; bridge-chat unchanged; mobile **188 files / 2486 tests** at 0.9.2;
+web **333 tests** + build; desktop app **26** / core **127** (+20 `api_mock`,
++6 `update_fixture`) / ffi **22**. License files unchanged: FSL-1.1-Apache-2.0;
+`services/whatsapp-bridge` stays AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md`
+already lists `expo-camera` 58.0.15 (MIT).
+
+- **YORD appearance restored over M3:** mobile `47c3da8` + `d05ac07`
+  (225 files in the revert) restore the YORD appearance system, palettes
+  (including custom), wallpapers, avatar shapes, emoji-only backgrounds,
+  Gen-Z prompt, appearance settings/galleries, Google font packages and the
+  YORD native splash/icon canvas (`sync-android-icons.mjs`), while keeping the
+  Google Drive backup UI/copy/callback, Stories profile pictures/swipe, call
+  events, retry fixes and translations. The revert keeps the Stories tray
+  visible during refresh, avoids overwriting the persisted tray on an empty
+  refresh and keeps reaction chips unclipped; `d05ac07` restores Stories
+  reduced-motion handling and resets an interrupted swipe. Web `8662768`
+  restores the pre-M3 YORD system (default look, all appearance modes/
+  palettes/custom palettes, wallpaper, avatar shape, emoji-only background,
+  appearance picker/provider, fonts, boot script, 19 locale appearance keys)
+  and removes M3-only theme files/Roboto while keeping Drive backup API/types/
+  translations; `3d6dd7b` + `3989963` port the Google Drive backup UI to the
+  restored YORD theme (dialog/switch/inert handling, settings section).
+  Desktop `3c55924` restores YORD theme/fonts/config; `ded8d68` bumps 0.2.1.
+  **Status:** `docs/M3-DESIGN.md` remains the canonical M3 specification only
+  if M3 is revisited; it is not the current client visual system.
+- **Mobile Stories + Reels additions:** `9d64038` adds Stories profile
+  pictures (https-only avatar URLs) and horizontal swipe to next/previous
+  story while reserving vertical gestures for dismissal; `486dafd` adds the
+  Reels hold-to-2x playback gesture (280 ms hold threshold, 2× rate, release/
+  pause logic, chrome long-press guard).
+- **Mobile 0.9.0:** commit `81fb6fd`, tag `mobile-v0.9.0-beta`, GitHub release
+  published 2026-12-24T12:58:51Z; APK `ppipac-mobile-0.9.0-beta.apk` 52,440,535
+  B, SHA-256 `945654be2f2d9d2196ab24745339f13202ba248cc8cd96126604d99a2d684f20`;
+  OTA runtime 0.9.0 `ab1e32bb-f601-5941-a947-87810d191219` (created
+  2026-12-24T12:55:25Z). Carries the YORD restore, Stories profile pictures/
+  swipe and Reels hold-to-2x; APK 60 required for the YORD native splash/icon
+  canvas.
+- **Mobile 0.9.1:** commit `d21bf11`, tag `mobile-v0.9.1-beta`, release
+  published 2026-12-24T15:15:57Z; APK `ppipac-mobile-0.9.1-beta.apk` 52,443,323
+  B, SHA-256 `0783efa6e43b9903e8111916f0c39f6978a653ee4a71bda10b310268398410d0`;
+  OTA runtime 0.9.1 `6bce6741-cac2-5443-a762-b8ca1162c09f` (created
+  2026-12-24T15:13:29Z). Carries async Android notification avatars `b7031ba`
+  and hideable Slack/Discord login chrome `a8f287b`.
+- **Mobile 0.9.2:** commit `86b00eb`, tag `mobile-v0.9.2-beta`, release
+  published 2026-12-24T17:51:45Z; APK `ppipac-mobile-0.9.2-beta.apk` 46,399,658
+  B, SHA-256 `2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`;
+  OTA runtime 0.9.2 `8dfcb3a7-222f-58c8-a5f9-65de2a32402e` (created
+  2026-12-24T17:49:22Z). Carries camera/photo fixes `ce7e15c`, Android
+  ultra-wide expo-camera patch `9154ea4`, iOS lens chips, system camera
+  ultra-wide fallback, 1280px chat-photo thumbnail requests and session
+  send-error mapping. `barcodeScannerEnabled: false` is now actually applied,
+  dropping the ML Kit barcode runtime (APK shrinks by ~6 MB); there is no
+  in-app QR-scanning feature. Public `latest.json` serves 0.9.2 / 62
+  (`required: false`); older runtimes (0.8.0/59 and earlier) need manual APK 62
+  install (Play Protect bypass for SMS permissions), then Wi-Fi OTA. OTA 0.8.0
+  `40d08070-6970-5840-a486-883b2ee42619` is untouched.
+- **Desktop 0.2.1 (YORD) published:** commit `ded8d68`, tag `desktop-v0.2.1`,
+  GitHub release published 2026-12-24T12:37:48Z with 5 platform archives
+  (Linux aarch64/x86_64, macOS arm64/x86_64, Windows x86_64) plus `.sha256`
+  sidecars (10 assets). 0.2.0 (`f12f9df`) was the M3 release; 0.1.4 (`71a0032`)
+  is older. Tailscale host `jachym-desktop` is offline pending
+  `ppipac-desktop --self-update`.
+- **Slack/Discord hideable login chrome:** `a8f287b` adds the same toggle as
+  Instagram to hide the header/hint notes during WebView sign-in, keeping the
+  WebView mounted and providing floating back/manual-fallback/restore controls
+  plus an error Notice + Reload; `lib/login-chrome.ts` centralizes visibility
+  rules and `discord.hideHeader`/`slack.hideHeader` cover 19 locales. Live
+  Slack/Discord WebView login verification remains in TODO.
+- **Android notification avatars:** `b7031ba` updates
+  `MessageNotificationService.kt` and `ReplyConfirmation.kt`: avatar/thumbnail
+  fetches run off the main thread with a bounded loader and negative cache,
+  disk URL cache plus per-chat last-good fallback, a real bitmap is required
+  for the Android 11+ conversation shortcut icon (placeholder never sticks),
+  and a finished avatar silently re-posts a banner only while its banner token
+  and slot generation are still current (`ReplyConfirmation.updateBannerIfCurrent`),
+  so a reply placeholder/confirmation is never overwritten.
+- **WhatsApp group notification avatars + profile-picture contract:** server
+  `9cacc95` builds a cached composite group avatar for WhatsApp groups with no
+  usable group photo (bounded member/recent-sender photos excluding self,
+  short transient TTL when any member photo is transient, prewarm on message
+  ingest/membership invalidation, per-chat serialization/epoch; explicit
+  `NoAvatar` cache stays stable while transient failures get a short TTL, so
+  rate limits/timeouts never become permanent missing avatars); WhatsApp bridge
+  `81b85e7` returns `200 {remote_id,url:null}` only for explicit no-photo,
+  `429 rate_limited` for rate limits and `502 bridge_unavailable` for
+  timeouts/disconnects, with an 8 s bounded lookup and strict `remote_id` JID
+  validation.
+- **Instagram send collapse fix:** bridge-meta `d795a42` adds
+  `numericInstagramToken()` and sends 19-digit monotonic time-based integer
+  `client_context`, `offline_threading_id` and `mutation_token` (ms timestamp
+  shifted left 22 bits plus 22 random bits, signed 64-bit safe). UUIDs were
+  parsed as integers by Instagram and collapsed to shared `"0"`/`"4153"`
+  values, causing rapid messages to overwrite/edit each other in the official
+  app. Hotfix-deployed earlier; included in the 23:23 full deploy.
+- **Instagram session reliability:** bridge-meta `4058bd1` stops reporting
+  `connection: disconnected` on graceful shutdown (aborts in-flight event
+  posts on process close, no user-disconnect event). Server `0fd303b` +
+  `cd79b6e` + `3048b13` add the internal `bridge_accounts.user_disconnected`
+  migration (`#[serde(skip)]`, default false), explicit stop/logout marker
+  under per-account session locks held across the bridge call, manual start/
+  login clearing the marker, Meta auto-resume on unlock even from legacy
+  `disconnected` unless user-stopped, transient vs permanent start-error
+  classification (`login_required`/`checkpoint_required`/`config_error`/
+  OAuth/Graph 4xx permanent; 5xx/429/423/shutdown transient), lazy send
+  self-heal (single-flight start, wait connected, retry the same stored
+  request/row/client_id at most once, budget `SEND_SELF_HEAL_TIMEOUT_MS`
+  default 15000 ms range 100..19000, never overrides explicit stop), and
+  thumbnail variant work bounding/eviction. Bridge-meta `9dbfec2` classifies
+  Meta start failures with `last_error_code` (`login_required`, `rate_limited`,
+  `temporarily_unavailable`, `bridge_error`) on the connection event. Rules-
+  engine forward/caption sends do not pass state/user into `CaptionContext`,
+  so they skip lazy self-heal (documented follow-up).
+- **Instagram voice notes:** bridge-meta `0ff6831` + `cde1b28` treat incoming
+  `audio.duration` as milliseconds (prefer `duration_ms`, fall back to
+  `duration` accepting numeric/string, clamp to 1 h) instead of seconds, and
+  sniff the uploaded container (Ogg/WAV/MP3/MP4/WebM) because Instagram CDNs
+  mislabel voice notes as `video/mp4`/`application/octet-stream` (prevents
+  server audio-kind rejection). Affected live `duration_ms` row was repaired;
+  old fallback placeholder rows cannot be backfilled. Internal bridge behavior,
+  not a public API shape change.
+- **1280px media previews + camera/ultra-wide:** server `0fd303b`/`cd79b6e`/
+  `3048b13` add `GET /api/v1/media/:id/thumbnail?w=128|256|512|1280` (1280 as
+  JPEG q85 from the encrypted original, never upscaled, ≤64 MiB / 8192 px
+  guards, actual on-disk size check, corrupt/oversize/video fallback to base,
+  `.thumb.w<w>` variants encrypted with per-width AAD, single-flight lock with
+  eviction/timeout, ETag/auth/view-once rules preserved). Mobile `ce7e15c`
+  requests 1280 on Wi-Fi/Ethernet/always and 512 under data saver/metered with
+  fallback, fixes camera framing to a 3:4 preview/4:3 sensor box, picks the
+  best 4:3 `pictureSize` ≤4096, downscales oversize shots via
+  `expo-image-manipulator` (4096, q0.92), adds iOS 0.5×/1× lens chips and a
+  system-camera ultra-wide fallback, maps session-inactive send errors to a
+  safe reconnect message, and passes `w=` through `mediaUri`/`imageSource`.
+  `9154ea4` patches `expo-camera+58.0.15` (`patches/expo-camera+58.0.15.patch`,
+  applied by root `patch-package` postinstall) with Android `selectedLens`
+  prop, `getAvailableLenses`, `onAvailableLensesChanged`, physical ultra-wide
+  selection via Camera2 `intrinsicZoomRatio`/FOV plus logical `minZoomRatio`
+  fallback and safe bind fallback; `expo.autolinking.buildFromSource:
+  ["expo-camera"]` makes the patched source build apply. Android shows 0.5×/1×
+  lens chips too.
+- **Google Drive backups:** server `7af7925` remains as documented below; fixes
+  `3b1309d`/`249789e` (web copy/privacy/reconnect parity), `fa003a4`/`249789e`
+  (mobile locked callback deep link + param clearing + translations), and
+  contracts `a37a494` (return_to allowlist docs) are in the 23:23 full deploy;
+  `BACKUP_TOKEN_KEY` is in `deploy/.env`. Still blocked on Google OAuth client
+  credentials (`drive_not_configured` 503) — see TODO.
+- **Deploy 2026-12-24 23:23 CET:** full stack (server `3048b13`, contracts,
+  WhatsApp/chat/Meta bridges, web YORD + Drive UI) started 23:23:24 CET
+  (backup `/tmp/opencode/ppipac-deploy-20261224-231840/`). Hotfix units
+  `ppipac-bridge-meta-hotfix.service` and
+  `ppipac-web-hotfix-20261224-18094.service` are inactive and port 18094 is
+  closed; stack is active on 18090/18091/18092/18101/18102. Vault unlock and
+  live Instagram session verification remain pending (see TODO).
+
 ### M3 rework + Google Drive encrypted backups + mobile 0.8.0 / desktop 0.2.0 (`f12f9df`, `3b1309d`, `fa003a4`, `249789e`, 2026-12-24 early morning)
 
 Branch `beta` at `249789e` + docs. Canonical visual spec

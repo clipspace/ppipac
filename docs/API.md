@@ -32,6 +32,15 @@ bridge protocol (not part of the public API).
 > - Sync/message `compact` + `limit` params, raw_metadata compact allowlist,
 >   media/avatar size variants, `Range` and `ETag`/conditional caching, EXIF
 >   orientation normalization.
+> - Media thumbnail variants: `GET /api/v1/media/{id}/thumbnail?w=128|256|512|1280`
+>   (1280 JPEG q85 generated from the encrypted original; see
+>   [Thumbnails](#thumbnails); the OpenAPI `w` enum currently lists only
+>   128/256/512).
+> - Accounts: Meta auto-resume on unlock and lazy send self-heal
+>   (`SEND_SELF_HEAL_TIMEOUT_MS`, default 15000 ms, range 100..19000; internal
+>   `user_disconnected` flag not in the public payload), plus Meta start
+>   `last_error_code`; see [Beta multi-source API](#beta-multi-source-api) and
+>   [Internal bridge protocol](#internal-bridge-protocol).
 > - Google Drive encrypted per-user backups (`/api/v1/backup/drive/*`), added
 >   2026-12-24 (server `7af7925`); see [Drive backups](#drive-encrypted-backups).
 >
@@ -158,7 +167,7 @@ backups by default keeping 10 on the user's Drive.
 | --- | --- | --- | --- |
 | POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`) |
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
-| GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (JPEG, ≤512×512) |
+| GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (base 512×512; optional `?w=128\|256\|512\|1280`, see [Thumbnails](#thumbnails)) |
 
 ### Link previews
 
@@ -280,7 +289,10 @@ manifest at launch and on foreground, then downloads and installs a newer
 `versionCode` by itself. `required` defaults to `true`; `false` turns the block
 into an Install/Later prompt. `apk_url` may be a relative path such as
 `/downloads/app.apk`; the client resolves it against the server that served the
-manifest, and verifies `sha256` before opening the installer.
+manifest, and verifies `sha256` before opening the installer. Live manifest
+(2026-12-24): `0.9.2` / versionCode `62`, `required: false`, APK
+`ppipac-mobile-0.9.2-beta.apk` 46,399,658 B, SHA-256
+`2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`.
 
 ### JavaScript updates (expo-updates protocol v1)
 
@@ -297,6 +309,12 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 `runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
+Current OTA releases (2026-12-24): runtime `0.9.2` serves
+`8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; runtime `0.9.1` serves
+`6bce6741-cac2-5443-a762-b8ca1162c09f`; runtime `0.9.0` serves
+`ab1e32bb-f601-5941-a947-87810d191219`. APK 62 is required for native changes
+in 0.9.2 (patched `expo-camera` ultra-wide support); runtime 0.8.0 OTA
+`40d08070-6970-5840-a486-883b2ee42619` remains untouched.
 
 Files live in `DOWNLOAD_DIR/ota/<runtime>/<platform>/`; the bundle and assets
 are ordinary immutable files served from `/downloads/ota/...`. Publish with:
@@ -306,10 +324,10 @@ DOWNLOAD_DIR=/home/jachym/web/site/downloads \
   node apps/mobile/scripts/publish-ota.mjs
 ```
 
-The client downloads the ~7 MB bundle in the background and applies it on the
-next launch; Android never shows an installer prompt. Native changes still need
-a new APK (bump `versionCode` **and** `runtimeVersion` so the old bundle stops
-matching), published through `latest.json`.
+The client downloads the ~11 MB bundle (runtime 0.9.2) in the background and
+applies it on the next launch; Android never shows an installer prompt. Native
+changes still need a new APK (bump `versionCode` **and** `runtimeVersion` so
+the old bundle stops matching), published through `latest.json`.
 
 ## WebSocket
 
@@ -385,6 +403,27 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 Chat/list query filters: `source`, `account_id`, `thread_id`, `include_snoozed`
 (`1` also returns chats whose snooze is still in the future; `/bootstrap` always
 includes them).
+
+Account session lifecycle: `POST /api/v1/accounts/{id}/stop` and `/logout` are
+explicit user actions; they mark the account user-disconnected under the
+per-account session lock, which is held across the bridge call so a late
+`connection: connected` event cannot revive the row. `POST
+/api/v1/accounts/{id}/start` and a successful interactive login clear that
+marker. Failed starts expose `last_error_code`; Meta starts now populate it
+(`login_required`, `rate_limited`, `temporarily_unavailable`, `bridge_error`).
+On vault unlock, Meta accounts with stored credentials auto-resume even from
+a legacy `disconnected` state unless the user explicitly stopped them;
+transient start failures are retried on the next unlock while permanent
+auth/config failures stay stopped. For sends (`POST /api/v1/chats/{id}/messages`
+and the scheduler), an explicit inactive-session rejection from the account
+bridge (for example `Meta account session is not active`) triggers a
+single-flight lazy session start, waits for connected status and retries the
+same stored request/row/`client_id` at most once; the total wait is bounded by
+`SEND_SELF_HEAL_TIMEOUT_MS` (default `15000`, allowed `100..19000` ms). It
+never overrides an explicit user stop and never inserts a duplicate message
+row. The internal `bridge_accounts.user_disconnected` column/flag is not part
+of the public account payload. Rules-engine forward/caption sends do not use
+this lazy self-heal yet.
 
 `GET /messages/starred` accepts `limit` (1–200, default 50) and `offset`.
 `has_more` is exact (the server fetches one extra row) and `next_offset` is the
@@ -872,23 +911,39 @@ Authorization: Bearer pp_…
 
 ### Thumbnails
 
-On upload, raster `image/*` media gets a thumbnail that fits within 512×512.
-SVG and non-image uploads are skipped. The thumbnail is generated once and
-reports `thumbnail_available: true` on the returned `MediaRef`; existing
+On upload, raster `image/*` media gets a base thumbnail that fits within
+512×512. SVG and non-image uploads are skipped. The thumbnail is generated once
+and reports `thumbnail_available: true` on the returned `MediaRef`; existing
 non-image media stays `false`.
 
 ```http
-GET /api/v1/media/8b2c…/thumbnail
+GET /api/v1/media/8b2c…/thumbnail?w=1280
 Authorization: Bearer pp_…
 ```
 
-- Requires an unlocked vault for encrypted accounts (`423`).
-- `200` with `Content-Type: image/jpeg` (or `image/webp` for future encoders),
-  `Cache-Control: private, max-age=86400`, and an `ETag`.
-- `404` when the media has no thumbnail.
-- Thumbnails are encrypted at rest with the same per-user DEK and a
-  `media.thumbnail` AAD binding. They are not double-compressed by the HTTP
-  compression layer.
+- Optional `w` must be `128`, `256`, `512`, or `1280`; any other value is
+  `400` (`w must be 128, 256, 512, or 1280`). An omitted/empty `w` and
+  `w=512` serve the base thumbnail. (Server `0fd303b`, `cd79b6e`, `3048b13`.)
+- `w=128`/`w=256` are cached downscaled variants of the base thumbnail.
+  `w=1280` is generated from the encrypted original image as JPEG quality 85
+  with longest edge ≤1280, never upscaled; originals up to 64 MiB and 8192 px
+  longest edge are allowed (metadata plus actual on-disk file length checked,
+  decode limits capped, max alloc 64 MiB). Corrupt/oversized sources and
+  videos/non-images fall back to the base poster without failing the request.
+- Variants are cached as `.thumb.w<w>` encrypted at rest with the same per-user
+  DEK and a `media.thumbnail` AAD bound to `<id>.w<width>`. Generation is
+  single-flight per `(media, width)`; a 30 s lock timeout falls back to the
+  base bytes and idle lock entries are released. Concurrent requests coalesce.
+- Requires an unlocked vault for encrypted accounts (`423`). Same auth,
+  view-once and conditional caching rules as the base thumbnail: unopened
+  incoming view-once media returns `403`, a spent view-once request returns
+  `410` unless `archive.keep_view_once` is on, and missing thumbnails return
+  `404`.
+- `200` with `Content-Type: image/jpeg` for `w=1280` (smaller variants keep the
+  base image MIME; PNG stays PNG), `Cache-Control: private, max-age=86400`, a
+  strong `ETag`, and `If-None-Match` → `304` (HEAD/conditional GET supported).
+- Thumbnails are encrypted at rest with a `media.thumbnail` AAD binding and are
+  not double-compressed by the HTTP compression layer.
 
 ### Fast transport
 
@@ -1049,9 +1104,19 @@ routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
   "display_name": "Support bot",
   "capabilities": { "text": true, "media": true, "native_polls": false },
   "last_error": null,
+  "last_error_code": null,
   "updated_at": "2026-12-02T18:00:00Z"
 }
 ```
+
+Meta start failures populate `last_error_code` (`login_required`,
+`rate_limited`, `temporarily_unavailable`, `bridge_error`); the server uses
+that code plus the safe bridge message (permanent Graph OAuth 401/403/codes
+190/102, missing token vs transient 5xx/429/423/shutdown) to decide which
+failed accounts retry on the next vault unlock. An account send rejected
+before dispatch because the session is not active (`Meta account session is
+not active`) is the explicit signal the server uses for its single-flight
+lazy self-heal described under [Beta multi-source API](#beta-multi-source-api).
 
 The bridge loads credentials with
 `GET /internal/users/:userId/whatsapp/creds`. The server returns plaintext JSON
@@ -1094,7 +1159,7 @@ Event types and data:
 | Type | Data |
 | --- | --- |
 | `qr` | `qr`, `expires_at` |
-| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?` |
+| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?`, `last_error_code?` |
 | `chat` | `remote_id`, `title`, `kind` |
 | `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?` |
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
@@ -1132,6 +1197,8 @@ Internal endpoint summary:
 | POST | `/internal/users/:userId/media` | multipart `file`, `kind`, `mime_type`, `file_name`, `width`, `height`, `duration_ms`, `view_once` | `201 {media: MediaRef}` |
 | GET | `/internal/accounts/:accountId/media/:mediaId` | — | raw bytes |
 | POST | `/internal/accounts/:accountId/media` | same multipart as user media | `201 {media: MediaRef}` |
+| GET | `/internal/users/:userId/profile-picture?remote_id=…` | — | `{remote_id,url}` (explicit no-photo `url:null`; `429 rate_limited`; `502 bridge_unavailable`; `400 invalid_request` for malformed JID) |
+| GET | `/internal/accounts/:accountId/profile-picture?remote_id=…` | — | same contract, account-scoped |
 | GET | `/internal/accounts/:accountId/instagram/credentials` | — | `{session, credentials_version}` (423 when locked) |
 | PUT | `/internal/accounts/:accountId/instagram/credentials` | `{session, base_version}` | `{updated:true, credentials_version}` or `{updated:false, reason, credentials_version}` (423 when locked) |
 | POST | `/internal/agent/notify` | `{user?, text, idempotency_key?}` (`x-agent-token` or bearer) | `{delivered, chat_id, message_id}` |
@@ -1142,6 +1209,25 @@ token) and are reachable only from loopback when the listener binds beyond
 loopback. `notify` posts a DM from clip pal with push notification; `typing`
 broadcasts a `typing` WebSocket event to the target's assistant DM and ignores a
 locked or missing target chat.
+
+Profile-picture lookups are contract-sensitive: an explicit no-photo is
+`200 {"remote_id":"…","url":null}` (empty/non-http(s) URLs also normalize to
+`null`); WhatsApp rate limits return `429 rate_limited`, while timeouts,
+disconnects and transient failures return `502 bridge_unavailable`, and
+present-but-malformed `remote_id` values return `400 invalid_request`. The
+WhatsApp bridge bounds the whole lookup at 8 seconds and validates the JID shape.
+The server distinguishes stable explicit misses (`NoAvatar`) from transient
+failures (short TTL), so a rate limit or timeout never becomes a permanently
+missing avatar; on ingest it may prewarm a bounded composite group avatar from
+member/recent-sender photos.
+
+Incoming Instagram voice notes: bridge-meta treats `audio.duration` as
+milliseconds (preferring `duration_ms`, falling back to `duration` numeric or
+string, clamped to 1 hour) and sniffs the audio container
+(Ogg/WAV/MP3/MP4/WebM) before uploading with an audio MIME, because Instagram
+CDNs often declare `video/mp4` or `application/octet-stream`. This is internal
+bridge behavior; there is no public API shape change (clients read the existing
+`duration_ms`/`voice_note` fields).
 
 Instagram user-session credentials carry a server-managed monotonic
 `credentials_version`, incremented on every interactive login and persisted

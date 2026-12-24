@@ -1,14 +1,23 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-24 early morning on `beta` @ `249789e` + docs.
-This batch: pure Material Design 3 rework (`a67a4c1`, `0e77ba0` + `9cd7ffe`,
-`106bfbd` + `03d7a4b`, spec `53a1326`), Google Drive encrypted per-user backups
-(server `7af7925`, web UI `09c6403` + `d928fa6`, mobile UI `55be8cb` +
-`2393920`, backup UI copy/privacy/deep-link fixes `3b1309d`, `a37a494`,
-`fa003a4`, `249789e`), mobile 0.8.0 (`342c795`, OTA republished with fixes),
-desktop 0.2.0 (`f12f9df`, 5 platform assets + `.sha256` sidecars), deploy
-2026-12-24 02:19 CET. Earlier history (Dec 21–23 batch, release 0.7.0,
-desktop 0.1.4, IG call events) is in [DONE.md](../DONE.md).
+Status: refreshed 2026-12-24 late evening on `beta` @ `3048b13` + docs.
+This batch: YORD appearance restored across mobile/web/desktop (M3 reverted;
+mobile `47c3da8` + `d05ac07`, web `8662768` + `3d6dd7b` + `3989963`, desktop
+`3c55924` + `ded8d68` 0.2.1; `docs/M3-DESIGN.md` remains canonical only if M3
+is revisited), mobile 0.9.0/0.9.1/0.9.2 (`81fb6fd`/`d21bf11`/`86b00eb`),
+Stories profile pictures/swipe (`9d64038`), Reels hold-to-2x (`486dafd`),
+Slack/Discord hideable login chrome (`a8f287b`), Android notification avatars
+(`b7031ba`), WhatsApp group avatars + profile-picture contract (server
+`9cacc95`, WhatsApp bridge `81b85e7`), Instagram numeric send tokens
+(`d795a42`), Instagram session reliability/self-heal (`4058bd1`, `0fd303b`,
+`cd79b6e`, `3048b13`, `9dbfec2`), Instagram voice duration/MIME (`0ff6831`,
+`cde1b28`), 1280px previews + camera ultra-wide (`ce7e15c`, `9154ea4`,
+`patches/expo-camera+58.0.15.patch`), Google Drive backup UI fixes
+(`3b1309d`, `249789e`, `a37a494`, `fa003a4`), full stack deploy 2026-12-24
+23:23 CET. Earlier history (Dec 21–23 batch, release 0.7.0, desktop 0.1.4, IG
+call events, M3 work, mobile 0.8.0, desktop 0.2.0) is in
+[DONE.md](../DONE.md). License files unchanged: FSL-1.1-Apache-2.0 (WhatsApp
+bridge stays AGPL-3.0-or-later).
 Policy lives in
 [AGENTS.md](../AGENTS.md#repo-conventions):
 **mobile is primary until the current app release is done; every chat-facing
@@ -40,120 +49,151 @@ Legend:
 | Instagram DM polls (read/vote; create unsupported) | **Yes** | **Yes** | **Yes** | Yes | Bridge ingest/vote + numeric expiry `3698be0`, `d80e116`, `6d02941`; mobile capability gating (`8150098`, `3bcf040`). Web poll capability gating + Instagram native voting (`7570c3c`, `c131c43`); desktop poll gating/IG voting (`bf5c65b`, `e802068`). |
 | Custom emoji reaction palette | **Yes** | **Yes** | **Yes** | Yes | Mobile editor/store/apply (`1d0c4f9`, `aebc680`, `4a6f63d`); server pref validate `8ea9f9f`. Web palette + quick emojis + settings editor (`7570c3c`, `fcaf88e`); desktop palette + settings editor + `/react` route fix (`bf5c65b`, `e802068`); preference key registry `0c08a9b`. |
 | WhatsApp LID merge, alias registration and deleted-chat sync hardening | **Server** | **Server** | **Server** | n/a | `5071120`, `0924b50`, `1867481`, `254d3bf`; also WhatsApp bridge no longer treats LID digits as phone numbers. LID-only DM send fallback remains a documented limit. |
-| Send latch, idempotent `client_id`, failed-send retry/delete tombstones | **Yes** | **Yes** | **Yes** | Yes | Server idempotent `client_id` existed; mobile hardened duplicate sends, status/retry, saved-row merges and delete tombstones (`557bf2f`, `0deda98`, `a0e5c88`, `582d88f`), then retry latch, in-place retry, dedupe by `client_id`/`remote_id`/`media_group`, unconfirmed copy and focus-original UX (`1412923`, `7e06388`, `87521f7`). Server/bridge fixes (`4b34026`, `8392c7a`: ACK 120 s, no-remote-id expiry `unconfirmed`, retry refuses `remote_id`, media timeout 60 s, `client_id` echo merge, WA client_id dedupe/echo tagging) are shared. Web `client_id` latch, retry/delete, `send_error`, reconcile, `deleted_chat_ids`/WS (`7570c3c`, `c131c43`); desktop `client_id`/latch/reconcile, Retry/Delete, `send_error`, `deleted_chat_ids`/`chat.deleted` cleanup + canonical follow (`bf5c65b`, `e802068`). |
-| Slack browser login via WebView session capture | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Workspace → web login, capture `xoxc` + `d` cookie, SSO hosts, manual fallback, 28 keys (`0190fec`, `08d4570`). Token/cookie live verify pending; web/desktop keep their existing account forms. |
-| Discord browser login via WebView token capture | **Yes** | **Mobile-only** | **Mobile-only** | Not now | `discord.com/login`, hCaptcha hosts, localStorage token capture, manual/captcha/bot fallback, 23 keys (`cc4863e`, `3c63c1f`); bridge diagnostics `185395b`. hCaptcha/token storage live verify pending; web/desktop keep their existing forms. |
-| Instagram Stories tray + viewer | **Yes** (server proxy + mobile UI) | **No** | **No** | Feed is mobile-only | Server proxy `790609d`, bridge-meta `78a4c0e`; mobile tray in Feed header/Reels button, segmented viewer auto-advance/hold/tap/swipe, local seen, SWR cache, 16 keys (`ea586e1`, `4a584bf`). Does not call IG seen API (local seen only); web/desktop have no Stories surface yet. |
+| Send latch, idempotent `client_id`, failed-send retry/delete tombstones | **Yes** | **Yes** | **Yes** | Yes | Server idempotent `client_id` existed; mobile hardened duplicate sends, status/retry, saved-row merges and delete tombstones (`557bf2f`, `0deda98`, `a0e5c88`, `582d88f`), then retry latch, in-place retry, dedupe by `client_id`/`remote_id`/`media_group`, unconfirmed copy and focus-original UX (`1412923`, `7e06388`, `87521f7`). Server/bridge fixes (`4b34026`, `8392c7a`: ACK 120 s, no-remote-id expiry `unconfirmed`, retry refuses `remote_id`, media timeout 60 s, `client_id` echo merge, WA client_id dedupe/echo tagging) are shared. Web `client_id` latch, retry/delete, `send_error`, reconcile, `deleted_chat_ids`/WS (`7570c3c`, `c131c43`); desktop `client_id`/latch/reconcile, Retry/Delete, `send_error`, `deleted_chat_ids`/`chat.deleted` cleanup + canonical follow (`bf5c65b`, `e802068`). Mobile `ce7e15c` maps session-inactive errors to a safe reconnect message. |
+| Slack browser login via WebView session capture | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Workspace → web login, capture `xoxc` + `d` cookie, SSO hosts, manual fallback, 28 keys (`0190fec`, `08d4570`). `a8f287b` adds hideable header/hint notes with floating back/manual-fallback/restore controls, error Notice + Reload, WebView kept mounted, `slack.hideHeader`/`discord.hideHeader` in 19 locales and shared `lib/login-chrome.ts`. Token/cookie live verify pending; web/desktop keep their existing account forms. |
+| Discord browser login via WebView token capture | **Yes** | **Mobile-only** | **Mobile-only** | Not now | `discord.com/login`, hCaptcha hosts, localStorage token capture, manual/captcha/bot fallback, 23 keys (`cc4863e`, `3c63c1f`); bridge diagnostics `185395b`. `a8f287b` adds hideable login chrome like Slack/Instagram (floating controls, Reload, WebView mounted). hCaptcha/token storage live verify pending; web/desktop keep their existing forms. |
+| Instagram Stories tray + viewer | **Yes** (server proxy + mobile UI) | **No** | **No** | Feed is mobile-only | Server proxy `790609d`, bridge-meta `78a4c0e`; mobile tray in Feed header/Reels button, segmented viewer auto-advance/hold/tap/swipe, local seen, SWR cache, 16 keys (`ea586e1`, `4a584bf`); `9d64038` adds profile pictures (https-only avatars) and horizontal swipe (next/previous, vertical reserved for dismiss); `47c3da8`/`d05ac07` restore reduced-motion and interrupted-swipe reset, keep tray visible during refresh and avoid overwriting persisted tray on empty refresh. Does not call IG seen API (local seen only); web/desktop have no Stories surface yet. |
 | View-once unavailable stubs / false view-once labels | **Yes** | **Partial** | **Partial** | Yes | Server/mobile fix `dc11418`; web/desktop keep their existing viewer/reveal paths and inherit the clearer server metadata — device/UI check still open. |
 | WhatsApp group all-read ticks + honest partial readers ("Seen by") | **Yes** | **Partial** | **Partial** | Yes | Server only marks a group message read when everyone read (`377e766`), recovers delivered on partial read (`f9a8c10`), mobile shows partial reader names (`859ab01`). Web/desktop inherit all-read aggregate ticks but do not render partial reader names yet. |
-| Notification inline reply (Android) | **Yes** | **Mobile-only** | **Mobile-only** | No | Native `NotificationReply` module, headless/token generation, confirmation only after send result, empty-action drop (`d1488eb`, `250e1b2`, `703fec0`). No web/desktop OS-notification reply surface exists (web push actions n/a). |
-| Custom in-app camera (photo/video) | **Yes** | **Mobile-only** | **Mobile-only** | No | `expo-camera` screen, permissions, size limits, recording abort/duration/temp cleanup (`c4d5c89`, `28c4780`, `4dcbfe5`). Web/desktop use files/pickers; native capture is a phone surface. |
+| Notification inline reply (Android) | **Yes** | **Mobile-only** | **Mobile-only** | No | Native `NotificationReply` module, headless/token generation, confirmation only after send result, empty-action drop (`d1488eb`, `250e1b2`, `703fec0`). No web/desktop OS-notification reply surface exists (web push actions n/a). `b7031ba` guards silent avatar re-posts with `ReplyConfirmation` banner token/slot checks. |
+| Notification avatars + composite WhatsApp group avatars | **Yes** (Android notification bitmaps; server composite groups) | **No** (server cache shared; no notification bitmaps) | **No** (server cache shared; no notification bitmaps/avatars) | Native bitmaps Android-only; server group cache shared | Server `9cacc95`: cached composite WhatsApp group avatars for groups without a usable photo (bounded member/sender photos excluding self, prewarm on ingest/membership invalidation, per-chat epoch/locks, transient short TTL vs stable explicit `NoAvatar`). WhatsApp bridge `81b85e7`: explicit no-photo `200 url:null` vs `429 rate_limited` vs `502 bridge_unavailable` (8 s bound, strict JID validation). Android `b7031ba`: async avatar fetch, disk URL/last-good cache, real-bitmap-only shortcut icon, bounded loader/negative cache, silent re-post while banner still current. |
+| Custom in-app camera (photo/video) + ultra-wide | **Yes** | **Mobile-only** | **Mobile-only** | No (native capture; web/desktop use file pickers) | `expo-camera` screen, permissions, size limits, recording abort/duration/temp cleanup (`c4d5c89`, `28c4780`, `4dcbfe5`). `ce7e15c`: 3:4 preview frame/4:3 sensor framing, best 4:3 `pictureSize` ≤4096, `expo-image-manipulator` downscale to 4096 (q0.92), iOS 0.5×/1× lens chips, system camera ultra-wide fallback, safe session send-error mapping. `9154ea4` + `patches/expo-camera+58.0.15.patch`: Android `selectedLens`/`getAvailableLenses`/`onAvailableLensesChanged`, physical ultra-wide via Camera2 `intrinsicZoomRatio`/FOV + logical `minZoomRatio` fallback, safe bind fallback; `expo.autolinking.buildFromSource: ["expo-camera"]`; Android 0.5×/1× chips. Web/desktop camera/ultra-wide N/A (native capture). |
+| Sharper 1280px chat photo previews (`GET /media/:id/thumbnail?w=1280`) | **Yes** | **No** | **No** | Yes | Server `0fd303b`/`cd79b6e`/`3048b13`: `?w=128,256,512,1280`, 1280 JPEG q85 from encrypted original, never upscaled, single-flight, ETag/auth/view-once, fallback to base; 128/256 cached from base. Mobile `ce7e15c` requests 1280 on Wi-Fi/Ethernet/always and 512 under data saver/metered, with fallback. Web/desktop still request base thumbnails (gap §3). |
 | SMS source (`sms`) | **Yes** (gateway + UI) | **Partial** (text-only) | **Partial** (text-only) | Gateway mobile-only | Server gateway/queue + contracts (`0741e85`, `254d3bf`); Android native SMS module + setup/import/new-SMS (`94ae948`, `e7e5c0a`, `b2bc51a`). Web/desktop know the text-only source, show its chats and can send text through the generic composer (`bd7722b`); pairing/SIM/import is Android-only by design. Needs a new APK. |
-| Instagram caption grouping (media + linked caption rows) | **Yes** | **Yes** | **Yes** | Yes | Server `caption_split` linked rows, retries/races and forward/rules/scheduler/retry handling (`d80e116`, `940cd93`); bridge/media upload (`3698be0`, `dd7860c`); mobile `mediaGroup` pairing + JPEG conversion (`8150098`, `3bcf040`, `8431dfa`). Web media+caption grouping, thread pairing and per-half retry (`7570c3c`, `c131c43`); desktop caption/thread pairing and per-half retry (`bf5c65b`, `e802068`). |
-| Safe, localized send-error display (`raw_metadata.send_error`) | **Yes** | **Yes** | **Yes** | Yes | Server records a safe error code/message in `raw_metadata.send_error` (`8150098` contract change); mobile maps codes to fixed strings (`send-error.ts`, `e5e3997`) and never renders provider text verbatim. Web safe copy + 19 locales (`7570c3c`, `fcaf88e`); desktop safe error detail (`bf5c65b`, `e802068`, fixed English copy). |
+| Instagram caption grouping (media + linked caption rows) | **Yes** | **Yes** | **Yes** | Yes | Server `caption_split` linked rows, retries/races and forward/rules/scheduler/retry handling (`d80e116`, `940cd93`); bridge/media upload (`3698be0`, `dd7860c`); mobile `mediaGroup` pairing + JPEG conversion (`8150098`, `3bcf040`, `8431dfa`). Web media+caption grouping, thread pairing and per-half retry (`7570c3c`, `c131c43`); desktop caption/thread pairing and per-half retry (`bf5c65b`, `e802068`). `0fd303b` adds lazy session self-heal to API/scheduler caption sends; rules-engine forward/caption callers still skip it (TODO follow-up). |
+| Safe, localized send-error display (`raw_metadata.send_error`) | **Yes** | **Yes** | **Yes** | Yes | Server records a safe error code/message in `raw_metadata.send_error` (`8150098` contract change); mobile maps codes to fixed strings (`send-error.ts`, `e5e3997`) and never renders provider text verbatim; `ce7e15c` classifies session-inactive errors as reconnect. Web safe copy + 19 locales (`7570c3c`, `fcaf88e`); desktop safe error detail (`bf5c65b`, `e802068`, fixed English copy). |
+| Instagram send collapse fix + Meta session reliability/self-heal | **Server** | **Server** | **Server** | n/a | Bridge-meta `d795a42`: numeric 19-digit monotonic `client_context`/`offline_threading_id`/`mutation_token` (replaces UUIDs collapsed to `"0"`/`"4153"`). `4058bd1`: no `connection: disconnected` on graceful shutdown. Server `0fd303b`/`cd79b6e`/`3048b13`: internal `bridge_accounts.user_disconnected` migration, explicit stop/logout lock + marker, Meta auto-resume on unlock unless user-stopped, transient/permanent start classification, single-flight lazy send self-heal + one retry bounded by `SEND_SELF_HEAL_TIMEOUT_MS` (15 s default, 100..19000 ms), never overrides explicit stop, no duplicate row. Bridge-meta `9dbfec2`: `last_error_code` on start failures. Rules-engine forward/caption self-heal follow-up in TODO. |
+| Instagram voice notes (duration + MIME) | **Yes** | **Yes** | **Yes** | Yes | Bridge-meta `0ff6831` + `cde1b28`: incoming `audio.duration` is milliseconds (prefer `duration_ms`, fallback `duration` numeric/string, clamp 1 h), not seconds; container sniffing Ogg/WAV/MP3/MP4/WebM before audio upload because IG CDNs mislabel voice notes; affected live `duration_ms` row repaired. Shared server/bridge behavior; old fallback placeholder rows cannot be backfilled. |
 | Instagram shared post/reel preview + carousel viewer | **Yes** | **Partial** | **Partial** | Yes | Shared post/reel media resolution server/bridge (`3698be0`, `d80e116`); mobile carousel viewer + hardened preview (`c5f258a`, `78a9869`). Web/desktop still lack the inline post carousel viewer (remaining gap). |
-| Profile photos, initials fallback, composite Instagram group avatars | **Yes** | **Yes** | **No** | Yes | Bridge avatar refresh/composite avatars + honest misses (`3698be0`, `d80e116`, `bbbbfd6`, `1fbcdcb`, `1867481`); mobile cache-bust/retry (`8150098`, `3bcf040`, `582d88f`) plus search/avatar smoothness: stale-while-refresh New chat, stable keys/memo rows, InitialsAvatar under photo, `?s=` avatar variants, stale label gating, variant failure keys and token-keyed headers (`a313403`, `4c257db`); web profile photos + initials fallback (`b466e07`). Desktop carries `avatar_url` in models but does not render avatars yet (remaining gap). |
-| Pure Material Design 3 baseline appearance + `System` / `Light` / `Dark` color scheme | **Yes** | **Yes** | **Yes** | Yes | Single visual system replacing all legacy looks/appearance options (`docs/M3-DESIGN.md`). Mobile `a67a4c1` + lockfile `859e3da`; web `0e77ba0` + `9cd7ffe`; desktop `106bfbd` + `03d7a4b`; spec `53a1326`. Only user setting is color scheme (default System, Light fallback); M3 palette, Roboto/system sans, components, motion, ripple/state layers, reduced motion. Removed appearance modes/palettes/YORD/wallpapers/avatar shapes/emoji-only/Gen-Z prompt/galleries. Residuals: desktop ripple/focus ring/hover scale/OS reduced-motion/typography tracking; web no browser E2E + drawer/thread enter-only. |
-| Google Drive encrypted per-user backups (settings UI + OAuth) | **Yes** | **Yes** | **No** (skipped) | Yes | Server `7af7925` (PPIPACBK encrypted archive, OAuth `drive.file`, auto/manual, retention, restore manual in `archive.rs`). Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations `2393920`; copy/privacy/deep-link fixes `3b1309d`, `a37a494`, `fa003a4`, `249789e` (web `invalid_grant` reconnect parity, accurate metadata/plaintext-header privacy copy, mobile locked callback deep link + param clearing; landed after the 02:19 deploy, so web redeploy pending); desktop UI skipped in 0.2.0 (release scope was M3; server endpoints shared, backlog §3). Live 02:19 CET deploy; `GOOGLE_CLIENT_ID/SECRET` missing → `drive_not_configured` until user supplies OAuth client. |
+| Profile photos, initials fallback, composite Instagram/WhatsApp group avatars | **Yes** | **Yes** | **No** | Yes | Bridge avatar refresh/composite avatars + honest misses (`3698be0`, `d80e116`, `bbbbfd6`, `1fbcdcb`, `1867481`); server `9cacc95` WhatsApp composite group avatars + transient/no-photo contract; WhatsApp bridge `81b85e7` explicit null vs 429/502; mobile cache-bust/retry (`8150098`, `3bcf040`, `582d88f`) plus search/avatar smoothness: stale-while-refresh New chat, stable keys/memo rows, InitialsAvatar under photo, `?s=` avatar variants, stale label gating, variant failure keys and token-keyed headers (`a313403`, `4c257db`); web profile photos + initials fallback (`b466e07`). Desktop carries `avatar_url` in models but does not render avatars yet (remaining gap). |
+| YORD appearance system restored (default look + appearance modes, palettes/custom, wallpaper, avatar shapes, emoji-only, Gen-Z prompt) | **Yes** | **Yes** | **Yes** | Yes | M3 baseline reverted 2026-12-24; `docs/M3-DESIGN.md` is retained only as the M3 spec if M3 is revisited (not current visual system). Mobile `47c3da8` + `d05ac07` (restores YORD appearance/fonts/native splash canvas, keeps Drive/Stories/call/retry fixes); web `8662768` + `3d6dd7b` + `3989963` (YORD restored, Drive UI ported); desktop `3c55924` + `ded8d68` (0.2.1). M3-only visual audit residuals are obsolete; web still lacks browser E2E. |
+| Google Drive encrypted per-user backups (settings UI + OAuth) | **Yes** | **Yes** | **No** (skipped) | Yes | Server `7af7925` (PPIPACBK encrypted archive, OAuth `drive.file`, auto/manual, retention, restore manual in `archive.rs`). Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations `2393920`; copy/privacy/deep-link fixes `3b1309d`, `a37a494`, `fa003a4`, `249789e` (web `invalid_grant` reconnect parity, accurate metadata/plaintext-header privacy copy, mobile locked callback deep link + param clearing). All in 23:23 CET full deploy / mobile 0.9.x; desktop UI skipped in 0.2.0/0.2.1 (server endpoints shared, backlog §3). `BACKUP_TOKEN_KEY` in `deploy/.env`; `GOOGLE_CLIENT_ID/SECRET` missing → `drive_not_configured` (503) until user supplies OAuth client. |
 | Experimental multi-platform feed (Instagram + TikTok) + TikTok chats WebView fallback | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Mobile P1–P5 feed/mix/actions/gestures/cache/save (`c6e3eb2`, `ee582ff`, `e6d5956`, `f0ab7f4`, fixes `b186f7d`, `02e578b`, `b0750db`, `a2a4670`); server Instagram like/save endpoints (`1659020`), TikTok oEmbed (`cfd0d19`). Web/desktop deliberately skipped: gesture-first phone surface; server APIs are reusable later. |
-| Experimental Reels full-screen TikTok/IG-style pager | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Full-bleed vertical FlatList paging (one reel/page, 60% viewability, active ±1 players/prefetch, shared playback arbiter/should-play predicate, cached URI first, loop/cover/poster/firstFrame/error handling); transparent top overlay (back/tabs/Filters/mute/TikTok inbox); IG-style white tabs/rail, no grey circles, right rail (avatar, heart+count with big→small flying heart 96dp→28.8dp, comment only when data, send, save if supported, more); bottom author/caption 3-line See more/less (+ CJK width weighting); tap pause/double-tap like/long-press actions; no horizontal swipe in Reels; Reels/Following mode persisted (`edd5d5b`); reliable video scrubber (RNGH event x, live seek, pause/resume, pending-seek guards: `491db20`, `bd0faa4`, `8e7562f`). Feed mode unchanged; source-agnostic mixed/TikTok posters allowed when IG is off (documented). `experimental.mixed.seeMore` i18n in 17 locales (`4a20988`, `ce32b05`, `c0ead41`, `882a5bf`, `5e683a4`, `7ac24ea`; 2328 mobile tests before late batch; new batch adds tests). Web/desktop skipped: gesture-first phone surface. |
-| Data saver: compact/limit sync, size variants, Range/ETag, EXIF, cache GC, boot speed | **Yes** | **Partial** | **Partial** | Mostly server + mobile | Server `63f47eb`, `d334c83` (compact raw_metadata allowlist, sync cursor tie-break, size variants, conditional caching/range safety, EXIF orientation); mobile `e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4` wire compact/limit params, auto-download/save prefs, cache GC and faster boot. Web API supports `compact`/`limit`/`messages` flags and uses `messages:false` sync, but workspace does not opt into compact/size variants; desktop still uses full payloads. Both lack data-saver controls/avatar variants. |
+| Experimental Reels full-screen TikTok/IG-style pager | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Full-bleed vertical FlatList paging (one reel/page, 60% viewability, active ±1 players/prefetch, shared playback arbiter/should-play predicate, cached URI first, loop/cover/poster/firstFrame/error handling); transparent top overlay (back/tabs/Filters/mute/TikTok inbox); IG-style white tabs/rail, no grey circles, right rail (avatar, heart+count with big→small flying heart 96dp→28.8dp, comment only when data, send, save if supported, more); bottom author/caption 3-line See more/less (+ CJK width weighting); tap pause/double-tap like/long-press actions; no horizontal swipe in Reels; Reels/Following mode persisted (`edd5d5b`); reliable video scrubber (RNGH event x, live seek, pause/resume, pending-seek guards: `491db20`, `bd0faa4`, `8e7562f`); hold-to-2x playback gesture (`486dafd`, 280 ms hold, 2× rate, chrome long-press guard). Feed mode unchanged; source-agnostic mixed/TikTok posters allowed when IG is off (documented). `experimental.mixed.seeMore` i18n in 17 locales (`4a20988`, `ce32b05`, `c0ead41`, `882a5bf`, `5e683a4`, `7ac24ea`; mobile 188 files / 2486 tests at 0.9.2). Web/desktop skipped: gesture-first phone surface. |
+| Data saver: compact/limit sync, size variants, Range/ETag, EXIF, cache GC, boot speed | **Yes** | **Partial** | **Partial** | Mostly server + mobile | Server `63f47eb`, `d334c83` (compact raw_metadata allowlist, sync cursor tie-break, size variants, conditional caching/range safety, EXIF orientation); mobile `e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4` wire compact/limit params, auto-download/save prefs, cache GC and faster boot; `ce7e15c` requests `w=1280` previews on Wi-Fi/Ethernet/always and keeps 512 under data saver/metered. Web API supports `compact`/`limit`/`messages` flags and uses `messages:false` sync, but workspace does not opt into compact/size variants and doesn't request `w=1280`; desktop still uses full payloads/base thumbnails. Both lack data-saver controls/avatar variants. |
 | Custom emoji palette preference key in web/desktop registries | **Yes** | **Yes** | **Yes** | Yes | `0c08a9b` key validation/registry; superseded by palette editor/apply on web and desktop (`7570c3c`, `bf5c65b`). |
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
 | Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes); web/desktop use their existing lightweight UI. No semantic gap. |
-| License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.0 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0, tag `desktop-v0.2.0`, 5 platform archives + `.sha256` sidecars; host `jachym-desktop` offline pending `--self-update`); cross-platform release/docs, not a chat parity item. |
+| License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.1 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0 M3, tag `desktop-v0.2.0`), `ded8d68` (0.2.1 YORD, tag `desktop-v0.2.1`, 5 platform archives + `.sha256` sidecars; host `jachym-desktop` offline pending `--self-update`). License files unchanged; `services/whatsapp-bridge` stays AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md` lists `expo-camera` 58.0.15 (MIT). |
 
 ## 2. Skipped-platform log (mobile-only rationale)
 
 These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
 
-- **Notification inline reply**, **custom camera**, **SMS gateway pairing/import**,
-  **experimental feed / full-screen Reels pager / TikTok chats / Instagram
-  Stories**, and **Slack/Discord WebView browser login** are phone/native
-  surfaces; web push notification actions are n/a (no OS action surface). The
-  server side (SMS gateway queue and directory, feed like/save, Stories proxy
-  and TikTok oEmbed) is shared so web/desktop can opt in later.
+- **Notification inline reply**, **custom camera / ultra-wide lenses**,
+  **SMS gateway pairing/import**, **experimental feed / full-screen Reels
+  pager / TikTok chats / Instagram Stories**, and **Slack/Discord WebView
+  browser login (with hideable chrome)** are phone/native surfaces; web push
+  notification actions are n/a (no OS action surface). The server side (SMS
+  gateway queue and directory, feed like/save, Stories proxy, composite group
+  avatars, thumbnail `?w=1280` variants and TikTok oEmbed) is shared so
+  web/desktop can opt in later.
+- **Notification avatar bitmaps** (async fetch/cache/last-good/shortcut icon/
+  silent re-post) are Android-specific; web/desktop notification surfaces do
+  not render avatars. Server composite WhatsApp group avatars and the
+  transient/no-photo profile-picture contract are shared.
+- **Camera/ultra-wide capture** is native capture, N/A on web/desktop (they
+  use file pickers); `patches/expo-camera+58.0.15.patch` is an Android build
+  patch applied by root `patch-package` postinstall.
 - **Reaction/like animation polish** is visual polish, not chat semantics.
 - Web/desktop **are not required** to reproduce mobile-only gesture surfaces
   before the current mobile release is done; they remain listed under the
   web/desktop parity backlog below.
+- `docs/M3-DESIGN.md` is retained only if M3 is revisited; current clients use
+  restored YORD appearance.
 
 ## 3. Web/desktop parity backlog (remaining)
 
-Pure M3 baseline and the earlier parity surface (mute levels, unified New chat,
+YORD appearance and the earlier parity surface (mute levels, unified New chat,
 send resilience, `@all`/mentions picker, custom emoji palette, caption pairing,
-Instagram poll voting) shipped on web/mobile/desktop; web+mobile also have the
-Drive backup settings UI. Remaining:
+Instagram poll voting, profile photos on web, Drive backup settings on
+web+mobile) shipped on the relevant clients. Remaining:
 
 1. **Desktop:** profile photos/avatars, inline Instagram carousel viewer,
    partial group "Seen by" reader names, data-saver sync params/size variants
-   (and full settings parity vs web where still short); Google Drive backup
-   settings UI not added yet (skipped in 0.2.0 — server endpoints shared);
-   M3 residuals: no ripple/focus ring/hover scale, OS reduced-motion not
-   honored, typography tracking not applied.
-2. **Web:** partial group "Seen by" reader names, data-saver compact/limit sync
-   wiring + size variants/avatar variants, inline Instagram carousel viewer,
-   no browser E2E, drawer/thread motion enter-only.
-3. **Both:** post/reel carousel viewer polish, device/UI QA of M3
-   light/dark/system, Drive UI and parity surfaces; web experimental
-   feed/TikTok chats, native SMS gateway, camera and notification inline reply
-   stay mobile-only (web push actions n/a).
-4. **Ops/parity follow-ups:** full stack deployed 2026-12-24 02:19 CET
-   (backup `/tmp/opencode/ppipac-deploy-20261224-021944/`; server + web;
-   `BACKUP_TOKEN_KEY` added to `deploy/.env`, value not recorded;
-   `GOOGLE_CLIENT_ID/SECRET` still missing → Drive UI shows
-   `drive_not_configured`; redirect
+   (and base thumbnails instead of `?w=1280`), full settings parity vs web
+   where still short, Google Drive backup settings UI not added yet (skipped
+   in 0.2.0/0.2.1 — server endpoints shared), and notification avatars not
+   implemented (Android-specific native bitmaps; desktop renders no avatars).
+   Desktop camera/ultra-wide N/A.
+2. **Web:** partial group "Seen by" reader names, data-saver compact/limit
+   sync wiring + size variants/avatar variants, inline Instagram carousel
+   viewer, no `?w=1280` preview requests (uses base 512 thumbnail), no browser
+   E2E. Web camera/ultra-wide N/A; notification avatars Android-specific.
+3. **Both:** device/UI QA of restored YORD appearance, mobile 0.9.2 camera/
+   ultra-wide + 1280 previews/data saver, notification avatars/icons,
+   Stories/Reels (profile pics/swipe/hold-to-2x), Drive UI, Slack/Discord
+   hideable login chrome, Instagram send collapse/voice/auto-resume and
+   WhatsApp group avatars; web experimental feed/TikTok chats, native SMS
+   gateway, camera and notification inline reply stay mobile-only (web push
+   actions n/a).
+4. **Ops/parity follow-ups:** full stack deployed 2026-12-24 23:23 CET
+   (backup `/tmp/opencode/ppipac-deploy-20261224-231840/`; server `3048b13`,
+   contracts, WhatsApp/chat/Meta bridges, web YORD + Drive UI); hotfix units
+   `ppipac-bridge-meta-hotfix.service` and
+   `ppipac-web-hotfix-20261224-18094.service` inactive and port 18094 closed
+   at check (stack on 18090/18091/18092/18101/18102); `BACKUP_TOKEN_KEY` in
+   `deploy/.env`, value not recorded; `GOOGLE_CLIENT_ID/SECRET` still missing
+   → Drive UI shows `drive_not_configured` (503); redirect
    `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
-   `openid email drive.file`); web backup UI fixes (`3b1309d` + `249789e`) need a
-   web redeploy after the 02:19 deploy; mobile OTA 0.8.0 republished with
-   Drive UI copy/deep-link fixes (`fa003a4`, `249789e`) as
-   `40d08070-6970-5840-a486-883b2ee42619`, superseding
-   `894e4cb1-8733-5ed5-a993-f0ece54b6669`; unlock vault PIN, re-add/verify Instagram and
-   verify IG call events on next real call; live verify Slack/Discord WebView
-   logins; desktop host `jachym-desktop` offline for 0.2.0 self-update
-   (`ppipac-desktop --self-update`); Resend mail domain/key; YORD logo decision
-   obsolete/paused unless user wants a new M3 icon (`docs/branding/yord`
-   untracked); mobile PNG icon assets still need M3 refresh if new icon lands;
-   release keystore; remove unused direct `expo-font` dependency; device QA of
-   M3/Drive/IG call events + earlier native modules on 0.8.0; optional
-   view-once archive setting/UI note; optional cleanup of historical duplicate
-   WhatsApp media rows. Known limits: saved failed rows without `client_id` not
-   retryable (needs server message-id retry/backfill or `remote_id`/
-   `has_remote_id` exposure); old duplicate rows with different `remote_id`s
-   not hidden; WA bridge `client_id` dedupe in-memory only and chat/meta
-   bridges ignore `client_id`; IG Stories local seen only (no IG seen API).
+   `openid email drive.file`; mobile 0.9.2 / 62 is `latest.json` (runtime
+   0.9.2 OTA `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`); unlock vault PIN,
+   re-add/verify Instagram session and self-heal, verify IG voice notes and
+   next real IG call events; live verify Slack/Discord WebView logins +
+   hideable chrome; desktop host `jachym-desktop` offline for 0.2.1
+   self-update (`ppipac-desktop --self-update`); Resend mail domain/key
+   (550, `bot.solta.tech` unverified); YORD PNG logo/icon refresh and
+   undecided untracked `docs/branding/yord/` concepts; `expo-font` direct dep
+   check; release keystore; rules-engine forward/caption self-heal follow-up;
+   optional historical duplicate-media cleanup; old IG voice fallback
+   placeholder cannot be backfilled; `system.auto_lock_minutes=0` disables
+   idle auto-lock for that account (manual lock still works); OpenAPI
+   thumbnail `w` enum still 128/256/512 while server serves 1280; optional
+   view-once archive setting/UI note. Known limits: saved failed rows without
+   `client_id` not retryable (needs server message-id retry/backfill or
+   `remote_id`/`has_remote_id` exposure); old duplicate rows with different
+   `remote_id`s not hidden; WA bridge `client_id` dedupe in-memory only and
+   chat/meta bridges ignore `client_id`; IG Stories local seen only (no IG
+   seen API).
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree at `249789e` and the
-  commits named in the matrix. M3 batch: mobile **177 files / 2299 tests** +
-  `tsc` (`a67a4c1`), web **28 files / 317 tests** + build (`0e77ba0`, `9cd7ffe`),
-  desktop **186 tests** (`106bfbd`, `03d7a4b`). Google Drive backups: server
-  **602 tests / 1 ignored** (`7af7925`), web 317 + build (`09c6403`), mobile
-  **2314 tests** (`55be8cb`). Audits found the minor M3 residuals listed in
-  §3.1–2 and the unused `expo-font` direct dep; no failures.
-- Mobile release `342c795` (0.8.0 / versionCode 59 / runtime 0.8.0), tag
-  `mobile-v0.8.0-beta`: APK `ppipac-mobile-0.8.0-beta.apk` 51,632,939 B,
-  SHA-256 `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`
-  (arm64-v8a, debug cert `fac61745…`), public `latest.json` serves 0.8.0 / 59,
-  `/dl` verified; OTA runtime 0.8.0 republished with Drive UI copy/deep-link
-  fixes (`fa003a4`, `249789e`) as `40d08070-6970-5840-a486-883b2ee42619`
-  (10.85 MB, created 2026-12-24T02:01:11Z; public manifest verified),
-  superseding `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
-  untouched. Users on 0.7.0/58 must install APK 59 manually (Play Protect
-  bypass needed due SMS permissions), then Wi-Fi OTA; new APK needed for M3
-  native config/splash/Kotlin colors.
-- Desktop release 0.2.0 `f12f9df`, tag `desktop-v0.2.0`, GitHub release
-  published 2026-12-24T01:40:53Z with 5 platform archives + `.sha256` sidecars
-  (10 assets; built by `.github/workflows/desktop-release.yml`); host
+- Client status was checked against the `beta` tree at `3048b13` and the
+  commits named in the matrix. Tests: server **661 passed / 1 ignored** after
+  `3048b13`; bridge-meta **282**; whatsapp-bridge **303**; bridge-chat
+  unchanged; mobile **188 files / 2486 tests** at 0.9.2 (+ `tsc`); web **333
+  tests** + build; desktop app **26** / core **127** (+20 `api_mock`, +6
+  `update_fixture`) / ffi **22**. License files unchanged (FSL-1.1-Apache-2.0;
+  WhatsApp bridge AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md` already lists
+  `expo-camera` 58.0.15 MIT). No failures.
+- Mobile releases 0.9.0 (`81fb6fd`, tag `mobile-v0.9.0-beta`, APK 52,440,535 B
+  sha `945654be2f2d9d2196ab24745339f13202ba248cc8cd96126604d99a2d684f20`, OTA
+  runtime 0.9.0 `ab1e32bb-f601-5941-a947-87810d191219`), 0.9.1 (`d21bf11`,
+  tag `mobile-v0.9.1-beta`, APK 52,443,323 B sha
+  `0783efa6e43b9903e8111916f0c39f6978a653ee4a71bda10b310268398410d0`, OTA
+  runtime 0.9.1 `6bce6741-cac2-5443-a762-b8ca1162c09f`), 0.9.2 (`86b00eb`, tag
+  `mobile-v0.9.2-beta`, APK 46,399,658 B sha
+  `2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`, OTA
+  runtime 0.9.2 `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`); public `latest.json`
+  serves 0.9.2 / 62 (`required: false`); 0.8.0 OTA
+  `40d08070-6970-5840-a486-883b2ee42619` untouched. `barcodeScannerEnabled`
+  false now applied: ML Kit barcode runtime dropped, no in-app QR scanning.
+  Older runtimes need manual APK 62 install (Play Protect bypass for SMS
+  permissions) then Wi-Fi OTA.
+- Desktop release 0.2.1 `ded8d68`, tag `desktop-v0.2.1`, GitHub release
+  published 2026-12-24T12:37:48Z with 5 platform archives + `.sha256` sidecars
+  (10 assets); 0.2.0 was M3 (`f12f9df`), 0.1.4 older (`71a0032`); host
   `jachym-desktop` offline pending `--self-update`.
-- Stack last deployed 2026-12-24 02:19 CET (backup
-  `/tmp/opencode/ppipac-deploy-20261224-021944/`): server + web live with Drive
-  backups; `BACKUP_TOKEN_KEY` added to `deploy/.env`; vault locked pending
-  Jáchym's PIN unlock; `GOOGLE_CLIENT_ID/SECRET` missing. See
-  [DONE.md](../DONE.md) and [TODO.md](../TODO.md).
-- Device-only checks (M3 light/dark/system, Drive backup UI, Slack/Discord
-  WebView login, IG call events, SMS module, camera, inline reply, mute
-  propagation, New chat, search/avatar smoothness, experimental feed/WebView,
-  Reels pager, Instagram Stories, scrubber/retry UX) remain in
+- Stack deployed 2026-12-24 23:23 CET (backup
+  `/tmp/opencode/ppipac-deploy-20261224-231840/`): stack active, hotfix units
+  inactive, port 18094 closed, web back on 18092; `BACKUP_TOKEN_KEY` in
+  `deploy/.env`; vault locked pending PIN unlock; `GOOGLE_CLIENT_ID/SECRET`
+  missing. See [DONE.md](../DONE.md) and [TODO.md](../TODO.md).
+- Device-only checks (restored YORD appearance, 0.9.2 camera/ultra-wide
+  Android+iOS lenses/system fallback/4096 downscale, 1280px previews/data
+  saver, notification icons/avatars, Stories profile pics/swipe/reduced
+  motion, Reels hold-to-2x, Drive backup UI, Slack/Discord hideable login,
+  IG send collapse/voice/auto-resume/call events, WhatsApp group avatars, SMS
+  module, inline reply, mute propagation, New chat, search/avatar smoothness,
+  experimental feed/WebView, Reels pager, scrubber/retry UX) remain in
   [TODO.md](../TODO.md).
