@@ -6,6 +6,66 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### M3 rework + Google Drive encrypted backups + mobile 0.8.0 / desktop 0.2.0 (`f12f9df`, 2026-12-24 early morning)
+
+Branch `beta` at `f12f9df` + docs. Canonical visual spec
+[`docs/M3-DESIGN.md`](docs/M3-DESIGN.md) (`53a1326`). Tests: mobile **177 files /
+2299 tests** (M3 baseline) + `tsc`, then **2314 tests** after Drive UI; web
+**28 files / 317 tests** + build; desktop **186 tests**; server **602 tests
+(1 ignored)**.
+
+- **Pure Material Design 3 rework live across all clients:** mobile `a67a4c1`
+  (+ root lockfile `859e3da`), web `0e77ba0` + `9cd7ffe`, desktop `106bfbd` +
+  `03d7a4b`. One visual system only — fixed M3 baseline palette (no brand
+  seed/dynamic color), Roboto vendored on web (Apache-2.0, 4 WOFF2 subsets) /
+  system Roboto or sans on mobile and desktop, M3 components + full M3 motion
+  tokens, transitions, ripple and state layers, reduced-motion support. Removed
+  all appearance modes/palettes/YORD look/wallpapers/avatar shapes/emoji-only
+  backgrounds/Gen-Z prompt/appearance galleries; only **Color scheme** remains
+  (`System | Light | Dark`, default System, Light fallback).
+- **Google Drive encrypted per-user backups:** server `7af7925` — `PPIPACBK`
+  archive (gzip + streaming XChaCha20-Poly1305 under user DEK, plaintext header
+  with KDF/wrapped DEK, AAD header hash + chunk index; `vault.json` without
+  verifier, consistent `messages.db` via `VACUUM INTO`, `whatsapp/creds.enc`,
+  `accounts/<id>/credentials.enc`, media optional off; temp 0700/0600 cleaned;
+  manual restore documented in `apps/server/src/backup/archive.rs`). Endpoints
+  `/api/v1/backup/drive/{status,connect,callback,disconnect,run,backups,settings}`;
+  OAuth `drive.file` (plus `openid email`), encrypted refresh token with
+  `BACKUP_TOKEN_KEY`; change worker 5 s mtime+digest scan, dirty debounce 60 s /
+  max 5 min, skip locked/resume unlock, per-user mutex; Drive folder
+  `ppipac-backups`, multipart/resumable upload, retention default 10, retries,
+  `reconnect_required`; env `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI` +
+  `BACKUP_TOKEN_KEY`; plain-mode `403`, missing config `503 drive_not_configured`.
+  Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations
+  `2393920`. No backups are stored on the server (transient temp only); each
+  user connects their own Drive (auto on change + manual); restore is manual.
+- **Deploy 2026-12-24 02:19 CET** (backup
+  `/tmp/opencode/ppipac-deploy-20261224-021944/`): server + web live,
+  `BACKUP_TOKEN_KEY` added to `deploy/.env` (value not recorded);
+  `GOOGLE_CLIENT_ID/SECRET` still missing → Drive UI shows
+  `drive_not_configured` until the user creates a Google Cloud OAuth client
+  (redirect `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
+  `openid email drive.file`).
+- **Mobile release 0.8.0:** commit `342c795`, tag `mobile-v0.8.0-beta`, APK
+  `ppipac-mobile-0.8.0-beta.apk` 51,632,939 B, SHA-256
+  `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`
+  (arm64-v8a, debug cert `fac61745…`), `latest.json` 0.8.0 / versionCode 59,
+  `/dl` verified. OTA runtime 0.8.0 update id
+  `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
+  untouched. Users on 0.7.0/58 must install APK 59 manually (Play Protect
+  bypass needed due SMS permissions), then Wi-Fi OTA. New APK required for M3
+  native config/splash/Kotlin colors.
+- **Desktop M3 release 0.2.0:** commit `f12f9df`, tag `desktop-v0.2.0`, GitHub
+  release published 2026-12-24T01:40:53Z (platform assets built by
+  `.github/workflows/desktop-release.yml`; see release page). Tailscale host
+  `jachym-desktop` offline pending `ppipac-desktop --self-update`.
+- **Audit residuals / follow-ups:** desktop no ripple/focus ring/hover scale/OS
+  reduced-motion and typography tracking not applied; web no browser E2E,
+  drawer/thread enter-only; unused direct `expo-font` dependency in
+  `apps/mobile/package.json`; desktop Drive backup UI not added yet (mobile/web
+  only; server endpoints shared). Remaining parity gaps and user actions are in
+  [TODO.md](TODO.md).
+
 ### Early morning: Instagram call events + 22:56 deploy + OTA check (`8f87923..ef39342`, 2026-12-24)
 
 Branch `beta` at `ef39342` + docs. Tests: bridge-meta 266, server 584

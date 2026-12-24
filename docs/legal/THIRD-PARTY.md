@@ -27,8 +27,8 @@ Lockfile fingerprints (first 12 hex characters of SHA-256):
 | Lockfile | SHA-256 (first 12) |
 | --- | --- |
 | `Cargo.lock` | `81505a023ada` |
-| `apps/desktop/Cargo.lock` | `d689410bf0dc` |
-| `package-lock.json` | `da4bab72b9a2` |
+| `apps/desktop/Cargo.lock` | `1e2eac234053` |
+| `package-lock.json` | `4527a57b6005` |
 | `services/bridge-chat/package-lock.json` | `cbd1ef528dfb` |
 | `services/bridge-meta/package-lock.json` | `5fbc6ecf6d49` |
 
@@ -50,7 +50,7 @@ separately.
 | --- | ---: | ---: | ---: |
 | Rust server | 322 | 30 | 0 |
 | Rust desktop | 638 | 36 | 10 |
-| Web / mobile / WhatsApp bridge | 824 | 20 | 27 |
+| Web / mobile / WhatsApp bridge | 825 | 19 | 27 |
 | bridge-chat | 97 | 10 | 1 |
 | bridge-meta | 146 | 9 | 0 |
 
@@ -129,10 +129,7 @@ deciding whether the obligation applies to your distribution.
 
 | Asset | Where | Licence | Notes |
 | --- | --- | --- | --- |
-| Familjen Grotesk (WOFF2) | `apps/web/public/fonts/familjen-grotesk-latin.woff2` | SIL OFL-1.1 | Web client. The OFL text is in `apps/web/public/fonts/OFL-FamiljenGrotesk.txt`. |
-| Literata (WOFF2, regular + italic) | `apps/web/public/fonts/literata-latin.woff2`, `literata-italic-latin.woff2` | SIL OFL-1.1 | Web client. The OFL text is in `apps/web/public/fonts/OFL-Literata.txt`. |
-| `@expo-google-fonts/familjen-grotesk` 0.4.2 | mobile bundle | MIT AND OFL-1.1 | TTF files are bundled into the mobile app. The package ships `LICENSE_FONT`; keep the OFL notice. |
-| `@expo-google-fonts/literata` 0.4.3 | mobile bundle | MIT AND OFL-1.1 | TTF files are bundled into the mobile app. The package ships `LICENSE_FONT`; keep the OFL notice. |
+| Roboto (WOFF2, 4 subsets) | `apps/web/public/fonts/roboto/` | Apache-2.0 | Web client. The licence text is in `apps/web/public/fonts/roboto/LICENSE.txt`. Mobile and desktop use system Roboto/sans-serif; no third-party font package is bundled. |
 | ppipac name, logo, app icons, and UI icons | `brand/`, `apps/*/assets`, `apps/web/public/brand` | FSL-1.1-Apache-2.0 (project) | Project-owned assets; the brand README records the terms. Third-party marks remain with their owners. |
 
 The stock clients do not load fonts, scripts, or images from a third-party
@@ -830,9 +827,9 @@ Generated from `apps/desktop/Cargo.lock` (workspace members:
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `ppipac-core-ffi` | 0.1.4 | FSL-1.1-Apache-2.0 |
-| `ppipac-desktop-app` | 0.1.4 | FSL-1.1-Apache-2.0 |
-| `ppipac-desktop-core` | 0.1.4 | FSL-1.1-Apache-2.0 |
+| `ppipac-core-ffi` | 0.2.0 | FSL-1.1-Apache-2.0 |
+| `ppipac-desktop-app` | 0.2.0 | FSL-1.1-Apache-2.0 |
+| `ppipac-desktop-core` | 0.2.0 | FSL-1.1-Apache-2.0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `presser` | 0.3.1 | MIT OR Apache-2.0 |
 | `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 |
@@ -1198,10 +1195,6 @@ Generated from the root `package-lock.json`.
 | `@cacheable/node-cache` | 1.7.6 | MIT |
 | `@cacheable/utils` | 2.5.0 | MIT |
 | `@emnapi/runtime` | 1.11.3 | MIT |
-| `@expo-google-fonts/bricolage-grotesque` | 0.4.1 | MIT AND OFL-1.1 |
-| `@expo-google-fonts/instrument-sans` | 0.4.2 | MIT AND OFL-1.1 |
-| `@expo-google-fonts/jost` | 0.4.2 | MIT AND OFL-1.1 |
-| `@expo-google-fonts/unbounded` | 0.4.1 | MIT AND OFL-1.1 |
 | `@expo/cli` | 58.1.23 | MIT |
 | `@expo/code-signing-certificates` | 0.0.7 | MIT |
 | `@expo/config` | 58.0.13 | MIT |
@@ -1382,6 +1375,7 @@ Generated from the root `package-lock.json`.
 | `@types/babel__template` | 7.4.4 | MIT |
 | `@types/babel__traverse` | 7.28.0 | MIT |
 | `@types/connect` | 3.4.38 | MIT |
+| `@types/emscripten` | 1.41.6 | MIT |
 | `@types/istanbul-lib-coverage` | 2.0.6 | MIT |
 | `@types/istanbul-lib-report` | 3.0.3 | MIT |
 | `@types/istanbul-reports` | 3.0.4 | MIT |
@@ -1435,6 +1429,7 @@ Generated from the root `package-lock.json`.
 | `baileys` | 7.2.3 | MIT |
 | `baileys-core` | 0.6.1 | MIT |
 | `balanced-match` | 4.0.4 | MIT |
+| `barcode-detector` | 3.2.6 | MIT |
 | `base64-js` | 1.5.1 | MIT |
 | `baseline-browser-mapping` | 2.11.41 | Apache-2.0 |
 | `big-integer` | 1.6.52 | Unlicense |
@@ -1523,6 +1518,7 @@ Generated from the root `package-lock.json`.
 | `expo-asset` | 58.0.21 | MIT |
 | `expo-audio` | 58.0.12 | MIT |
 | `expo-background-task` | 58.0.14 | MIT |
+| `expo-camera` | 58.0.15 | MIT |
 | `expo-clipboard` | 58.0.4 | MIT |
 | `expo-constants` | 58.0.16 | MIT |
 | `expo-contacts` | 58.0.12 | MIT |
@@ -1534,6 +1530,7 @@ Generated from the root `package-lock.json`.
 | `expo-haptics` | 58.0.8 | MIT |
 | `expo-image` | 58.0.19 | MIT |
 | `expo-image-loader` | 58.0.3 | MIT |
+| `expo-image-manipulator` | 58.0.16 | MIT |
 | `expo-image-picker` | 58.0.10 | MIT |
 | `expo-intent-launcher` | 58.0.3 | MIT |
 | `expo-json-utils` | 58.0.1 | MIT |
@@ -1945,6 +1942,7 @@ Generated from the root `package-lock.json`.
 | `yargs` | 17.7.3 | MIT |
 | `yargs-parser` | 18.1.3 | ISC |
 | `yargs-parser` | 21.1.1 | ISC |
+| `zxing-wasm` | 3.1.9 | MIT |
 
 ### bridge-chat
 

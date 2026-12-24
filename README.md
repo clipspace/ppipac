@@ -10,7 +10,8 @@ and Instagram/Facebook bridge services, a text-only SMS Android phone gateway,
 local ppipac polls (including poll voters), per-chat notification levels
 (`all`/`mentions`/`none`), unified New chat/directory search, private 1:1
 ppipac rooms with read receipts, whole-account JSON backup, richer
-voice/view-once metadata, YORD as the default look, and the matching
+voice/view-once metadata, pure Material Design 3 baseline look (System/Light/
+Dark color scheme), Google Drive encrypted per-user backups, and the matching
 web/mobile/desktop UI.
 
 A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
@@ -81,21 +82,24 @@ rationale.
   settings, profile photos with initials fallback, poll voters, SMS text-only
   source, per-chat notification levels, unified New chat, mentions/`@all`,
   custom emoji palette, send retry/delete with safe errors and caption
-  grouping, YORD default look with full appearance settings, and honest
-  lock/bridge status.
-- **Desktop client** (pure Rust, iced 0.14, 0.1.4): native window, no Tauri, no
+  grouping, pure Material Design 3 baseline look with System/Light/Dark color
+  scheme, Google Drive encrypted backup settings, and honest lock/bridge
+  status.
+- **Desktop client** (pure Rust, iced 0.14, 0.2.0): native window, no Tauri, no
   webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
-  bootstrap/delta sync, QR pairing, YORD default appearance, SMS text-only
-  source support, per-chat notification levels, unified New chat, mentions/
-  `@all`, custom emoji palette, send retry/delete with safe errors, caption
-  pairing and Instagram poll voting, and motion via `iced::Animation`.
+  bootstrap/delta sync, QR pairing, pure Material Design 3 baseline look
+  (System/Light/Dark color scheme), SMS text-only source support, per-chat
+  notification levels, unified New chat, mentions/`@all`, custom emoji
+  palette, send retry/delete with safe errors, caption pairing and Instagram
+  poll voting, and motion via M3 tokens/`iced::Animation`.
 - **Mobile client** (Expo SDK 58 / React Native, primary surface): Expo Go,
   FlashList, Reanimated, SecureStore, SQLite-backed query cache, swipe-to-reply,
   sheets, media, QR pairing, per-chat notification levels, unified New chat,
   native Android notification inline reply, custom in-app camera, custom emoji
   palette, experimental Instagram/TikTok feed with TikTok chats WebView
-  fallback, SMS gateway module, data-saver/cache GC/boot optimizations, YORD
-  default look, and the same honest lock/bridge states.
+  fallback, SMS gateway module, data-saver/cache GC/boot optimizations, pure
+  Material Design 3 baseline look (System/Light/Dark color scheme), Google
+  Drive encrypted backup settings, and the same honest lock/bridge states.
 - **Shared client core** (`@ppipac/client-core`): API client with request
   deduplication, reconnecting WebSocket, and the exact vault format used by the
   web client and Rust server.
@@ -107,19 +111,31 @@ rationale.
 - **Whole-account backup**: `GET /api/v1/export` returns every chat, message and
   preference as one JSON file (deleted rows included; attachment bytes opt-in).
   The file is plaintext, and restore is not implemented yet, so the UI says so.
+- **Google Drive encrypted backups** (web + mobile UI; server `7af7925`): each
+  user connects their own Google Drive (`drive.file` OAuth) and gets automatic
+  + manual `PPIPACBK` archives (gzip + streaming XChaCha20-Poly1305 under the
+  vault DEK; vault without verifier, consistent `messages.db` snapshot,
+  credentials, media optional off; retention default 10). Restore is manual
+  (`apps/server/src/backup/archive.rs`); nothing backup-related stays on the
+  server. Requires `GOOGLE_CLIENT_ID/SECRET`, optional `GOOGLE_REDIRECT_URI`,
+  and `BACKUP_TOKEN_KEY`; missing config shows `drive_not_configured`.
 - **View-once media is archived on receipt**; the first view succeeds, the second
   returns `410`, and an explicit owner reveal makes it available again.
 - **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
 
-Still needs: live deploy of the Instagram session-persistence fix + web parity
-(then unlock the vault with the PIN and re-login Instagram once), device
-verification of the Dec 21–23 native modules (SMS, camera, notification inline
-reply, image manipulator) on 0.7.0, provider credentials/App Review for live
-chat and Meta accounts, remaining web/desktop parity gaps (desktop avatars/
-Instagram carousel/partial Seen by/sync params; web partial Seen by/sync
-params/Instagram carousel — [TODO.md](TODO.md),
-[docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)), true zero-knowledge E2E,
-release signing/EAS for mobile, and desktop visual QA on a real display.
+Still needs: Google Cloud OAuth client ID/secret for Drive backups (redirect
+`https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
+`openid email drive.file`; UI currently shows `drive_not_configured`); unlock
+the vault with the PIN and re-add/verify Instagram; device QA of M3
+light/dark/system, Drive backup UI, Slack/Discord WebView login, IG call
+events and the Dec 21–23 native modules (SMS, camera, notification inline
+reply, image manipulator) on 0.8.0; desktop host update to 0.2.0; provider
+credentials/App Review for live chat and Meta accounts; remaining web/desktop
+parity gaps (desktop avatars/Instagram carousel/partial Seen by/sync params/
+Drive backup UI; web partial Seen by/sync params/Instagram carousel/browser
+E2E — [TODO.md](TODO.md), [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)),
+true zero-knowledge E2E, release signing/EAS for mobile, and desktop visual QA
+on a real display.
 Native polls are only available where the provider exposes them; elsewhere
 ppipac uses local poll cards. See [docs/SECURITY.md](docs/SECURITY.md) and
 [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
@@ -387,29 +403,31 @@ protocol is separate and never exposed to clients — see
 
 - Real Baileys pairing and media transfer have not been exercised against a
   phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its core/app/ffi tests pass (core 153, app 26,
-  ffi 22 in 0.1.4), but it was not launched on a display here.
+- The desktop GUI compiles and its 186 tests pass in 0.2.0, but it was not
+  launched on a display here.
 - The mobile APK is signed with the Android debug certificate, not a release
   key, and there is no IPA build. Expo Go and the web export are also verified.
 - Video/audio use the system player; account deletion is not offered; message
   lists are paginated, not fully virtualized on web/desktop.
 - Thumbnails are JPEG only and old media has no retroactive thumbnail; the
   server now serves size variants and `ETag`/Range conditional responses, but
-  web/desktop do not opt into compact sync/size variants yet and PNG
-  icon/splash assets still use the old palette.
-- The Android APK is still signed with the debug certificate; release 0.7.0 /
-  versionCode 58 (commit `3f91812`) is published as
-  `ppipac-mobile-0.7.0-beta.apk` with public `latest.json` serving 0.7.0 / 58
-  and OTA runtime 0.7.0 republished as
-  `d0b7388c-328e-58a7-a76d-064c99e17124` (search/avatar smoothness; republish
-  carrying `4c257db` pending). Resend mail (domain verification) is currently
-  failing; iOS has no build pipeline.
+  web/desktop do not opt into compact sync/size variants yet and native/raster
+  PNG icon assets under `apps/mobile/assets/` still need an M3 refresh.
+- The Android APK is still signed with the debug certificate; release 0.8.0 /
+  versionCode 59 (commit `342c795`, tag `mobile-v0.8.0-beta`) is published as
+  `ppipac-mobile-0.8.0-beta.apk` (51,632,939 B, SHA-256
+  `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`) with
+  public `latest.json` serving 0.8.0 / 59, `/dl` verified, and OTA runtime
+  0.8.0 update id `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 /
+  0.6.0 OTA untouched. Users on 0.7.0/58 must install APK 59 manually (Play
+  Protect bypass needed for SMS permissions), then Wi-Fi OTA. Resend mail
+  (domain verification) is currently failing; iOS has no build pipeline.
 - Remaining web/desktop parity gaps: desktop lacks avatars, the inline
-  Instagram carousel viewer, partial group Seen-by names and data-saver sync
-  params; web lacks partial Seen-by names, data-saver/sync params and the IG
-  carousel. Experimental feed/TikTok chats, camera, native SMS gateway and
-  inline notification reply stay mobile-only — see
-  [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
+  Instagram carousel viewer, partial group Seen-by names, data-saver sync
+  params and the Drive backup UI; web lacks partial Seen-by names,
+  data-saver/sync params, the IG carousel and browser E2E. Experimental
+  feed/TikTok chats, camera, native SMS gateway and inline notification reply
+  stay mobile-only — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 - This is encryption at rest, not E2E. The server can read while unlocked.
 - `npm audit` reports transitive advisories in the Expo/Metro toolchain; review
   before exposing the app beyond a trusted network.

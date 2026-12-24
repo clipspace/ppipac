@@ -1,12 +1,12 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-23 late evening on `beta` @ `87521f7` + docs (late
-batch `4b34026..87521f7`: send reliability, Stories proxy, Slack/Discord
-WebView login, Reels overlay/scrubber/retry UX, 17-locale i18n, 21:31 full
-deploy; earlier Reels pager `4a20988`/`ce32b05`/`c0ead41` + i18n `882a5bf`;
-experimental feed batch `c6e3eb2..a2a4670`; parity/final batch
-`7570c3c..b654ed6`, desktop 0.1.4 `71a0032`, IG session persistence
-`e9ae751..b654ed6`, deployed live 12:01 CET).
+Status: refreshed 2026-12-24 early morning on `beta` @ `f12f9df` + docs.
+This batch: pure Material Design 3 rework (`a67a4c1`, `0e77ba0` + `9cd7ffe`,
+`106bfbd` + `03d7a4b`, spec `53a1326`), Google Drive encrypted per-user backups
+(server `7af7925`, web UI `09c6403` + `d928fa6`, mobile UI `55be8cb` +
+`2393920`), mobile 0.8.0 (`342c795`), desktop 0.2.0 (`f12f9df`), deploy
+2026-12-24 02:19 CET. Earlier history (Dec 21–23 batch, release 0.7.0,
+desktop 0.1.4, IG call events) is in [DONE.md](../DONE.md).
 Policy lives in
 [AGENTS.md](../AGENTS.md#repo-conventions):
 **mobile is primary until the current app release is done; every chat-facing
@@ -51,14 +51,15 @@ Legend:
 | Safe, localized send-error display (`raw_metadata.send_error`) | **Yes** | **Yes** | **Yes** | Yes | Server records a safe error code/message in `raw_metadata.send_error` (`8150098` contract change); mobile maps codes to fixed strings (`send-error.ts`, `e5e3997`) and never renders provider text verbatim. Web safe copy + 19 locales (`7570c3c`, `fcaf88e`); desktop safe error detail (`bf5c65b`, `e802068`, fixed English copy). |
 | Instagram shared post/reel preview + carousel viewer | **Yes** | **Partial** | **Partial** | Yes | Shared post/reel media resolution server/bridge (`3698be0`, `d80e116`); mobile carousel viewer + hardened preview (`c5f258a`, `78a9869`). Web/desktop still lack the inline post carousel viewer (remaining gap). |
 | Profile photos, initials fallback, composite Instagram group avatars | **Yes** | **Yes** | **No** | Yes | Bridge avatar refresh/composite avatars + honest misses (`3698be0`, `d80e116`, `bbbbfd6`, `1fbcdcb`, `1867481`); mobile cache-bust/retry (`8150098`, `3bcf040`, `582d88f`) plus search/avatar smoothness: stale-while-refresh New chat, stable keys/memo rows, InitialsAvatar under photo, `?s=` avatar variants, stale label gating, variant failure keys and token-keyed headers (`a313403`, `4c257db`); web profile photos + initials fallback (`b466e07`). Desktop carries `avatar_url` in models but does not render avatars yet (remaining gap). |
-| YORD default appearance + appearance settings | **Yes** | **Yes** | **Yes** | Yes | Mobile default/migration/splash canvas (`a658591`, `e814bfb`, `3603396`); web YORD default + full appearance settings parity + boot/contrast fixes (`bb2d34e`, `02db981`); desktop YORD default, migration and light contrast (`a892e46`, `a59a6e8`). Desktop full settings parity vs web is partial; raster PNG icon/splash assets are still old palette. |
+| Pure Material Design 3 baseline appearance + `System` / `Light` / `Dark` color scheme | **Yes** | **Yes** | **Yes** | Yes | Single visual system replacing all legacy looks/appearance options (`docs/M3-DESIGN.md`). Mobile `a67a4c1` + lockfile `859e3da`; web `0e77ba0` + `9cd7ffe`; desktop `106bfbd` + `03d7a4b`; spec `53a1326`. Only user setting is color scheme (default System, Light fallback); M3 palette, Roboto/system sans, components, motion, ripple/state layers, reduced motion. Removed appearance modes/palettes/YORD/wallpapers/avatar shapes/emoji-only/Gen-Z prompt/galleries. Residuals: desktop ripple/focus ring/hover scale/OS reduced-motion/typography tracking; web no browser E2E + drawer/thread enter-only. |
+| Google Drive encrypted per-user backups (settings UI + OAuth) | **Yes** | **Yes** | **No** (skipped) | Yes | Server `7af7925` (PPIPACBK encrypted archive, OAuth `drive.file`, auto/manual, retention, restore manual in `archive.rs`). Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations `2393920`; desktop UI skipped in 0.2.0 (release scope was M3; server endpoints shared, backlog §3). Live 02:19 CET deploy; `GOOGLE_CLIENT_ID/SECRET` missing → `drive_not_configured` until user supplies OAuth client. |
 | Experimental multi-platform feed (Instagram + TikTok) + TikTok chats WebView fallback | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Mobile P1–P5 feed/mix/actions/gestures/cache/save (`c6e3eb2`, `ee582ff`, `e6d5956`, `f0ab7f4`, fixes `b186f7d`, `02e578b`, `b0750db`, `a2a4670`); server Instagram like/save endpoints (`1659020`), TikTok oEmbed (`cfd0d19`). Web/desktop deliberately skipped: gesture-first phone surface; server APIs are reusable later. |
 | Experimental Reels full-screen TikTok/IG-style pager | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Full-bleed vertical FlatList paging (one reel/page, 60% viewability, active ±1 players/prefetch, shared playback arbiter/should-play predicate, cached URI first, loop/cover/poster/firstFrame/error handling); transparent top overlay (back/tabs/Filters/mute/TikTok inbox); IG-style white tabs/rail, no grey circles, right rail (avatar, heart+count with big→small flying heart 96dp→28.8dp, comment only when data, send, save if supported, more); bottom author/caption 3-line See more/less (+ CJK width weighting); tap pause/double-tap like/long-press actions; no horizontal swipe in Reels; Reels/Following mode persisted (`edd5d5b`); reliable video scrubber (RNGH event x, live seek, pause/resume, pending-seek guards: `491db20`, `bd0faa4`, `8e7562f`). Feed mode unchanged; source-agnostic mixed/TikTok posters allowed when IG is off (documented). `experimental.mixed.seeMore` i18n in 17 locales (`4a20988`, `ce32b05`, `c0ead41`, `882a5bf`, `5e683a4`, `7ac24ea`; 2328 mobile tests before late batch; new batch adds tests). Web/desktop skipped: gesture-first phone surface. |
 | Data saver: compact/limit sync, size variants, Range/ETag, EXIF, cache GC, boot speed | **Yes** | **Partial** | **Partial** | Mostly server + mobile | Server `63f47eb`, `d334c83` (compact raw_metadata allowlist, sync cursor tie-break, size variants, conditional caching/range safety, EXIF orientation); mobile `e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4` wire compact/limit params, auto-download/save prefs, cache GC and faster boot. Web API supports `compact`/`limit`/`messages` flags and uses `messages:false` sync, but workspace does not opt into compact/size variants; desktop still uses full payloads. Both lack data-saver controls/avatar variants. |
 | Custom emoji palette preference key in web/desktop registries | **Yes** | **Yes** | **Yes** | Yes | `0c08a9b` key validation/registry; superseded by palette editor/apply on web and desktop (`7570c3c`, `bf5c65b`). |
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
 | Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes); web/desktop use their existing lightweight UI. No semantic gap. |
-| License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.1.4 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`); cross-platform release/docs, not a chat parity item. |
+| License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.0 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0, tag `desktop-v0.2.0`); cross-platform release/docs, not a chat parity item. |
 
 ## 2. Skipped-platform log (mobile-only rationale)
 
@@ -77,32 +78,40 @@ These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
 
 ## 3. Web/desktop parity backlog (remaining)
 
-Desktop 0.1.4 and the web parity commits (live since 2026-12-23 12:01 CET,
-`BUILD_ID` `Zdp45oH8QwJPaiPuh8UT3`) shipped mute levels, unified New chat,
-send resilience, `@all`/mentions picker, custom emoji palette, caption pairing
-and Instagram poll voting. Remaining:
+Pure M3 baseline and the earlier parity surface (mute levels, unified New chat,
+send resilience, `@all`/mentions picker, custom emoji palette, caption pairing,
+Instagram poll voting) shipped on web/mobile/desktop; web+mobile also have the
+Drive backup settings UI. Remaining:
 
 1. **Desktop:** profile photos/avatars, inline Instagram carousel viewer,
    partial group "Seen by" reader names, data-saver sync params/size variants
-   (and desktop full settings parity vs web where still short).
+   (and full settings parity vs web where still short); Google Drive backup
+   settings UI not added yet (skipped in 0.2.0 — server endpoints shared);
+   M3 residuals: no ripple/focus ring/hover scale, OS reduced-motion not
+   honored, typography tracking not applied.
 2. **Web:** partial group "Seen by" reader names, data-saver compact/limit sync
-   wiring + size variants/avatar variants, inline Instagram carousel viewer.
-3. **Both:** post/reel carousel viewer polish, device/UI QA of the new parity
-   surfaces; web experimental feed/TikTok chats, native SMS gateway, camera and
-   notification inline reply stay mobile-only (web push actions n/a).
-4. **Ops/parity follow-ups:** full stack deployed 2026-12-23 21:31 CET
-   (backup `/tmp/opencode/ppipac-deploy-20261223T213100Z/`; server +
-   contracts + 3 bridges; health OK); unlock vault PIN and verify/re-add/re-log
-   Instagram (16:55 backup has 1 connected `instagram` row,
-   `credentials_version` 31; session persistence fix + `c2e4c9f` HD media fix
-   live); APK 58 installed (0.7.0/58/runtime 0.7.0, Play Protect workaround
-   documented); desktop host `jachym-desktop` offline for 0.1.4 self-update
-   (`ppipac-desktop --self-update`); Resend mail domain/key; PNG icon/splash
-   assets + YORD logo choice pending (`docs/branding/yord` untracked); release
-   keystore; live device QA of Slack/Discord WebView logins, Stories,
-   Reels/scrubber/retry UX and earlier feed/WebView fixes; optional view-once
-   archive setting/UI note; optional cleanup of historical duplicate WhatsApp
-   media rows. Known limits: saved failed rows without `client_id` not
+   wiring + size variants/avatar variants, inline Instagram carousel viewer,
+   no browser E2E, drawer/thread motion enter-only.
+3. **Both:** post/reel carousel viewer polish, device/UI QA of M3
+   light/dark/system, Drive UI and parity surfaces; web experimental
+   feed/TikTok chats, native SMS gateway, camera and notification inline reply
+   stay mobile-only (web push actions n/a).
+4. **Ops/parity follow-ups:** full stack deployed 2026-12-24 02:19 CET
+   (backup `/tmp/opencode/ppipac-deploy-20261224-021944/`; server + web;
+   `BACKUP_TOKEN_KEY` added to `deploy/.env`, value not recorded;
+   `GOOGLE_CLIENT_ID/SECRET` still missing → Drive UI shows
+   `drive_not_configured`; redirect
+   `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
+   `openid email drive.file`); unlock vault PIN, re-add/verify Instagram and
+   verify IG call events on next real call; live verify Slack/Discord WebView
+   logins; desktop host `jachym-desktop` offline for 0.2.0 self-update
+   (`ppipac-desktop --self-update`); Resend mail domain/key; YORD logo decision
+   obsolete/paused unless user wants a new M3 icon (`docs/branding/yord`
+   untracked); mobile PNG icon assets still need M3 refresh if new icon lands;
+   release keystore; remove unused direct `expo-font` dependency; device QA of
+   M3/Drive/IG call events + earlier native modules on 0.8.0; optional
+   view-once archive setting/UI note; optional cleanup of historical duplicate
+   WhatsApp media rows. Known limits: saved failed rows without `client_id` not
    retryable (needs server message-id retry/backfill or `remote_id`/
    `has_remote_id` exposure); old duplicate rows with different `remote_id`s
    not hidden; WA bridge `client_id` dedupe in-memory only and chat/meta
@@ -110,55 +119,33 @@ and Instagram poll voting. Remaining:
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree after `87521f7` and the
-  commits named in the matrix; late batch `4b34026..87521f7` (send reliability
-  + Slack/Discord WebView login + Stories proxy/UI + Reels overlay/scrubber/
-  retry UX + 17-locale i18n) plus earlier Reels pager
-  `4a20988`/`ce32b05`/`c0ead41` + i18n `882a5bf` (2328 mobile tests before
-  late batch; new commits add tests); parity batch `7570c3c..b654ed6` (web
-  `7570c3c`/`c131c43`/`fcaf88e`, desktop `bf5c65b`/`e802068`/`71a0032`, mobile
-  `a313403`/`4c257db`, IG session `e9ae751`/`32f0032`/`0655ecb`/`b654ed6`) plus
-  afternoon mobile like polish `06867ea`/`794f6e3` and manifest cache-bust
-  `e6a5fed`. Prior full matrix: server 575 tests (1 ignored), bridge-meta 236
-  tests, whatsapp-bridge 276 tests. Desktop 0.1.4 `71a0032` tag `desktop-v0.1.4`
-  release published with 5 platform assets (10 files incl. `.sha256`); host
-  `jachym-desktop` offline so update pending.
-- Mobile release `3f91812` (0.7.0 / versionCode 58 / runtime 0.7.0) APK
-  `ppipac-mobile-0.7.0-beta.apk`
-  (SHA-256 `8f2f98e8995f1b147b1a048bd4127f56d7fb579b695142c9a288c5a874c87007`,
-  debug cert matching prior releases). Latest OTA runtime 0.7.0: final OTA
-  republished after `7e06388` (public manifest observed at doc time still
-  `89610273-d564-57cb-ad13-f0c5cffa0f91`, 10.53 MB bundle, 11.85 MB total;
-  published 17:48 after `c0ead41`; includes `4a20988`, `ce32b05`, `c0ead41`,
-  `882a5bf`), superseding `202c4c43` and `56abe4f9` (and earlier `b829c3cc`);
-  0.6.0 OTA `0b4343ed` intact. Public `latest.json` serves 0.7.0 / 58; Caddy
-  `/downloads/*` now sends no-store for `latest.json` and no-cache for OTA
-  manifests (APK keeps 4 h cache), verified public + loopback. Devices on
-  0.6.28 need manual APK install (no OTA across runtime); 5G skips auto Wi-Fi
-  update checks (connect Wi-Fi for OTA JS after APK 58); existing cached phone
-  entries need cache clear/heuristic expiry. APK 58 is installed on Jáchym's
-  phone (confirmed 0.7.0/58/runtime 0.7.0/JS `56abe4f9`, then newer OTA);
-  Play Protect workaround documented (SMS permissions trigger block; disable
-  scan or `adb install -r`).
-- Stack last deployed 2026-12-23 21:31 CET (backup
-  `/tmp/opencode/ppipac-deploy-20261223T213100Z/`) with server + contracts + 3
-  bridges: `4b34026`/`8392c7a` send reliability, `790609d`/`78a4c0e` IG
-  Stories, `a62beca`/`02335d9` voice audio kind alias, `185395b` Discord 50035
-  diagnostics, `e422a9b` view-once quote stub, `8b30d7d` clip pal avatar
-  (already 16:55); health OK; vault locked pending Jáchym's PIN unlock. Prior
-  full deploy was 16:55 CET from `8b30d7d` (backup
-  `/tmp/opencode/ppipac-deploy-20261223-165155/`, stale avatar cache moved to
-  `/tmp/opencode/ppipac-clippal-avatar-20261223-163241/`); before that 12:01:33
-  CET from `b654ed6` (server + contracts + web, `BUILD_ID`
-  `Zdp45oH8QwJPaiPuh8UT3`, meta/other bridges), migrations `last_error_code` +
-  `credentials_version`, internal credentials routes auth-verified (401 without
-  token, public `/internal` 404), web root 200, `/i.ps1` 200. The 16:55 deploy
-  backup has 1 connected `instagram` row (`credentials_version` 31) +
-  credentials file (noon DB was empty), so after unlock verify/re-add/re-login
-  IG if the session does not resume. Passkey spinner = old APK ≤49 native
-  patch; APK 58 installed (if 58 still spins, collect device logs). See
-  [DONE.md](../DONE.md).
-- Device-only checks (SMS module, camera, inline reply, mute propagation,
-  New chat, search/avatar smoothness, experimental feed/WebView, Reels pager,
-  Instagram Stories, Slack/Discord WebView login, scrubber/retry UX, YORD
-  splash/icon) remain in [TODO.md](../TODO.md).
+- Client status was checked against the `beta` tree at `f12f9df` and the
+  commits named in the matrix. M3 batch: mobile **177 files / 2299 tests** +
+  `tsc` (`a67a4c1`), web **28 files / 317 tests** + build (`0e77ba0`, `9cd7ffe`),
+  desktop **186 tests** (`106bfbd`, `03d7a4b`). Google Drive backups: server
+  **602 tests / 1 ignored** (`7af7925`), web 317 + build (`09c6403`), mobile
+  **2314 tests** (`55be8cb`). Audits found the minor M3 residuals listed in
+  §3.1–2 and the unused `expo-font` direct dep; no failures.
+- Mobile release `342c795` (0.8.0 / versionCode 59 / runtime 0.8.0), tag
+  `mobile-v0.8.0-beta`: APK `ppipac-mobile-0.8.0-beta.apk` 51,632,939 B,
+  SHA-256 `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`
+  (arm64-v8a, debug cert `fac61745…`), public `latest.json` serves 0.8.0 / 59,
+  `/dl` verified; OTA runtime 0.8.0 update id
+  `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
+  untouched. Users on 0.7.0/58 must install APK 59 manually (Play Protect
+  bypass needed due SMS permissions), then Wi-Fi OTA; new APK needed for M3
+  native config/splash/Kotlin colors.
+- Desktop release 0.2.0 `f12f9df`, tag `desktop-v0.2.0`, GitHub release
+  published 2026-12-24T01:40:53Z (platform assets built by
+  `.github/workflows/desktop-release.yml`; see release page); host
+  `jachym-desktop` offline pending `--self-update`.
+- Stack last deployed 2026-12-24 02:19 CET (backup
+  `/tmp/opencode/ppipac-deploy-20261224-021944/`): server + web live with Drive
+  backups; `BACKUP_TOKEN_KEY` added to `deploy/.env`; vault locked pending
+  Jáchym's PIN unlock; `GOOGLE_CLIENT_ID/SECRET` missing. See
+  [DONE.md](../DONE.md) and [TODO.md](../TODO.md).
+- Device-only checks (M3 light/dark/system, Drive backup UI, Slack/Discord
+  WebView login, IG call events, SMS module, camera, inline reply, mute
+  propagation, New chat, search/avatar smoothness, experimental feed/WebView,
+  Reels pager, Instagram Stories, scrubber/retry UX) remain in
+  [TODO.md](../TODO.md).

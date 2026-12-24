@@ -4,10 +4,12 @@ The phone client for ppipac, built with Expo SDK 58, React Native 0.88, Expo
 Router and TypeScript. It talks to the same self-hosted server as the web and
 desktop clients through `@ppipac/client-core` and `@ppipac/contracts`.
 
-The default look is **YORD** (yordstudio.com theme: black/light canvas, Jost
-body + Unbounded display), shared with web and desktop; classic looks
-(ppipac/Beeper/Instagram/WhatsApp) stay selectable in Settings → Appearance.
-The app is the primary client and also hosts the Android SMS gateway module.
+The look is **pure Material Design 3 baseline** (`docs/M3-DESIGN.md`), shared
+with web and desktop; the only appearance setting is **Color scheme**
+(`System` / `Light` / `Dark`, default System, Light fallback). Legacy looks
+(YORD/ppipac/Beeper/Instagram/WhatsApp), wallpapers, avatar shapes, emoji-only
+backgrounds and appearance galleries are removed. The app is the primary
+client and also hosts the Android SMS gateway module.
 
 This branch carries the multi-source beta: WhatsApp, Telegram, Discord, Slack,
 Matrix, Instagram, Facebook and SMS share one inbox, and the UI only offers
@@ -27,6 +29,11 @@ MVP.
 - Accounts: `/api/v1/sources`-driven connect forms per source, credential
   fields with status/error, start, stop, logout, rename and delete. A 404 from
   an older server is remembered and explained instead of retried forever.
+- Google Drive encrypted backups: connect/disconnect own Drive (`drive.file`
+  OAuth via server), auto/manual backup toggle, include-media and retention
+  settings, backup list; shows `drive_not_configured` until the server has
+  Google OAuth credentials. Archives are encrypted with the vault; restore is
+  manual (server doc).
 - Conversation: inverted FlashList, grouped messages, day separators, replies,
   reactions, edits, deleted messages with reveal, view-once media, image
   thumbnails and full view, other media download/share, 50-message paging,
@@ -70,8 +77,9 @@ MVP.
   no write endpoints for them.
 - WhatsApp: pairing screen with QR from the WebSocket, expiry countdown,
   connected state, unlink; bridge status and errors are honest.
-- Settings: appearance (YORD default), accounts, storage mode, vault lock,
-  server address, WhatsApp, SMS, accounts, sync, experimental feed, danger zone.
+- Settings: color scheme (System/Light/Dark), Google Drive backups, accounts,
+  storage mode, vault lock, server address, WhatsApp, SMS, sync, experimental
+  feed, danger zone.
 - One bootstrap at launch, then the WebSocket. A delta sync runs after
   reconnect and on foreground; nothing polls.
 - Query cache is persisted and hydrated before the workspace renders, so a
@@ -153,7 +161,7 @@ public network. `EXPO_PUBLIC_SERVER_URL` can pre-fill the setup field
 ```sh
 cd apps/mobile
 npx tsc --noEmit                      # passes
-npx vitest run                        # 21 beta helper tests pass
+npx vitest run                        # full suite passes (2314 tests)
 npx expo export --platform web        # passes, static bundle in dist/
 npx expo-doctor                       # 20/20 checks pass
 ```
@@ -173,7 +181,7 @@ TypeScript and the static web export, not against a live beta server.
 
 ```
 app/
-  _layout.tsx            fonts, splash, providers, gesture root, stack
+  _layout.tsx            M3 scheme/splash, providers, gesture root, stack
   index.tsx              session/setup/lock redirect + server-unreachable screen
   setup.tsx              server URL and connection test
   (auth)/login|register|unlock
@@ -437,10 +445,10 @@ beyond a trusted LAN, use HTTPS and leave cleartext disabled.
   speed still uses the system audio app on this build (adding an audio player
   dependency is future work).
 - Native Android notifications are implemented (with inline reply); release
-  bump `3f91812` prepares 0.7.0 / versionCode 58 / runtime 0.7.0 for the newest
-  SMS/camera/NotificationReply/image-manipulator modules, but APK/OTA
-  publication is still pending. Foreground in-app banners still cover the
-  active app.
+  `342c795` (0.8.0 / versionCode 59 / runtime 0.8.0) is published with the M3
+  native config/splash/Kotlin colors and the latest native modules (SMS/
+  camera/NotificationReply/image-manipulator; install APK 59 manually, then
+  Wi-Fi OTA). Foreground in-app banners still cover the active app.
 - Reaction and thread-history writes use `/messages/:id/reactions` and
   `/messages/:id/thread`; if an older server answers 404 the UI says so; thread
   replies still send through the documented `thread_id` field.
@@ -453,9 +461,11 @@ beyond a trusted LAN, use HTTPS and leave cleartext disabled.
   this beta (only the quick fallback Call button + call rows/notifications).
   Channel chats get a badge; disappearing-message countdowns appear when the
   bridge supplies `expires_at`/`ephemeral`.
-- Web/desktop parity for this batch (mute levels, New chat, `@all` picker,
-  Instagram caption grouping/errors/carousel, custom emoji palette UI) is open
-  and tracked in `docs/CLIENT-PARITY.md`.
+- Pure M3 baseline, Drive backup UI and the earlier parity surfaces (mute
+  levels, New chat, `@all` picker, Instagram caption grouping/errors, custom
+  emoji palette) shipped on web/desktop; remaining gaps (web/desktop partial
+  "Seen by", sync params, IG carousel, desktop avatars/Drive UI) are tracked
+  in `docs/CLIENT-PARITY.md`.
 - Instagram/Facebook require Meta apps, permissions and app review; Discord,
   Slack and Telegram need bot/app tokens; Matrix needs a homeserver token. The
   connect screen says this rather than showing a fake connected state.

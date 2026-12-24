@@ -9,6 +9,7 @@ and WebSocket and performs the vault cryptography locally.
 
 Prebuilt binaries are attached to the GitHub releases:
 <https://github.com/clipspace/ppipac/releases?q=desktop-v>.
+Current release: **0.2.0** (tag `desktop-v0.2.0`).
 
 | asset | platform | requirements |
 | --- | --- | --- |
@@ -258,6 +259,9 @@ a recorded `/releases` body instead of calling GitHub.
   them in the beta contract. They are not synced to other clients.
 - Account deletion is not part of phase 1 for the user account; bridge account
   deletion is supported.
+- Google Drive encrypted backups are Web + Mobile UI only for now; the desktop
+  client does not have a Drive backup settings screen yet (the server endpoints
+  are shared).
 - This development host is headless, so the GUI was compiled and type-checked
   but not launched. No screenshots are included.
 
@@ -270,4 +274,6 @@ live OS appearance and falls back to Light when unknown). All five legacy
 appearance palettes and their bundled brand fonts are removed; text uses
 iced's system sans-serif fallback with the M3 type roles (weights 400/500) and
 no font CDN or bundled TTF is needed. Motion uses the M3 easing/duration tokens
-and respects the Reduce motion switch in Settings.
+and respects the Reduce motion switch in Settings. Known M3 residuals in 0.2.0:
+no ripple, focus ring or hover scale; OS-level reduced-motion is not wired;
+typography letter-spacing/tracking tokens are not applied yet.

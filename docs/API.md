@@ -15,7 +15,7 @@ bridge protocol (not part of the public API).
 
 ## Endpoint map
 
-> **Recent additions (Dec 21–23 batch, 2026-12-23).** The
+> **Recent additions (Dec 21–24 batch, updated 2026-12-24).** The
 > [OpenAPI spec](../packages/contracts/openapi.yaml) remains authoritative. New
 > routes since this page was first written:
 > - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
@@ -32,6 +32,8 @@ bridge protocol (not part of the public API).
 > - Sync/message `compact` + `limit` params, raw_metadata compact allowlist,
 >   media/avatar size variants, `Range` and `ETag`/conditional caching, EXIF
 >   orientation normalization.
+> - Google Drive encrypted per-user backups (`/api/v1/backup/drive/*`), added
+>   2026-12-24 (server `7af7925`); see [Drive backups](#drive-encrypted-backups).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -99,7 +101,54 @@ present. `include_media=1` adds `{"id", "mime_type", "file_name",
 "size_bytes", "sha256", "bytes_base64"}` entries, which makes the file much
 larger. The response is decrypted plaintext with
 `Content-Disposition: attachment` and `Cache-Control: no-store`. **There is no
-import/restore endpoint yet**, and the UI says so.
+HTTP import/restore endpoint yet**, and the UI says so.
+
+### Drive encrypted backups
+
+Per-user encrypted vault archives uploaded to each user's own Google Drive
+(server `7af7925`). Nothing backup-related is stored on the server beyond
+transient temp files (0700 dirs / 0600 files) removed when the upload finishes.
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/backup/drive/status` | yes | Configured/connected state, Google email, auto/media/retention settings, backup count, last error (`reconnect_required` when the refresh token is invalid) |
+| POST | `/api/v1/backup/drive/connect` | yes | Start Google OAuth (`drive.file` scope, `openid email`); returns authorization URL + state |
+| GET | `/api/v1/backup/drive/callback` | no (state) | Public OAuth redirect; exchanges code, stores the encrypted refresh token, 302 to an allowlisted return URL (`?drive=connected` or `?drive=error&reason=<code>`); invalid state `400`, unconfigured `503` |
+| POST | `/api/v1/backup/drive/disconnect` | yes | Remove the stored Google token; existing Drive files are untouched |
+| POST | `/api/v1/backup/drive/run` | yes | Trigger an immediate backup (`202`; unfiltered by debounce; vault must be unlocked) |
+| GET | `/api/v1/backup/drive/backups` | yes | List encrypted backups in the user's `ppipac-backups` Drive folder |
+| PATCH | `/api/v1/backup/drive/settings` | yes | Update `auto_enabled`, `include_media` (default `false`), `retention_keep` (default `10`, max `100`) |
+
+Errors: plain-mode vaults return `403 plain_mode_unsupported`; servers without
+Google OAuth config return `503 drive_not_configured`; missing token returns
+`409 drive_not_connected`; locked vault `423`; Drive failures map to
+`drive_unavailable` / stored last error.
+
+**Archive format (`.ppbak`, magic `PPIPACBK`):** `gzip` container encrypted in
+streaming chunks with `XChaCha20-Poly1305` under the user's vault DEK; the
+plaintext header carries `version`, `username`, `created_at`, `cipher`,
+`chunk_size`, KDF info and the `wrapped_dek_b64` (AAD binds header hash and
+chunk index). Contents: `vault.json` (without `verifier_b64`), a consistent
+`messages.db` snapshot via `VACUUM INTO`, `whatsapp/creds.enc` and per-account
+`accounts/<id>/credentials.enc`; `media/*` only when `include_media` is on.
+Avatars, caches, WAL/SHM and `*.bak-*` files are excluded. Manual restore steps
+(derive KEK from header KDF, unwrap DEK, decrypt chunks, unpack into
+`DATA/users/<username>/`, recreate verifier) are documented in
+`apps/server/src/backup/archive.rs`.
+
+**Environment:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+`GOOGLE_REDIRECT_URI` (default `{PUBLIC_URL}/api/v1/backup/drive/callback`),
+`BACKUP_TOKEN_KEY` (base64 32-byte key encrypting refresh tokens at rest; `openssl
+rand -base64 32`). Live instance: redirect
+`https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
+`openid email drive.file`; `GOOGLE_CLIENT_ID/SECRET` still missing at doc time
+(UI shows `drive_not_configured`).
+
+**Schedule/limits:** worker scans user dirs every 5 s (mtime + digest) and
+marks dirty; auto backup debounces 60 s after the last change with a 5 min max
+wait, skips while locked and resumes on unlock; per-user mutex; Drive folder
+`ppipac-backups`; multipart/resumable upload with retries; retention prunes old
+backups by default keeping 10 on the user's Drive.
 
 ### Media
 
