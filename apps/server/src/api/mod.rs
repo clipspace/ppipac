@@ -5,6 +5,7 @@
 //! with the shared bridge token and must never be exposed by a reverse proxy.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -8883,10 +8884,11 @@ async fn require_group_admin(
 async fn finish_group_action(
     state: &AppState,
     storage: &UserStorage,
-    user_id: Uuid,
+    user: &User,
     chat: Chat,
     metadata: BridgeGroupMetadata,
 ) -> Result<Json<Value>, AppError> {
+    let user_id = user.id;
     let mut chat = chat;
     if let Some(subject) = metadata
         .subject
@@ -8912,8 +8914,9 @@ async fn finish_group_action(
     }
     // A metadata answer always carries the full member list; a settings answer
     // that omitted it must not wipe the stored rows.
+    let previous_participants = storage.list_chat_participants(chat.id).await?;
     let stored_participants = if metadata.participants.is_empty() {
-        storage.list_chat_participants(chat.id).await?
+        previous_participants.clone()
     } else {
         let participants: Vec<ChatParticipant> = metadata
             .participants
@@ -8941,6 +8944,23 @@ async fn finish_group_action(
             .await?;
         storage.list_chat_participants(chat.id).await?
     };
+    if chat.kind == ChatKind::Group
+        && matches!(chat.source, Source::Whatsapp | Source::Instagram)
+        && stored_participants != previous_participants
+    {
+        // Local group actions can add/remove members just like bridge group
+        // events; drop the old composite cache and warm the rebuilt one. Both
+        // sources preserve the stored photo URL until the bridge reports an
+        // explicit replacement/removal.
+        invalidate_group_avatar(storage, chat.id, None).await?;
+        if let Some(refreshed) = storage.get_chat(chat.id).await? {
+            chat = refreshed;
+            prewarm_group_avatar(state, user, storage, &chat).await;
+            if let Some(refreshed) = storage.get_chat(chat.id).await? {
+                chat = refreshed;
+            }
+        }
+    }
     state.ws.broadcast(
         user_id,
         json!({
@@ -9010,7 +9030,7 @@ async fn update_chat_group_subject(
         .bridge
         .update_group_subject(session.user.id, &remote_id, subject)
         .await?;
-    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+    finish_group_action(&state, &storage, &session.user, chat, metadata).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -9035,7 +9055,7 @@ async fn update_chat_group_description(
         .bridge
         .update_group_description(session.user.id, &remote_id, input.description.trim())
         .await?;
-    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+    finish_group_action(&state, &storage, &session.user, chat, metadata).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -9081,7 +9101,7 @@ async fn update_chat_group_participants(
             &input.action,
         )
         .await?;
-    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+    finish_group_action(&state, &storage, &session.user, chat, metadata).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -9117,7 +9137,7 @@ async fn update_chat_group_settings(
             input.approval_required,
         )
         .await?;
-    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+    finish_group_action(&state, &storage, &session.user, chat, metadata).await
 }
 
 async fn leave_chat_group(
@@ -10760,11 +10780,14 @@ fn cached_avatar_variant_bytes(
     storage: &UserStorage,
     target: AvatarVariantTarget<'_>,
     size: u32,
+    base_digest: &str,
 ) -> Option<Vec<u8>> {
     match target {
-        AvatarVariantTarget::Chat(chat_id) => storage.cached_avatar_variant(chat_id, size),
+        AvatarVariantTarget::Chat(chat_id) => {
+            storage.cached_avatar_variant(chat_id, size, base_digest)
+        }
         AvatarVariantTarget::Sender(remote_id) => {
-            storage.cached_sender_avatar_variant(remote_id, size)
+            storage.cached_sender_avatar_variant(remote_id, size, base_digest)
         }
     }
 }
@@ -10774,11 +10797,14 @@ fn store_avatar_variant_bytes(
     target: AvatarVariantTarget<'_>,
     size: u32,
     bytes: &[u8],
+    base_digest: &str,
 ) -> Result<(), AppError> {
     match target {
-        AvatarVariantTarget::Chat(chat_id) => storage.store_avatar_variant(chat_id, size, bytes),
+        AvatarVariantTarget::Chat(chat_id) => {
+            storage.store_avatar_variant(chat_id, size, bytes, base_digest)
+        }
         AvatarVariantTarget::Sender(remote_id) => {
-            storage.store_sender_avatar_variant(remote_id, size, bytes)
+            storage.store_sender_avatar_variant(remote_id, size, bytes, base_digest)
         }
     }
 }
@@ -10859,12 +10885,18 @@ async fn apply_avatar_variant(
     let Some(size) = size else {
         return base;
     };
-    if let Some(cached) = cached_avatar_variant_bytes(storage, target, size) {
+    // Variants are keyed to the exact base bytes. A stale resize computed
+    // before an invalidation carries the old digest and is ignored after the
+    // new base is cached instead of resurrecting the old avatar.
+    let base_digest = avatar_version(&base);
+    if let Some(cached) = cached_avatar_variant_bytes(storage, target, size, &base_digest) {
         return cached;
     }
     match shrink_image_fit(base.clone(), size, 82).await {
         Ok(Some((resized, _))) => {
-            if let Err(error) = store_avatar_variant_bytes(storage, target, size, &resized) {
+            if let Err(error) =
+                store_avatar_variant_bytes(storage, target, size, &resized, &base_digest)
+            {
                 tracing::debug!(%error, "could not cache avatar size variant");
             }
             resized
@@ -11029,6 +11061,12 @@ async fn read_avatar_body(response: reqwest::Response) -> Option<Vec<u8>> {
     }
 }
 
+struct AvatarDownload {
+    bytes: bytes::Bytes,
+    /// Index in the caller's candidate list that produced the bytes.
+    candidate_index: usize,
+}
+
 /// Download the first usable photo from a list of candidate URLs. Redirects
 /// are followed manually (at most two) so every hop passes the same host and
 /// DNS validation; bodies are streamed with a hard byte cap before buffering.
@@ -11036,8 +11074,8 @@ async fn download_avatar(
     client: &reqwest::Client,
     candidates: Vec<String>,
     allow_private: bool,
-) -> Option<bytes::Bytes> {
-    for candidate in candidates {
+) -> Option<AvatarDownload> {
+    for (candidate_index, candidate) in candidates.into_iter().enumerate() {
         let Ok(mut url) = reqwest::Url::parse(&candidate) else {
             continue;
         };
@@ -11076,7 +11114,10 @@ async fn download_avatar(
             if body.is_empty() || body.len() > AVATAR_MAX_BYTES {
                 break;
             }
-            return Some(bytes::Bytes::from(body));
+            return Some(AvatarDownload {
+                bytes: bytes::Bytes::from(body),
+                candidate_index,
+            });
         }
     }
     None
@@ -11135,20 +11176,139 @@ fn avatar_refresh_requested(query: &HashMap<String, String>) -> bool {
         .is_some_and(|value| parse_flag(value) || value == "1")
 }
 
-fn composite_avatar_lock(chat_id: Uuid) -> Arc<AsyncMutex<()>> {
+/// Per-chat serialization for group avatar resolution, invalidation and
+/// prewarm. `lock` protects cache reads/writes and DB photo URL updates;
+/// `epoch` increments on every invalidation so a resolution/prewarm that
+/// started against an older membership/photo cannot publish stale results or
+/// miss markers afterwards. `prewarm_lock` coalesces concurrent prewarm calls:
+/// it is an async mutex guard (RAII), so cancellation/panic releases it, and
+/// followers wait (bounded) for the leader to fill the cache or miss marker.
+struct ChatAvatarGate {
+    lock: AsyncMutex<()>,
+    epoch: AtomicU64,
+    prewarm_lock: AsyncMutex<()>,
+    #[cfg(test)]
+    prewarm_followers_seen: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    prewarm_follower_notify: tokio::sync::Notify,
+}
+
+fn chat_avatar_gate(chat_id: Uuid) -> Arc<ChatAvatarGate> {
     use std::sync::OnceLock;
-    static LOCKS: OnceLock<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>> = OnceLock::new();
-    let mut map = LOCKS
+    static GATES: OnceLock<Mutex<HashMap<Uuid, Arc<ChatAvatarGate>>>> = OnceLock::new();
+    let mut map = GATES
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .expect("composite avatar lock map poisoned");
+        .expect("chat avatar gate map poisoned");
     if map.len() > 256 {
-        map.retain(|_, lock| Arc::strong_count(lock) > 1);
+        map.retain(|_, gate| Arc::strong_count(gate) > 1);
     }
-    Arc::clone(
-        map.entry(chat_id)
-            .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-    )
+    Arc::clone(map.entry(chat_id).or_insert_with(|| {
+        Arc::new(ChatAvatarGate {
+            lock: AsyncMutex::new(()),
+            epoch: AtomicU64::new(0),
+            prewarm_lock: AsyncMutex::new(()),
+            #[cfg(test)]
+            prewarm_followers_seen: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            prewarm_follower_notify: tokio::sync::Notify::new(),
+        })
+    }))
+}
+
+/// Per-sender serialization for sender avatar resolution and explicit-null
+/// invalidation. Sender cache files are keyed by remote id (not chat), so the
+/// gate is keyed that way too. This prevents a stale in-flight resolver from
+/// storing old bytes / clearing a NoAvatar marker after an explicit removal.
+struct SenderAvatarGate {
+    lock: AsyncMutex<()>,
+}
+
+fn sender_avatar_gate(sender: &str) -> Arc<SenderAvatarGate> {
+    use std::sync::OnceLock;
+    static GATES: OnceLock<Mutex<HashMap<String, Arc<SenderAvatarGate>>>> = OnceLock::new();
+    let mut map = GATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("sender avatar gate map poisoned");
+    if map.len() > 512 {
+        map.retain(|_, gate| Arc::strong_count(gate) > 1);
+    }
+    Arc::clone(map.entry(sender.to_owned()).or_insert_with(|| {
+        Arc::new(SenderAvatarGate {
+            lock: AsyncMutex::new(()),
+        })
+    }))
+}
+
+#[cfg(test)]
+mod avatar_apply_test_hook {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    use tokio::sync::{watch, Barrier};
+    use uuid::Uuid;
+
+    struct Hook {
+        first_url: String,
+        barrier: Arc<Barrier>,
+        first_done_tx: watch::Sender<bool>,
+    }
+
+    static HOOKS: OnceLock<Mutex<HashMap<Uuid, Arc<Hook>>>> = OnceLock::new();
+
+    pub(super) fn arm(chat_id: Uuid, first_url: &str) -> watch::Receiver<bool> {
+        let (first_done_tx, first_done_rx) = watch::channel(false);
+        let hook = Arc::new(Hook {
+            first_url: first_url.to_owned(),
+            barrier: Arc::new(Barrier::new(2)),
+            first_done_tx,
+        });
+        HOOKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("avatar apply hook map")
+            .insert(chat_id, hook);
+        first_done_rx
+    }
+
+    pub(super) fn disarm(chat_id: Uuid) {
+        HOOKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("avatar apply hook map")
+            .remove(&chat_id);
+    }
+
+    fn get(chat_id: Uuid) -> Option<Arc<Hook>> {
+        HOOKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("avatar apply hook map")
+            .get(&chat_id)
+            .cloned()
+    }
+
+    pub(super) async fn before(chat_id: Uuid, desired: Option<&str>) {
+        let Some(hook) = get(chat_id) else {
+            return;
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), hook.barrier.wait()).await;
+        if desired != Some(hook.first_url.as_str()) {
+            let mut rx = hook.first_done_tx.subscribe();
+            let _ = tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|done| *done)).await;
+        }
+    }
+
+    pub(super) async fn after(chat_id: Uuid, desired: Option<&str>) {
+        let Some(hook) = get(chat_id) else {
+            return;
+        };
+        if desired == Some(hook.first_url.as_str()) {
+            let _ = hook.first_done_tx.send(true);
+        }
+    }
 }
 
 fn decode_avatar_photo(bytes: &[u8]) -> Option<image::DynamicImage> {
@@ -11217,91 +11377,779 @@ fn compose_group_avatar_photos(photos: &[Vec<u8>]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-/// Beeper-style composite avatar for an Instagram group with no group photo:
-/// gather up to four numeric member pks (participant rows, or recent incoming
-/// senders as a fallback), reuse the sender-avatar cache/bridge pipeline, and
-/// compose them into one cached 512x512 JPEG.
-async fn resolve_instagram_group_avatar(
-    state: &Arc<AppState>,
-    user: &User,
-    storage: &UserStorage,
+/// Maximum number of member photos a composite group avatar draws.
+const COMPOSITE_GROUP_MEMBER_LIMIT: usize = 4;
+/// Bounded candidate set resolved before taking [`COMPOSITE_GROUP_MEMBER_LIMIT`]
+/// usable photos, so a member without a photo does not leave an empty slot.
+const COMPOSITE_GROUP_CANDIDATE_LIMIT: usize = 8;
+/// Longest a push/event path may wait for a composite avatar prewarm.
+const GROUP_AVATAR_PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Bound for recording a transient miss after the prewarm timeout fires, so a
+/// busy gate can never extend/block the notification beyond its budget.
+const GROUP_AVATAR_PREWARM_MARKER_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(250);
+
+fn is_composite_group_chat(chat: &Chat) -> bool {
+    chat.kind == ChatKind::Group && matches!(chat.source, Source::Instagram | Source::Whatsapp)
+}
+
+/// Account scopes that may hold LID aliases for this chat. Account-backed
+/// chats use exactly their owner; legacy chats reconcile against every
+/// WhatsApp account of this same user (including disconnected/reconnecting
+/// ones whose aliases were learned earlier) plus the NULL legacy scope.
+async fn whatsapp_account_scopes_for_chat(
+    state: &AppState,
+    user_id: Uuid,
     chat: &Chat,
-    refresh: bool,
-) -> Result<Vec<u8>, AppError> {
-    let lock = composite_avatar_lock(chat.id);
-    let _guard = lock.lock().await;
-    if !refresh {
-        if let Some(bytes) = storage.cached_avatar(chat.id) {
-            return Ok(bytes);
-        }
-        if storage.avatar_known_missing(chat.id) {
-            return Err(AppError::not_found("avatar not available"));
-        }
+) -> Result<Vec<Option<Uuid>>, AppError> {
+    if let Some(account_id) = chat.account_id {
+        return Ok(vec![Some(account_id)]);
     }
-    let self_ids = crate::caption_split::instagram_self_ids(state, user.id, chat).await?;
-    let mut member_ids: Vec<String> = Vec::new();
-    let push_member = |raw_id: &str, member_ids: &mut Vec<String>| {
-        let Some(pk) = crate::caption_split::normalize_instagram_pk(raw_id) else {
-            return;
-        };
-        if self_ids.iter().any(|self_id| self_id == &pk) {
-            return;
-        }
-        if member_ids.iter().any(|existing| existing == &pk) {
-            return;
-        }
-        if member_ids.len() < 4 {
-            member_ids.push(pk);
-        }
+    let mut scopes: Vec<Option<Uuid>> = state
+        .db
+        .list_bridge_accounts(user_id)
+        .await?
+        .into_iter()
+        .filter(|account| account.source == Source::Whatsapp)
+        .map(|account| Some(account.id))
+        .collect();
+    scopes.push(None);
+    Ok(scopes)
+}
+
+/// Spellings of the signed-in `WhatsApp` user for one group, used to keep the
+/// owner out of its own composite avatar. Mirrors the self seeds used by the
+/// group receipt gate (account remote id plus the current session phone).
+async fn whatsapp_group_self_identity(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    chat: &Chat,
+    scopes: &[Option<Uuid>],
+) -> Result<WhatsappIdentity, AppError> {
+    let chat_account_id = chat.account_id;
+    let all_wa_accounts: Vec<crate::models::BridgeAccount> = state
+        .db
+        .list_bridge_accounts(user_id)
+        .await?
+        .into_iter()
+        .filter(|account| account.source == Source::Whatsapp)
+        .collect();
+    let accounts = match chat_account_id {
+        Some(account_id) => state
+            .db
+            .get_bridge_account(user_id, account_id)
+            .await?
+            .into_iter()
+            .filter(|account| account.source == Source::Whatsapp)
+            .collect::<Vec<_>>(),
+        None => all_wa_accounts.clone(),
     };
-    for participant in storage.list_chat_participants(chat.id).await? {
-        push_member(&participant.id, &mut member_ids);
-        if member_ids.len() >= 4 {
-            break;
-        }
-    }
-    // Participants can be incomplete (a group seen before membership sync);
-    // fill from recent incoming senders, bounded, without overriding known
-    // participants. Recent senders can be LID-shaped, so normalize both.
-    if member_ids.len() < 4 {
-        for raw_id in storage.recent_chat_sender_ids(chat.id, 16).await? {
-            push_member(&raw_id, &mut member_ids);
-            if member_ids.len() >= 4 {
-                break;
+    let mut seeds: Vec<(String, Option<String>)> = Vec::new();
+    for account in accounts {
+        if let Some(remote) = account.remote_account_id {
+            let remote = remote.trim().to_owned();
+            if !remote.is_empty() {
+                seeds.push((remote, None));
             }
         }
     }
+    if let Some(phone) = current_whatsapp_status(state, user_id).await?.phone_number {
+        let phone = phone.trim().to_owned();
+        if !phone.is_empty() {
+            // Legacy NULL-account chats may belong to the legacy session, so
+            // its phone always counts as self. An account-backed chat only
+            // inherits that legacy phone when no *other* WhatsApp account of
+            // this user owns it; otherwise a real member of this group could
+            // be dropped from its composite avatar. Resolve each account's
+            // full identity (remote id + learned LID aliases in its scope) so
+            // an account whose remote id is a LID or missing still owns its
+            // phone alias.
+            let phone_digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+            let owned_by_other = if let Some(chat_account_id) = chat_account_id {
+                if phone_digits.is_empty() {
+                    false
+                } else {
+                    let mut owned = false;
+                    for account in &all_wa_accounts {
+                        if account.id == chat_account_id {
+                            continue;
+                        }
+                        let mut account_identity = WhatsappIdentity::default();
+                        if let Some(remote) = account
+                            .remote_account_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|remote| !remote.is_empty())
+                        {
+                            let lookup = normalize_whatsapp_account_jid(remote)
+                                .unwrap_or_else(|| remote.to_owned());
+                            account_identity.merge(
+                                whatsapp_identity_for(storage, &lookup, Some(account.id), None)
+                                    .await?,
+                            );
+                        }
+                        for canonical in storage
+                            .canonical_remote_ids_for_account(Some(account.id))
+                            .await?
+                        {
+                            account_identity.merge(
+                                whatsapp_identity_for(storage, &canonical, Some(account.id), None)
+                                    .await?,
+                            );
+                        }
+                        if account_identity.phones.contains(&phone_digits) {
+                            owned = true;
+                            break;
+                        }
+                    }
+                    owned
+                }
+            } else {
+                false
+            };
+            if !owned_by_other {
+                seeds.push((phone.clone(), Some(phone)));
+            }
+        }
+    }
+    let mut identity = WhatsappIdentity::default();
+    for (seed, extra_phone) in seeds {
+        let trimmed = seed.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lookup = normalize_whatsapp_account_jid(trimmed).unwrap_or_else(|| trimmed.to_owned());
+        for scope in scopes {
+            identity.merge(
+                whatsapp_identity_for(storage, &lookup, *scope, extra_phone.as_deref()).await?,
+            );
+        }
+    }
+    Ok(identity)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn push_whatsapp_composite_member(
+    storage: &UserStorage,
+    scopes: &[Option<Uuid>],
+    self_identity: &WhatsappIdentity,
+    seen: &mut Vec<WhatsappIdentity>,
+    member_ids: &mut Vec<String>,
+    raw_id: &str,
+    extra_phone: Option<&str>,
+) -> Result<(), AppError> {
+    if member_ids.len() >= COMPOSITE_GROUP_CANDIDATE_LIMIT {
+        return Ok(());
+    }
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut identity = WhatsappIdentity::default();
+    for scope in scopes {
+        identity.merge(whatsapp_identity_for(storage, trimmed, *scope, extra_phone).await?);
+    }
+    if identity.intersects(self_identity) {
+        return Ok(());
+    }
+    if seen.iter().any(|existing| existing.intersects(&identity)) {
+        return Ok(());
+    }
+    let normalized = normalize_whatsapp_person_jid(trimmed).unwrap_or_else(|| trimmed.to_owned());
+    if member_ids.iter().any(|existing| existing == &normalized) {
+        return Ok(());
+    }
+    seen.push(identity);
+    member_ids.push(normalized);
+    Ok(())
+}
+
+/// Collect bounded, deduplicated, self-excluded member ids for a composite
+/// group avatar. Participant rows come first; recent incoming senders fill
+/// gaps when membership has not fully synced.
+async fn gather_composite_member_ids(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+) -> Result<Vec<String>, AppError> {
+    let mut member_ids: Vec<String> = Vec::new();
+    match chat.source {
+        Source::Instagram => {
+            let self_ids = crate::caption_split::instagram_self_ids(state, user.id, chat).await?;
+            let push_member = |raw_id: &str, member_ids: &mut Vec<String>| {
+                let Some(pk) = crate::caption_split::normalize_instagram_pk(raw_id) else {
+                    return;
+                };
+                if self_ids.iter().any(|self_id| self_id == &pk) {
+                    return;
+                }
+                if member_ids.iter().any(|existing| existing == &pk) {
+                    return;
+                }
+                if member_ids.len() < COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                    member_ids.push(pk);
+                }
+            };
+            for participant in storage.list_chat_participants(chat.id).await? {
+                push_member(&participant.id, &mut member_ids);
+                if member_ids.len() >= COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                    break;
+                }
+            }
+            if member_ids.len() < COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                for raw_id in storage.recent_chat_sender_ids(chat.id, 16).await? {
+                    push_member(&raw_id, &mut member_ids);
+                    if member_ids.len() >= COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                        break;
+                    }
+                }
+            }
+        }
+        Source::Whatsapp => {
+            let scopes = whatsapp_account_scopes_for_chat(state, user.id, chat).await?;
+            let self_identity =
+                whatsapp_group_self_identity(state, storage, user.id, chat, &scopes).await?;
+            let mut seen: Vec<WhatsappIdentity> = Vec::new();
+            for participant in storage.list_chat_participants(chat.id).await? {
+                push_whatsapp_composite_member(
+                    storage,
+                    &scopes,
+                    &self_identity,
+                    &mut seen,
+                    &mut member_ids,
+                    &participant.id,
+                    participant.phone_number.as_deref(),
+                )
+                .await?;
+                if member_ids.len() >= COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                    break;
+                }
+            }
+            if member_ids.len() < COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                for raw_id in storage.recent_chat_sender_ids(chat.id, 16).await? {
+                    push_whatsapp_composite_member(
+                        storage,
+                        &scopes,
+                        &self_identity,
+                        &mut seen,
+                        &mut member_ids,
+                        &raw_id,
+                        None,
+                    )
+                    .await?;
+                    if member_ids.len() >= COMPOSITE_GROUP_CANDIDATE_LIMIT {
+                        break;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(member_ids)
+}
+
+/// Drop cached group avatar bytes, variants and miss marker while holding the
+/// same per-chat lock as resolution, then optionally apply a stored-photo URL
+/// update under that same lock (`None` = keep the row's URL, `Some(Some(url))`
+/// = set it, `Some(None)` = clear it). This advances the gate epoch so an
+/// in-flight resolution/prewarm cannot publish stale bytes, a stale URL or a
+/// transient marker afterwards.
+async fn invalidate_group_avatar(
+    storage: &UserStorage,
+    chat_id: Uuid,
+    avatar_url_update: Option<Option<&str>>,
+) -> Result<(), AppError> {
+    let gate = chat_avatar_gate(chat_id);
+    let _guard = gate.lock.lock().await;
+    gate.epoch.fetch_add(1, AtomicOrdering::SeqCst);
+    storage.delete_chat_avatar(chat_id);
+    if let Some(avatar_url) = avatar_url_update {
+        // Best-effort compare-and-swap only: if a newer writer changed the URL
+        // concurrently, keep its value instead of forcing this stale update.
+        if let Some(current) = storage.get_chat(chat_id).await? {
+            if current.avatar_url.as_deref() != avatar_url {
+                match storage
+                    .set_chat_avatar_url_if(chat_id, current.avatar_url.as_deref(), avatar_url)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => tracing::debug!(
+                        chat_id = %chat_id,
+                        "chat avatar url changed while invalidating; kept newer url"
+                    ),
+                    Err(error) => {
+                        tracing::debug!(%error, chat_id = %chat_id, "could not update chat avatar url");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Beeper-style composite avatar for a group with no usable group photo:
+/// gather up to four member photos (participant rows, or recent incoming
+/// senders as a fallback), reuse the sender-avatar cache/bridge pipeline, and
+/// compose them into one cached 512x512 JPEG.
+///
+/// Caller must hold [`chat_avatar_gate`]'s lock for `chat.id` and have already
+/// checked the cache/negative-marker policy for this resolution. `transient`
+/// stores the composite only for the short transient window so a recovered
+/// group photo is not hidden for a week.
+async fn resolve_composite_group_avatar_locked(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    transient: bool,
+) -> Result<Vec<u8>, AppError> {
+    let member_ids = gather_composite_member_ids(state, user, storage, chat).await?;
     if member_ids.is_empty() {
         // No candidates is transient for a freshly-seen group; never cache it
         // as the long-lived explicit "no avatar" window.
-        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        mark_chat_avatar_missing_if_uncached(storage, chat.id, AvatarMissKind::Transient);
         return Err(AppError::not_found("avatar not available"));
     }
     // A refresh only invalidates the target group's composite; member photos
-    // keep using their own cache/bridge pipeline.
-    let photos = futures_util::future::join_all(
-        member_ids
-            .iter()
-            .map(|remote_id| resolve_sender_avatar(state, user, storage, chat, remote_id, false)),
-    )
-    .await;
-    let usable: Vec<Vec<u8>> = photos.into_iter().filter_map(Result::ok).collect();
+    // keep using their own cache/bridge pipeline. Resolve sequentially while
+    // the chat gate is held so two groups with overlapping members in
+    // different orders cannot deadlock on per-sender gates.
+    let mut member_transient_failure = false;
+    let mut usable: Vec<Vec<u8>> = Vec::new();
+    for remote_id in &member_ids {
+        match resolve_sender_avatar(state, user, storage, chat, remote_id, false).await {
+            Ok(bytes) => {
+                if storage.sender_avatar_cache_is_transient(remote_id) {
+                    member_transient_failure = true;
+                }
+                if usable.len() < COMPOSITE_GROUP_MEMBER_LIMIT
+                    && decode_avatar_photo(&bytes).is_some()
+                {
+                    usable.push(bytes);
+                    if usable.len() >= COMPOSITE_GROUP_MEMBER_LIMIT {
+                        // The collage is full; do not touch later candidates
+                        // (their transient failures must not shorten its TTL).
+                        break;
+                    }
+                }
+            }
+            Err(_) => {
+                // Explicit "no photo" is stable; a transient member failure
+                // leaves the collage incomplete and must not be cached for a
+                // week as if it were the settled group avatar.
+                if storage.sender_avatar_missing_kind(remote_id) == Some(AvatarMissKind::Transient)
+                {
+                    member_transient_failure = true;
+                }
+            }
+        }
+    }
+    if usable.is_empty() {
+        mark_chat_avatar_missing_if_uncached(storage, chat.id, AvatarMissKind::Transient);
+        return Err(AppError::not_found("avatar not available"));
+    }
     let composed = tokio::task::spawn_blocking(move || compose_group_avatar_photos(&usable))
         .await
         .unwrap_or(None);
     let Some(bytes) = composed else {
-        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        mark_chat_avatar_missing_if_uncached(storage, chat.id, AvatarMissKind::Transient);
         return Err(AppError::not_found("avatar not available"));
     };
-    if let Err(error) = storage.store_avatar(chat.id, &bytes) {
+    let stored = if transient || member_transient_failure {
+        storage.store_avatar_transient(chat.id, &bytes)
+    } else {
+        storage.store_avatar(chat.id, &bytes)
+    };
+    if let Err(error) = stored {
         tracing::debug!(%error, "could not cache the composite group avatar");
     }
     Ok(bytes)
 }
 
+fn mark_chat_avatar_missing_if_uncached(
+    storage: &UserStorage,
+    chat_id: Uuid,
+    kind: AvatarMissKind,
+) {
+    if storage.cached_avatar(chat_id).is_none() && !storage.avatar_known_missing(chat_id) {
+        storage.mark_avatar_missing(chat_id, kind);
+    }
+}
+
+const PREWARM_EPOCH_UNOBSERVED: u64 = u64::MAX;
+
+/// Mark a transient miss only if the chat has not been invalidated since the
+/// prewarm resolved against it. The marker is written under the gate lock so
+/// an invalidation racing the timeout either clears it afterwards or prevented
+/// it from being written in the first place. Lock acquisition is bounded so a
+/// busy resolver can never deadlock or extend the notification past its
+/// budget.
+async fn mark_prewarm_transient_if_current(
+    gate: &ChatAvatarGate,
+    storage: &UserStorage,
+    chat_id: Uuid,
+    epoch: u64,
+) {
+    let guard = {
+        let wait = tokio::time::timeout(GROUP_AVATAR_PREWARM_MARKER_TIMEOUT, gate.lock.lock());
+        wait.await
+    };
+    let Ok(_guard) = guard else {
+        tracing::debug!(chat_id = %chat_id, "group avatar gate busy; skipped transient marker");
+        return;
+    };
+    if gate.epoch.load(AtomicOrdering::SeqCst) == epoch {
+        mark_chat_avatar_missing_if_uncached(storage, chat_id, AvatarMissKind::Transient);
+    }
+}
+
+/// Best-effort bounded prewarm so a push/event sees a cached group photo or
+/// composite immediately instead of paying the bridge round-trip in the
+/// notification. Cached avatars and fresh negative markers cost nothing.
+///
+/// Concurrent prewarms for one chat coalesce: the leader resolves under
+/// `prewarm_lock` (an RAII async mutex guard, safe on cancellation/panic) and
+/// followers wait on the same lock within the same timeout budget, then read
+/// the cache/miss marker the leader left. A timeout/error records the short
+/// transient miss only for the epoch the resolution actually observed; a
+/// racing invalidation advances the epoch and owns the new state's prewarm, so
+/// the older attempt skips its marker instead of poisoning the new state.
+async fn prewarm_group_avatar(state: &AppState, user: &User, storage: &UserStorage, chat: &Chat) {
+    if !is_composite_group_chat(chat) {
+        return;
+    }
+    if storage.cached_avatar(chat.id).is_some() || storage.avatar_known_missing(chat.id) {
+        return;
+    }
+    let gate = chat_avatar_gate(chat.id);
+    let deadline = std::time::Instant::now() + GROUP_AVATAR_PREWARM_TIMEOUT;
+    #[cfg(test)]
+    {
+        // Test-only signal that this caller is a coalesced follower rather
+        // than the leader, so tests can synchronize without fixed sleeps.
+        if gate.prewarm_lock.try_lock().is_err() {
+            gate.prewarm_followers_seen
+                .fetch_add(1, AtomicOrdering::SeqCst);
+            gate.prewarm_follower_notify.notify_one();
+        }
+    }
+    let prewarm_guard = {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let wait = tokio::time::timeout(remaining, gate.prewarm_lock.lock());
+        wait.await
+    };
+    let Ok(_prewarm_guard) = prewarm_guard else {
+        tracing::debug!(chat_id = %chat.id, "group avatar prewarm wait timed out");
+        return;
+    };
+    // The leader may have succeeded or recorded a miss while we queued.
+    if storage.cached_avatar(chat.id).is_some() || storage.avatar_known_missing(chat.id) {
+        return;
+    }
+    let start_epoch = gate.epoch.load(AtomicOrdering::SeqCst);
+    let observed_epoch = AtomicU64::new(PREWARM_EPOCH_UNOBSERVED);
+    // Drop the timeout (and any cancelled inner future, including a held gate
+    // guard) before the match arms await the same gate lock to record a miss.
+    let outcome = {
+        let resolve =
+            resolve_group_chat_avatar(state, user, storage, chat, false, Some(&observed_epoch));
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let timeout = tokio::time::timeout(remaining, resolve);
+        timeout.await
+    };
+    match outcome {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::debug!(code = error.code(), chat_id = %chat.id, "group avatar prewarm skipped");
+            let observed = observed_epoch.load(AtomicOrdering::SeqCst);
+            let epoch = if observed == PREWARM_EPOCH_UNOBSERVED {
+                start_epoch
+            } else {
+                observed
+            };
+            mark_prewarm_transient_if_current(&gate, storage, chat.id, epoch).await;
+        }
+        Err(_) => {
+            tracing::debug!(chat_id = %chat.id, "group avatar prewarm timed out");
+            let observed = observed_epoch.load(AtomicOrdering::SeqCst);
+            let epoch = if observed == PREWARM_EPOCH_UNOBSERVED {
+                start_epoch
+            } else {
+                observed
+            };
+            mark_prewarm_transient_if_current(&gate, storage, chat.id, epoch).await;
+        }
+    }
+}
+
+/// Resolve a group avatar under the per-chat lock so bridge photo lookup,
+/// download/store, composite build and invalidation all serialize. The epoch
+/// check plus chat reload reject a resolution that was waiting across an
+/// invalidation; the reload also ensures a cached `Chat` never carries a stale
+/// stored photo URL or title into the result. `observed_epoch` lets prewarm
+/// record a transient miss against the epoch its work actually saw.
+async fn resolve_group_chat_avatar(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    refresh: bool,
+    observed_epoch: Option<&AtomicU64>,
+) -> Result<Vec<u8>, AppError> {
+    let gate = chat_avatar_gate(chat.id);
+    for _ in 0..4 {
+        let observed = gate.epoch.load(AtomicOrdering::SeqCst);
+        let guard = gate.lock.lock().await;
+        if gate.epoch.load(AtomicOrdering::SeqCst) != observed {
+            drop(guard);
+            continue;
+        }
+        if let Some(slot) = observed_epoch {
+            slot.store(observed, AtomicOrdering::SeqCst);
+        }
+        let current = storage
+            .get_chat(chat.id)
+            .await?
+            .unwrap_or_else(|| chat.clone());
+        let result =
+            resolve_group_chat_avatar_locked(state, user, storage, &current, refresh).await;
+        drop(guard);
+        return result;
+    }
+    Err(AppError::retry_later(
+        "group avatar changed while resolving; retry",
+    ))
+}
+
+/// Group avatar photo/composite resolution; caller holds the chat avatar gate
+/// lock and has checked the epoch.
+async fn resolve_group_chat_avatar_locked(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    refresh: bool,
+) -> Result<Vec<u8>, AppError> {
+    let refresh_fallback = if refresh {
+        storage.cached_avatar(chat.id)
+    } else {
+        None
+    };
+    if refresh {
+        storage.clear_avatar_missing(chat.id);
+    } else if let Some(bytes) = storage.cached_avatar(chat.id) {
+        return Ok(bytes);
+    }
+    if !refresh && storage.avatar_known_missing(chat.id) {
+        return Err(AppError::not_found("avatar not available"));
+    }
+    let mut photo_candidates: Vec<String> = Vec::new();
+    let mut fresh_bridge_index: Option<usize> = None;
+    let mut bridge_no_photo = false;
+    let mut bridge_error = false;
+    let mut bridge_unsupported = false;
+    let mut fresh_bridge_url: Option<String> = None;
+    if let Some(remote_id) = chat.remote_id.as_deref() {
+        match bridge_profile_picture(state, storage, user.id, chat, remote_id).await {
+            Ok(ProfilePictureLookup::Url(url)) => {
+                fresh_bridge_index = Some(photo_candidates.len());
+                photo_candidates.push(url.clone());
+                fresh_bridge_url = Some(url);
+            }
+            Ok(ProfilePictureLookup::NoPhoto) => {
+                bridge_no_photo = true;
+                tracing::debug!(
+                    chat_id = %chat.id,
+                    "bridge reported no group photo; using composite"
+                );
+            }
+            Ok(ProfilePictureLookup::Unsupported) => {
+                bridge_unsupported = true;
+                tracing::debug!(
+                    chat_id = %chat.id,
+                    "source has no profile-picture lookup; preserving stored group photo"
+                );
+            }
+            Err(error) => {
+                bridge_error = true;
+                tracing::debug!(
+                    %error,
+                    chat_id = %chat.id,
+                    "could not ask the bridge for a group photo; using composite"
+                );
+            }
+        }
+    } else {
+        bridge_no_photo = true;
+    }
+    let stored_url = chat
+        .avatar_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned);
+    let expected_avatar_url = chat.avatar_url.clone();
+    if chat.source == Source::Instagram {
+        // Preserve the previous Instagram behavior: a stored group photo URL
+        // remains a fallback candidate before the member collage. WhatsApp
+        // groups deliberately ignore stored URLs when the bridge says no photo
+        // so an old URL cannot mask a rebuilt composite.
+        if let Some(stored) = stored_url.as_ref() {
+            if !photo_candidates.iter().any(|existing| existing == stored) {
+                photo_candidates.push(stored.clone());
+            }
+        }
+    } else if chat.source == Source::Whatsapp && (bridge_error || bridge_unsupported) {
+        // A transient bridge failure / unavailable lookup must not erase or
+        // discard a still-stored WhatsApp group photo URL; try it before
+        // falling back to composite.
+        if let Some(stored) = stored_url.as_ref() {
+            if !photo_candidates.iter().any(|existing| existing == stored) {
+                photo_candidates.push(stored.clone());
+            }
+        }
+    }
+    let mut transient_fallback = bridge_error;
+    if !photo_candidates.is_empty() {
+        let client = avatar_client()?;
+        let allow_private = state.config.avatar_allow_private_network;
+        if let Some(download) = download_avatar(&client, photo_candidates, allow_private).await {
+            let fresh_succeeded = fresh_bridge_index == Some(download.candidate_index);
+            let clean_unsupported_stored =
+                bridge_unsupported && fresh_bridge_index.is_none() && !bridge_error;
+            if !fresh_succeeded && !clean_unsupported_stored {
+                // Stored fallback bytes after a bridge error, explicit no-photo
+                // or failed fresh URL must not be promoted to the week cache.
+                transient_fallback = true;
+            }
+            if fresh_succeeded {
+                if chat.source == Source::Whatsapp {
+                    // Only a fresh bridge URL replaces the stored URL; a stored
+                    // fallback used during a bridge error leaves it untouched.
+                    if let Some(url) = fresh_bridge_url.as_deref() {
+                        match storage
+                            .set_chat_avatar_url_if(
+                                chat.id,
+                                expected_avatar_url.as_deref(),
+                                Some(url),
+                            )
+                            .await
+                        {
+                            Ok(true) => storage.clear_chat_avatar_removed(chat.id),
+                            Ok(false) => tracing::debug!(
+                                chat_id = %chat.id,
+                                "chat avatar url changed while resolving; kept newer url"
+                            ),
+                            Err(error) => {
+                                tracing::debug!(%error, chat_id = %chat.id, "could not store group avatar url");
+                            }
+                        }
+                    }
+                } else {
+                    // A fresh bridge download is new live evidence for direct
+                    // and Instagram groups too; the old removal tombstone must
+                    // not keep rejecting later snapshots forever.
+                    storage.clear_chat_avatar_removed(chat.id);
+                }
+            }
+            let stored = if transient_fallback {
+                storage.store_avatar_transient(chat.id, &download.bytes)
+            } else {
+                storage.store_avatar(chat.id, &download.bytes)
+            };
+            if let Err(error) = stored {
+                tracing::debug!(%error, "could not cache the chat avatar");
+            }
+            return Ok(download.bytes.to_vec());
+        }
+        // Download failure is transient; preserve a stored WA/IG fallback
+        // URL rather than erasing it, except a broken IG fallback when the
+        // bridge explicitly says the group has no photo.
+        transient_fallback = bridge_error || fresh_bridge_url.is_some() || bridge_unsupported;
+        tracing::debug!(
+            chat_id = %chat.id,
+            "group photo download failed; falling back to composite"
+        );
+        if chat.source == Source::Instagram && bridge_no_photo {
+            if stored_url.is_some() {
+                match storage
+                    .set_chat_avatar_url_if(chat.id, expected_avatar_url.as_deref(), None)
+                    .await
+                {
+                    Ok(true) => storage.mark_chat_avatar_removed(chat.id),
+                    Ok(false) => tracing::debug!(
+                        chat_id = %chat.id,
+                        "chat avatar url changed while resolving; kept newer url"
+                    ),
+                    Err(error) => {
+                        tracing::debug!(%error, chat_id = %chat.id, "could not clear broken IG group avatar url");
+                    }
+                }
+            }
+        }
+        if let Some(bytes) = refresh_fallback.as_ref() {
+            if bridge_error || fresh_bridge_url.is_some() {
+                storage.shorten_avatar_ttl(chat.id, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+                return Ok(bytes.clone());
+            }
+        }
+    } else if bridge_no_photo {
+        tracing::debug!(
+            chat_id = %chat.id,
+            "group has no photo from bridge; using composite"
+        );
+    }
+    if chat.source == Source::Whatsapp && bridge_no_photo {
+        // Only an explicit bridge "no photo" (or missing remote id) replaces a
+        // stale stored URL with the composite. Transient 429/502/network
+        // errors preserve the stored URL.
+        let mut cleared = stored_url.is_none();
+        if stored_url.is_some() {
+            match storage
+                .set_chat_avatar_url_if(chat.id, expected_avatar_url.as_deref(), None)
+                .await
+            {
+                Ok(applied) => cleared = applied,
+                Err(error) => {
+                    tracing::debug!(%error, chat_id = %chat.id, "could not clear stale group avatar url");
+                }
+            }
+        }
+        if cleared {
+            storage.mark_chat_avatar_removed(chat.id);
+        }
+    }
+    if let Some(bytes) = refresh_fallback.as_ref() {
+        if bridge_error {
+            // refresh failed transiently; keep serving the last good bytes,
+            // but retry the bridge/CDN soon instead of promoting them to a
+            // full week's cache.
+            storage.shorten_avatar_ttl(chat.id, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+            return Ok(bytes.clone());
+        }
+    }
+    match resolve_composite_group_avatar_locked(state, user, storage, chat, transient_fallback)
+        .await
+    {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => match refresh_fallback {
+            Some(bytes) => {
+                // An explicit null / failed composite rebuild falls back to
+                // the last good cached bytes; shorten their lifetime so the
+                // next normal request retries the rebuild soon.
+                storage.shorten_avatar_ttl(chat.id, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+                Ok(bytes)
+            }
+            None => Err(error),
+        },
+    }
+}
+
 /// The bytes behind [`chat_avatar`], cached on disk for a week.
 async fn resolve_chat_avatar(
-    state: &Arc<AppState>,
+    state: &AppState,
     user: &User,
     storage: &UserStorage,
     chat: &Chat,
@@ -11322,6 +12170,59 @@ async fn resolve_chat_avatar(
         }
         return Ok(bytes.to_vec());
     }
+    if is_composite_group_chat(chat) {
+        // Group photo/composite resolution runs under the per-chat lock so it
+        // serializes with invalidations and concurrent requests.
+        return resolve_group_chat_avatar(state, user, storage, chat, refresh, None).await;
+    }
+    resolve_single_chat_avatar(state, user, storage, chat, refresh).await
+}
+
+/// Serialize direct/channel avatar resolution with event invalidation under
+/// the same per-chat gate as groups, using the epoch loop so a resolution
+/// that waited across an invalidation reloads instead of publishing stale
+/// bytes or a stale stored URL.
+async fn resolve_single_chat_avatar(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    refresh: bool,
+) -> Result<Vec<u8>, AppError> {
+    let gate = chat_avatar_gate(chat.id);
+    for _ in 0..4 {
+        let observed = gate.epoch.load(AtomicOrdering::SeqCst);
+        let guard = gate.lock.lock().await;
+        if gate.epoch.load(AtomicOrdering::SeqCst) != observed {
+            drop(guard);
+            continue;
+        }
+        let current = storage
+            .get_chat(chat.id)
+            .await?
+            .unwrap_or_else(|| chat.clone());
+        let result =
+            resolve_direct_chat_avatar_locked(state, user, storage, &current, refresh).await;
+        drop(guard);
+        return result;
+    }
+    Err(AppError::retry_later(
+        "chat avatar changed while resolving; retry",
+    ))
+}
+
+async fn resolve_direct_chat_avatar_locked(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    refresh: bool,
+) -> Result<Vec<u8>, AppError> {
+    let refresh_fallback = if refresh {
+        storage.cached_avatar(chat.id)
+    } else {
+        None
+    };
     if refresh {
         storage.clear_avatar_missing(chat.id);
     } else if let Some(bytes) = storage.cached_avatar(chat.id) {
@@ -11331,42 +12232,110 @@ async fn resolve_chat_avatar(
         return Err(AppError::not_found("avatar not available"));
     }
     let Some(remote_id) = chat.remote_id.clone() else {
+        if let Some(bytes) = refresh_fallback {
+            storage.shorten_avatar_ttl(chat.id, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+            return Ok(bytes);
+        }
         return Err(AppError::not_found("avatar not available"));
     };
+    let stored_url = chat
+        .avatar_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned);
     let mut candidates: Vec<String> = Vec::new();
-    if let Some(url) = chat.avatar_url.clone() {
-        candidates.push(url);
-    }
+    let mut fresh_bridge_index: Option<usize> = None;
     // Distinguish an explicit "no avatar" answer from a transient failure:
     // only the former may suppress retries for the long window.
     let mut explicit_no_avatar = false;
-    match bridge_profile_picture(state, user.id, chat, &remote_id).await {
-        Ok(Some(url)) => {
-            if !candidates.contains(&url) {
-                candidates.insert(0, url);
+    let mut bridge_error = false;
+    match bridge_profile_picture(state, storage, user.id, chat, &remote_id).await {
+        Ok(ProfilePictureLookup::Url(url)) => {
+            if !candidates.iter().any(|existing| existing == &url) {
+                fresh_bridge_index = Some(candidates.len());
+                candidates.push(url);
             }
         }
-        Ok(None) => explicit_no_avatar = true,
-        Err(error) => tracing::debug!(%error, "could not ask the bridge for a chat avatar"),
+        Ok(ProfilePictureLookup::NoPhoto) => explicit_no_avatar = true,
+        Ok(ProfilePictureLookup::Unsupported) => {
+            // No live lookup for this source: stored URL/cache are the only
+            // candidates; never treat this as an authoritative no-photo.
+        }
+        Err(error) => {
+            bridge_error = true;
+            tracing::debug!(%error, "could not ask the bridge for a chat avatar");
+        }
     }
-    let miss_kind = if explicit_no_avatar {
-        AvatarMissKind::NoAvatar
-    } else {
-        AvatarMissKind::Transient
-    };
+    if explicit_no_avatar {
+        // The bridge authoritatively says there is no photo. Never download a
+        // stale stored CDN URL or serve old cached bytes in that case; clear
+        // the stale URL with CAS (keeping a newer concurrent writer) and cache
+        // the long no-avatar marker.
+        let mut cleared = chat.avatar_url.is_none();
+        if let Some(stored) = chat.avatar_url.as_deref() {
+            match storage
+                .set_chat_avatar_url_if(chat.id, Some(stored), None)
+                .await
+            {
+                Ok(applied) => cleared = applied,
+                Err(error) => {
+                    tracing::debug!(%error, chat_id = %chat.id, "could not clear stale chat avatar url");
+                }
+            }
+        }
+        if cleared {
+            storage.mark_chat_avatar_removed(chat.id);
+        }
+        storage.delete_chat_avatar(chat.id);
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::NoAvatar);
+        return Err(AppError::not_found("avatar not available"));
+    }
+    if let Some(stored) = stored_url {
+        if !candidates.iter().any(|existing| existing == &stored) {
+            candidates.push(stored);
+        }
+    }
+    if candidates.is_empty() {
+        if let Some(bytes) = refresh_fallback {
+            storage.shorten_avatar_ttl(chat.id, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+            return Ok(bytes);
+        }
+        mark_chat_avatar_missing_if_uncached(storage, chat.id, AvatarMissKind::Transient);
+        return Err(AppError::not_found("avatar not available"));
+    }
     let client = avatar_client()?;
     let allow_private = state.config.avatar_allow_private_network;
-    let Some(bytes) = download_avatar(&client, candidates, allow_private).await else {
-        if chat.source == Source::Instagram && chat.kind == ChatKind::Group {
-            return resolve_instagram_group_avatar(state, user, storage, chat, refresh).await;
+    let Some(download) = download_avatar(&client, candidates, allow_private).await else {
+        if let Some(bytes) = refresh_fallback {
+            storage.shorten_avatar_ttl(chat.id, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+            return Ok(bytes);
         }
-        storage.mark_avatar_missing(chat.id, miss_kind);
+        mark_chat_avatar_missing_if_uncached(storage, chat.id, AvatarMissKind::Transient);
         return Err(AppError::not_found("avatar not available"));
     };
-    if let Err(error) = storage.store_avatar(chat.id, &bytes) {
-        tracing::debug!(%error, "could not cache the chat avatar");
+    let fresh_succeeded = fresh_bridge_index == Some(download.candidate_index);
+    // Serving a stale stored fallback after the fresh bridge URL failed to
+    // download must stay on the short transient TTL; only the fresh bridge
+    // URL (or a clean stored success with no live lookup) is week-stable.
+    let transient = bridge_error || (fresh_bridge_index.is_some() && !fresh_succeeded);
+    let stored = if transient {
+        storage.store_avatar_transient(chat.id, &download.bytes)
+    } else {
+        storage.store_avatar(chat.id, &download.bytes)
+    };
+    let stored_ok = match stored {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::debug!(%error, "could not cache the chat avatar");
+            false
+        }
+    };
+    if fresh_succeeded && stored_ok {
+        // A fresh bridge photo supersedes an earlier explicit removal.
+        storage.clear_chat_avatar_removed(chat.id);
     }
-    Ok(bytes.to_vec())
+    Ok(download.bytes.to_vec())
 }
 
 /// True when the chat is a 1:1 room that includes the instance assistant.
@@ -11759,9 +12728,83 @@ async fn sender_avatar(
     Ok(avatar_response(&headers, bytes))
 }
 
+/// Every known spelling of one sender (raw, device-normalized JID, canonical
+/// phone JID and learned LID aliases) so sender removals and fresh photos
+/// cover the shared cache/marker instead of only one chat or spelling.
+async fn sender_avatar_equivalent_ids(
+    state: &AppState,
+    user_id: Uuid,
+    storage: &UserStorage,
+    chat: &Chat,
+    sender: &str,
+) -> Result<Vec<String>, AppError> {
+    fn push_unique(ids: &mut Vec<String>, value: &str) {
+        let value = value.trim();
+        if !value.is_empty() && !ids.iter().any(|existing| existing == value) {
+            ids.push(value.to_owned());
+        }
+    }
+    let mut ids: Vec<String> = Vec::new();
+    push_unique(&mut ids, sender);
+    if chat.source == Source::Whatsapp {
+        if let Some(normalized) = normalize_whatsapp_person_jid(sender) {
+            push_unique(&mut ids, &normalized);
+        }
+        if let Some(normalized) = normalize_whatsapp_account_jid(sender) {
+            push_unique(&mut ids, &normalized);
+        }
+        let scopes = whatsapp_account_scopes_for_chat(state, user_id, chat).await?;
+        for scope in scopes {
+            let identity = whatsapp_identity_for(storage, sender, scope, None).await?;
+            for id in identity.ids {
+                push_unique(&mut ids, &id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// True when any spelling of this sender carries an explicit-removal tombstone.
+async fn sender_avatar_is_removed(
+    storage: &UserStorage,
+    chat: &Chat,
+    sender: &str,
+) -> Result<bool, AppError> {
+    if storage.sender_avatar_marked_removed(sender) {
+        return Ok(true);
+    }
+    if let Some(normalized) = normalize_whatsapp_person_jid(sender) {
+        if storage.sender_avatar_marked_removed(&normalized) {
+            return Ok(true);
+        }
+    }
+    if chat.source == Source::Whatsapp {
+        if let Some(canonical) = storage.canonical_remote_id(sender, chat.account_id).await? {
+            if storage.sender_avatar_marked_removed(&canonical) {
+                return Ok(true);
+            }
+        }
+        let aliases = storage
+            .aliased_remote_ids_for_canonical(sender, chat.account_id)
+            .await?;
+        if aliases
+            .iter()
+            .any(|alias| storage.sender_avatar_marked_removed(alias))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The bytes behind [`sender_avatar`], cached on disk like the chat photo.
+///
+/// Serialized per sender id via [`sender_avatar_gate`] so an explicit-null
+/// removal cannot be resurrected by a stale in-flight download/store, and a
+/// transient bridge failure that falls back to a stored message URL caches
+/// those bytes only for the short transient window.
 async fn resolve_sender_avatar(
-    state: &Arc<AppState>,
+    state: &AppState,
     user: &User,
     storage: &UserStorage,
     chat: &Chat,
@@ -11771,49 +12814,154 @@ async fn resolve_sender_avatar(
     if !matches!(chat.source, Source::Whatsapp | Source::Instagram) {
         return Err(AppError::not_found("avatar not available"));
     }
+    let gate = sender_avatar_gate(sender);
+    let _guard = gate.lock.lock().await;
+    let sender_removed = sender_avatar_is_removed(storage, chat, sender).await?;
+    let refresh_fallback = if refresh && !sender_removed {
+        storage.cached_sender_avatar(sender)
+    } else {
+        None
+    };
     if refresh {
         storage.clear_sender_avatar_missing(sender);
-    } else if let Some(bytes) = storage.cached_sender_avatar(sender) {
-        return Ok(bytes);
+    }
+    if !sender_removed {
+        if !refresh {
+            if let Some(bytes) = storage.cached_sender_avatar(sender) {
+                return Ok(bytes);
+            }
+        }
     }
     if !refresh && storage.sender_avatar_known_missing(sender) {
         return Err(AppError::not_found("avatar not available"));
     }
     let mut candidates: Vec<String> = Vec::new();
-    // A message stored the sender's CDN URL. It may be stale, but it is a
-    // useful fallback when the bridge session is reconnecting.
-    if let Ok(Some(url)) = storage.latest_sender_avatar(chat.id, sender).await {
-        candidates.push(url);
-    }
+    let mut fresh_bridge_index: Option<usize> = None;
     let mut explicit_no_avatar = false;
-    match bridge_profile_picture(state, user.id, chat, sender).await {
-        Ok(Some(url)) => {
-            if !candidates.contains(&url) {
-                candidates.insert(0, url);
+    let mut bridge_error = false;
+    match bridge_profile_picture(state, storage, user.id, chat, sender).await {
+        Ok(ProfilePictureLookup::Url(url)) => {
+            if !candidates.iter().any(|existing| existing == &url) {
+                fresh_bridge_index = Some(candidates.len());
+                candidates.push(url);
             }
         }
-        Ok(None) => explicit_no_avatar = true,
-        Err(error) => tracing::debug!(%error, "could not ask the bridge for a sender avatar"),
+        Ok(ProfilePictureLookup::NoPhoto) => explicit_no_avatar = true,
+        Ok(ProfilePictureLookup::Unsupported) => {}
+        Err(error) => {
+            bridge_error = true;
+            tracing::debug!(%error, "could not ask the bridge for a sender avatar");
+        }
     }
-    let miss_kind = if explicit_no_avatar {
-        AvatarMissKind::NoAvatar
-    } else {
-        AvatarMissKind::Transient
-    };
+    if explicit_no_avatar {
+        // Explicit "no photo" must not fall back to a stale message CDN URL,
+        // old cached bytes, or a refresh fallback. Drop both (for every known
+        // spelling, across all chats), leave a durable tombstone, and remember
+        // the long no-avatar window. Serialized by the sender gate, so an older
+        // in-flight download either finished before this clear or starts after.
+        let equivalents =
+            sender_avatar_equivalent_ids(state, user.id, storage, chat, sender).await?;
+        storage
+            .clear_latest_sender_avatars_for_senders(&equivalents)
+            .await?;
+        for id in &equivalents {
+            storage.delete_sender_avatar(id);
+            storage.mark_sender_avatar_removed(id);
+            storage.mark_sender_avatar_missing(id, AvatarMissKind::NoAvatar);
+        }
+        return Err(AppError::not_found("avatar not available"));
+    }
+    // A message stored the sender's CDN URL. It may be stale, but it is a
+    // useful fallback when the bridge session is reconnecting (never when the
+    // bridge explicitly said there is no photo, handled above, or after a
+    // durable explicit-removal tombstone).
+    if !sender_removed {
+        if let Ok(Some(url)) = storage.latest_sender_avatar(chat.id, sender).await {
+            let url = url.trim();
+            if !url.is_empty() && !candidates.iter().any(|existing| existing == url) {
+                candidates.push(url.to_owned());
+            }
+        }
+    }
     if candidates.is_empty() {
-        storage.mark_sender_avatar_missing(sender, miss_kind);
+        if let Some(bytes) = refresh_fallback {
+            storage.shorten_sender_avatar_ttl(sender, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+            return Ok(bytes);
+        }
+        storage.mark_sender_avatar_missing(sender, AvatarMissKind::Transient);
         return Err(AppError::not_found("avatar not available"));
     }
     let client = avatar_client()?;
     let allow_private = state.config.avatar_allow_private_network;
-    let Some(bytes) = download_avatar(&client, candidates, allow_private).await else {
-        storage.mark_sender_avatar_missing(sender, miss_kind);
+    let Some(download) = download_avatar(&client, candidates, allow_private).await else {
+        if let Some(bytes) = refresh_fallback {
+            storage.shorten_sender_avatar_ttl(sender, crate::storage::AVATAR_TRANSIENT_MISS_TTL);
+            return Ok(bytes);
+        }
+        storage.mark_sender_avatar_missing(sender, AvatarMissKind::Transient);
         return Err(AppError::not_found("avatar not available"));
     };
-    if let Err(error) = storage.store_sender_avatar(sender, &bytes) {
-        tracing::debug!(%error, "could not cache the sender avatar");
+    let fresh_succeeded = fresh_bridge_index == Some(download.candidate_index);
+    let transient = bridge_error || (fresh_bridge_index.is_some() && !fresh_succeeded);
+    let stored = if transient {
+        storage.store_sender_avatar_transient(sender, &download.bytes)
+    } else {
+        storage.store_sender_avatar(sender, &download.bytes)
+    };
+    let stored_ok = match stored {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::debug!(%error, "could not cache the sender avatar");
+            false
+        }
+    };
+    if fresh_succeeded && stored_ok {
+        // A fresh bridge photo supersedes an earlier explicit removal on every
+        // known spelling; stale stored fallbacks intentionally do not.
+        let equivalents =
+            sender_avatar_equivalent_ids(state, user.id, storage, chat, sender).await?;
+        for id in &equivalents {
+            storage.clear_sender_avatar_removed(id);
+            storage.clear_sender_avatar_missing(id);
+        }
     }
-    Ok(bytes.to_vec())
+    Ok(download.bytes.to_vec())
+}
+
+/// Canonicalize a stored WhatsApp remote id before asking the bridge. Legacy
+/// chats/messages may carry a bare phone or `@c.us` spelling; the bridge's
+/// profile-picture route accepts only real WhatsApp JIDs.
+fn whatsapp_bridge_remote_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    normalize_whatsapp_person_jid(trimmed)
+        .or_else(|| normalize_whatsapp_account_jid(trimmed))
+        .unwrap_or_else(|| trimmed.to_owned())
+}
+
+/// Result of asking a source's bridge for a current profile-photo URL.
+enum ProfilePictureLookup {
+    /// This source/bridge has no live profile-picture lookup (or the account
+    /// kind is unsupported): stored URLs/cache remain the only source.
+    Unsupported,
+    /// A working bridge lookup explicitly answered that there is no photo
+    /// (including a malformed legacy id rejected with `invalid_request`).
+    NoPhoto,
+    Url(String),
+}
+
+fn bridge_profile_picture_rejected_invalid_id(error: &crate::bridge::BridgeError) -> bool {
+    // Only a structured `invalid_request`/`bad_request` rejection from the
+    // profile-picture route means the id is unusable. A bare HTTP 400 (for
+    // example from a proxy) or another 400 code stays transient: it must not
+    // clear a stored URL or cache a long no-avatar marker.
+    matches!(
+        error,
+        crate::bridge::BridgeError::Rejected {
+            status: 400,
+            code: Some(code),
+            ..
+        } if matches!(code.as_str(), "invalid_request" | "bad_request")
+    )
 }
 
 /// Ask the chat's bridge for a current profile-photo URL.
@@ -11821,21 +12969,53 @@ async fn resolve_sender_avatar(
 /// WhatsApp exposes the legacy `/sessions/:userId/...` route; Meta account
 /// bridges mount `/accounts/:accountId/...`, including Instagram's private-API
 /// sessions whose in-memory thread users carry fresh, unexpired CDN URLs.
+/// A bridge `400 invalid_request` for a stale/unparseable stored id is an
+/// authoritative "no usable photo", not a 400/502 for the avatar route.
 async fn bridge_profile_picture(
-    state: &Arc<AppState>,
+    state: &AppState,
+    storage: &UserStorage,
     user_id: Uuid,
     chat: &Chat,
     remote_id: &str,
-) -> Result<Option<String>, crate::bridge::BridgeError> {
-    match (chat.source, chat.account_id) {
-        (Source::Whatsapp, _) => state.bridge.profile_picture(user_id, remote_id).await,
+) -> Result<ProfilePictureLookup, crate::bridge::BridgeError> {
+    let response = match (chat.source, chat.account_id) {
+        (Source::Whatsapp, _) => {
+            let mut lookup = whatsapp_bridge_remote_id(remote_id);
+            if let Ok(Some(canonical)) = storage.canonical_remote_id(&lookup, chat.account_id).await
+            {
+                lookup = canonical;
+            }
+            state.bridge.profile_picture(user_id, &lookup).await
+        }
         (Source::Instagram, Some(account_id)) => {
             state
                 .bridge_for(chat.source)
                 .profile_picture_account(account_id, remote_id)
                 .await
         }
-        _ => Ok(None),
+        // Other sources (Facebook Graph, Telegram, Discord, Slack, Matrix,
+        // ...) carry photo URLs in chat events; there is no live profile-
+        // picture lookup here, so stored URLs/cache must keep working.
+        _ => return Ok(ProfilePictureLookup::Unsupported),
+    };
+    match response {
+        Ok(Some(url)) => {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                Ok(ProfilePictureLookup::NoPhoto)
+            } else {
+                Ok(ProfilePictureLookup::Url(trimmed.to_owned()))
+            }
+        }
+        Ok(None) => Ok(ProfilePictureLookup::NoPhoto),
+        Err(error) if bridge_profile_picture_rejected_invalid_id(&error) => {
+            tracing::debug!(
+                remote_id,
+                "bridge rejected profile picture id; treating as no photo"
+            );
+            Ok(ProfilePictureLookup::NoPhoto)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -12784,8 +13964,10 @@ struct ChatEvent {
     /// Stored as an alias so late LID traffic lands in the same chat.
     #[serde(default)]
     lid_remote_id: Option<String>,
-    #[serde(default)]
-    avatar_url: Option<String>,
+    /// Tri-state photo field: absent means "no update", `null` is an explicit
+    /// removal, and a string is the new URL.
+    #[serde(default, deserialize_with = "optional_avatar_url_stated")]
+    avatar_url: Option<Option<String>>,
     /// WhatsApp syncs its pinned chats; mirror that so the inbox can show the
     /// same conversations on top without pinning them again in ppipac.
     #[serde(default)]
@@ -12824,6 +14006,22 @@ where
         Value::String(text) => Ok(Some(Some(text))),
         other => Err(serde::de::Error::custom(format_args!(
             "expected an RFC 3339 timestamp or null, got {other}"
+        ))),
+    }
+}
+
+/// Same absent/null/string tri-state as [`optional_stated`], with an error
+/// message that names the chat photo field instead of a timestamp.
+fn optional_avatar_url_stated<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null => Ok(Some(None)),
+        Value::String(text) => Ok(Some(Some(text))),
+        other => Err(serde::de::Error::custom(format_args!(
+            "expected a chat photo URL string or null, got {other}"
         ))),
     }
 }
@@ -13103,13 +14301,17 @@ async fn upsert_chat_event(
         Some(canonical) => canonical,
         None => event.remote_id.clone(),
     };
+    // Avatar URL updates are intentionally NOT part of the unconditional
+    // upsert. They are applied afterwards with compare-and-swap under the
+    // per-chat avatar gate so a stale event/history snapshot or an in-flight
+    // resolver can never clobber a newer URL (see apply_chat_avatar_event_change).
     let mut chat = storage
         .upsert_chat(NewChat {
             id: None,
             remote_id: Some(remote_id),
             title: event.title.clone(),
             kind: event.kind,
-            avatar_url: event.avatar_url.clone(),
+            avatar_url: None,
             source: context.source,
             account_id: context.account_id,
         })
@@ -13155,6 +14357,139 @@ async fn upsert_chat_event(
             if let Some(canonical) = storage.get_chat(canonical_id).await? {
                 chat = canonical;
             }
+        }
+    }
+    Ok(chat)
+}
+
+fn chat_event_avatar_url_update(event: &ChatEvent) -> Option<Option<&str>> {
+    match &event.avatar_url {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(url)) => {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(trimmed))
+            }
+        }
+    }
+}
+
+fn chat_event_explicit_avatar_removal(event: &ChatEvent) -> bool {
+    matches!(chat_event_avatar_url_update(event), Some(None))
+}
+
+fn chat_event_tracks_group_avatar(event: &ChatEvent, _context: EventContext) -> bool {
+    // Generic chat/message sources (Facebook, Telegram, Discord, Slack,
+    // Matrix, ...) deliver avatar URLs on chat events too. Only the prewarm
+    // step is group/source specific; persistence and invalidation are generic.
+    event.avatar_url.is_some()
+}
+
+/// Apply a chat/message/history event's tri-state avatar URL update safely,
+/// then invalidate the cached bytes (and prewarm IG/WA group composites) when
+/// the URL actually changed or an explicit removal arrived. Everything runs
+/// under the per-chat avatar gate: live events read baseline under the gate
+/// and retry their CAS so concurrent live updates both land (last one wins),
+/// while stale historical snapshots cannot replace a different existing URL
+/// or resurrect an explicitly removed photo via a durable tombstone. The chat
+/// row is reloaded after prewarm so callers broadcast the refreshed row.
+#[allow(clippy::too_many_arguments)]
+async fn apply_chat_avatar_event_change(
+    state: &AppState,
+    storage: &UserStorage,
+    user: &User,
+    mut chat: Chat,
+    tracks_avatar: bool,
+    historical: bool,
+    explicit_avatar_removal: bool,
+    avatar_url_update: Option<Option<&str>>,
+) -> Result<Chat, AppError> {
+    if !tracks_avatar || chat.left_at.is_some() {
+        return Ok(chat);
+    }
+    let Some(desired) = avatar_url_update else {
+        return Ok(chat);
+    };
+    #[cfg(test)]
+    avatar_apply_test_hook::before(chat.id, desired).await;
+    let gate = chat_avatar_gate(chat.id);
+    let mut need_prewarm = false;
+    {
+        let _guard = gate.lock.lock().await;
+        let Some(current) = storage.get_chat(chat.id).await? else {
+            return Ok(chat);
+        };
+        let mut current_url = current.avatar_url.clone();
+        let removed_tombstone = storage.chat_avatar_marked_removed(chat.id);
+        // A history snapshot may be minutes old: never let it replace a
+        // different existing URL, clear a live photo, or resurrect a photo
+        // that a live event explicitly removed.
+        let skip_historical = historical
+            && (current_url
+                .as_deref()
+                .is_some_and(|current| Some(current) != desired)
+                || (desired.is_some() && removed_tombstone)
+                || (desired.is_none() && current_url.is_none()));
+        let mut cache_dirty = false;
+        if !skip_historical {
+            if historical {
+                if current_url.as_deref() != desired
+                    && storage
+                        .set_chat_avatar_url_if(chat.id, current_url.as_deref(), desired)
+                        .await?
+                {
+                    cache_dirty = true;
+                }
+            } else {
+                // Live events read their baseline under the gate and apply to
+                // the current value, retrying if an external writer won a CAS
+                // race. Two overlapping live events therefore both land in
+                // gate order instead of the later one being dropped.
+                for _ in 0..4 {
+                    if current_url.as_deref() == desired {
+                        if explicit_avatar_removal {
+                            cache_dirty = true;
+                        }
+                        break;
+                    }
+                    if storage
+                        .set_chat_avatar_url_if(chat.id, current_url.as_deref(), desired)
+                        .await?
+                    {
+                        current_url = desired.map(str::to_owned);
+                        cache_dirty = true;
+                        break;
+                    }
+                    let Some(latest) = storage.get_chat(chat.id).await? else {
+                        return Ok(chat);
+                    };
+                    current_url = latest.avatar_url;
+                }
+                if desired.is_none() && current_url.is_none() {
+                    storage.mark_chat_avatar_removed(chat.id);
+                } else if desired.is_some() && current_url.as_deref() == desired {
+                    storage.clear_chat_avatar_removed(chat.id);
+                }
+            }
+            if cache_dirty {
+                gate.epoch.fetch_add(1, AtomicOrdering::SeqCst);
+                storage.delete_chat_avatar(chat.id);
+                need_prewarm = is_composite_group_chat(&current);
+            }
+        }
+    }
+    #[cfg(test)]
+    avatar_apply_test_hook::after(chat.id, desired).await;
+    if let Some(refreshed) = storage.get_chat(chat.id).await? {
+        chat = refreshed;
+    }
+    if need_prewarm {
+        prewarm_group_avatar(state, user, storage, &chat).await;
+        if let Some(refreshed) = storage.get_chat(chat.id).await? {
+            chat = refreshed;
         }
     }
     Ok(chat)
@@ -13483,6 +14818,10 @@ async fn bridge_events(
         }
         "chat" => {
             let data = parse_event_data::<ChatEvent>(envelope.data, "chat")?;
+            let explicit_avatar_removal = chat_event_explicit_avatar_removal(&data);
+            let tracks_group_avatar = chat_event_tracks_group_avatar(&data, context);
+            let avatar_url_update = chat_event_avatar_url_update(&data);
+            let historical = data.historical;
             let mut chat = upsert_chat_event(&state, &storage, user_id, &data, context).await?;
             // Reading elsewhere clears the badge here, but only a zero is
             // trusted: a positive count is the phone's own counter (ppipac
@@ -13494,6 +14833,20 @@ async fn bridge_events(
                     .mark_read_if_unread(chat.id, i64::from(chat.unread_count))
                     .await?;
             }
+            // A changed/removed group photo invalidates the cached bytes
+            // (including a composite built from the old state) under the
+            // avatar lock, then warms the new state before the next push.
+            chat = apply_chat_avatar_event_change(
+                &state,
+                &storage,
+                &user,
+                chat,
+                tracks_group_avatar,
+                historical,
+                explicit_avatar_removal,
+                avatar_url_update,
+            )
+            .await?;
             // A left group is tombstoned: a reconnect snapshot or stale sync
             // must not re-insert it into any client's inbox.
             if chat.left_at.is_none() {
@@ -13572,7 +14925,7 @@ async fn bridge_events(
         }
         "group" => {
             let data = parse_event_data::<GroupEvent>(envelope.data, "group")?;
-            if let Some(chat) = find_chat_scoped(&storage, &data.remote_id, context).await? {
+            if let Some(mut chat) = find_chat_scoped(&storage, &data.remote_id, context).await? {
                 let participants: Vec<ChatParticipant> = data
                     .participants
                     .into_iter()
@@ -13614,11 +14967,21 @@ async fn bridge_events(
                 }
                 // Send the list as it is now, not the delta the bridge named.
                 let current = storage.list_chat_participants(chat.id).await?;
-                if current != previous && chat.source == Source::Instagram {
+                let full_metadata = data.action.is_none();
+                let membership_changed = current != previous;
+                let tracks_group_avatar = chat.kind == ChatKind::Group
+                    && matches!(chat.source, Source::Instagram | Source::Whatsapp);
+                if tracks_group_avatar && membership_changed {
                     // A composite group avatar is built from members; drop the
-                    // cached photo and miss marker so the next request rebuilds it.
-                    storage.delete_chat_avatar(chat.id);
+                    // cached bytes/marker under the avatar lock so an in-flight
+                    // build cannot re-populate the old collage. The stored photo
+                    // URL is preserved for both Instagram and WhatsApp until the
+                    // bridge explicitly reports no photo or a replacement.
+                    invalidate_group_avatar(&storage, chat.id, None).await?;
                 }
+                // Tell clients about the membership change immediately; the
+                // slower avatar prewarm below may still finish before the
+                // event ACK but must not delay the conversation list update.
                 state.ws.broadcast(
                     user_id,
                     json!({
@@ -13626,13 +14989,45 @@ async fn bridge_events(
                         "data": { "chat_id": chat.id, "participants": current }
                     }),
                 );
+                if tracks_group_avatar && (membership_changed || full_metadata) {
+                    // Membership changes rebuild the composite; a full metadata
+                    // wave only warms when nothing is cached yet (prewarm skips
+                    // cached bytes and fresh misses), so reconnect bursts do not
+                    // keep deleting valid fallback cache.
+                    let before_avatar = chat.avatar_url.clone();
+                    let prewarm_chat = storage
+                        .get_chat(chat.id)
+                        .await?
+                        .unwrap_or_else(|| chat.clone());
+                    prewarm_group_avatar(&state, &user, &storage, &prewarm_chat).await;
+                    if let Some(refreshed) = storage.get_chat(chat.id).await? {
+                        chat = refreshed;
+                    }
+                    if chat.avatar_url != before_avatar {
+                        broadcast_chat(&state, &storage, user_id, chat).await?;
+                    }
+                }
             }
         }
         "history" => {
             let data = parse_event_data::<HistoryEvent>(envelope.data, "history")?;
             for chat_event in &data.chats {
+                let explicit_avatar_removal = chat_event_explicit_avatar_removal(chat_event);
+                let tracks_group_avatar = chat_event_tracks_group_avatar(chat_event, context);
+                let avatar_url_update = chat_event_avatar_url_update(chat_event);
                 let chat =
                     upsert_chat_event(&state, &storage, user_id, chat_event, context).await?;
+                let chat = apply_chat_avatar_event_change(
+                    &state,
+                    &storage,
+                    &user,
+                    chat,
+                    tracks_group_avatar,
+                    chat_event.historical,
+                    explicit_avatar_removal,
+                    avatar_url_update,
+                )
+                .await?;
                 broadcast_chat(&state, &storage, user_id, chat).await?;
             }
             upsert_contacts_event(&state, &storage, user_id, data.contacts, context).await?;
@@ -13755,11 +15150,47 @@ async fn handle_bridge_message(
     notify: bool,
 ) -> Result<(), AppError> {
     let user_id = user.id;
-    let chat = upsert_chat_event(state, storage, user_id, &event.chat, context).await?;
+    let explicit_avatar_removal = chat_event_explicit_avatar_removal(&event.chat);
+    let tracks_group_avatar = chat_event_tracks_group_avatar(&event.chat, context);
+    let avatar_url_update = chat_event_avatar_url_update(&event.chat);
+    let historical = event.chat.historical;
+    let mut chat = upsert_chat_event(state, storage, user_id, &event.chat, context).await?;
     // A left group is tombstoned: backlog/replay events must neither store new
     // messages nor wake clients, or a reconnect would resurrect the chat.
     if chat.left_at.is_some() {
         return Ok(());
+    }
+    chat = apply_chat_avatar_event_change(
+        state,
+        storage,
+        user,
+        chat,
+        tracks_group_avatar,
+        historical,
+        explicit_avatar_removal,
+        avatar_url_update,
+    )
+    .await?;
+
+    // A live message carrying a sender photo URL supersedes an earlier
+    // explicit removal for that sender; historical/replayed messages must not.
+    if !event.message.historical {
+        if let Some(sender_id) = event.message.sender_remote_id.as_deref() {
+            let has_sender_photo = event
+                .message
+                .sender_avatar
+                .as_deref()
+                .is_some_and(|url| !url.trim().is_empty());
+            if has_sender_photo && sender_avatar_is_removed(storage, &chat, sender_id).await? {
+                let equivalents =
+                    sender_avatar_equivalent_ids(state, user.id, storage, &chat, sender_id).await?;
+                for id in &equivalents {
+                    storage.clear_sender_avatar_removed(id);
+                    storage.clear_sender_avatar_missing(id);
+                    storage.delete_sender_avatar(id);
+                }
+            }
+        }
     }
 
     let event_client_id = event
@@ -14096,6 +15527,9 @@ async fn handle_bridge_message(
         let notify_call = message.kind != MessageKind::Call
             || call_message_should_notify(message.raw_metadata.as_ref());
         if notify_call {
+            if chat.kind == ChatKind::Group {
+                prewarm_group_avatar(state, user, storage, &chat).await;
+            }
             let sender_name = message
                 .raw_metadata
                 .as_ref()
@@ -15083,6 +16517,9 @@ async fn handle_call_event(
     let chat = load_chat(storage, chat.id).await?;
     broadcast_chat(state, storage, user.id, chat.clone()).await?;
     if notify {
+        if chat.kind == ChatKind::Group {
+            prewarm_group_avatar(state, user, storage, &chat).await;
+        }
         notify_incoming(state, user, chat.id, &message, &chat.title, None).await;
     }
     Ok(())
@@ -26513,6 +27950,68 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn stale_resized_avatar_variant_does_not_resurrect_previous_base() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "avatarstalevariant").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Avatar").await;
+        let make_png = |rgb: [u8; 3]| {
+            use image::ImageEncoder as _;
+            let image = image::RgbImage::from_pixel(600, 600, image::Rgb(rgb));
+            let mut bytes = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut bytes)
+                .write_image(image.as_raw(), 600, 600, image::ExtendedColorType::Rgb8)
+                .expect("png encode");
+            bytes
+        };
+        let old_base = make_png([200, 40, 60]);
+        let new_base = make_png([40, 200, 80]);
+        storage.store_avatar(chat.id, &old_base).expect("old base");
+
+        let (status, _headers, old_variant) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?s=64", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let decoded_old = image::load_from_memory(&old_variant).expect("old variant image");
+        assert_eq!(decoded_old.to_rgb8().get_pixel(32, 32).0, [200, 40, 60]);
+
+        // Replacing the base drops cached variants; simulate an in-flight old
+        // resize landing right after the new base was stored.
+        storage.store_avatar(chat.id, &new_base).expect("new base");
+        storage
+            .store_avatar_variant(chat.id, 64, &old_variant, &avatar_version(&old_base))
+            .expect("stale variant write");
+
+        let (status, _headers, served) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?s=64", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(served, old_variant, "stale variant must not be served");
+        let decoded =
+            image::load_from_memory(&served).expect("served variant must be a valid image");
+        assert_eq!(decoded.to_rgb8().get_pixel(32, 32).0, [40, 200, 80]);
+        let variant_path = UserPaths::new(&server.state.config.data_dir, "avatarstalevariant")
+            .expect("paths")
+            .avatar_variant_file(&chat.id.to_string(), 64)
+            .expect("variant path");
+        let stored = std::fs::read(&variant_path).expect("variant file");
+        let header = stored
+            .split(|byte| *byte == b'\n')
+            .next()
+            .expect("variant header");
+        assert_eq!(
+            std::str::from_utf8(header).expect("utf8 header"),
+            format!("v1:{}", avatar_version(&new_base))
+        );
     }
 
     #[tokio::test]
@@ -45247,23 +46746,35 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let before = requested.lock().expect("lock").len();
-        let (status, _, refreshed) = server
+        // The event invalidates and prewarms the rebuilt composite before it
+        // returns, so only the new member needed a bridge lookup.
+        let after_event = requested.lock().expect("lock").len();
+        assert!(after_event > count_after_first);
+        {
+            let seen = requested.lock().expect("lock");
+            let new_calls: Vec<&String> = seen[count_after_first..].iter().collect();
+            assert!(new_calls.iter().any(|id| *id == "9"), "{new_calls:?}");
+            assert!(
+                !new_calls.iter().any(|id| *id == "7" || *id == "8"),
+                "{new_calls:?}"
+            );
+        }
+        let refreshed = storage
+            .cached_avatar(chat.id)
+            .expect("membership event prewarms the composite");
+        assert!(refreshed.starts_with(&[0xFF, 0xD8]));
+        let (status, _, served) = server
             .raw(get_request(
                 &format!("/api/v1/chats/{}/avatar", chat.id),
                 &token,
             ))
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(refreshed.starts_with(&[0xFF, 0xD8]));
-        let after = requested.lock().expect("lock").len();
-        assert!(after > before, "{before} -> {after}");
-        let seen = requested.lock().expect("lock");
-        let new_calls: Vec<&String> = seen[before..].iter().collect();
-        assert!(new_calls.iter().any(|id| *id == "9"), "{new_calls:?}");
-        assert!(
-            !new_calls.iter().any(|id| *id == "7" || *id == "8"),
-            "{new_calls:?}"
+        assert_eq!(served, refreshed);
+        assert_eq!(
+            requested.lock().expect("lock").len(),
+            after_event,
+            "prewarmed composite must be served from cache"
         );
     }
 
@@ -46383,6 +47894,3087 @@ mod tests {
             .set_modified(old)
             .expect("backdate");
         assert!(!fstorage.avatar_known_missing(fchat.id));
+    }
+
+    fn whatsapp_group_participant(id: &str, name: &str) -> ChatParticipant {
+        ChatParticipant {
+            id: id.to_owned(),
+            name: Some(name.to_owned()),
+            phone_number: None,
+            admin: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_avatar_is_a_cached_composite_excluding_self_and_skipping_failed_members(
+    ) {
+        let cdn_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cdn_hits_route = Arc::clone(&cdn_hits);
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| {
+                let cdn_hits = Arc::clone(&cdn_hits_route);
+                async move {
+                    cdn_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                    (
+                        [(CONTENT_TYPE, "image/png")],
+                        colored_png([shade, 110, 210]),
+                    )
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    if remote_id == "1006@s.whatsapp.net" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow down"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    let url = if matches!(
+                        remote_id.as_str(),
+                        "1001@s.whatsapp.net"
+                            | "1002@s.whatsapp.net"
+                            | "1003@s.whatsapp.net"
+                            | "1004@s.whatsapp.net"
+                    ) {
+                        Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wagroupavatar").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+420777111222"),
+                None,
+                crate::models::now_ms(),
+            )
+            .await
+            .expect("whatsapp status");
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "555@lid",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("120363-wa-composite@g.us".to_owned()),
+                title: "Family".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("420777111222@s.whatsapp.net", "Me phone"),
+                    whatsapp_group_participant("555@lid", "Me lid"),
+                    whatsapp_group_participant("1006@s.whatsapp.net", "Rate limited"),
+                    whatsapp_group_participant("1001@s.whatsapp.net", "Friend"),
+                ],
+            )
+            .await
+            .expect("participants");
+        // Recent incoming senders fill the remaining slots; the outgoing copy
+        // and the self sender must never become collage cells.
+        seed_group_message(
+            &storage,
+            chat.id,
+            "wa-comp-msg-1",
+            Some("1002@s.whatsapp.net"),
+            Some("Recent A"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        seed_group_message(
+            &storage,
+            chat.id,
+            "wa-comp-msg-2",
+            Some("1003@s.whatsapp.net"),
+            Some("Recent B"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        seed_group_message(
+            &storage,
+            chat.id,
+            "wa-comp-msg-3",
+            Some("1004@s.whatsapp.net"),
+            Some("Recent C"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        seed_group_message(
+            &storage,
+            chat.id,
+            "wa-comp-msg-self",
+            Some("420777111222@s.whatsapp.net"),
+            Some("Me"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        seed_group_message(
+            &storage,
+            chat.id,
+            "wa-comp-msg-out",
+            Some("420777111222@s.whatsapp.net"),
+            Some("Me"),
+            Direction::Outgoing,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let decoded = image::load_from_memory(&bytes).expect("jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+        {
+            let seen = requested.lock().expect("lock");
+            for member in [
+                "1001@s.whatsapp.net",
+                "1002@s.whatsapp.net",
+                "1003@s.whatsapp.net",
+                "1004@s.whatsapp.net",
+            ] {
+                assert!(seen.iter().any(|id| id == member), "{member}: {seen:?}");
+            }
+            assert!(
+                seen.iter().any(|id| id == "1006@s.whatsapp.net"),
+                "the rate-limited member was attempted: {seen:?}"
+            );
+            assert!(
+                !seen.iter().any(|id| id.contains("420777111222")
+                    || id == "555@lid"
+                    || id == "+420777111222"),
+                "self must be excluded: {seen:?}"
+            );
+        }
+        let cached = storage.cached_avatar(chat.id).expect("cached composite");
+        assert_eq!(cached, bytes);
+        assert!(!storage.avatar_known_missing(chat.id));
+        let url = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("notification avatar url");
+        assert!(
+            url.ends_with(&format!("?v={}", avatar_version(&bytes))),
+            "{url}"
+        );
+        assert!(!url.ends_with("?v=0"), "{url}");
+
+        // Repeated resolution reuses the week cache without touching the
+        // bridge or the CDN.
+        let calls = requested.lock().expect("lock").len();
+        let cdn_before = cdn_hits.load(std::sync::atomic::Ordering::SeqCst);
+        let (status, _headers, again) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again, bytes);
+        assert_eq!(requested.lock().expect("lock").len(), calls);
+        assert_eq!(
+            cdn_hits.load(std::sync::atomic::Ordering::SeqCst),
+            cdn_before,
+            "cached composite must not download member photos again"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_avatar_prefers_group_photo_and_falls_back_to_composite() {
+        let group_photo = colored_png([240, 190, 40]);
+        let group_photo_cdn = group_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/group.png",
+                get(move || {
+                    let group_photo_cdn = group_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], group_photo_cdn) }
+                }),
+            )
+            .route(
+                "/member/{id}",
+                get(move |Path(id): Path<String>| async move {
+                    let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                    ([(CONTENT_TYPE, "image/png")], colored_png([shade, 90, 180]))
+                }),
+            )
+            .route("/broken", get(|| async { StatusCode::BAD_GATEWAY }));
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    if remote_id == "wa-group-429@g.us" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow down"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    if remote_id == "wa-group-502@g.us" {
+                        return (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({"error": {
+                                "code": "bridge_unavailable",
+                                "message": "offline"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    let url = match remote_id.as_str() {
+                        "wa-group-photo@g.us" => Some(format!("http://{cdn_addr}/group.png")),
+                        "wa-group-broken@g.us" => Some(format!("http://{cdn_addr}/broken")),
+                        "2001@s.whatsapp.net"
+                        | "2002@s.whatsapp.net"
+                        | "2003@s.whatsapp.net"
+                        | "2004@s.whatsapp.net" => {
+                            Some(format!("http://{cdn_addr}/member/{remote_id}"))
+                        }
+                        _ => None,
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wagroupphoto").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999888777@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let photo_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-photo@g.us".to_owned()),
+                title: "Photo".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("photo chat");
+        let null_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-null@g.us".to_owned()),
+                title: "Null".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("null chat");
+        let broken_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-broken@g.us".to_owned()),
+                title: "Broken".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("broken chat");
+        let stale_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-stale@g.us".to_owned()),
+                title: "Stale".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: Some(format!("http://{cdn_addr}/group.png")),
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("stale chat");
+        let rate_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-429@g.us".to_owned()),
+                title: "Rate".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("rate chat");
+        let unavailable_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-502@g.us".to_owned()),
+                title: "Unavailable".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("unavailable chat");
+        for chat in [
+            &photo_chat,
+            &null_chat,
+            &stale_chat,
+            &rate_chat,
+            &unavailable_chat,
+        ] {
+            storage
+                .replace_chat_participants(
+                    chat.id,
+                    &[
+                        whatsapp_group_participant("2001@s.whatsapp.net", "A"),
+                        whatsapp_group_participant("2002@s.whatsapp.net", "B"),
+                    ],
+                )
+                .await
+                .expect("participants");
+        }
+        storage
+            .replace_chat_participants(
+                broken_chat.id,
+                &[
+                    whatsapp_group_participant("2003@s.whatsapp.net", "C"),
+                    whatsapp_group_participant("2004@s.whatsapp.net", "D"),
+                ],
+            )
+            .await
+            .expect("participants");
+
+        // A real bridge group photo wins and skips member lookups.
+        requested.lock().expect("lock").clear();
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", photo_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(bytes, group_photo);
+        {
+            let seen = requested.lock().expect("lock");
+            assert!(
+                seen.iter().any(|id| id == "wa-group-photo@g.us"),
+                "{seen:?}"
+            );
+            assert!(
+                !seen
+                    .iter()
+                    .any(|id| id == "2001@s.whatsapp.net" || id == "2002@s.whatsapp.net"),
+                "group photo must not build a composite: {seen:?}"
+            );
+        }
+
+        // Explicit null from the bridge falls back to the member collage.
+        requested.lock().expect("lock").clear();
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", null_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let decoded = image::load_from_memory(&bytes).expect("jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+        {
+            let seen = requested.lock().expect("lock");
+            assert!(seen.iter().any(|id| id == "wa-group-null@g.us"), "{seen:?}");
+            assert!(
+                seen.iter().any(|id| id == "2001@s.whatsapp.net"),
+                "{seen:?}"
+            );
+        }
+        assert!(!storage.avatar_known_missing(null_chat.id));
+
+        // A group-photo URL that fails to download also falls back to the
+        // composite instead of caching an explicit no-avatar marker.
+        requested.lock().expect("lock").clear();
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", broken_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        assert!(!storage.avatar_known_missing(broken_chat.id));
+        let seen = requested.lock().expect("lock");
+        assert!(
+            seen.iter().any(|id| id == "wa-group-broken@g.us"),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|id| id == "2003@s.whatsapp.net"),
+            "{seen:?}"
+        );
+        drop(seen);
+
+        // The bridge's explicit "no photo" for a WhatsApp group ignores a
+        // stale stored photo URL (which could still download) and rebuilds the
+        // composite, clearing the stored URL.
+        requested.lock().expect("lock").clear();
+        let (status, _headers, stale_bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", stale_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(stale_bytes, group_photo, "stale stored URL must not win");
+        assert!(stale_bytes.starts_with(&[0xFF, 0xD8]));
+        assert!(
+            storage
+                .get_chat(stale_chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .is_none(),
+            "stale stored group photo URL must be cleared"
+        );
+        {
+            let seen = requested.lock().expect("lock");
+            assert!(
+                seen.iter().any(|id| id == "wa-group-stale@g.us"),
+                "{seen:?}"
+            );
+        }
+
+        // Bridge 429/502 on the group-photo lookup is transient and still
+        // falls back to the member collage instead of hiding the group photo.
+        for (chat, group_id) in [
+            (&rate_chat, "wa-group-429@g.us"),
+            (&unavailable_chat, "wa-group-502@g.us"),
+        ] {
+            requested.lock().expect("lock").clear();
+            let (status, headers, bytes) = server
+                .raw(get_request(
+                    &format!("/api/v1/chats/{}/avatar", chat.id),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{group_id}");
+            assert_eq!(
+                headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+                Some("image/jpeg"),
+                "{group_id}"
+            );
+            assert!(bytes.starts_with(&[0xFF, 0xD8]));
+            assert!(!storage.avatar_known_missing(chat.id));
+            let seen = requested.lock().expect("lock");
+            assert!(seen.iter().any(|id| id == group_id), "{seen:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_profile_picture_errors_mark_short_misses_and_explicit_null_caches_no_avatar()
+    {
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    match remote_id.as_str() {
+                        "rate-direct@s.whatsapp.net"
+                        | "rate-sender"
+                        | "wa-group-zero@g.us"
+                        | "3001@s.whatsapp.net" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow down"
+                            }})),
+                        )
+                            .into_response(),
+                        "unavailable-direct@s.whatsapp.net" => (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({"error": {
+                                "code": "bridge_unavailable",
+                                "message": "offline"
+                            }})),
+                        )
+                            .into_response(),
+                        _ => Json(json!({"remote_id": remote_id, "url": null})).into_response(),
+                    }
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "watransient").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let direct_chat = |remote: &str| {
+            let storage = &storage;
+            let remote = remote.to_owned();
+            async move {
+                storage
+                    .upsert_chat(NewChat {
+                        id: None,
+                        remote_id: Some(remote),
+                        title: "Direct".to_owned(),
+                        kind: ChatKind::Direct,
+                        avatar_url: None,
+                        source: Source::Whatsapp,
+                        account_id: None,
+                    })
+                    .await
+                    .expect("direct chat")
+            }
+        };
+
+        // 429 and 502 are transient: short marker, never the 30-minute one.
+        for (remote, label) in [
+            ("rate-direct@s.whatsapp.net", "rate limited"),
+            ("unavailable-direct@s.whatsapp.net", "bridge unavailable"),
+        ] {
+            let chat = direct_chat(remote).await;
+            let (status, _, _) = server
+                .raw(get_request(
+                    &format!("/api/v1/chats/{}/avatar", chat.id),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{label}");
+            let marker = paths
+                .avatar_missing_file(&chat.id.to_string())
+                .expect("marker path");
+            assert_eq!(
+                std::fs::read_to_string(&marker).expect("marker"),
+                "transient",
+                "{label} must not become no_avatar"
+            );
+            assert!(storage.avatar_known_missing(chat.id));
+        }
+
+        // An explicit 200 null answer is a real no-avatar and uses the long TTL.
+        let no_avatar_chat = direct_chat("no-avatar-direct@s.whatsapp.net").await;
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", no_avatar_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let marker = paths
+            .avatar_missing_file(&no_avatar_chat.id.to_string())
+            .expect("marker path");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "no_avatar"
+        );
+        let older_than_transient = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(
+                crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 30,
+            );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .expect("open marker")
+            .set_modified(older_than_transient)
+            .expect("backdate");
+        assert!(
+            storage.avatar_known_missing(no_avatar_chat.id),
+            "explicit no_avatar must outlive the transient window"
+        );
+
+        // Sender avatar transient errors use the short marker too.
+        let sender = "rate-sender";
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!(
+                    "/api/v1/chats/{}/senders/{sender}/avatar",
+                    no_avatar_chat.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let sender_marker = paths
+            .sender_avatar_missing_file(sender)
+            .expect("sender marker path");
+        assert_eq!(
+            std::fs::read_to_string(&sender_marker).expect("sender marker"),
+            "transient"
+        );
+
+        // A WhatsApp group whose bridge photo lookup errors and whose members
+        // all error has zero usable photos: short transient miss, not no_avatar.
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420000000000@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let empty_group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-zero@g.us".to_owned()),
+                title: "Empty".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                empty_group.id,
+                &[whatsapp_group_participant(
+                    "3001@s.whatsapp.net",
+                    "No photo",
+                )],
+            )
+            .await
+            .expect("participants");
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", empty_group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let marker = paths
+            .avatar_missing_file(&empty_group.id.to_string())
+            .expect("marker path");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "transient"
+        );
+        let old = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(
+                crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5,
+            );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .expect("open marker")
+            .set_modified(old)
+            .expect("backdate");
+        assert!(!storage.avatar_known_missing(empty_group.id));
+
+        // Explicit null on an empty group also resolves as a transient
+        // composite miss, never the long explicit no-avatar window.
+        let null_group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-group-null-empty@g.us".to_owned()),
+                title: "Null empty".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("group");
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", null_group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let marker = paths
+            .avatar_missing_file(&null_group.id.to_string())
+            .expect("marker path");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "transient"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_membership_event_invalidates_and_prewarms_composite_with_new_version() {
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| async move {
+                let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                ([(CONTENT_TYPE, "image/png")], colored_png([shade, 150, 80]))
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url = if matches!(
+                        remote_id.as_str(),
+                        "4001@s.whatsapp.net" | "4002@s.whatsapp.net" | "4003@s.whatsapp.net"
+                    ) {
+                        Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wagroupevent").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420111222333@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_remote = "wa-group-members@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(chat_remote.to_owned()),
+                title: "Members".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let base_participants = [
+            whatsapp_group_participant("420111222333@s.whatsapp.net", "Me"),
+            whatsapp_group_participant("4001@s.whatsapp.net", "A"),
+            whatsapp_group_participant("4002@s.whatsapp.net", "B"),
+        ];
+        storage
+            .replace_chat_participants(chat.id, &base_participants)
+            .await
+            .expect("participants");
+        let (status, _, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let old_url = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("url");
+        assert!(
+            old_url.ends_with(&format!("?v={}", avatar_version(&bytes))),
+            "{old_url}"
+        );
+
+        let calls_before = requested.lock().expect("lock").len();
+        // A stale transient marker must be cleared by the membership change.
+        storage.mark_avatar_missing(chat.id, AvatarMissKind::Transient);
+        assert!(storage.avatar_known_missing(chat.id));
+        let bridge_token = server.state.config.bridge_token.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-group-members-1",
+                json!({
+                    "remote_id": chat_remote,
+                    "participants": [
+                        {"remote_id": "420111222333@s.whatsapp.net", "name": "Me"},
+                        {"remote_id": "4001@s.whatsapp.net", "name": "A"},
+                        {"remote_id": "4002@s.whatsapp.net", "name": "B"},
+                        {"remote_id": "4003@s.whatsapp.net", "name": "C"},
+                    ]
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Prewarm happened during the event: the cache is already fresh and
+        // only the newly added member needed a bridge lookup.
+        let refreshed = storage.cached_avatar(chat.id).expect("prewarmed composite");
+        assert!(refreshed.starts_with(&[0xFF, 0xD8]));
+        assert_ne!(refreshed, bytes, "new member must change the collage");
+        assert!(
+            !storage.avatar_known_missing(chat.id),
+            "membership invalidation must clear the old transient marker"
+        );
+        {
+            let seen = requested.lock().expect("lock");
+            let new_calls = &seen[calls_before..];
+            assert!(
+                new_calls.iter().any(|id| id == "4003@s.whatsapp.net"),
+                "{new_calls:?}"
+            );
+            assert!(
+                !new_calls
+                    .iter()
+                    .any(|id| id == "4001@s.whatsapp.net" || id == "4002@s.whatsapp.net"),
+                "cached member photos must be reused: {new_calls:?}"
+            );
+        }
+        let after_event_calls = requested.lock().expect("lock").len();
+        let (status, _, served) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(served, refreshed);
+        assert_eq!(requested.lock().expect("lock").len(), after_event_calls);
+
+        let new_url = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("url");
+        assert_ne!(new_url, old_url, "avatar version must change after rebuild");
+        assert!(
+            new_url.ends_with(&format!("?v={}", avatar_version(&refreshed))),
+            "{new_url}"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_message_ingest_prewarms_avatar_before_notify_and_non_groups_do_not() {
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| async move {
+                let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                ([(CONTENT_TYPE, "image/png")], colored_png([shade, 70, 170]))
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url = if matches!(
+                        remote_id.as_str(),
+                        "5001@s.whatsapp.net"
+                            | "5002@s.whatsapp.net"
+                            | "direct-peer@s.whatsapp.net"
+                    ) {
+                        Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "waingestwarm").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420222333444@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let group_remote = "wa-group-ingest@g.us";
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(group_remote.to_owned()),
+                title: "Ingest".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[
+                    whatsapp_group_participant("420222333444@s.whatsapp.net", "Me"),
+                    whatsapp_group_participant("5001@s.whatsapp.net", "A"),
+                    whatsapp_group_participant("5002@s.whatsapp.net", "B"),
+                ],
+            )
+            .await
+            .expect("participants");
+        assert!(storage.cached_avatar(group.id).is_none());
+
+        let bridge_token = server.state.config.bridge_token.clone();
+        let timestamp = recent_timestamp();
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-group-ingest-1",
+                json!({
+                    "chat": {"remote_id": group_remote, "title": "Ingest", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-group-ingest-msg-1",
+                        "sender_remote_id": "5001@s.whatsapp.net",
+                        "sender_name": "A",
+                        "timestamp": timestamp,
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hello",
+                        "view_once": false,
+                    }
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let cached = storage
+            .cached_avatar(group.id)
+            .expect("group ingest must prewarm composite");
+        assert!(cached.starts_with(&[0xFF, 0xD8]));
+        let decoded = image::load_from_memory(&cached).expect("jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+        let group_after = storage
+            .get_chat(group.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        let url = notification_avatar_url(&server.state, &user, &storage, &group_after)
+            .await
+            .expect("url");
+        assert!(
+            url.ends_with(&format!("?v={}", avatar_version(&cached))),
+            "{url}"
+        );
+
+        // A second group message reuses the cached composite with no further
+        // bridge lookups (prewarm is bounded and coalesced by the cache).
+        let calls_after_first = requested.lock().expect("lock").len();
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-group-ingest-2",
+                json!({
+                    "chat": {"remote_id": group_remote, "title": "Ingest", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-group-ingest-msg-2",
+                        "sender_remote_id": "5002@s.whatsapp.net",
+                        "sender_name": "B",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "again",
+                        "view_once": false,
+                    }
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            requested.lock().expect("lock").len(),
+            calls_after_first,
+            "cached composite should skip bridge work"
+        );
+        assert_eq!(storage.cached_avatar(group.id), Some(cached));
+
+        // Direct chats stay off the avatar hot path on ingest.
+        let direct_remote = "direct-peer@s.whatsapp.net";
+        let direct = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(direct_remote.to_owned()),
+                title: "Direct".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("direct");
+        let before_direct = requested.lock().expect("lock").len();
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-direct-ingest-1",
+                json!({
+                    "chat": {"remote_id": direct_remote, "title": "Direct", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-direct-ingest-msg-1",
+                        "sender_remote_id": direct_remote,
+                        "sender_name": "Peer",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hi",
+                        "view_once": false,
+                    }
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let after_direct = requested.lock().expect("lock").len();
+        assert_eq!(
+            after_direct, before_direct,
+            "direct-chat ingest must not prewarm a group avatar"
+        );
+        assert!(storage.cached_avatar(direct.id).is_none());
+    }
+
+    /// Server-side tri-state chat-event semantics for WA group photos. The
+    /// current WhatsApp bridge does not emit `avatar_url` on `ChatEventData`
+    /// yet; real traffic relies on group metadata/membership events refetching
+    /// the bridge photo (see group-event tests) until the bridge forwards it.
+    #[tokio::test]
+    async fn whatsapp_group_chat_photo_change_invalidates_and_prewarms_new_photo() {
+        let photo_one = colored_png([200, 40, 60]);
+        let photo_two = colored_png([40, 200, 80]);
+        let member_photo = colored_png([70, 90, 220]);
+        let photo_one_cdn = photo_one.clone();
+        let photo_two_cdn = photo_two.clone();
+        let member_photo_cdn = member_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/photo-one.png",
+                get(move || {
+                    let photo_one_cdn = photo_one_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], photo_one_cdn) }
+                }),
+            )
+            .route(
+                "/photo-two.png",
+                get(move || {
+                    let photo_two_cdn = photo_two_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], photo_two_cdn) }
+                }),
+            )
+            .route(
+                "/member.png",
+                get(move || {
+                    let member_photo_cdn = member_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], member_photo_cdn) }
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let current_photo = Arc::new(std::sync::Mutex::new(String::new()));
+        let current_photo_for_bridge = Arc::clone(&current_photo);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let current_photo = Arc::clone(&current_photo_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = if remote_id == "wa-group-photo-change@g.us" {
+                        let current = current_photo.lock().expect("lock").clone();
+                        (!current.is_empty()).then_some(current)
+                    } else if remote_id == "6001@s.whatsapp.net" {
+                        Some(format!("http://{cdn_addr}/member.png"))
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wagroupphotochange").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420333444555@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_remote = "wa-group-photo-change@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(chat_remote.to_owned()),
+                title: "Photos".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[whatsapp_group_participant("6001@s.whatsapp.net", "A")],
+            )
+            .await
+            .expect("participants");
+        let bridge_token = server.state.config.bridge_token.clone();
+        let photo_one_url = format!("http://{cdn_addr}/photo-one.png");
+        *current_photo.lock().expect("lock") = photo_one_url.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-photo-1",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Photos",
+                    "kind": "group",
+                    "avatar_url": photo_one_url,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let first = storage
+            .cached_avatar(chat.id)
+            .expect("photo change prewarms group photo");
+        assert_eq!(first, photo_one);
+        let first_url = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("url");
+
+        let photo_two_url = format!("http://{cdn_addr}/photo-two.png");
+        *current_photo.lock().expect("lock") = photo_two_url.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-photo-2",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Photos",
+                    "kind": "group",
+                    "avatar_url": photo_two_url,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let second = storage.cached_avatar(chat.id).expect("new photo cached");
+        assert_eq!(second, photo_two);
+        let second_url = notification_avatar_url(&server.state, &user, &storage, &chat)
+            .await
+            .expect("url");
+        assert_ne!(first_url, second_url);
+        assert!(
+            second_url.ends_with(&format!("?v={}", avatar_version(&photo_two))),
+            "{second_url}"
+        );
+
+        // An explicit null (photo removed) clears the stored URL and rebuilds
+        // the composite from members.
+        *current_photo.lock().expect("lock") = String::new();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-photo-removed",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Photos",
+                    "kind": "group",
+                    "avatar_url": null,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let removed = storage.cached_avatar(chat.id).expect("composite cached");
+        assert!(removed.starts_with(&[0xFF, 0xD8]));
+        assert_ne!(removed, photo_two);
+        let removed_chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert!(removed_chat.avatar_url.is_none());
+        let removed_url = notification_avatar_url(&server.state, &user, &storage, &removed_chat)
+            .await
+            .expect("url");
+        assert!(
+            removed_url.ends_with(&format!("?v={}", avatar_version(&removed))),
+            "{removed_url}"
+        );
+
+        // Explicit refresh=1 fetches the new bridge photo even though a
+        // composite is cached, stores its URL and changes the version.
+        *current_photo.lock().expect("lock") = photo_one_url.clone();
+        let (status, _headers, refreshed) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(refreshed, photo_one);
+        let refreshed_chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            refreshed_chat.avatar_url.as_deref(),
+            Some(photo_one_url.as_str())
+        );
+        let refreshed_url =
+            notification_avatar_url(&server.state, &user, &storage, &refreshed_chat)
+                .await
+                .expect("url");
+        assert_ne!(refreshed_url, removed_url);
+        assert!(
+            refreshed_url.ends_with(&format!("?v={}", avatar_version(&photo_one))),
+            "{refreshed_url}"
+        );
+
+        // If the bridge later reports no group photo, the stored would-still-
+        // download photo URL must not mask the composite.
+        *current_photo.lock().expect("lock") = String::new();
+        let (status, _headers, cleared) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(cleared, photo_one);
+        assert!(cleared.starts_with(&[0xFF, 0xD8]));
+        assert!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .is_none(),
+            "stale stored photo URL must be cleared on composite fallback"
+        );
+
+        // A replayed history snapshot that changes or removes the group photo
+        // gets the same invalidation/prewarm as a live chat event.
+        *current_photo.lock().expect("lock") = photo_two_url.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "history",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-photo-history-set",
+                json!({
+                    "chats": [{
+                        "remote_id": chat_remote,
+                        "title": "Photos",
+                        "kind": "group",
+                        "avatar_url": photo_two_url,
+                    }]
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage.cached_avatar(chat.id),
+            Some(photo_two.clone()),
+            "history photo update must invalidate and prewarm the new photo"
+        );
+        let history_chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            history_chat.avatar_url.as_deref(),
+            Some(photo_two_url.as_str())
+        );
+        let history_url = notification_avatar_url(&server.state, &user, &storage, &history_chat)
+            .await
+            .expect("url");
+        assert!(
+            history_url.ends_with(&format!("?v={}", avatar_version(&photo_two))),
+            "{history_url}"
+        );
+
+        *current_photo.lock().expect("lock") = String::new();
+        let (status, body) = server
+            .json(account_event_request(
+                "history",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-photo-history-remove",
+                json!({
+                    "chats": [{
+                        "remote_id": chat_remote,
+                        "title": "Photos",
+                        "kind": "group",
+                        "avatar_url": null,
+                    }]
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let history_removed = storage
+            .cached_avatar(chat.id)
+            .expect("history removal prewarms composite");
+        assert!(history_removed.starts_with(&[0xFF, 0xD8]));
+        assert_ne!(history_removed, photo_two);
+        let history_removed_chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert!(history_removed_chat.avatar_url.is_none());
+        let history_removed_url =
+            notification_avatar_url(&server.state, &user, &storage, &history_removed_chat)
+                .await
+                .expect("url");
+        assert!(
+            history_removed_url.ends_with(&format!("?v={}", avatar_version(&history_removed))),
+            "{history_removed_url}"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_transient_bridge_error_preserves_stored_url_and_refresh_fallback() {
+        let photo_old = colored_png([180, 60, 90]);
+        let photo_new = colored_png([60, 180, 90]);
+        let photo_old_cdn = photo_old.clone();
+        let photo_new_cdn = photo_new.clone();
+        let cdn = Router::new()
+            .route(
+                "/old.png",
+                get(move || {
+                    let bytes = photo_old_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            )
+            .route(
+                "/new.png",
+                get(move || {
+                    let bytes = photo_new_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            )
+            .route("/broken", get(|| async { StatusCode::BAD_GATEWAY }));
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+
+        #[derive(Clone)]
+        enum BridgeMode {
+            RateLimited,
+            GroupUrl(String),
+        }
+        let mode = Arc::new(std::sync::Mutex::new(BridgeMode::RateLimited));
+        let mode_for_bridge = Arc::clone(&mode);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let mode = Arc::clone(&mode_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    match mode.lock().expect("mode").clone() {
+                        BridgeMode::RateLimited => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow down"
+                            }})),
+                        )
+                            .into_response(),
+                        BridgeMode::GroupUrl(url) => Json(json!({
+                            "remote_id": remote_id,
+                            "url": remote_id.ends_with("@g.us").then_some(url),
+                        }))
+                        .into_response(),
+                    }
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "watransientstored").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths =
+            UserPaths::new(&server.state.config.data_dir, "watransientstored").expect("paths");
+
+        // A transient bridge error must not erase a good stored WhatsApp group
+        // photo URL; the stored photo is served and cached only transiently.
+        let stored_url = format!("http://{cdn_addr}/old.png");
+        let stored_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-transient-stored@g.us".to_owned()),
+                title: "Stored".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: Some(stored_url.clone()),
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", stored_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, photo_old);
+        let row = storage
+            .get_chat(stored_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(stored_url.as_str()),
+            "transient bridge error must preserve the stored WhatsApp group photo URL"
+        );
+        assert!(!storage.avatar_known_missing(stored_chat.id));
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&stored_chat.id.to_string())
+                    .expect("ttl path")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string(),
+            "fallback cached during a bridge error must use the short transient TTL"
+        );
+
+        // Even a broken stored URL that falls back to a composite keeps the
+        // stored URL and caches the composite transiently, never no_avatar.
+        let broken_url = format!("http://{cdn_addr}/broken");
+        let composite_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-transient-composite@g.us".to_owned()),
+                title: "Composite".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: Some(broken_url.clone()),
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("composite chat");
+        storage
+            .replace_chat_participants(
+                composite_chat.id,
+                &[whatsapp_group_participant("9911@s.whatsapp.net", "A")],
+            )
+            .await
+            .expect("participants");
+        storage
+            .store_sender_avatar("9911@s.whatsapp.net", &colored_png([10, 20, 200]))
+            .expect("member avatar");
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", composite_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let row = storage
+            .get_chat(composite_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(broken_url.as_str()),
+            "composite fallback during a transient bridge error must not clear the stored URL"
+        );
+        assert!(!storage.avatar_known_missing(composite_chat.id));
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&composite_chat.id.to_string())
+                    .expect("ttl path")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+
+        // Refresh failure with an existing cache keeps serving the last good
+        // bytes and does not record a negative marker; a later refresh success
+        // replaces the cache and stored URL.
+        let refresh_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-transient-refresh@g.us".to_owned()),
+                title: "Refresh".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("refresh chat");
+        storage
+            .store_avatar(refresh_chat.id, &photo_old)
+            .expect("existing cache");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", refresh_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            bytes, photo_old,
+            "refresh failure must keep serving the existing cached avatar"
+        );
+        assert_eq!(
+            storage.cached_avatar(refresh_chat.id),
+            Some(photo_old.clone())
+        );
+        assert!(!storage.avatar_known_missing(refresh_chat.id));
+        let row = storage
+            .get_chat(refresh_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert!(row.avatar_url.is_none());
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&refresh_chat.id.to_string())
+                    .expect("ttl path")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string(),
+            "group refresh fallback must shorten the cache lifetime"
+        );
+
+        let new_url = format!("http://{cdn_addr}/new.png");
+        *mode.lock().expect("mode") = BridgeMode::GroupUrl(new_url.clone());
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", refresh_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, photo_new);
+        assert_eq!(
+            storage.cached_avatar(refresh_chat.id),
+            Some(photo_new.clone())
+        );
+        let row = storage
+            .get_chat(refresh_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(new_url.as_str()));
+        assert!(
+            !paths
+                .avatar_ttl_file(&refresh_chat.id.to_string())
+                .expect("ttl path")
+                .exists(),
+            "successful refresh rebuild restores the normal cache lifetime"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_successful_prewarm_coalesces_and_versions_both_notifications() {
+        let member_photo = colored_png([40, 160, 210]);
+        let member_photo_cdn = member_photo.clone();
+        let cdn = Router::new().route(
+            "/member.png",
+            get(move || {
+                let bytes = member_photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let group_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started_for_bridge = Arc::clone(&started);
+        let release_for_bridge = Arc::clone(&release);
+        let released_for_bridge = Arc::clone(&released);
+        let calls_for_bridge = Arc::clone(&group_calls);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let started = Arc::clone(&started_for_bridge);
+                let release = Arc::clone(&release_for_bridge);
+                let released = Arc::clone(&released_for_bridge);
+                let group_calls = Arc::clone(&calls_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id.ends_with("@g.us") {
+                        group_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        started.notify_one();
+                        while !released.load(std::sync::atomic::Ordering::SeqCst) {
+                            if tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                release.notified(),
+                            )
+                            .await
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        return Json(json!({"remote_id": remote_id, "url": null})).into_response();
+                    }
+                    let url = (remote_id == "9501@s.whatsapp.net")
+                        .then(|| format!("http://{cdn_addr}/member.png"));
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "wacoalescesuccess").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999888777@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-coalesce-success@g.us".to_owned()),
+                title: "Coalesce".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[whatsapp_group_participant("9501@s.whatsapp.net", "A")],
+            )
+            .await
+            .expect("participants");
+
+        let first = {
+            let state = Arc::clone(&server.state);
+            let user = user.clone();
+            let storage = Arc::clone(&storage);
+            let chat = chat.clone();
+            tokio::spawn(async move {
+                prewarm_group_avatar(&state, &user, &storage, &chat).await;
+                notification_avatar_url(&state, &user, &storage, &chat)
+                    .await
+                    .expect("first notification url")
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .expect("leader prewarm must reach the bridge");
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let second = {
+            let state = Arc::clone(&server.state);
+            let user = user.clone();
+            let storage = Arc::clone(&storage);
+            let chat = chat.clone();
+            tokio::spawn(async move {
+                let _ = entered.send(());
+                prewarm_group_avatar(&state, &user, &storage, &chat).await;
+                notification_avatar_url(&state, &user, &storage, &chat)
+                    .await
+                    .expect("second notification url")
+            })
+        };
+        entered_rx.await.expect("second prewarm started");
+        let gate = chat_avatar_gate(chat.id);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if gate
+                    .prewarm_followers_seen
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    >= 1
+                {
+                    break;
+                }
+                gate.prewarm_follower_notify.notified().await;
+            }
+        })
+        .await
+        .expect("second prewarm must be observed as a coalesced follower");
+        assert!(
+            !second.is_finished(),
+            "a coalesced follower must wait for the leader, not return early"
+        );
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        release.notify_one();
+        let first_url = first.await.expect("join first prewarm");
+        let second_url = second.await.expect("join second prewarm");
+        assert_eq!(
+            group_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "coalesced prewarms must share one group-photo lookup"
+        );
+        let cached = storage.cached_avatar(chat.id).expect("composite cached");
+        assert!(cached.starts_with(&[0xFF, 0xD8]));
+        let version = format!("?v={}", avatar_version(&cached));
+        assert!(first_url.ends_with(&version), "{first_url}");
+        assert!(second_url.ends_with(&version), "{second_url}");
+        assert!(!first_url.ends_with("?v=0"));
+        assert!(!second_url.ends_with("?v=0"));
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_self_exclusion_uses_learned_lid_aliases_for_account_and_legacy_chats() {
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| async move {
+                let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                (
+                    [(CONTENT_TYPE, "image/png")],
+                    colored_png([shade, 100, 190]),
+                )
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url = if remote_id.ends_with("@g.us") {
+                        None
+                    } else {
+                        Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "waaliasavatars").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420777111222@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        // The bridge learned this LID->PN mapping under the account scope.
+        // Both an account-backed chat and a legacy NULL-account chat must use
+        // it to exclude the signed-in user from the collage.
+        storage
+            .learn_lid_alias("555@lid", "420777111222@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("learn lid alias");
+        // A disconnected/reconnecting second WhatsApp account can still own
+        // aliases learned earlier; legacy chats must consult it too. Its phone
+        // also owns the legacy session phone below, so account-backed chats of
+        // the other account must not treat that phone as their own self.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+420777111222"),
+                None,
+                0,
+            )
+            .await
+            .expect("whatsapp status");
+        let disconnected_account = server
+            .state
+            .db
+            .create_bridge_account(
+                user.id,
+                Source::Whatsapp,
+                Source::Whatsapp.label(),
+                Some("420888222333@s.whatsapp.net"),
+                crate::models::AccountStatus::Disconnected,
+                Source::Whatsapp.capabilities(),
+                None,
+            )
+            .await
+            .expect("disconnected account");
+        storage
+            .learn_lid_alias(
+                "666@lid",
+                "420888222333@s.whatsapp.net",
+                Some(disconnected_account.id),
+            )
+            .await
+            .expect("learn disconnected account lid alias");
+
+        let account_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-alias-account@g.us".to_owned()),
+                title: "Account".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("account chat");
+        storage
+            .replace_chat_participants(
+                account_chat.id,
+                &[
+                    whatsapp_group_participant("555@lid", "Me"),
+                    whatsapp_group_participant("9101@s.whatsapp.net", "A"),
+                    whatsapp_group_participant("9102@s.whatsapp.net", "B"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let legacy_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-alias-legacy@g.us".to_owned()),
+                title: "Legacy".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("legacy chat");
+        storage
+            .replace_chat_participants(
+                legacy_chat.id,
+                &[
+                    whatsapp_group_participant("555@lid", "Me"),
+                    whatsapp_group_participant("666@lid", "Me Other"),
+                    whatsapp_group_participant("9201@s.whatsapp.net", "C"),
+                    whatsapp_group_participant("9202@s.whatsapp.net", "D"),
+                ],
+            )
+            .await
+            .expect("participants");
+
+        let other_account_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-alias-other-account@g.us".to_owned()),
+                title: "Other account".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(disconnected_account.id),
+            })
+            .await
+            .expect("other account chat");
+        storage
+            .replace_chat_participants(
+                other_account_chat.id,
+                &[
+                    whatsapp_group_participant("666@lid", "Me Other"),
+                    whatsapp_group_participant("420777111222@s.whatsapp.net", "Real member"),
+                    whatsapp_group_participant("9303@s.whatsapp.net", "E"),
+                ],
+            )
+            .await
+            .expect("other account participants");
+
+        for (chat, members, group_id) in [
+            (
+                &account_chat,
+                ["9101@s.whatsapp.net", "9102@s.whatsapp.net"],
+                "wa-alias-account@g.us",
+            ),
+            (
+                &legacy_chat,
+                ["9201@s.whatsapp.net", "9202@s.whatsapp.net"],
+                "wa-alias-legacy@g.us",
+            ),
+        ] {
+            requested.lock().expect("lock").clear();
+            let (status, headers, bytes) = server
+                .raw(get_request(
+                    &format!("/api/v1/chats/{}/avatar", chat.id),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{group_id}");
+            assert_eq!(
+                headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+                Some("image/jpeg"),
+                "{group_id}"
+            );
+            assert!(bytes.starts_with(&[0xFF, 0xD8]));
+            let seen = requested.lock().expect("lock");
+            assert!(seen.iter().any(|id| id == group_id), "{seen:?}");
+            for member in members {
+                assert!(seen.iter().any(|id| id == member), "{member}: {seen:?}");
+            }
+            assert!(
+                !seen.iter().any(|id| id == "555@lid"
+                    || id == "666@lid"
+                    || id.contains("420777111222")
+                    || id.contains("420888222333")),
+                "self LID alias must be excluded for {group_id}: {seen:?}"
+            );
+        }
+
+        // The disconnected account's chat excludes its own alias, but the
+        // legacy session phone belongs to a different WhatsApp account and is a
+        // real member here, so it must stay in the collage.
+        requested.lock().expect("lock").clear();
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", other_account_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let seen = requested.lock().expect("lock");
+        let group_id = "wa-alias-other-account@g.us";
+        assert!(seen.iter().any(|id| id == group_id), "{seen:?}");
+        assert!(
+            seen.iter().any(|id| id == "420777111222@s.whatsapp.net"),
+            "another account's phone is a real member, not self: {seen:?}"
+        );
+        assert!(seen.iter().any(|id| id == "9303@s.whatsapp.net"));
+        assert!(
+            !seen
+                .iter()
+                .any(|id| id == "666@lid" || id.contains("420888222333")),
+            "chat account's own LID alias must be excluded: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_avatar_coalesces_concurrent_photo_resolutions() {
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| async move {
+                let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                (
+                    [(CONTENT_TYPE, "image/png")],
+                    colored_png([shade, 120, 160]),
+                )
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let calls: Arc<std::sync::Mutex<HashMap<String, usize>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let calls_for_bridge = Arc::clone(&calls);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let calls = Arc::clone(&calls_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    *calls
+                        .lock()
+                        .expect("lock")
+                        .entry(remote_id.clone())
+                        .or_default() += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    let url = if remote_id.ends_with("@g.us") {
+                        None
+                    } else {
+                        Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wacoalesce").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420666555444@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-coalesce@g.us".to_owned()),
+                title: "Coalesce".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("9301@s.whatsapp.net", "A"),
+                    whatsapp_group_participant("9302@s.whatsapp.net", "B"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let uri = format!("/api/v1/chats/{}/avatar", chat.id);
+        let (first, second) = tokio::join!(
+            server.raw(get_request(&uri, &token)),
+            server.raw(get_request(&uri, &token)),
+        );
+        assert_eq!(first.0, StatusCode::OK);
+        assert_eq!(second.0, StatusCode::OK);
+        assert_eq!(first.2, second.2);
+        assert!(first.2.starts_with(&[0xFF, 0xD8]));
+        let seen = calls.lock().expect("lock").clone();
+        assert_eq!(
+            seen.get("wa-coalesce@g.us").copied(),
+            Some(1),
+            "concurrent requests must share one group-photo lookup: {seen:?}"
+        );
+        for member in ["9301@s.whatsapp.net", "9302@s.whatsapp.net"] {
+            assert_eq!(
+                seen.get(member).copied(),
+                Some(1),
+                "member {member} must be fetched once: {seen:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_prewarm_timeout_backs_off_and_coalesces_concurrent_notifications() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_bridge = Arc::clone(&calls);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(_query): Query<HashMap<String, String>>| {
+                let calls = Arc::clone(&calls_for_bridge);
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    Json(json!({"url": null}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "waslowprewarm").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420555444333@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let group_remote = "wa-slow-prewarm@g.us";
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(group_remote.to_owned()),
+                title: "Slow".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[whatsapp_group_participant("9401@s.whatsapp.net", "A")],
+            )
+            .await
+            .expect("participants");
+        let bridge_token = server.state.config.bridge_token.clone();
+        let server_ref = &server;
+        let message_event = |event_id: &'static str, message_id: &'static str| {
+            let bridge_token = bridge_token.clone();
+            let server = server_ref;
+            async move {
+                server
+                    .json(account_event_request(
+                        "message",
+                        user.id,
+                        account.id,
+                        Source::Whatsapp,
+                        event_id,
+                        json!({
+                            "chat": {
+                                "remote_id": group_remote,
+                                "title": "Slow",
+                                "kind": "group"
+                            },
+                            "message": {
+                                "remote_id": message_id,
+                                "sender_remote_id": "9401@s.whatsapp.net",
+                                "sender_name": "A",
+                                "timestamp": recent_timestamp(),
+                                "direction": "incoming",
+                                "kind": "text",
+                                "text": "hello",
+                                "view_once": false,
+                            }
+                        }),
+                        &bridge_token,
+                    ))
+                    .await
+            }
+        };
+        // Two concurrent notifications coalesce onto the first prewarm; the
+        // second returns immediately instead of waiting another full timeout.
+        // The bridge call sleeps 30s, so completing within 5s proves the
+        // prewarm timeout bounded both events (without a fragile lower bound).
+        let ((status_one, body_one), (status_two, body_two)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(
+                    message_event("evt-wa-slow-1", "wa-slow-msg-1"),
+                    message_event("evt-wa-slow-2", "wa-slow-msg-2"),
+                )
+            })
+            .await
+            .expect("prewarm must be bounded by its timeout");
+        assert_eq!(status_one, StatusCode::OK, "{body_one}");
+        assert_eq!(status_two, StatusCode::OK, "{body_two}");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "concurrent prewarms must share one bridge lookup"
+        );
+        assert!(storage.cached_avatar(group.id).is_none());
+        assert!(storage.avatar_known_missing(group.id));
+        let marker = UserPaths::new(&server.state.config.data_dir, &user.username)
+            .expect("paths")
+            .avatar_missing_file(&group.id.to_string())
+            .expect("marker");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "transient"
+        );
+
+        // The next notification sees the short backoff marker and does not
+        // pay the timeout again.
+        let calls_before = calls.load(std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            message_event("evt-wa-slow-3", "wa-slow-msg-3"),
+        )
+        .await
+        .expect("backoff marker must skip repeated stalls");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            calls_before,
+            "backoff marker must skip bridge work"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_invalidation_orders_inflight_resolution_before_event_prewarm() {
+        let old_photo = colored_png([200, 40, 60]);
+        let new_photo = colored_png([40, 200, 80]);
+        let old_photo_cdn = old_photo.clone();
+        let new_photo_cdn = new_photo.clone();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let delayed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started_for_cdn = Arc::clone(&started);
+        let release_for_cdn = Arc::clone(&release);
+        let released_for_cdn = Arc::clone(&released);
+        let delayed_for_cdn = Arc::clone(&delayed);
+        let cdn = Router::new()
+            .route(
+                "/old.png",
+                get(move || {
+                    let started = Arc::clone(&started_for_cdn);
+                    let release = Arc::clone(&release_for_cdn);
+                    let released = Arc::clone(&released_for_cdn);
+                    let delayed = Arc::clone(&delayed_for_cdn);
+                    let old_photo_cdn = old_photo_cdn.clone();
+                    async move {
+                        // Delay only the in-flight old resolution after it
+                        // fetched the old photo URL; the event prewarm of the
+                        // new photo is fast.
+                        if !delayed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            started.notify_one();
+                            while !released.load(std::sync::atomic::Ordering::SeqCst) {
+                                if tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    release.notified(),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        ([(CONTENT_TYPE, "image/png")], old_photo_cdn)
+                    }
+                }),
+            )
+            .route(
+                "/new.png",
+                get(move || {
+                    let new_photo_cdn = new_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], new_photo_cdn) }
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let current_photo = Arc::new(std::sync::Mutex::new(format!("http://{cdn_addr}/old.png")));
+        let current_photo_for_bridge = Arc::clone(&current_photo);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let current_photo = Arc::clone(&current_photo_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = if remote_id.ends_with("@g.us") {
+                        Some(current_photo.lock().expect("lock").clone())
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "waraceavatar").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420444333222@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "wa-race-avatar@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Race".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[whatsapp_group_participant("7001@s.whatsapp.net", "A")],
+            )
+            .await
+            .expect("participants");
+        let app = server.app.clone();
+        let get_token = token.clone();
+        let uri = format!("/api/v1/chats/{}/avatar", chat.id);
+        let old_get = tokio::spawn(async move {
+            let response = app
+                .oneshot(get_request(&uri, &get_token))
+                .await
+                .expect("response");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body")
+                .to_vec();
+            (status, bytes)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .expect("old resolution must reach the photo CDN");
+        // The group changed its photo while the old resolution was in flight.
+        *current_photo.lock().expect("lock") = format!("http://{cdn_addr}/new.png");
+        let bridge_token = server.state.config.bridge_token.clone();
+        let event = account_event_request(
+            "group",
+            user.id,
+            account.id,
+            Source::Whatsapp,
+            "evt-wa-race-members",
+            json!({
+                "remote_id": remote,
+                "participants": [
+                    {"remote_id": "7001@s.whatsapp.net", "name": "A"},
+                    {"remote_id": "7002@s.whatsapp.net", "name": "B"},
+                ]
+            }),
+            &bridge_token,
+        );
+        let release_after = async {
+            // Let the event request start, then release the in-flight old
+            // download without a fixed real-time sleep.
+            tokio::task::yield_now().await;
+            released.store(true, std::sync::atomic::Ordering::SeqCst);
+            release.notify_one();
+        };
+        let ((event_status, event_body), ()) = tokio::join!(server.json(event), release_after);
+        assert_eq!(event_status, StatusCode::OK, "{event_body}");
+        let (old_status, old_bytes) = old_get.await.expect("old get");
+        assert_eq!(old_status, StatusCode::OK);
+        assert_eq!(old_bytes, old_photo);
+        let new_cached = storage
+            .cached_avatar(chat.id)
+            .expect("event prewarm must leave the new photo cached");
+        assert_eq!(
+            new_cached, new_photo,
+            "stale in-flight resolution must not overwrite the invalidated photo"
+        );
+        assert!(!storage.avatar_known_missing(chat.id));
+        let current = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            current.avatar_url.as_deref(),
+            Some(format!("http://{cdn_addr}/new.png").as_str())
+        );
+        let url = notification_avatar_url(&server.state, &user, &storage, &current)
+            .await
+            .expect("url");
+        assert!(
+            url.ends_with(&format!("?v={}", avatar_version(&new_cached))),
+            "{url}"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_composite_fills_four_slots_after_an_undecodable_member() {
+        let cdn = Router::new()
+            .route("/bad", get(|| async { b"not an image".to_vec() }))
+            .route(
+                "/good/{id}",
+                get(move |Path(id): Path<String>| async move {
+                    let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                    ([(CONTENT_TYPE, "image/png")], colored_png([shade, 130, 60]))
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = match remote_id.as_str() {
+                        "8001@s.whatsapp.net" => Some(format!("http://{cdn_addr}/bad")),
+                        "8002@s.whatsapp.net"
+                        | "8003@s.whatsapp.net"
+                        | "8004@s.whatsapp.net"
+                        | "8005@s.whatsapp.net" => {
+                            Some(format!("http://{cdn_addr}/good/{remote_id}"))
+                        }
+                        _ => None,
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wabadslot").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420333222111@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-bad-slot@g.us".to_owned()),
+                title: "Slots".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("8001@s.whatsapp.net", "Bad"),
+                    whatsapp_group_participant("8002@s.whatsapp.net", "A"),
+                    whatsapp_group_participant("8003@s.whatsapp.net", "B"),
+                    whatsapp_group_participant("8004@s.whatsapp.net", "C"),
+                    whatsapp_group_participant("8005@s.whatsapp.net", "D"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let decoded = image::load_from_memory(&bytes).expect("jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+        let pixel = decoded.to_rgb8().get_pixel(400, 400).0;
+        assert!(
+            pixel.iter().any(|channel| *channel < 200),
+            "undecodable first member must not consume one of the four collage slots: {pixel:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_whatsapp_group_action_invalidates_and_prewarms_composite() {
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(id): Path<String>| async move {
+                let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                ([(CONTENT_TYPE, "image/png")], colored_png([shade, 140, 90]))
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_profile = Arc::clone(&requested);
+        let bridge = Router::new()
+            .route(
+                "/sessions/{user}/profile-picture",
+                get(move |Query(query): Query<HashMap<String, String>>| {
+                    let requested = Arc::clone(&requested_for_profile);
+                    async move {
+                        let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                        requested.lock().expect("lock").push(remote_id.clone());
+                        let url = if matches!(
+                            remote_id.as_str(),
+                            "7101@s.whatsapp.net" | "7102@s.whatsapp.net"
+                        ) {
+                            Some(format!("http://{cdn_addr}/avatar/{remote_id}"))
+                        } else {
+                            None
+                        };
+                        Json(json!({"remote_id": remote_id, "url": url}))
+                    }
+                }),
+            )
+            .route(
+                "/sessions/{user}/groups/participants",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "remote_id": body["group_id"],
+                        "subject": "Team",
+                        "description": "",
+                        "announce": false,
+                        "restrict": false,
+                        "approval_required": false,
+                        "participants": [
+                            {
+                                "remote_id": "1555000421@s.whatsapp.net",
+                                "name": "Nora",
+                                "admin": "admin"
+                            },
+                            {
+                                "remote_id": "7101@s.whatsapp.net",
+                                "name": "A",
+                                "admin": null
+                            },
+                            {
+                                "remote_id": "7102@s.whatsapp.net",
+                                "name": "B",
+                                "admin": null
+                            }
+                        ]
+                    }))
+                }),
+            );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "groupactionavatar").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+1555000421"),
+                None,
+                0,
+            )
+            .await
+            .expect("whatsapp status");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "wa-action-avatar@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Team".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    ChatParticipant {
+                        id: "1555000421@s.whatsapp.net".to_owned(),
+                        name: Some("Nora".to_owned()),
+                        phone_number: Some("+1555000421".to_owned()),
+                        admin: Some("admin".to_owned()),
+                    },
+                    whatsapp_group_participant("7101@s.whatsapp.net", "A"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let (status, _headers, old_bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(old_bytes.starts_with(&[0xFF, 0xD8]));
+        let calls_after_initial = requested.lock().expect("lock").len();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/participants", chat.id),
+                &json!({
+                    "action": "add",
+                    "participants": ["7102@s.whatsapp.net"]
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let seen = requested.lock().expect("lock");
+        let new_calls = &seen[calls_after_initial..];
+        assert!(
+            new_calls.iter().any(|id| id == "7102@s.whatsapp.net"),
+            "local group action must prewarm new member: {new_calls:?}"
+        );
+        assert!(
+            !new_calls.iter().any(|id| id == "7101@s.whatsapp.net"),
+            "cached existing member must be reused: {new_calls:?}"
+        );
+        drop(seen);
+        let new_cached = storage
+            .cached_avatar(chat.id)
+            .expect("group action prewarms composite");
+        assert!(new_cached.starts_with(&[0xFF, 0xD8]));
+        assert_ne!(new_cached, old_bytes);
+        let current = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        let url = notification_avatar_url(&server.state, &user, &storage, &current)
+            .await
+            .expect("url");
+        assert!(
+            url.ends_with(&format!("?v={}", avatar_version(&new_cached))),
+            "{url}"
+        );
+    }
+
+    #[tokio::test]
+    async fn instagram_group_avatar_uses_stored_photo_url_before_composite() {
+        let stored_photo = colored_png([210, 80, 40]);
+        let stored_photo_cdn = stored_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/stored.png",
+                get(move || {
+                    let stored_photo_cdn = stored_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], stored_photo_cdn) }
+                }),
+            )
+            .route(
+                "/member/{id}",
+                get(move |Path(id): Path<String>| async move {
+                    let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                    (
+                        [(CONTENT_TYPE, "image/png")],
+                        colored_png([shade, 180, 120]),
+                    )
+                }),
+            )
+            .route("/broken", get(|| async { StatusCode::BAD_GATEWAY }));
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url =
+                        (remote_id == "7").then(|| format!("http://{cdn_addr}/member/{remote_id}"));
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "iggroupstored").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Instagram,
+            "42",
+            instagram_user_caps(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored_url = format!("http://{cdn_addr}/stored.png");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-group-stored".to_owned()),
+                title: "Stored".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: Some(stored_url.clone()),
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[ChatParticipant {
+                    id: "7".to_owned(),
+                    name: Some("Friend".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(bytes, stored_photo);
+        {
+            let seen = requested.lock().expect("lock");
+            assert!(seen.iter().any(|id| id == "ig-group-stored"), "{seen:?}");
+            assert!(
+                !seen.iter().any(|id| id == "7"),
+                "stored photo success must precede composite member lookup: {seen:?}"
+            );
+        }
+
+        // A broken stored URL falls through to the composite, as before.
+        storage
+            .set_chat_avatar_url(chat.id, Some(&format!("http://{cdn_addr}/broken")))
+            .await
+            .expect("update stored url");
+        requested.lock().expect("lock").clear();
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        assert!(
+            requested.lock().expect("lock").iter().any(|id| id == "7"),
+            "composite fallback must fetch member photo"
+        );
+        assert!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .is_none(),
+            "broken IG stored URL is cleared once the bridge confirms no photo and fallback also fails"
+        );
+
+        // A membership event invalidates cached bytes but must keep Instagram's
+        // stored photo URL as the prewarm fallback (unlike WhatsApp, which
+        // clears its stale URL when falling back to a composite).
+        storage
+            .set_chat_avatar_url(chat.id, Some(&stored_url))
+            .await
+            .expect("restore stored url");
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        requested.lock().expect("lock").clear();
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-group-stored-members",
+                json!({
+                    "remote_id": "ig-group-stored",
+                    "participants": [
+                        {"remote_id": "7", "name": "Friend"},
+                        {"remote_id": "8", "name": "New"}
+                    ]
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage.cached_avatar(chat.id),
+            Some(stored_photo.clone()),
+            "IG membership prewarm must reuse the stored group photo URL"
+        );
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(stored_url.as_str()));
+        {
+            let seen = requested.lock().expect("lock");
+            assert!(seen.iter().any(|id| id == "ig-group-stored"), "{seen:?}");
+            assert!(
+                !seen.iter().any(|id| id == "7" || id == "8"),
+                "stored photo must satisfy prewarm before member lookup: {seen:?}"
+            );
+        }
+        let (status, headers, served) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(served, stored_photo);
     }
 
     #[tokio::test]
@@ -49320,5 +53912,2849 @@ mod tests {
         });
         assert!(!leak_other.message().contains("alice_private_handle"));
         assert_eq!(leak_other.message(), "the contact was not found");
+    }
+    #[tokio::test]
+    async fn direct_and_sender_explicit_null_ignore_stale_stored_urls_and_cache() {
+        let cdn_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_for_cdn = Arc::clone(&cdn_hits);
+        let old_photo = colored_png([180, 40, 60]);
+        let cdn = Router::new().route(
+            "/old.png",
+            get(move || {
+                hits_for_cdn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let bytes = old_photo.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    Json(json!({"remote_id": remote_id, "url": null}))
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "waexplicitnull").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let old_url = format!("http://{cdn_addr}/old.png");
+        let sender = "null-sender@s.whatsapp.net";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("null-direct@s.whatsapp.net".to_owned()),
+                title: "Null".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: Some(old_url.clone()),
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let mut message = direct_message(chat.id, "null-direct-msg");
+        message.sender_id = Some(sender.to_owned());
+        message.sender_avatar = Some(old_url.clone());
+        storage.insert_message(message).await.expect("message");
+
+        // Without a cache, explicit null must not download the stale URL.
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url,
+            None,
+            "explicit null clears the stale stored chat URL"
+        );
+        let marker = paths
+            .avatar_missing_file(&chat.id.to_string())
+            .expect("marker");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "no_avatar"
+        );
+        assert_eq!(
+            cdn_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "explicit null must not fetch the stale stored CDN URL"
+        );
+
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/{sender}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let sender_marker = paths
+            .sender_avatar_missing_file(sender)
+            .expect("sender marker");
+        assert_eq!(
+            std::fs::read_to_string(&sender_marker).expect("sender marker"),
+            "no_avatar"
+        );
+        assert_eq!(
+            storage
+                .latest_sender_avatar(chat.id, sender)
+                .await
+                .expect("latest"),
+            None,
+            "explicit null clears stale sender avatar URLs"
+        );
+        assert_eq!(
+            cdn_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "sender explicit null must not fetch the stale stored CDN URL"
+        );
+
+        // Refresh with old cached bytes: explicit null drops the cache and
+        // answers 404 instead of serving the removed photo.
+        storage
+            .set_chat_avatar_url(chat.id, Some(&old_url))
+            .await
+            .expect("restore url");
+        storage
+            .store_avatar(chat.id, &colored_png([1, 2, 3]))
+            .expect("chat cache");
+        storage
+            .store_sender_avatar(sender, &colored_png([4, 5, 6]))
+            .expect("sender cache");
+        for uri in [
+            format!("/api/v1/chats/{}/avatar?refresh=1", chat.id),
+            format!(
+                "/api/v1/chats/{}/senders/{sender}/avatar?refresh=1",
+                chat.id
+            ),
+        ] {
+            let (status, _, _) = server.raw(get_request(&uri, &token)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        assert!(storage.cached_avatar(chat.id).is_none());
+        assert!(storage.cached_sender_avatar(sender).is_none());
+        assert!(storage
+            .get_chat(chat.id)
+            .await
+            .expect("chat")
+            .expect("row")
+            .avatar_url
+            .is_none());
+        assert_eq!(cdn_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn direct_and_sender_refresh_failure_falls_back_to_short_lived_cache() {
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({"error": {"code": "rate_limited", "message": "slow"}})),
+                )
+                    .into_response()
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "warefreshfallback").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("refresh-direct@s.whatsapp.net".to_owned()),
+                title: "Refresh".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let old_chat_photo = colored_png([20, 120, 220]);
+        storage
+            .store_avatar(chat.id, &old_chat_photo)
+            .expect("chat cache");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, old_chat_photo);
+        let chat_ttl = paths
+            .avatar_ttl_file(&chat.id.to_string())
+            .expect("chat ttl");
+        assert_eq!(
+            std::fs::read_to_string(&chat_ttl).expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+        let chat_base = paths.avatar_file(&chat.id.to_string()).expect("chat base");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&chat_base)
+            .expect("open base")
+            .set_modified(
+                std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(
+                        crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 30,
+                    ),
+            )
+            .expect("backdate");
+        assert!(
+            storage.cached_avatar(chat.id).is_none(),
+            "refresh fallback must expire quickly"
+        );
+
+        let sender = "refresh-sender@s.whatsapp.net";
+        let old_sender_photo = colored_png([220, 120, 20]);
+        storage
+            .store_sender_avatar(sender, &old_sender_photo)
+            .expect("sender cache");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!(
+                    "/api/v1/chats/{}/senders/{sender}/avatar?refresh=1",
+                    chat.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            bytes, old_sender_photo,
+            "sender refresh failure must serve the existing cache"
+        );
+        assert!(
+            !storage.sender_avatar_known_missing(sender),
+            "a refresh fallback is not a negative marker"
+        );
+        let sender_ttl = paths.sender_avatar_ttl_file(sender).expect("sender ttl");
+        assert_eq!(
+            std::fs::read_to_string(&sender_ttl).expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+        let sender_base = paths.sender_avatar_file(sender).expect("sender base");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&sender_base)
+            .expect("open sender base")
+            .set_modified(
+                std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(
+                        crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 30,
+                    ),
+            )
+            .expect("backdate sender");
+        assert!(storage.cached_sender_avatar(sender).is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_and_message_event_avatar_updates_are_cas_safe_and_invalidate_cache() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "chateventavatar").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "wa-direct-event@s.whatsapp.net";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Event".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let old_photo = colored_png([10, 20, 30]);
+        storage
+            .store_avatar(chat.id, &old_photo)
+            .expect("old cache");
+        let new_url = "https://cdn.example/new-event.jpg";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-direct-avatar-new",
+                json!({
+                    "remote_id": remote,
+                    "title": "Event",
+                    "kind": "direct",
+                    "avatar_url": new_url,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(new_url));
+        assert!(
+            storage.cached_avatar(chat.id).is_none(),
+            "direct chat event avatar change must invalidate cached bytes"
+        );
+
+        // A stale historical snapshot of an older URL must not override the
+        // newer live URL or delete the new cache.
+        let new_photo = colored_png([40, 50, 60]);
+        storage
+            .store_avatar(chat.id, &new_photo)
+            .expect("new cache");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-direct-avatar-stale-history",
+                json!({
+                    "remote_id": remote,
+                    "title": "Event",
+                    "kind": "direct",
+                    "avatar_url": "https://cdn.example/old-stale.jpg",
+                    "historical": true,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .as_deref(),
+            Some(new_url)
+        );
+        assert_eq!(storage.cached_avatar(chat.id), Some(new_photo.clone()));
+
+        // Malformed avatar_url fails with a field-specific error.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-direct-avatar-malformed",
+                json!({
+                    "remote_id": remote,
+                    "title": "Event",
+                    "kind": "direct",
+                    "avatar_url": 42,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("expected a chat photo URL string or null"),
+            "{body}"
+        );
+
+        // Message events carrying a chat photo update share the same path.
+        let msg_remote = "wa-message-avatar@s.whatsapp.net";
+        let msg_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(msg_remote.to_owned()),
+                title: "Message".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("msg chat");
+        storage
+            .store_avatar(msg_chat.id, &old_photo)
+            .expect("msg old cache");
+        let msg_url = "https://cdn.example/message-avatar.jpg";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-message-avatar-set",
+                json!({
+                    "chat": {
+                        "remote_id": msg_remote,
+                        "title": "Message",
+                        "kind": "direct",
+                        "avatar_url": msg_url,
+                    },
+                    "message": {
+                        "remote_id": "wa-message-avatar-1",
+                        "sender_remote_id": msg_remote,
+                        "sender_name": "Peer",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hi",
+                        "view_once": false,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage
+                .get_chat(msg_chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .as_deref(),
+            Some(msg_url)
+        );
+        assert!(storage.cached_avatar(msg_chat.id).is_none());
+        storage
+            .store_avatar(msg_chat.id, &new_photo)
+            .expect("msg new cache");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-message-avatar-null",
+                json!({
+                    "chat": {
+                        "remote_id": msg_remote,
+                        "title": "Message",
+                        "kind": "direct",
+                        "avatar_url": null,
+                    },
+                    "message": {
+                        "remote_id": "wa-message-avatar-2",
+                        "sender_remote_id": msg_remote,
+                        "sender_name": "Peer",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "again",
+                        "view_once": false,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(storage
+            .get_chat(msg_chat.id)
+            .await
+            .expect("chat")
+            .expect("row")
+            .avatar_url
+            .is_none());
+        assert!(storage.cached_avatar(msg_chat.id).is_none());
+
+        // The direct chat still serves its avatar route from the cached bytes.
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_membership_event_preserves_stored_url_and_full_metadata_keeps_cache() {
+        let photo_old = colored_png([140, 70, 200]);
+        let photo_old_cdn = photo_old.clone();
+        let cdn = Router::new().route(
+            "/old.png",
+            get(move || {
+                let bytes = photo_old_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let group_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_bridge = Arc::clone(&group_calls);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let calls = Arc::clone(&calls_for_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id.ends_with("@g.us") {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {"code": "rate_limited", "message": "slow"}})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({"remote_id": remote_id, "url": null})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "wamembershipurl").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999111222@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let stored_url = format!("http://{cdn_addr}/old.png");
+        let remote = "wa-membership-url@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Members".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: Some(stored_url.clone()),
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("420999111222@s.whatsapp.net", "Me"),
+                    whatsapp_group_participant("8401@s.whatsapp.net", "A"),
+                ],
+            )
+            .await
+            .expect("participants");
+        storage
+            .store_avatar(chat.id, &photo_old)
+            .expect("seed cache");
+        let bridge_token = server.state.config.bridge_token.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-membership-url",
+                json!({
+                    "remote_id": remote,
+                    "participants": [
+                        {"remote_id": "420999111222@s.whatsapp.net", "name": "Me"},
+                        {"remote_id": "8401@s.whatsapp.net", "name": "A"},
+                        {"remote_id": "8402@s.whatsapp.net", "name": "B"},
+                    ]
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(stored_url.as_str()),
+            "WA membership invalidation must preserve the stored photo URL"
+        );
+        assert_eq!(
+            storage.cached_avatar(chat.id),
+            Some(photo_old),
+            "a transient bridge error during prewarm must fall back to the stored URL"
+        );
+        let ttl = paths
+            .avatar_ttl_file(&chat.id.to_string())
+            .expect("ttl path");
+        assert_eq!(
+            std::fs::read_to_string(&ttl).expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+
+        // A full metadata wave with the same membership must not delete the
+        // cached fallback (or hammer the bridge again).
+        storage
+            .store_avatar(chat.id, b"cached-sentinel")
+            .expect("sentinel cache");
+        let calls_before = group_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-full-metadata-same",
+                json!({
+                    "remote_id": remote,
+                    "participants": [
+                        {"remote_id": "420999111222@s.whatsapp.net", "name": "Me"},
+                        {"remote_id": "8401@s.whatsapp.net", "name": "A"},
+                        {"remote_id": "8402@s.whatsapp.net", "name": "B"},
+                    ]
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage.cached_avatar(chat.id),
+            Some(b"cached-sentinel".to_vec()),
+            "unchanged membership full metadata must not invalidate cached bytes"
+        );
+        assert_eq!(
+            group_calls.load(std::sync::atomic::Ordering::SeqCst),
+            calls_before,
+            "unchanged membership full metadata must not refetch a cached avatar"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_refresh_finds_new_url_and_event_broadcast_uses_reloaded_row() {
+        let photo_new = colored_png([30, 190, 90]);
+        let photo_new_cdn = photo_new.clone();
+        let cdn = Router::new().route(
+            "/new.png",
+            get(move || {
+                let bytes = photo_new_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let new_url = format!("http://{cdn_addr}/new.png");
+        let new_url_for_bridge = new_url.clone();
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let new_url = new_url_for_bridge.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = remote_id.ends_with("@g.us").then_some(new_url);
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "wagroupeventbroadcast").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999333444@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "wa-event-broadcast@g.us";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Broadcast".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("420999333444@s.whatsapp.net", "Me"),
+                    whatsapp_group_participant("8501@s.whatsapp.net", "A"),
+                ],
+            )
+            .await
+            .expect("participants");
+        storage
+            .store_avatar(chat.id, b"old-cached")
+            .expect("old cache");
+        let mut rx = server.state.ws.subscribe();
+        let bridge_token = server.state.config.bridge_token.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-wa-broadcast-members",
+                json!({
+                    "remote_id": remote,
+                    "participants": [
+                        {"remote_id": "420999333444@s.whatsapp.net", "name": "Me"},
+                        {"remote_id": "8501@s.whatsapp.net", "name": "A"},
+                        {"remote_id": "8502@s.whatsapp.net", "name": "B"},
+                    ]
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(new_url.as_str()));
+        assert_eq!(storage.cached_avatar(chat.id), Some(photo_new));
+        // The prewarm-resolved URL must be broadcast to clients, not just
+        // stored: the event handler reloads and broadcasts the refreshed row.
+        let mut saw_updated_chat = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json event");
+            if payload["type"] == "chat.updated"
+                && payload["data"]["chat"]["id"].as_str() == Some(chat.id.to_string().as_str())
+                && payload["data"]["chat"]["avatar_url"].as_str() == Some(new_url.as_str())
+            {
+                saw_updated_chat = true;
+            }
+        }
+        assert!(
+            saw_updated_chat,
+            "prewarm avatar_url change must broadcast the reloaded chat row"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_composite_with_transient_member_uses_short_ttl() {
+        let cdn = Router::new().route(
+            "/member.png",
+            get(|| async { ([(CONTENT_TYPE, "image/png")], colored_png([60, 130, 210])) }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let cdn_url = format!("http://{cdn_addr}/member.png");
+        let cdn_url_for_bridge = cdn_url.clone();
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let cdn_url = cdn_url_for_bridge.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id.ends_with("@g.us") {
+                        return Json(json!({"remote_id": remote_id, "url": null})).into_response();
+                    }
+                    if remote_id == "7102@s.whatsapp.net" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {"code": "rate_limited", "message": "slow"}})),
+                        )
+                            .into_response();
+                    }
+                    let url = matches!(
+                        remote_id.as_str(),
+                        "7101@s.whatsapp.net" | "7201@s.whatsapp.net" | "7202@s.whatsapp.net"
+                    )
+                    .then(|| cdn_url.clone());
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wacompositetransient").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999555666@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let make_group = |remote: &str, participants: Vec<ChatParticipant>| {
+            let storage = &storage;
+            let account_id = account.id;
+            let remote = remote.to_owned();
+            async move {
+                let chat = storage
+                    .upsert_chat(NewChat {
+                        id: None,
+                        remote_id: Some(remote),
+                        title: "Composite".to_owned(),
+                        kind: ChatKind::Group,
+                        avatar_url: None,
+                        source: Source::Whatsapp,
+                        account_id: Some(account_id),
+                    })
+                    .await
+                    .expect("chat");
+                storage
+                    .replace_chat_participants(chat.id, &participants)
+                    .await
+                    .expect("participants");
+                chat
+            }
+        };
+        let partial = make_group(
+            "wa-composite-transient@g.us",
+            vec![
+                whatsapp_group_participant("7101@s.whatsapp.net", "A"),
+                whatsapp_group_participant("7102@s.whatsapp.net", "B"),
+            ],
+        )
+        .await;
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", partial.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let ttl = paths
+            .avatar_ttl_file(&partial.id.to_string())
+            .expect("ttl path");
+        assert_eq!(
+            std::fs::read_to_string(&ttl).expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string(),
+            "composite missing a transiently failed member must use short TTL"
+        );
+
+        let complete = make_group(
+            "wa-composite-complete@g.us",
+            vec![
+                whatsapp_group_participant("7201@s.whatsapp.net", "A"),
+                whatsapp_group_participant("7202@s.whatsapp.net", "B"),
+            ],
+        )
+        .await;
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", complete.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let complete_ttl = paths
+            .avatar_ttl_file(&complete.id.to_string())
+            .expect("ttl path");
+        assert!(
+            !complete_ttl.exists(),
+            "stable complete composite keeps the normal week TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_self_exclusion_detects_lid_owned_legacy_phone_alias() {
+        let cdn = Router::new().route(
+            "/avatar.png",
+            get(|| async { ([(CONTENT_TYPE, "image/png")], colored_png([90, 120, 180])) }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let cdn_url = format!("http://{cdn_addr}/avatar.png");
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                let cdn_url = cdn_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url = if remote_id.ends_with("@g.us") {
+                        None
+                    } else {
+                        Some(cdn_url)
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "walidaliasowner").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420555000111@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+420777111222"),
+                None,
+                0,
+            )
+            .await
+            .expect("legacy status");
+        // Another account's remote_account_id is a LID, but its alias owns
+        // the legacy session phone. The legacy phone must not be treated as
+        // self for the first account's group.
+        let lid_account = server
+            .state
+            .db
+            .create_bridge_account(
+                user.id,
+                Source::Whatsapp,
+                Source::Whatsapp.label(),
+                Some("777@lid"),
+                crate::models::AccountStatus::Disconnected,
+                Source::Whatsapp.capabilities(),
+                None,
+            )
+            .await
+            .expect("lid account");
+        storage
+            .learn_lid_alias(
+                "777@lid",
+                "420777111222@s.whatsapp.net",
+                Some(lid_account.id),
+            )
+            .await
+            .expect("learn alias");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-lid-owner-group@g.us".to_owned()),
+                title: "Owner".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("420555000111@s.whatsapp.net", "Me"),
+                    whatsapp_group_participant("420777111222@s.whatsapp.net", "Alias owner"),
+                    whatsapp_group_participant("9101@s.whatsapp.net", "Friend"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        let seen = requested.lock().expect("lock").clone();
+        assert!(
+            seen.iter().any(|id| id == "420777111222@s.whatsapp.net"),
+            "legacy phone owned by the LID account's alias must not be excluded: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_picture_invalid_id_maps_to_missing_not_400_or_502() {
+        let cdn = Router::new().route(
+            "/member.png",
+            get(|| async { ([(CONTENT_TYPE, "image/png")], colored_png([70, 150, 230])) }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let cdn_url = format!("http://{cdn_addr}/member.png");
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                let cdn_url = cdn_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    if remote_id == "bad-group@g.us" {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": {
+                                "code": "invalid_request",
+                                "message": "remote_id must be a WhatsApp JID"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    if remote_id == "420111@s.whatsapp.net" || remote_id == "420222@s.whatsapp.net"
+                    {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": {
+                                "code": "invalid_request",
+                                "message": "remote_id must be a WhatsApp JID"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    let url = (remote_id == "9001@s.whatsapp.net").then(|| cdn_url.clone());
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wainvalidppid").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let direct = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420111".to_owned()),
+                title: "Legacy".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("direct");
+        let (status, _headers, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", direct.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_missing_file(&direct.id.to_string())
+                    .expect("marker")
+            )
+            .expect("marker"),
+            "no_avatar"
+        );
+        let (status, _headers, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/420222/avatar", direct.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // A group with an invalid stored id maps explicit 400 invalid_request
+        // to "no group photo", then builds a composite from its member.
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999777888@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("bad-group@g.us".to_owned()),
+                title: "Bad".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[whatsapp_group_participant("9001@s.whatsapp.net", "A")],
+            )
+            .await
+            .expect("participants");
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+
+        let seen = requested.lock().expect("lock").clone();
+        assert!(
+            seen.iter().any(|id| id == "420111@s.whatsapp.net"),
+            "bare phone must be normalized before the bridge: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|id| id == "420222@s.whatsapp.net"),
+            "legacy sender id must be normalized before the bridge: {seen:?}"
+        );
+    }
+    #[tokio::test]
+    async fn facebook_chat_keeps_stored_avatar_and_persists_chat_event_updates() {
+        let old_photo = colored_png([190, 60, 50]);
+        let new_photo = colored_png([50, 190, 80]);
+        let old_cdn = old_photo.clone();
+        let new_cdn = new_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/old.png",
+                get(move || {
+                    let bytes = old_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            )
+            .route(
+                "/new.png",
+                get(move || {
+                    let bytes = new_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "fbavatar").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Facebook,
+            "fb-self",
+            Source::Facebook.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let old_url = format!("http://{cdn_addr}/old.png");
+        let new_url = format!("http://{cdn_addr}/new.png");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("fb-thread-1".to_owned()),
+                title: "FB".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: Some(old_url.clone()),
+                source: Source::Facebook,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        // Facebook has no live profile-picture lookup: the stored URL must be
+        // downloaded normally, never treated as explicit no-photo/404.
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(bytes, old_photo);
+        assert_eq!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .as_deref(),
+            Some(old_url.as_str())
+        );
+
+        // A Facebook chat event with a new avatar_url persists it, invalidates
+        // the cached old bytes, and the next request serves the new URL.
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Facebook,
+                "evt-fb-avatar-new",
+                json!({
+                    "remote_id": "fb-thread-1",
+                    "title": "FB",
+                    "kind": "direct",
+                    "avatar_url": new_url,
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(new_url.as_str()));
+        assert!(storage.cached_avatar(chat.id).is_none());
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, new_photo);
+        assert!(
+            !storage.avatar_known_missing(chat.id),
+            "unsupported source must not write a fresh no-avatar marker"
+        );
+        if let Ok(marker) = std::fs::read_to_string(
+            paths
+                .avatar_missing_file(&chat.id.to_string())
+                .expect("marker path"),
+        ) {
+            assert_ne!(marker, "no_avatar");
+        }
+    }
+
+    #[tokio::test]
+    async fn sender_explicit_null_cannot_be_resurrected_by_stale_in_flight_store() {
+        let old_photo = colored_png([120, 80, 200]);
+        let old_photo_cdn = old_photo.clone();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started_cdn = Arc::clone(&started);
+        let release_cdn = Arc::clone(&release);
+        let released_cdn = Arc::clone(&released);
+        let cdn = Router::new().route(
+            "/old.png",
+            get(move || {
+                let started = Arc::clone(&started_cdn);
+                let release = Arc::clone(&release_cdn);
+                let released = Arc::clone(&released_cdn);
+                let bytes = old_photo_cdn.clone();
+                async move {
+                    started.notify_one();
+                    while !released.load(std::sync::atomic::Ordering::SeqCst) {
+                        if tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            release.notified(),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    ([(CONTENT_TYPE, "image/png")], bytes)
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let old_url = format!("http://{cdn_addr}/old.png");
+        let return_null = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let null_for_bridge = Arc::clone(&return_null);
+        let old_url_for_bridge = old_url.clone();
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let return_null = Arc::clone(&null_for_bridge);
+                let old_url = old_url_for_bridge.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = if return_null.load(std::sync::atomic::Ordering::SeqCst) {
+                        None
+                    } else {
+                        Some(old_url)
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wasenderrace").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let sender = "race-sender@s.whatsapp.net";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("race-peer@s.whatsapp.net".to_owned()),
+                title: "Peer".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let app = server.app.clone();
+        let old_token = token.clone();
+        let old_uri = format!("/api/v1/chats/{}/senders/{sender}/avatar", chat.id);
+        let old_get = tokio::spawn(async move {
+            let response = app
+                .oneshot(get_request(&old_uri, &old_token))
+                .await
+                .expect("response");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body")
+                .to_vec();
+            (status, bytes)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .expect("old sender resolution must reach CDN");
+        return_null.store(true, std::sync::atomic::Ordering::SeqCst);
+        let app = server.app.clone();
+        let null_token = token.clone();
+        let null_uri = format!(
+            "/api/v1/chats/{}/senders/{sender}/avatar?refresh=1",
+            chat.id
+        );
+        let null_get = tokio::spawn(async move {
+            let response = app
+                .oneshot(get_request(&null_uri, &null_token))
+                .await
+                .expect("response");
+            response.status()
+        });
+        tokio::task::yield_now().await;
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        release.notify_one();
+        let (old_status, old_bytes) = old_get.await.expect("old get");
+        assert_eq!(old_status, StatusCode::OK);
+        assert_eq!(old_bytes, old_photo);
+        let null_status = null_get.await.expect("null get");
+        assert_eq!(null_status, StatusCode::NOT_FOUND);
+        assert!(
+            storage.cached_sender_avatar(sender).is_none(),
+            "explicit null must win over the stale in-flight store"
+        );
+        assert!(storage.sender_avatar_known_missing(sender));
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .sender_avatar_missing_file(sender)
+                    .expect("sender marker")
+            )
+            .expect("marker"),
+            "no_avatar"
+        );
+    }
+
+    #[tokio::test]
+    async fn transient_sender_fallback_uses_short_ttl_and_shortens_composite() {
+        let photo = colored_png([80, 170, 120]);
+        let photo_cdn = photo.clone();
+        let cdn = Router::new().route(
+            "/member.png",
+            get(move || {
+                let bytes = photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let cdn_url = format!("http://{cdn_addr}/member.png");
+        let cdn_url_for_bridge = cdn_url.clone();
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let cdn_url = cdn_url_for_bridge.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id.ends_with("@g.us") {
+                        return Json(json!({"remote_id": remote_id, "url": null})).into_response();
+                    }
+                    if remote_id == "rate-member@s.whatsapp.net"
+                        || remote_id == "rate-sender@s.whatsapp.net"
+                    {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {"code": "rate_limited", "message": "slow"}})),
+                        )
+                            .into_response();
+                    }
+                    let url = (remote_id == "good-member@s.whatsapp.net").then(|| cdn_url.clone());
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wasendertransient").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000111@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let group_remote = "wa-sender-transient@g.us";
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(group_remote.to_owned()),
+                title: "Transient".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[
+                    whatsapp_group_participant("good-member@s.whatsapp.net", "Good"),
+                    whatsapp_group_participant("rate-member@s.whatsapp.net", "Rate"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let mut msg = direct_message(group.id, "stale-sender-avatar-msg");
+        msg.sender_id = Some("rate-member@s.whatsapp.net".to_owned());
+        msg.sender_avatar = Some(cdn_url.clone());
+        storage.insert_message(msg).await.expect("message");
+
+        // Direct sender route: 429 from bridge + downloadable stale latest URL
+        // must cache transiently, not for a full week.
+        let rate_sender = "rate-sender@s.whatsapp.net";
+        let mut rate_msg = direct_message(group.id, "rate-sender-msg");
+        rate_msg.sender_id = Some(rate_sender.to_owned());
+        rate_msg.sender_avatar = Some(cdn_url.clone());
+        storage
+            .insert_message(rate_msg)
+            .await
+            .expect("rate message");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/{rate_sender}/avatar", group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, photo);
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .sender_avatar_ttl_file(rate_sender)
+                    .expect("sender ttl")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+
+        // Composite path: remove cached sender bytes so it resolves the
+        // transient member itself; its stale URL fallback must make the whole
+        // composite short-lived.
+        storage.delete_sender_avatar("rate-member@s.whatsapp.net");
+        storage.clear_sender_avatar_missing("rate-member@s.whatsapp.net");
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .sender_avatar_ttl_file("rate-member@s.whatsapp.net")
+                    .expect("sender ttl")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&group.id.to_string())
+                    .expect("group ttl")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn historical_snapshot_cannot_resurrect_explicitly_removed_avatar() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "watombstone").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "wa-tombstone@s.whatsapp.net";
+        let old_url = "https://cdn.example/removed-old.jpg";
+        let new_url = "https://cdn.example/new-live.jpg";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Tombstone".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-tombstone-set",
+                json!({
+                    "remote_id": remote,
+                    "title": "Tombstone",
+                    "kind": "direct",
+                    "avatar_url": old_url,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        storage
+            .store_avatar(chat.id, &colored_png([1, 2, 3]))
+            .expect("seed cache");
+        assert!(!storage.chat_avatar_marked_removed(chat.id));
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-tombstone-remove",
+                json!({
+                    "remote_id": remote,
+                    "title": "Tombstone",
+                    "kind": "direct",
+                    "avatar_url": null,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(storage.chat_avatar_marked_removed(chat.id));
+        assert!(storage.cached_avatar(chat.id).is_none());
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-tombstone-stale-history",
+                json!({
+                    "remote_id": remote,
+                    "title": "Tombstone",
+                    "kind": "direct",
+                    "avatar_url": old_url,
+                    "historical": true,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert!(
+            row.avatar_url.is_none(),
+            "historical snapshot must not resurrect a removed avatar"
+        );
+        assert!(storage.cached_avatar(chat.id).is_none());
+        assert!(storage.chat_avatar_marked_removed(chat.id));
+
+        // A live new URL clears the tombstone.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-tombstone-new-live",
+                json!({
+                    "remote_id": remote,
+                    "title": "Tombstone",
+                    "kind": "direct",
+                    "avatar_url": new_url,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("row")
+                .avatar_url
+                .as_deref(),
+            Some(new_url)
+        );
+        assert!(!storage.chat_avatar_marked_removed(chat.id));
+    }
+
+    #[tokio::test]
+    async fn concurrent_live_chat_events_both_apply_with_last_one_winning() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "waliveconcurrent").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let remote = "wa-live-concurrent@s.whatsapp.net";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Concurrent".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        storage
+            .store_avatar(chat.id, &colored_png([5, 6, 7]))
+            .expect("old cache");
+        let url_a = "https://cdn.example/live-a.jpg";
+        let url_b = "https://cdn.example/live-b.jpg";
+        let _first_done = avatar_apply_test_hook::arm(chat.id, url_a);
+        let event_a = bridge_event(
+            &server,
+            "chat",
+            user.id,
+            "evt-live-a",
+            json!({
+                "remote_id": remote,
+                "title": "Concurrent",
+                "kind": "direct",
+                "avatar_url": url_a,
+            }),
+        );
+        let event_b = bridge_event(
+            &server,
+            "chat",
+            user.id,
+            "evt-live-b",
+            json!({
+                "remote_id": remote,
+                "title": "Concurrent",
+                "kind": "direct",
+                "avatar_url": url_b,
+            }),
+        );
+        let ((status_a, body_a), (status_b, body_b)) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(server.json(event_a), server.json(event_b))
+            })
+            .await
+            .expect("concurrent live events must not hang");
+        avatar_apply_test_hook::disarm(chat.id);
+        assert_eq!(status_a, StatusCode::OK, "{body_a}");
+        assert_eq!(status_b, StatusCode::OK, "{body_b}");
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(url_b),
+            "the later live event's URL must not be dropped"
+        );
+        assert!(
+            storage.cached_avatar(chat.id).is_none(),
+            "cache invalidation from the last event must win"
+        );
+    }
+
+    #[tokio::test]
+    async fn generic_bridge_400_stays_transient_and_preserves_stored_url() {
+        let old_photo = colored_png([200, 110, 40]);
+        let old_cdn = old_photo.clone();
+        let cdn = Router::new().route(
+            "/old.png",
+            get(move || {
+                let bytes = old_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let old_url = format!("http://{cdn_addr}/old.png");
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id == "generic400@s.whatsapp.net" {
+                        // Bare proxy-style 400 without a structured bridge code.
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    if remote_id == "generic400-code@s.whatsapp.net" {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": {
+                                "code": "proxy_rejected",
+                                "message": "bad proxy request"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({"remote_id": remote_id, "url": null})).into_response()
+                },
+            ),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wageneric400").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let with_stored = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("generic400@s.whatsapp.net".to_owned()),
+                title: "Stored".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: Some(old_url.clone()),
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", with_stored.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, old_photo);
+        let row = storage
+            .get_chat(with_stored.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(old_url.as_str()),
+            "a generic bridge 400 must not clear the stored URL"
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&with_stored.id.to_string())
+                    .expect("ttl path")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+        assert_eq!(storage.avatar_known_missing(with_stored.id), false);
+
+        let no_stored = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("generic400-code@s.whatsapp.net".to_owned()),
+                title: "Transient".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let (status, _headers, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", no_stored.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_missing_file(&no_stored.id.to_string())
+                    .expect("marker path")
+            )
+            .expect("marker"),
+            "transient",
+            "a generic 400 must be cached as a short transient miss, not no_avatar"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_group_composite_stops_after_four_usable_members() {
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_for_bridge = Arc::clone(&requested);
+        let cdn = Router::new().route(
+            "/member/{id}",
+            get(move |Path(id): Path<String>| async move {
+                let shade = id.bytes().fold(0u8, |acc, byte| acc.wrapping_add(byte));
+                ([(CONTENT_TYPE, "image/png")], colored_png([shade, 140, 80]))
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let cdn_url = format!("http://{cdn_addr}");
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_for_bridge);
+                let cdn_url = cdn_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    if remote_id == "8105@s.whatsapp.net" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    let url = if remote_id.ends_with("@g.us") {
+                        None
+                    } else {
+                        Some(format!("{cdn_url}/member/{remote_id}"))
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wacompositecap").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420111555666@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-composite-cap@g.us".to_owned()),
+                title: "Cap".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[
+                    whatsapp_group_participant("8101@s.whatsapp.net", "A"),
+                    whatsapp_group_participant("8102@s.whatsapp.net", "B"),
+                    whatsapp_group_participant("8103@s.whatsapp.net", "C"),
+                    whatsapp_group_participant("8104@s.whatsapp.net", "D"),
+                    whatsapp_group_participant("8105@s.whatsapp.net", "E"),
+                ],
+            )
+            .await
+            .expect("participants");
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        {
+            let seen = requested.lock().expect("lock");
+            for id in [
+                "8101@s.whatsapp.net",
+                "8102@s.whatsapp.net",
+                "8103@s.whatsapp.net",
+                "8104@s.whatsapp.net",
+            ] {
+                assert_eq!(
+                    seen.iter().filter(|entry| entry.as_str() == id).count(),
+                    1,
+                    "usable member {id} must be resolved once: {seen:?}"
+                );
+            }
+            assert!(
+                !seen.iter().any(|id| id == "8105@s.whatsapp.net"),
+                "once four slots are filled, later candidates must not be looked up: {seen:?}"
+            );
+        }
+        let ttl = paths
+            .avatar_ttl_file(&chat.id.to_string())
+            .expect("ttl path");
+        assert!(
+            !ttl.exists(),
+            "a complete four-member composite stays on the normal week TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_stored_avatar_fallback_after_fresh_url_failure_is_transient_for_direct_and_sender(
+    ) {
+        let stored_photo = colored_png([210, 120, 30]);
+        let stored_photo_cdn = stored_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/stored.png",
+                get(move || {
+                    let bytes = stored_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            )
+            .route("/fresh-broken", get(|| async { StatusCode::BAD_GATEWAY }));
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let stored_url = format!("http://{cdn_addr}/stored.png");
+        let broken_fresh_url = format!("http://{cdn_addr}/fresh-broken");
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let broken_fresh_url = broken_fresh_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    Json(json!({"remote_id": remote_id, "url": broken_fresh_url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wastaleorigin").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("stale-origin-direct@s.whatsapp.net".to_owned()),
+                title: "Stale".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: Some(stored_url.clone()),
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let sender = "stale-origin-sender@s.whatsapp.net";
+        let mut message = direct_message(chat.id, "stale-origin-msg");
+        message.sender_id = Some(sender.to_owned());
+        message.sender_avatar = Some(stored_url.clone());
+        storage.insert_message(message).await.expect("message");
+
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, stored_photo);
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&chat.id.to_string())
+                    .expect("chat ttl")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string(),
+            "direct stale fallback after fresh URL download failure must be short-lived"
+        );
+
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/{sender}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, stored_photo);
+        assert_eq!(
+            std::fs::read_to_string(paths.sender_avatar_ttl_file(sender).expect("sender ttl"))
+                .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string(),
+            "sender stale fallback after fresh URL download failure must be short-lived"
+        );
+        assert!(storage.sender_avatar_cache_is_transient(sender));
+    }
+
+    #[tokio::test]
+    async fn unsupported_source_stored_failure_uses_short_composite_ttl() {
+        let member_photo = colored_png([30, 160, 90]);
+        let cdn = Router::new().route("/broken", get(|| async { StatusCode::BAD_GATEWAY }));
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "iglegacycomposite").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let broken_url = format!("http://{cdn_addr}/broken");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-legacy-group-stored".to_owned()),
+                title: "Legacy".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: Some(broken_url.clone()),
+                source: Source::Instagram,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        storage
+            .replace_chat_participants(
+                chat.id,
+                &[ChatParticipant {
+                    id: "7".to_owned(),
+                    name: Some("Friend".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        storage
+            .store_sender_avatar("7", &member_photo)
+            .expect("member cache");
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .avatar_ttl_file(&chat.id.to_string())
+                    .expect("group ttl")
+            )
+            .expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string(),
+            "unsupported stored URL download failure must not cache the composite for a week"
+        );
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(broken_url.as_str()),
+            "unsupported source must preserve its stored URL on a transient failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn sender_removal_clears_all_chats_and_aliases_and_survives_marker_expiry() {
+        let old_photo = colored_png([180, 50, 70]);
+        let old_photo_cdn = old_photo.clone();
+        let old_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let old_hits_for_cdn = Arc::clone(&old_hits);
+        let new_photo = colored_png([50, 170, 90]);
+        let new_photo_cdn = new_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/old.png",
+                get(move || {
+                    old_hits_for_cdn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let bytes = old_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            )
+            .route(
+                "/new.png",
+                get(move || {
+                    let bytes = new_photo_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let old_url = format!("http://{cdn_addr}/old.png");
+        let new_url = format!("http://{cdn_addr}/new.png");
+        // 0 => explicit null, 1 => transient bridge error, 2 => fresh new URL.
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_for_bridge = Arc::clone(&mode);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let mode = Arc::clone(&mode_for_bridge);
+                let new_url = new_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    match mode.load(std::sync::atomic::Ordering::SeqCst) {
+                        1 => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow"
+                            }})),
+                        )
+                            .into_response(),
+                        2 => Json(json!({"remote_id": remote_id, "url": new_url})).into_response(),
+                        _ => Json(json!({"remote_id": remote_id, "url": null})).into_response(),
+                    }
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wasenderremoval").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999111222@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_chat_alias("123@lid", "420123@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("alias");
+        let chat_one = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("removal-peer-one@s.whatsapp.net".to_owned()),
+                title: "One".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat one");
+        let chat_two = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("removal-peer-two@s.whatsapp.net".to_owned()),
+                title: "Two".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat two");
+        let mut first = direct_message(chat_one.id, "removal-msg-1");
+        first.sender_id = Some("123@lid".to_owned());
+        first.sender_avatar = Some(old_url.clone());
+        storage.insert_message(first).await.expect("message one");
+        let mut second = direct_message(chat_two.id, "removal-msg-2");
+        second.sender_id = Some("420123@s.whatsapp.net".to_owned());
+        second.sender_avatar = Some(old_url.clone());
+        storage.insert_message(second).await.expect("message two");
+        let mut third = direct_message(chat_two.id, "removal-msg-3");
+        third.sender_id = Some("420123:4@s.whatsapp.net".to_owned());
+        third.sender_avatar = Some(old_url.clone());
+        storage.insert_message(third).await.expect("message three");
+
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/123@lid/avatar", chat_one.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            old_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "explicit removal must not download the stale stored URL"
+        );
+        for (chat_id, sender) in [
+            (chat_one.id, "123@lid"),
+            (chat_two.id, "420123@s.whatsapp.net"),
+            (chat_two.id, "420123:4@s.whatsapp.net"),
+        ] {
+            assert_eq!(
+                storage
+                    .latest_sender_avatar(chat_id, sender)
+                    .await
+                    .expect("latest"),
+                None,
+                "removal must clear all chats and equivalent spellings for {sender}"
+            );
+        }
+        assert!(storage.sender_avatar_marked_removed("123@lid"));
+        assert!(storage.sender_avatar_marked_removed("420123@s.whatsapp.net"));
+        assert_eq!(
+            storage.sender_avatar_missing_kind("420123@s.whatsapp.net"),
+            Some(AvatarMissKind::NoAvatar)
+        );
+
+        // A historical message carrying the old URL must still be ignored
+        // after reconnect/marker expiry while the durable tombstone remains.
+        let mut stale = direct_message(chat_two.id, "removal-stale-history");
+        stale.sender_id = Some("420123@s.whatsapp.net".to_owned());
+        stale.sender_avatar = Some(old_url.clone());
+        storage.insert_message(stale).await.expect("stale message");
+        storage.clear_all_avatar_missing();
+        assert!(storage.sender_avatar_marked_removed("123@lid"));
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let (status, _, _) = server
+            .raw(get_request(
+                &format!(
+                    "/api/v1/chats/{}/senders/420123@s.whatsapp.net/avatar",
+                    chat_two.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            old_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "tombstone must block stale stored fallback after marker expiry"
+        );
+        assert!(storage.sender_avatar_marked_removed("123@lid"));
+
+        // A fresh bridge URL clears the removal tombstone for every spelling.
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!(
+                    "/api/v1/chats/{}/senders/420123@s.whatsapp.net/avatar?refresh=1",
+                    chat_two.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, new_photo);
+        assert!(!storage.sender_avatar_marked_removed("420123@s.whatsapp.net"));
+        assert!(!storage.sender_avatar_marked_removed("123@lid"));
+        assert!(!storage.sender_avatar_cache_is_transient("420123@s.whatsapp.net"));
+    }
+
+    #[tokio::test]
+    async fn direct_start_preserves_existing_chat_avatar_url_and_sets_new_chat_avatar() {
+        let (meta_url, meta_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "5557777",
+                    "title": "Existing IG",
+                    "avatar_url": "https://cdn.example/direct-start-from-bridge.jpg"
+                },
+                "created": false
+            })),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = meta_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "directstartavatar").await;
+        let instagram = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let existing = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("5557777".to_owned()),
+                title: "Existing IG".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(instagram.id),
+            })
+            .await
+            .expect("existing");
+        storage.mark_chat_avatar_removed(existing.id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "remote_id": "unmatched-request-a"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["created"], false, "{body}");
+        let row = storage
+            .get_chat(existing.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert!(
+            row.avatar_url.is_none(),
+            "start_direct_chat must not resurrect a removed avatar URL: {row:?}"
+        );
+        assert!(storage.chat_avatar_marked_removed(existing.id));
+
+        let newer_url = "https://cdn.example/newer-live.jpg";
+        storage
+            .set_chat_avatar_url(existing.id, Some(newer_url))
+            .await
+            .expect("newer url");
+        storage.clear_chat_avatar_removed(existing.id);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": instagram.id.to_string(),
+                    "remote_id": "unmatched-request-b"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage
+            .get_chat(existing.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some(newer_url),
+            "start_direct_chat must not overwrite a newer existing avatar URL"
+        );
+        assert_eq!(meta_calls.lock().expect("calls").direct.len(), 2);
+
+        // A brand-new direct chat still adopts the bridge's directory avatar.
+        let (fresh_url, _fresh_calls) = spawn_mock_bridge(
+            MockBridgeReply::ok(json!({"status": "ok", "contacts": []})),
+            MockBridgeReply::ok(json!({
+                "status": "ok",
+                "chat": {
+                    "remote_id": "5558888",
+                    "title": "Fresh IG",
+                    "avatar_url": "https://cdn.example/fresh-direct-avatar.jpg"
+                },
+                "created": true
+            })),
+        )
+        .await;
+        let fresh_server = TestServer::with_config(|config| {
+            config.bridge_meta_url = fresh_url;
+        })
+        .await;
+        let (fresh_token, fresh_user) = register_plain(&fresh_server, "directstartfresh").await;
+        let fresh_instagram = make_account(
+            &fresh_server,
+            fresh_user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let fresh_storage = fresh_server
+            .state
+            .storage_for(&fresh_user)
+            .await
+            .expect("storage");
+        let (status, body) = fresh_server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "instagram",
+                    "account_id": fresh_instagram.id.to_string(),
+                    "remote_id": "fresh-request"
+                }),
+                Some(&fresh_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["created"], true, "{body}");
+        let fresh_chat_id =
+            Uuid::parse_str(body["chat_id"].as_str().expect("chat id")).expect("uuid");
+        let fresh_row = fresh_storage
+            .get_chat(fresh_chat_id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(
+            fresh_row.avatar_url.as_deref(),
+            Some("https://cdn.example/fresh-direct-avatar.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_and_instagram_fresh_bridge_url_clears_removed_tombstone() {
+        let new_photo = colored_png([40, 180, 90]);
+        let new_photo_cdn = new_photo.clone();
+        let cdn = Router::new().route(
+            "/new.png",
+            get(move || {
+                let bytes = new_photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], bytes) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let new_url = format!("http://{cdn_addr}/new.png");
+        let serve_new = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let serve_wa = Arc::clone(&serve_new);
+        let new_url_wa = new_url.clone();
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let serve_new = Arc::clone(&serve_wa);
+                let new_url = new_url_wa.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = serve_new
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        .then_some(new_url);
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("wa bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("wa bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let serve_meta = Arc::clone(&serve_new);
+        let new_url_meta = new_url.clone();
+        let meta_bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let serve_new = Arc::clone(&serve_meta);
+                let new_url = new_url_meta.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = serve_new
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        .then_some(new_url);
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let meta_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("meta bridge bind");
+        let meta_addr = meta_listener.local_addr().expect("meta bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(meta_listener, meta_bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+            config.bridge_meta_url = format!("http://{meta_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wafreshtombstone").await;
+        let wa = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999777888@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let instagram = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Instagram,
+            "42",
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let direct_remote = "wa-direct-tombstone@s.whatsapp.net";
+        let direct = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(direct_remote.to_owned()),
+                title: "Direct".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(wa.id),
+            })
+            .await
+            .expect("direct");
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-group-tombstone".to_owned()),
+                title: "IG Group".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(instagram.id),
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[ChatParticipant {
+                    id: "7".to_owned(),
+                    name: Some("Friend".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        storage
+            .store_sender_avatar("7", &colored_png([10, 20, 30]))
+            .expect("member cache");
+
+        let bridge_token = server.state.config.bridge_token.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                wa.id,
+                Source::Whatsapp,
+                "evt-direct-tombstone-remove",
+                json!({
+                    "remote_id": direct_remote,
+                    "title": "Direct",
+                    "kind": "direct",
+                    "avatar_url": null,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(storage.chat_avatar_marked_removed(direct.id));
+
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                instagram.id,
+                Source::Instagram,
+                "evt-ig-group-tombstone-remove",
+                json!({
+                    "remote_id": "ig-group-tombstone",
+                    "title": "IG Group",
+                    "kind": "group",
+                    "avatar_url": null,
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(storage.chat_avatar_marked_removed(group.id));
+
+        serve_new.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar", direct.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, new_photo);
+        assert!(
+            !storage.chat_avatar_marked_removed(direct.id),
+            "direct fresh bridge photo must clear the removal tombstone"
+        );
+        let direct_history_url = "https://cdn.example/direct-new-history.jpg";
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                wa.id,
+                Source::Whatsapp,
+                "evt-direct-tombstone-history",
+                json!({
+                    "remote_id": direct_remote,
+                    "title": "Direct",
+                    "kind": "direct",
+                    "avatar_url": direct_history_url,
+                    "historical": true,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage
+            .get_chat(direct.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(direct_history_url));
+
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/avatar?refresh=1", group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, new_photo);
+        assert!(
+            !storage.chat_avatar_marked_removed(group.id),
+            "Instagram group fresh bridge photo must clear the removal tombstone"
+        );
+        let ig_history_url = "https://cdn.example/ig-group-new-history.jpg";
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                instagram.id,
+                Source::Instagram,
+                "evt-ig-group-tombstone-history",
+                json!({
+                    "remote_id": "ig-group-tombstone",
+                    "title": "IG Group",
+                    "kind": "group",
+                    "avatar_url": ig_history_url,
+                    "historical": true,
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = storage
+            .get_chat(group.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(row.avatar_url.as_deref(), Some(ig_history_url));
     }
 }

@@ -799,7 +799,10 @@ impl BridgeClient {
             .json::<Avatar>()
             .await
             .map_err(BridgeError::Transport)?;
-        Ok(avatar.url)
+        Ok(avatar.url.and_then(|url| {
+            let trimmed = url.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }))
     }
 
     /// Ask the bridge for an account-scoped contact or group's current avatar URL.
@@ -827,7 +830,10 @@ impl BridgeClient {
             .json::<Avatar>()
             .await
             .map_err(BridgeError::Transport)?;
-        Ok(avatar.url)
+        Ok(avatar.url.and_then(|url| {
+            let trimmed = url.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }))
     }
 
     pub async fn send_message(
@@ -1854,6 +1860,9 @@ impl From<BridgeError> for AppError {
                     message
                         .unwrap_or_else(|| "the WhatsApp poll is no longer available".to_owned()),
                 ),
+                _ if status == 429 => AppError::rate_limited(
+                    message.unwrap_or_else(|| "the bridge is rate limiting requests".to_owned()),
+                ),
                 _ => {
                     // The sidecar can echo request fragments in its body; never
                     // log the raw error text or response body.
@@ -1864,7 +1873,7 @@ impl From<BridgeError> for AppError {
             BridgeError::Status { status } => match status {
                 404 => AppError::not_found("the bridge resource was not found"),
                 410 => AppError::gone("the WhatsApp poll is no longer available"),
-                429 => AppError::too_many_requests("the bridge is rate limiting requests"),
+                429 => AppError::rate_limited("the bridge is rate limiting requests"),
                 _ => {
                     tracing::warn!(kind = "status", "bridge request failed");
                     AppError::bad_gateway("WhatsApp bridge is unavailable")
@@ -1892,6 +1901,7 @@ mod tests {
     use super::*;
     use axum::extract::{Path, Query};
     use axum::http::StatusCode;
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use std::collections::HashMap;
@@ -2310,5 +2320,181 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn profile_picture_distinguishes_null_ok_and_transient_bridge_errors() {
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/profile-picture",
+                get(|Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    match remote_id.as_str() {
+                        "null" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"remote_id": remote_id, "url": null})),
+                        )
+                            .into_response(),
+                        "empty" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"remote_id": remote_id, "url": "  "})),
+                        )
+                            .into_response(),
+                        "spaced" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "remote_id": remote_id,
+                                "url": "  https://cdn.example/trimmed.jpg  "
+                            })),
+                        )
+                            .into_response(),
+                        "ok" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "remote_id": remote_id,
+                                "url": "https://cdn.example/a.jpg"
+                            })),
+                        )
+                            .into_response(),
+                        "rate" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(serde_json::json!({
+                                "error": {"code": "rate_limited", "message": "slow down"}
+                            })),
+                        )
+                            .into_response(),
+                        "rate-bare" => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                        _ => (
+                            StatusCode::BAD_GATEWAY,
+                            Json(serde_json::json!({
+                                "error": {"code": "bridge_unavailable", "message": "offline"}
+                            })),
+                        )
+                            .into_response(),
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{account}/profile-picture",
+                get(|Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id == "rate" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(serde_json::json!({
+                                "error": {"code": "rate_limited", "message": "slow down"}
+                            })),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({"remote_id": remote_id, "url": null})),
+                    )
+                        .into_response()
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let user_id = Uuid::new_v4();
+        assert_eq!(
+            client.profile_picture(user_id, "null").await.expect("null"),
+            None
+        );
+        assert_eq!(
+            client
+                .profile_picture(user_id, "empty")
+                .await
+                .expect("empty"),
+            None
+        );
+        assert_eq!(
+            client
+                .profile_picture(user_id, "ok")
+                .await
+                .expect("ok")
+                .as_deref(),
+            Some("https://cdn.example/a.jpg")
+        );
+        assert_eq!(
+            client
+                .profile_picture(user_id, "spaced")
+                .await
+                .expect("spaced")
+                .as_deref(),
+            Some("https://cdn.example/trimmed.jpg")
+        );
+        let rate = client
+            .profile_picture(user_id, "rate")
+            .await
+            .expect_err("rate limited must be an error");
+        match &rate {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(*status, 429);
+                assert_eq!(code.as_deref(), Some("rate_limited"));
+                assert_eq!(message.as_deref(), Some("slow down"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let rate_app: AppError = rate.into();
+        assert_eq!(rate_app.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rate_app.code(), "rate_limited");
+
+        // A proxy 429 without the bridge's JSON envelope still maps to
+        // rate_limited rather than a generic bad_gateway.
+        let bare_rate = client
+            .profile_picture(user_id, "rate-bare")
+            .await
+            .expect_err("bare 429 must be an error");
+        assert!(matches!(bare_rate, BridgeError::Status { status: 429 }));
+        let bare_rate_app: AppError = bare_rate.into();
+        assert_eq!(bare_rate_app.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(bare_rate_app.code(), "rate_limited");
+
+        let unavailable = client
+            .profile_picture(user_id, "unavailable")
+            .await
+            .expect_err("502 must be an error");
+        match &unavailable {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(*status, 502);
+                assert_eq!(code.as_deref(), Some("bridge_unavailable"));
+                assert_eq!(message.as_deref(), Some("offline"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let unavailable_app: AppError = unavailable.into();
+        assert_eq!(unavailable_app.status(), StatusCode::BAD_GATEWAY);
+
+        let account_id = Uuid::new_v4();
+        assert_eq!(
+            client
+                .profile_picture_account(account_id, "null")
+                .await
+                .expect("account null"),
+            None
+        );
+        let account_rate = client
+            .profile_picture_account(account_id, "rate")
+            .await
+            .expect_err("account rate limited");
+        assert!(matches!(
+            account_rate,
+            BridgeError::Rejected { status: 429, .. }
+        ));
     }
 }

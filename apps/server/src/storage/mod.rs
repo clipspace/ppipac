@@ -643,42 +643,73 @@ pub fn create_dir_private(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Atomically write a private (`0600`) file: write `*.tmp` in the same
-/// directory, fsync, then rename. The temp file is removed on error.
+/// Atomically write a private (`0600`) file: write a unique `*.tmp.<pid>.<counter>`
+/// in the same directory, fsync, then rename. A unique temp name per write
+/// keeps concurrent writers from truncating, renaming or deleting each other's
+/// staging file; only our own temp is removed on error.
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
     })?;
     let file_name = path
         .file_name()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no name"))?;
-    let mut tmp_name = file_name.to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = parent.join(tmp_name);
+    let nanos = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
 
-    let result = (|| -> std::io::Result<()> {
+    let mut result = Err(std::io::Error::other("no temporary file attempt made"));
+    for _ in 0..4 {
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(file_name);
+        tmp_name.push(format!(".tmp.{}.{nanos}.{sequence}", std::process::id()));
+        let tmp = parent.join(tmp_name);
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        let mut file = match options.open(&tmp) {
+            Ok(file) => file,
+            Err(error) => {
+                // We did not create this path (for example AlreadyExists due
+                // to another writer's collision): never remove it.
+                let collided = error.kind() == std::io::ErrorKind::AlreadyExists;
+                result = Err(error);
+                if collided {
+                    continue;
+                }
+                break;
+            }
+        };
+        let written = (|| -> std::io::Result<()> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
         drop(file);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let attempt = written.and_then(|()| std::fs::rename(&tmp, path));
+        match attempt {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                // Only our own created temp (from this iteration) is removed.
+                let _ = std::fs::remove_file(&tmp);
+                result = Err(error);
+                break;
+            }
+        }
     }
     result
 }
@@ -833,6 +864,30 @@ impl UserPaths {
             .map(|_| self.avatar_dir().join(format!("{chat_id}.s{size}.jpg")))
     }
 
+    /// Optional short cache lifetime for a transient chat avatar (seconds).
+    #[must_use]
+    pub fn avatar_ttl_file(&self, chat_id: &str) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.ttl")))
+    }
+
+    /// Durable tombstone recording that a live event explicitly removed this
+    /// chat's photo, so a stale historical snapshot cannot resurrect it.
+    #[must_use]
+    pub fn avatar_removed_file(&self, chat_id: &str) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.removed")))
+    }
+
+    /// Optional short cache lifetime for a transient sender avatar (seconds).
+    #[must_use]
+    pub fn sender_avatar_ttl_file(&self, remote_id: &str) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.ttl")))
+    }
+
     /// Cached downscaled group-sender avatar (`s` is validated to 64/128/256).
     #[must_use]
     pub fn sender_avatar_variant_file(&self, remote_id: &str, size: u32) -> Option<PathBuf> {
@@ -844,6 +899,15 @@ impl UserPaths {
     pub fn sender_avatar_missing_file(&self, remote_id: &str) -> Option<PathBuf> {
         Self::sender_avatar_key(remote_id)
             .map(|key| self.avatar_dir().join(format!("sender-{key}.none")))
+    }
+
+    /// Durable tombstone recording that the bridge explicitly removed a
+    /// sender's photo, so stale stored message URLs or historical fallbacks
+    /// cannot resurrect it across marker expiry or reconnect.
+    #[must_use]
+    pub fn sender_avatar_removed_file(&self, remote_id: &str) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.removed")))
     }
 
     fn sender_avatar_key(remote_id: &str) -> Option<String> {
@@ -1248,6 +1312,8 @@ pub enum AvatarMissKind {
     NoAvatar,
 }
 
+/// Normal lifetime of cached avatar bytes (a week).
+const AVATAR_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Short window for transient avatar failures, so a reconnect or a recovered
 /// CDN link brings the photo back without hammering the bridge meanwhile.
 pub const AVATAR_TRANSIENT_MISS_TTL: Duration = Duration::from_secs(90);
@@ -1471,7 +1537,7 @@ impl UserStorage {
                      ELSE excluded.title \
                    END, \
                    kind = excluded.kind, \
-                   avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url), \
+                   avatar_url = chats.avatar_url, \
                    source = excluded.source, \
                    account_id = COALESCE(excluded.account_id, chats.account_id), \
                    updated_at = excluded.updated_at",
@@ -1982,6 +2048,74 @@ impl UserStorage {
         self.get_chat(chat_id)
             .await?
             .ok_or_else(|| AppError::internal("chat disappeared after update"))
+    }
+
+    /// Set the stored avatar URL only when the row still holds `expected`.
+    /// Compare-and-swap so an in-flight avatar resolver cannot overwrite a URL
+    /// a newer chat event wrote while it was working.
+    pub async fn set_chat_avatar_url_if(
+        &self,
+        chat_id: Uuid,
+        expected: Option<&str>,
+        avatar_url: Option<&str>,
+    ) -> Result<bool, AppError> {
+        let row = sqlx::query("SELECT avatar_url FROM chats WHERE id = ?")
+            .bind(chat_id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let current: Option<String> = row.try_get("avatar_url")?;
+        if current.as_deref() != expected {
+            return Ok(false);
+        }
+        // Already holding the desired URL: report success without bumping
+        // `updated_at` (delta sync clients would see a phantom chat change).
+        if current.as_deref() == avatar_url {
+            return Ok(true);
+        }
+        let result = sqlx::query(
+            "UPDATE chats SET avatar_url = ?, updated_at = ? \
+             WHERE id = ? AND avatar_url IS ?",
+        )
+        .bind(avatar_url)
+        .bind(now_ms())
+        .bind(chat_id.to_string())
+        .bind(expected)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Replace or clear the stored chat avatar URL with a single compare-and-
+    /// swap. A concurrent writer that changed the URL first wins: this method
+    /// never forces a stale value back over a newer URL, it just returns the
+    /// current row. A no-op when the value already matches.
+    pub async fn set_chat_avatar_url(
+        &self,
+        chat_id: Uuid,
+        avatar_url: Option<&str>,
+    ) -> Result<Chat, AppError> {
+        let chat = self
+            .get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("chat not found"))?;
+        if chat.avatar_url.as_deref() == avatar_url {
+            return Ok(chat);
+        }
+        if self
+            .set_chat_avatar_url_if(chat_id, chat.avatar_url.as_deref(), avatar_url)
+            .await?
+        {
+            return self
+                .get_chat(chat_id)
+                .await?
+                .ok_or_else(|| AppError::not_found("chat not found"));
+        }
+        self.get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("chat not found"))
     }
 
     /// Set the per-chat notification level. `muted` controls the local
@@ -5197,21 +5331,80 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("invalid media id"))
     }
 
-    /// A cached profile photo younger than a week. WhatsApp's CDN URLs expire,
-    /// so the bytes are kept here instead of the inbox re-fetching a dead link.
+    /// A cached profile photo younger than a week (or the shorter transient
+    /// TTL recorded alongside it). WhatsApp's CDN URLs expire, so the bytes are
+    /// kept here instead of the inbox re-fetching a dead link.
     pub fn cached_avatar(&self, chat_id: Uuid) -> Option<Vec<u8>> {
         let path = self.paths.avatar_file(&chat_id.to_string())?;
-        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-        let age = SystemTime::now()
-            .duration_since(modified)
-            .unwrap_or_default();
-        if age > Duration::from_secs(7 * 24 * 60 * 60) {
+        let ttl_path = self.paths.avatar_ttl_file(&chat_id.to_string());
+        if !Self::avatar_file_fresh(&path, ttl_path) {
             return None;
         }
         std::fs::read(path).ok()
     }
 
     pub fn store_avatar(&self, chat_id: Uuid, bytes: &[u8]) -> Result<(), AppError> {
+        self.store_avatar_inner(chat_id, bytes, None)
+    }
+
+    /// Cache a fallback group avatar for the short transient window so a
+    /// recovered bridge/CDN replaces it quickly, without hiding it while the
+    /// source is unavailable.
+    pub fn store_avatar_transient(&self, chat_id: Uuid, bytes: &[u8]) -> Result<(), AppError> {
+        self.store_avatar_inner(
+            chat_id,
+            bytes,
+            Some(crate::storage::AVATAR_TRANSIENT_MISS_TTL),
+        )
+    }
+
+    /// Shorten an existing cached chat avatar's remaining lifetime (for
+    /// example after a failed refresh fell back to old bytes). Never lengthens
+    /// an existing TTL and never touches an already-expired cache.
+    pub fn shorten_avatar_ttl(&self, chat_id: Uuid, ttl: Duration) {
+        let Some(base) = self.paths.avatar_file(&chat_id.to_string()) else {
+            return;
+        };
+        let ttl_path = self.paths.avatar_ttl_file(&chat_id.to_string());
+        Self::shorten_ttl_file(&base, ttl_path, ttl);
+    }
+
+    /// Shorten an existing cached sender avatar's remaining lifetime.
+    pub fn shorten_sender_avatar_ttl(&self, remote_id: &str, ttl: Duration) {
+        let Some(base) = self.paths.sender_avatar_file(remote_id) else {
+            return;
+        };
+        let ttl_path = self.paths.sender_avatar_ttl_file(remote_id);
+        Self::shorten_ttl_file(&base, ttl_path, ttl);
+    }
+
+    fn shorten_ttl_file(base: &Path, ttl_path: Option<PathBuf>, ttl: Duration) {
+        let Some(ttl_path) = ttl_path else {
+            return;
+        };
+        if !base.exists() {
+            return;
+        }
+        let current = Self::avatar_ttl_from_path(&ttl_path);
+        // An invalid/zero sidecar already marks the cache expired; rewriting
+        // it would promote the entry back into a fresh window.
+        if current.is_zero() {
+            return;
+        }
+        let wanted = ttl.min(AVATAR_CACHE_TTL).max(Duration::from_secs(1));
+        let next = current.min(wanted);
+        if next >= current && ttl_path.exists() {
+            return;
+        }
+        let _ = atomic_write_private(&ttl_path, next.as_secs().to_string().as_bytes());
+    }
+
+    fn store_avatar_inner(
+        &self,
+        chat_id: Uuid,
+        bytes: &[u8],
+        transient_ttl: Option<Duration>,
+    ) -> Result<(), AppError> {
         let path = self
             .paths
             .avatar_file(&chat_id.to_string())
@@ -5219,11 +5412,65 @@ impl UserStorage {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let ttl_file = self.paths.avatar_ttl_file(&chat_id.to_string());
+        // Ordering matters on partial failure: a transient store writes its
+        // short TTL BEFORE replacing the base, so a failure can only shorten
+        // the old cache. A permanent store removes an old short TTL only AFTER
+        // the new base landed, so a failure leaves the old short TTL intact
+        // instead of promoting fallback bytes to the full week.
+        if let Some(ttl) = transient_ttl {
+            if ttl.is_zero() {
+                return Err(AppError::internal("invalid transient avatar ttl"));
+            }
+            let ttl = ttl.min(AVATAR_CACHE_TTL).as_secs().max(1);
+            let ttl_file = ttl_file
+                .as_ref()
+                .ok_or_else(|| AppError::internal("invalid chat id"))?;
+            atomic_write_private(ttl_file, ttl.to_string().as_bytes())?;
+        }
+        atomic_write_private(&path, bytes)?;
+        if transient_ttl.is_none() {
+            if let Some(ttl_file) = ttl_file.as_ref() {
+                match std::fs::remove_file(ttl_file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "could not remove avatar ttl sidecar");
+                    }
+                }
+            }
+        }
+        self.remove_avatar_variants(chat_id);
         if let Some(missing) = self.paths.avatar_missing_file(&chat_id.to_string()) {
             let _ = std::fs::remove_file(missing);
         }
-        self.remove_avatar_variants(chat_id);
-        Ok(atomic_write_private(&path, bytes)?)
+        Ok(())
+    }
+
+    fn avatar_ttl_from_path(ttl_path: &Path) -> Duration {
+        match std::fs::read_to_string(ttl_path) {
+            Ok(raw) => match raw.trim().parse::<u64>() {
+                Ok(0) | Err(_) => Duration::ZERO,
+                Ok(seconds) => Duration::from_secs(seconds).min(AVATAR_CACHE_TTL),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => AVATAR_CACHE_TTL,
+            // A sidecar we cannot read must shorten/expire the entry, never
+            // fall back to the long default.
+            Err(_) => Duration::ZERO,
+        }
+    }
+
+    fn avatar_file_fresh(path: &Path, ttl_path: Option<PathBuf>) -> bool {
+        let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        let ttl = ttl_path
+            .as_deref()
+            .map_or(AVATAR_CACHE_TTL, Self::avatar_ttl_from_path);
+        !ttl.is_zero() && age <= ttl
     }
 
     fn remove_avatar_variants(&self, chat_id: Uuid) {
@@ -5239,15 +5486,65 @@ impl UserStorage {
         let age = SystemTime::now()
             .duration_since(modified)
             .unwrap_or_default();
-        if age > Duration::from_secs(7 * 24 * 60 * 60) {
+        if age > AVATAR_CACHE_TTL {
             return None;
         }
         std::fs::read(path).ok()
     }
 
-    pub fn cached_avatar_variant(&self, chat_id: Uuid, size: u32) -> Option<Vec<u8>> {
-        let path = self.paths.avatar_variant_file(&chat_id.to_string(), size)?;
-        Self::read_fresh_avatar_file(&path)
+    fn valid_avatar_digest(digest: &str) -> bool {
+        digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
+    /// Decode a resized variant only when its header names the expected base
+    /// digest; bytes and digest share one atomically-written file so a stale
+    /// resize racing a base invalidation can never masquerade as the new base.
+    /// Legacy raw variants (without a valid v1 header) are ignored safely and
+    /// recomputed rather than trusted as current.
+    fn decode_avatar_variant(raw: Vec<u8>, expected_digest: &str) -> Option<Vec<u8>> {
+        if !Self::valid_avatar_digest(expected_digest) {
+            return None;
+        }
+        let newline = raw.iter().position(|byte| *byte == b'\n')?;
+        let header = std::str::from_utf8(&raw[..newline]).ok()?;
+        let digest = header.strip_prefix("v1:")?;
+        if !Self::valid_avatar_digest(digest) || digest != expected_digest {
+            return None;
+        }
+        let body = &raw[newline + 1..];
+        if body.is_empty() {
+            return None;
+        }
+        Some(body.to_vec())
+    }
+
+    fn encode_avatar_variant(digest: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut encoded = Vec::with_capacity(3 + digest.len() + 1 + bytes.len());
+        encoded.extend_from_slice(b"v1:");
+        encoded.extend_from_slice(digest.as_bytes());
+        encoded.push(b'\n');
+        encoded.extend_from_slice(bytes);
+        encoded
+    }
+
+    pub fn cached_avatar_variant(
+        &self,
+        chat_id: Uuid,
+        size: u32,
+        expected_digest: &str,
+    ) -> Option<Vec<u8>> {
+        let chat_id_string = chat_id.to_string();
+        // A variant may never outlive the base it was resized from: once the
+        // base expired (including a short transient cache) the variant is
+        // stale and must be recomputed from a fresh base instead.
+        let base = self.paths.avatar_file(&chat_id_string)?;
+        let ttl_path = self.paths.avatar_ttl_file(&chat_id_string);
+        if !Self::avatar_file_fresh(&base, ttl_path) {
+            return None;
+        }
+        let path = self.paths.avatar_variant_file(&chat_id_string, size)?;
+        let raw = Self::read_fresh_avatar_file(&path)?;
+        Self::decode_avatar_variant(raw, expected_digest)
     }
 
     pub fn store_avatar_variant(
@@ -5255,7 +5552,11 @@ impl UserStorage {
         chat_id: Uuid,
         size: u32,
         bytes: &[u8],
+        digest: &str,
     ) -> Result<(), AppError> {
+        if !Self::valid_avatar_digest(digest) || bytes.is_empty() {
+            return Err(AppError::internal("invalid avatar variant"));
+        }
         let path = self
             .paths
             .avatar_variant_file(&chat_id.to_string(), size)
@@ -5263,7 +5564,8 @@ impl UserStorage {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(atomic_write_private(&path, bytes)?)
+        let encoded = Self::encode_avatar_variant(digest, bytes);
+        Ok(atomic_write_private(&path, &encoded)?)
     }
 
     /// The newest sender photo URL stored for a participant, used as a refresh
@@ -5285,6 +5587,88 @@ impl UserStorage {
         .fetch_optional(&self.pool)
         .await?;
         Ok(value)
+    }
+
+    /// Forget stored sender photo URLs when the bridge explicitly answers
+    /// that the person has no avatar, so a later bridge outage cannot revive
+    /// a photo that was removed. The sender cache and negative marker are
+    /// global per sender id, so stored URLs are cleared across every chat
+    /// rather than only the conversation that triggered the removal.
+    pub async fn clear_latest_sender_avatars(
+        &self,
+        _chat_id: Uuid,
+        sender_id: &str,
+    ) -> Result<(), AppError> {
+        self.clear_latest_sender_avatars_for_senders(&[sender_id.to_owned()])
+            .await
+    }
+
+    /// Clear stored sender photo URLs for every equivalent sender spelling
+    /// (for example LID/phone aliases) across every chat.
+    pub async fn clear_latest_sender_avatars_for_senders(
+        &self,
+        sender_ids: &[String],
+    ) -> Result<(), AppError> {
+        let mut unique: Vec<&str> = Vec::new();
+        for sender_id in sender_ids {
+            if !sender_id.is_empty() && !unique.contains(&sender_id.as_str()) {
+                unique.push(sender_id.as_str());
+            }
+        }
+        if unique.is_empty() {
+            return Ok(());
+        }
+        // Include stored spellings that normalize to the same sender id (for
+        // example a device-suffixed JID `420123:4@s.whatsapp.net` vs the
+        // canonical `420123@s.whatsapp.net`).
+        let mut match_ids: Vec<String> = unique.iter().map(|id| (*id).to_owned()).collect();
+        let mut target_keys: Vec<String> = Vec::new();
+        for id in &unique {
+            let key = Self::sender_id_match_key(id);
+            if !target_keys.contains(&key) {
+                target_keys.push(key);
+            }
+        }
+        let existing: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT sender_id FROM messages \
+             WHERE sender_avatar IS NOT NULL AND sender_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for sender_id in existing {
+            if !match_ids.contains(&sender_id)
+                && target_keys.contains(&Self::sender_id_match_key(&sender_id))
+            {
+                match_ids.push(sender_id);
+            }
+        }
+        let placeholders = vec!["?"; match_ids.len()].join(",");
+        let sql = format!(
+            "UPDATE messages SET sender_avatar = NULL \
+             WHERE sender_id IN ({placeholders}) AND sender_avatar IS NOT NULL"
+        );
+        let mut query = sqlx::query(&sql);
+        for sender_id in &match_ids {
+            query = query.bind(sender_id);
+        }
+        query.execute(&self.pool).await?;
+        Ok(())
+    }
+
+    fn sender_id_match_key(value: &str) -> String {
+        let trimmed = value.trim();
+        if let Some((user, domain)) = trimmed.split_once('@') {
+            let user = user.split(':').next().unwrap_or_default();
+            let domain = domain.trim().to_ascii_lowercase();
+            let domain = if domain == "c.us" {
+                "s.whatsapp.net".to_owned()
+            } else {
+                domain
+            };
+            format!("{user}@{domain}")
+        } else {
+            trimmed.to_owned()
+        }
     }
 
     /// True while a negative avatar marker is still fresh. A transient
@@ -5311,11 +5695,49 @@ impl UserStorage {
         }
     }
 
+    /// True once a live event explicitly removed the chat's photo.
+    pub fn chat_avatar_marked_removed(&self, chat_id: Uuid) -> bool {
+        self.paths
+            .avatar_removed_file(&chat_id.to_string())
+            .is_some_and(|path| path.exists())
+    }
+
+    /// Durably remember that a live event explicitly removed the chat photo.
+    pub fn mark_chat_avatar_removed(&self, chat_id: Uuid) {
+        let Some(path) = self.paths.avatar_removed_file(&chat_id.to_string()) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(error) = atomic_write_private(&path, b"removed") {
+            tracing::debug!(%error, chat_id = %chat_id, "could not persist avatar removal tombstone");
+        }
+    }
+
+    /// Clear the removal tombstone when a live event supplies a new photo URL.
+    pub fn clear_chat_avatar_removed(&self, chat_id: Uuid) {
+        let Some(path) = self.paths.avatar_removed_file(&chat_id.to_string()) else {
+            return;
+        };
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::debug!(%error, chat_id = %chat_id, "could not clear avatar removal tombstone");
+            }
+        }
+    }
+
     /// Drop both the cached bytes and the negative marker for a chat avatar.
-    /// Used when a composite group avatar's membership changed.
+    /// Used when a composite group avatar's membership changed or a chat
+    /// event changed/removed the photo.
     pub fn delete_chat_avatar(&self, chat_id: Uuid) {
         if let Some(path) = self.paths.avatar_file(&chat_id.to_string()) {
             let _ = std::fs::remove_file(path);
+        }
+        if let Some(ttl_file) = self.paths.avatar_ttl_file(&chat_id.to_string()) {
+            let _ = std::fs::remove_file(ttl_file);
         }
         self.remove_avatar_variants(chat_id);
         self.clear_avatar_missing(chat_id);
@@ -5349,17 +5771,38 @@ impl UserStorage {
     /// photos next to group messages.
     pub fn cached_sender_avatar(&self, remote_id: &str) -> Option<Vec<u8>> {
         let path = self.paths.sender_avatar_file(remote_id)?;
-        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-        let age = SystemTime::now()
-            .duration_since(modified)
-            .unwrap_or_default();
-        if age > Duration::from_secs(7 * 24 * 60 * 60) {
+        let ttl_path = self.paths.sender_avatar_ttl_file(remote_id);
+        if !Self::avatar_file_fresh(&path, ttl_path) {
             return None;
         }
         std::fs::read(path).ok()
     }
 
     pub fn store_sender_avatar(&self, remote_id: &str, bytes: &[u8]) -> Result<(), AppError> {
+        self.store_sender_avatar_inner(remote_id, bytes, None)
+    }
+
+    /// Cache a sender photo reached through a transient bridge failure (for
+    /// example a stale stored URL used while the bridge is rate-limiting) for
+    /// the short transient window.
+    pub fn store_sender_avatar_transient(
+        &self,
+        remote_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), AppError> {
+        self.store_sender_avatar_inner(
+            remote_id,
+            bytes,
+            Some(crate::storage::AVATAR_TRANSIENT_MISS_TTL),
+        )
+    }
+
+    fn store_sender_avatar_inner(
+        &self,
+        remote_id: &str,
+        bytes: &[u8],
+        transient_ttl: Option<Duration>,
+    ) -> Result<(), AppError> {
         let path = self
             .paths
             .sender_avatar_file(remote_id)
@@ -5367,20 +5810,89 @@ impl UserStorage {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let ttl_file = self.paths.sender_avatar_ttl_file(remote_id);
+        if let Some(ttl) = transient_ttl {
+            if ttl.is_zero() {
+                return Err(AppError::internal("invalid transient avatar ttl"));
+            }
+            let ttl = ttl.min(AVATAR_CACHE_TTL).as_secs().max(1);
+            let ttl_file = ttl_file
+                .as_ref()
+                .ok_or_else(|| AppError::internal("invalid sender id"))?;
+            atomic_write_private(ttl_file, ttl.to_string().as_bytes())?;
+        }
+        atomic_write_private(&path, bytes)?;
+        if transient_ttl.is_none() {
+            if let Some(ttl_file) = ttl_file.as_ref() {
+                match std::fs::remove_file(ttl_file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "could not remove sender avatar ttl sidecar");
+                    }
+                }
+            }
+        }
+        self.remove_sender_avatar_variants(remote_id);
         if let Some(missing) = self.paths.sender_avatar_missing_file(remote_id) {
             let _ = std::fs::remove_file(missing);
         }
+        Ok(())
+    }
+
+    /// Whether the currently cached sender photo carries a shortened TTL, so
+    /// a group composite built from transient fallback bytes is also short.
+    pub fn sender_avatar_cache_is_transient(&self, remote_id: &str) -> bool {
+        let Some(base) = self.paths.sender_avatar_file(remote_id) else {
+            return false;
+        };
+        if !base.exists() {
+            return false;
+        }
+        let Some(ttl_path) = self.paths.sender_avatar_ttl_file(remote_id) else {
+            return false;
+        };
+        if !ttl_path.exists() {
+            return false;
+        }
+        let ttl = Self::avatar_ttl_from_path(&ttl_path);
+        !ttl.is_zero() && ttl < AVATAR_CACHE_TTL
+    }
+
+    /// Drop cached sender bytes and variants without leaving a negative marker
+    /// (callers explicitly mark NoAvatar when the bridge says there is none).
+    pub fn delete_sender_avatar(&self, remote_id: &str) {
+        if let Some(path) = self.paths.sender_avatar_file(remote_id) {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(ttl_file) = self.paths.sender_avatar_ttl_file(remote_id) {
+            let _ = std::fs::remove_file(ttl_file);
+        }
+        self.remove_sender_avatar_variants(remote_id);
+    }
+
+    fn remove_sender_avatar_variants(&self, remote_id: &str) {
         for size in AVATAR_VARIANT_SIZES {
             if let Some(variant) = self.paths.sender_avatar_variant_file(remote_id, size) {
                 let _ = std::fs::remove_file(variant);
             }
         }
-        Ok(atomic_write_private(&path, bytes)?)
     }
 
-    pub fn cached_sender_avatar_variant(&self, remote_id: &str, size: u32) -> Option<Vec<u8>> {
+    pub fn cached_sender_avatar_variant(
+        &self,
+        remote_id: &str,
+        size: u32,
+        expected_digest: &str,
+    ) -> Option<Vec<u8>> {
+        let base = self.paths.sender_avatar_file(remote_id)?;
+        let ttl_path = self.paths.sender_avatar_ttl_file(remote_id);
+        if !Self::avatar_file_fresh(&base, ttl_path) {
+            return None;
+        }
         let path = self.paths.sender_avatar_variant_file(remote_id, size)?;
-        Self::read_fresh_avatar_file(&path)
+        let raw = Self::read_fresh_avatar_file(&path)?;
+        Self::decode_avatar_variant(raw, expected_digest)
     }
 
     pub fn store_sender_avatar_variant(
@@ -5388,7 +5900,11 @@ impl UserStorage {
         remote_id: &str,
         size: u32,
         bytes: &[u8],
+        digest: &str,
     ) -> Result<(), AppError> {
+        if !Self::valid_avatar_digest(digest) || bytes.is_empty() {
+            return Err(AppError::internal("invalid avatar variant"));
+        }
         let path = self
             .paths
             .sender_avatar_variant_file(remote_id, size)
@@ -5396,7 +5912,8 @@ impl UserStorage {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(atomic_write_private(&path, bytes)?)
+        let encoded = Self::encode_avatar_variant(digest, bytes);
+        Ok(atomic_write_private(&path, &encoded)?)
     }
 
     pub fn sender_avatar_known_missing(&self, remote_id: &str) -> bool {
@@ -5404,6 +5921,16 @@ impl UserStorage {
             return false;
         };
         Self::missing_marker_is_fresh(&path)
+    }
+
+    /// The kind of a fresh sender negative marker, used to tell an explicit
+    /// no-photo from a transient failure when composing a group avatar.
+    pub fn sender_avatar_missing_kind(&self, remote_id: &str) -> Option<AvatarMissKind> {
+        let path = self.paths.sender_avatar_missing_file(remote_id)?;
+        if !Self::missing_marker_is_fresh(&path) {
+            return None;
+        }
+        Some(Self::missing_marker_kind(&path))
     }
 
     pub fn mark_sender_avatar_missing(&self, remote_id: &str, kind: AvatarMissKind) {
@@ -5416,6 +5943,41 @@ impl UserStorage {
     pub fn clear_sender_avatar_missing(&self, remote_id: &str) {
         if let Some(path) = self.paths.sender_avatar_missing_file(remote_id) {
             let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// True once a bridge null explicitly removed the sender's photo.
+    pub fn sender_avatar_marked_removed(&self, remote_id: &str) -> bool {
+        self.paths
+            .sender_avatar_removed_file(remote_id)
+            .is_some_and(|path| path.exists())
+    }
+
+    /// Durably remember that a bridge null explicitly removed the sender's
+    /// photo; survives no-avatar marker expiry and reconnect marker clears.
+    pub fn mark_sender_avatar_removed(&self, remote_id: &str) {
+        let Some(path) = self.paths.sender_avatar_removed_file(remote_id) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(error) = atomic_write_private(&path, b"removed") {
+            tracing::debug!(%error, remote_id, "could not persist sender avatar removal tombstone");
+        }
+    }
+
+    /// Clear the sender removal tombstone once a live/fresh photo URL arrives.
+    pub fn clear_sender_avatar_removed(&self, remote_id: &str) {
+        let Some(path) = self.paths.sender_avatar_removed_file(remote_id) else {
+            return;
+        };
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::debug!(%error, remote_id, "could not clear sender avatar removal tombstone");
+            }
         }
     }
 
@@ -5438,15 +6000,22 @@ impl UserStorage {
         removed
     }
 
+    fn missing_marker_kind(path: &Path) -> AvatarMissKind {
+        match std::fs::read(path).as_deref() {
+            Ok(b"no_avatar") => AvatarMissKind::NoAvatar,
+            // Older markers were empty; treat unknown content as transient so
+            // an avatar recovers quickly instead of staying hidden for long.
+            _ => AvatarMissKind::Transient,
+        }
+    }
+
     fn missing_marker_is_fresh(path: &Path) -> bool {
         let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
             return false;
         };
-        let ttl = match std::fs::read(path).as_deref() {
-            Ok(b"no_avatar") => AVATAR_NO_AVATAR_MISS_TTL,
-            // Older markers were empty; treat unknown content as transient so
-            // an avatar recovers quickly instead of staying hidden for long.
-            _ => AVATAR_TRANSIENT_MISS_TTL,
+        let ttl = match Self::missing_marker_kind(path) {
+            AvatarMissKind::NoAvatar => AVATAR_NO_AVATAR_MISS_TTL,
+            AvatarMissKind::Transient => AVATAR_TRANSIENT_MISS_TTL,
         };
         SystemTime::now()
             .duration_since(modified)
@@ -6822,6 +7391,28 @@ impl UserStorage {
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
             ids.push(row.try_get::<String, _>("remote_id")?);
+        }
+        Ok(ids)
+    }
+
+    /// Every canonical spelling that has at least one learned LID alias in
+    /// one account scope. Used to resolve an account's self identity when its
+    /// raw remote id is a LID or missing.
+    pub async fn canonical_remote_ids_for_account(
+        &self,
+        account_id: Option<Uuid>,
+    ) -> Result<Vec<String>, AppError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT canonical_remote_id FROM chat_aliases \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') \
+             ORDER BY canonical_remote_id ASC",
+        )
+        .bind(account_id.map(|id| id.to_string()))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            ids.push(row.try_get::<String, _>("canonical_remote_id")?);
         }
         Ok(ids)
     }
@@ -9334,6 +9925,52 @@ mod tests {
         assert_eq!(storage.clear_all_avatar_missing(), 2);
         assert!(!storage.avatar_known_missing(chat.id));
         assert!(!storage.sender_avatar_known_missing("7"));
+    }
+
+    #[tokio::test]
+    async fn avatar_url_compare_and_swap_rejects_stale_resolver_writes() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-avatar-url-cas", "Avatar").await;
+        storage
+            .set_chat_avatar_url(chat.id, Some("https://cdn.example/old.jpg"))
+            .await
+            .expect("seed url");
+
+        // A resolver that loaded the old URL cannot overwrite a newer event URL.
+        storage
+            .set_chat_avatar_url(chat.id, Some("https://cdn.example/new-event.jpg"))
+            .await
+            .expect("event url");
+        assert!(!storage
+            .set_chat_avatar_url_if(
+                chat.id,
+                Some("https://cdn.example/old.jpg"),
+                Some("https://cdn.example/stale.jpg"),
+            )
+            .await
+            .expect("stale cas"));
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some("https://cdn.example/new-event.jpg")
+        );
+
+        // Matching the current value (including NULL) succeeds.
+        assert!(storage
+            .set_chat_avatar_url_if(chat.id, Some("https://cdn.example/new-event.jpg"), None,)
+            .await
+            .expect("clear cas"));
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert!(row.avatar_url.is_none());
+        assert!(storage
+            .set_chat_avatar_url_if(chat.id, None, Some("https://cdn.example/new.jpg"))
+            .await
+            .expect("set cas"));
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(
+            row.avatar_url.as_deref(),
+            Some("https://cdn.example/new.jpg")
+        );
     }
 
     #[test]
@@ -12630,5 +13267,236 @@ mod tests {
             .expect("lookup")
             .expect("late caption found without timestamp window");
         assert_eq!(found.id, caption.id);
+    }
+    #[test]
+    fn atomic_write_private_uses_unique_temp_names_under_concurrency() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("shared.bin");
+        let mut handles = Vec::new();
+        for index in 0..16u8 {
+            let target = target.clone();
+            handles.push(std::thread::spawn(move || {
+                let bytes = vec![index; 4096];
+                for _ in 0..8 {
+                    atomic_write_private(&target, &bytes).expect("atomic write");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("writer thread");
+        }
+        let bytes = std::fs::read(&target).expect("final file");
+        assert_eq!(bytes.len(), 4096);
+        assert!(bytes.iter().all(|byte| *byte == bytes[0]));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "unique temp files must be renamed/removed"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_avatar_ttl_and_variant_freshness_never_promote_stale_cache() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-ttl-order", "Avatar").await;
+        let base = vec![1u8, 2, 3, 4];
+        let variant = vec![9u8, 8, 7];
+        let digest = "0123456789abcdef";
+
+        storage
+            .store_avatar_transient(chat.id, &base)
+            .expect("transient store");
+        assert_eq!(storage.cached_avatar(chat.id), Some(base.clone()));
+        let ttl_path = storage
+            .paths
+            .avatar_ttl_file(&chat.id.to_string())
+            .expect("ttl path");
+        assert_eq!(
+            std::fs::read_to_string(&ttl_path).expect("ttl"),
+            AVATAR_TRANSIENT_MISS_TTL.as_secs().to_string()
+        );
+        storage
+            .store_avatar_variant(chat.id, 64, &variant, digest)
+            .expect("variant");
+        assert_eq!(
+            storage.cached_avatar_variant(chat.id, 64, digest),
+            Some(variant.clone())
+        );
+
+        // Expire the base by age; the freshly-written variant must not
+        // resurrect the expired base.
+        let base_path = storage
+            .paths
+            .avatar_file(&chat.id.to_string())
+            .expect("avatar path");
+        let old = SystemTime::now() - Duration::from_secs(120);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open base")
+            .set_modified(old)
+            .expect("backdate base");
+        assert!(storage.cached_avatar(chat.id).is_none());
+        assert!(
+            storage.cached_avatar_variant(chat.id, 64, digest).is_none(),
+            "variant must respect the base's transient expiry"
+        );
+
+        // Invalid / zero sidecars expire instead of falling back to 7 days.
+        for raw in ["0", "not-a-number", "", "-5"] {
+            storage
+                .store_avatar(chat.id, &base)
+                .expect("permanent store");
+            std::fs::write(&ttl_path, raw).expect("corrupt ttl");
+            assert!(
+                storage.cached_avatar(chat.id).is_none(),
+                "invalid ttl {raw:?} must not promote cache to the long window"
+            );
+        }
+        // A permanent store removes the old short TTL only after the base lands.
+        storage
+            .store_avatar(chat.id, &base)
+            .expect("permanent store clears ttl");
+        assert!(!ttl_path.exists());
+        assert_eq!(storage.cached_avatar(chat.id), Some(base));
+
+        // Malformed/legacy variants are ignored, and invalid writes rejected.
+        let variant_path = storage
+            .paths
+            .avatar_variant_file(&chat.id.to_string(), 64)
+            .expect("variant path");
+        std::fs::write(&variant_path, b"legacy-raw-bytes").expect("legacy raw");
+        assert!(storage.cached_avatar_variant(chat.id, 64, digest).is_none());
+        std::fs::write(&variant_path, format!("v1:{digest}\n")).expect("empty body");
+        assert!(storage.cached_avatar_variant(chat.id, 64, digest).is_none());
+        std::fs::write(&variant_path, format!("v1:{digest}\nbody")).expect("valid");
+        assert_eq!(
+            storage.cached_avatar_variant(chat.id, 64, digest),
+            Some(b"body".to_vec())
+        );
+        assert!(storage
+            .store_avatar_variant(chat.id, 128, &variant, "short")
+            .is_err());
+        assert!(storage
+            .store_avatar_variant(chat.id, 128, &[], digest)
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_transient_store_does_not_replace_base_and_failed_permanent_keeps_short_ttl() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-ttl-failure", "Avatar").await;
+        let old = vec![1u8, 2, 3];
+        let new = vec![4u8, 5, 6];
+        storage.store_avatar(chat.id, &old).expect("old base");
+        let ttl_path = storage
+            .paths
+            .avatar_ttl_file(&chat.id.to_string())
+            .expect("ttl path");
+        let base_path = storage
+            .paths
+            .avatar_file(&chat.id.to_string())
+            .expect("base path");
+        // Make the TTL sidecar write fail before touching the base.
+        std::fs::create_dir(&ttl_path).expect("ttl dir");
+        assert!(storage.store_avatar_transient(chat.id, &new).is_err());
+        assert_eq!(
+            std::fs::read(&base_path).expect("base"),
+            old,
+            "TTL write failure must abort before replacing the base"
+        );
+        std::fs::remove_dir(&ttl_path).expect("remove ttl dir");
+
+        // A failed permanent base write must leave the old short TTL intact.
+        let chat2 = make_chat(&storage, "jid-ttl-failure-2", "Avatar").await;
+        storage
+            .store_avatar_transient(chat2.id, &old)
+            .expect("transient base");
+        let ttl_path2 = storage
+            .paths
+            .avatar_ttl_file(&chat2.id.to_string())
+            .expect("ttl path");
+        let base_path2 = storage
+            .paths
+            .avatar_file(&chat2.id.to_string())
+            .expect("base path");
+        std::fs::remove_file(&base_path2).expect("remove base");
+        std::fs::create_dir(&base_path2).expect("base dir");
+        assert!(storage.store_avatar(chat2.id, &new).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&ttl_path2).expect("ttl"),
+            AVATAR_TRANSIENT_MISS_TTL.as_secs().to_string(),
+            "failed permanent store must not remove the short TTL sidecar"
+        );
+    }
+
+    #[tokio::test]
+    async fn unchanged_avatar_url_writes_do_not_touch_updated_at() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-avatar-no-churn", "Avatar").await;
+        storage
+            .set_chat_avatar_url(chat.id, Some("https://cdn.example/a.jpg"))
+            .await
+            .expect("seed");
+        sqlx::query("UPDATE chats SET updated_at = 1 WHERE id = ?")
+            .bind(chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("freeze updated_at");
+        let unchanged = storage
+            .set_chat_avatar_url(chat.id, Some("https://cdn.example/a.jpg"))
+            .await
+            .expect("noop set");
+        assert_eq!(unchanged.updated_at.timestamp_millis(), 1);
+        assert!(storage
+            .set_chat_avatar_url_if(
+                chat.id,
+                Some("https://cdn.example/a.jpg"),
+                Some("https://cdn.example/a.jpg"),
+            )
+            .await
+            .expect("noop cas"));
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(row.updated_at.timestamp_millis(), 1);
+    }
+    #[test]
+    fn failed_atomic_write_removes_only_its_own_temp_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target.bin");
+        std::fs::create_dir(&target).expect("target dir forces rename failure");
+        let foreign_tmp = dir.path().join(".target.bin.tmp.foreign");
+        std::fs::write(&foreign_tmp, b"other writer").expect("foreign temp");
+        assert!(atomic_write_private(&target, b"payload").is_err());
+        assert_eq!(
+            std::fs::read(&foreign_tmp).expect("foreign temp"),
+            b"other writer",
+            "a failed write must not delete another writer's temp file"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(".target.bin.tmp.") && name != ".target.bin.tmp.foreign"
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "our own temp must be cleaned up on error: {leftovers:?}"
+        );
     }
 }
