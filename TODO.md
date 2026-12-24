@@ -1,8 +1,9 @@
 # ppipac project status
 
-Last updated: 2026-12-24 early morning (after `f12f9df`; M3 rework, Google
-Drive encrypted backups, mobile 0.8.0, desktop 0.2.0 + docs)
-Branch: `beta` at `f12f9df` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-24 early morning (after `249789e`; M3 rework, Google
+Drive encrypted backups + UI copy/privacy/deep-link fixes, mobile 0.8.0 OTA
+republish, desktop 0.2.0 release + docs)
+Branch: `beta` at `249789e` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -66,6 +67,16 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` +
      translations `2393920`. Tests: server 602 / 1 ignored; web 317 + build;
      mobile 2314.
+   - Backup UI copy/privacy/deep-link fixes: `3b1309d` (accurate setup/privacy
+     copy — server keeps encrypted OAuth token/email/folder/backup metadata,
+     plaintext filename/header/account name visible to Google, `BACKUP_TOKEN_KEY`
+     required and `GOOGLE_REDIRECT_URI` optional; web `invalid_grant` reconnect
+     parity + 18 locales), `a37a494` (contracts `return_to` allowlist docs),
+     `fa003a4` (mobile restores locked Drive callback deep link and clears
+     one-shot callback params + copy), `249789e` (updated copy translations
+     across mobile/web). These UI commits landed after the 02:19 deploy: live
+     web still needs a redeploy for `3b1309d`/`249789e`, while mobile shipped
+     via the OTA republish below.
    - Deploy 2026-12-24 02:19 CET
      (`/tmp/opencode/ppipac-deploy-20261224-021944/`): server + web live,
      `BACKUP_TOKEN_KEY` added to `deploy/.env` (value not recorded);
@@ -79,15 +90,18 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    `mobile-v0.8.0-beta`, APK `ppipac-mobile-0.8.0-beta.apk` 51,632,939 B,
    SHA-256 `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`
    (arm64-v8a, debug cert `fac61745…`), `latest.json` 0.8.0 / 59, `/dl`
-   verified. OTA runtime 0.8.0 update id
-   `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
-   untouched. Users on 0.7.0/58 must install APK 59 manually (Play Protect
-   bypass needed due SMS permissions), then Wi-Fi OTA.
+   verified. OTA runtime 0.8.0 republished with the Drive UI copy/deep-link
+   fixes (`fa003a4`, `249789e`) as `40d08070-6970-5840-a486-883b2ee42619`
+   (10.85 MB, created 2026-12-24T02:01:11Z), superseding
+   `894e4cb1-8733-5ed5-a993-f0ece54b6669`; public manifest verified; 0.7.0 /
+   0.6.0 OTA untouched. Users on 0.7.0/58 must install APK 59
+   manually (Play Protect bypass needed due SMS permissions), then Wi-Fi OTA.
 4. **Desktop M3 release 0.2.0 published — host update pending.** Commit
    `f12f9df`, tag `desktop-v0.2.0`, GitHub release published
-   2026-12-24T01:40:53Z (platform assets built by
-   `.github/workflows/desktop-release.yml`; see release page). Includes M3
-   rework `106bfbd` + `03d7a4b`; tests core/app/ffi 186. Tailscale host
+   2026-12-24T01:40:53Z with 5 platform archives (Linux aarch64/x86_64, macOS
+   arm64/x86_64, Windows x86_64) plus `.sha256` sidecars (10 files total;
+   built by `.github/workflows/desktop-release.yml`). Includes M3 rework
+   `106bfbd` + `03d7a4b`; tests core/app/ffi 186. Tailscale host
    `jachym-desktop` offline: run `ppipac-desktop --self-update` when online.
 5. **Remaining user actions / ops.**
    - Unlock vault with PIN and re-add/verify Instagram; verify IG call events
@@ -177,8 +191,11 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `/downloads/ppipac-mobile-latest.apk`. Mobile release 0.8.0 (commit
   `342c795`, versionCode 59, runtime 0.8.0) published: public `latest.json`
   serves 0.8.0 / 59, `/dl` verified, GitHub release `mobile-v0.8.0-beta`.
-  OTA runtime 0.8.0: `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB);
-  0.7.0 / 0.6.0 OTA untouched. Caddy `/downloads/*` sends no-store for
+  OTA runtime 0.8.0 republished with Drive UI copy/deep-link fixes
+  (`fa003a4`, `249789e`) as `40d08070-6970-5840-a486-883b2ee42619`
+  (10.85 MB, created 2026-12-24T02:01:11Z), superseding
+  `894e4cb1-8733-5ed5-a993-f0ece54b6669`; public manifest verified; 0.7.0 /
+  0.6.0 OTA untouched. Caddy `/downloads/*` sends no-store for
   `latest.json`, no-cache for OTA manifests (APK ~4 h cache). Devices on
   0.7.0/58 need manual APK 59 install (Play Protect bypass for SMS permissions)
   then Wi-Fi OTA. Full stack last deployed 2026-12-24 02:19 CET (backup
@@ -187,13 +204,14 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   PIN unlock; `GOOGLE_CLIENT_ID/SECRET` missing (Drive UI
   `drive_not_configured`).
 - Desktop releases: version 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`, GitHub
-  release published 2026-12-24T01:40:53Z); 0.1.4 was `71a0032`. Install once
+  release published 2026-12-24T01:40:53Z, 5 platform archives + `.sha256`
+  sidecars = 10 assets); 0.1.4 was `71a0032`. Install once
   with `curl -fsSL https://ppipac.solta.tech/i | sh` (macOS + Linux) or
   `irm https://ppipac.solta.tech/i.ps1 | iex` (Windows PowerShell); the app
   updates itself from GitHub when its binary lives in a writable directory.
   Not in `/downloads`; workflow refuses to publish when `apps/desktop/Cargo.toml`
-  does not match the pushed tag. Host `jachym-desktop` offline for 0.1.4/0.2.0:
-  run `ppipac-desktop --self-update` when online.
+  does not match the pushed tag. Host `jachym-desktop` offline pending 0.2.0
+  self-update: run `ppipac-desktop --self-update` when online.
 - `deploy/run.sh` builds/starts release server binary; matching systemd units in
   `deploy/systemd/ppipac-stack.sh`.
 - `deploy/.env` is mode `0600`; never commit it. Drive backup env:

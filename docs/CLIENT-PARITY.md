@@ -1,10 +1,12 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-24 early morning on `beta` @ `f12f9df` + docs.
+Status: refreshed 2026-12-24 early morning on `beta` @ `249789e` + docs.
 This batch: pure Material Design 3 rework (`a67a4c1`, `0e77ba0` + `9cd7ffe`,
 `106bfbd` + `03d7a4b`, spec `53a1326`), Google Drive encrypted per-user backups
 (server `7af7925`, web UI `09c6403` + `d928fa6`, mobile UI `55be8cb` +
-`2393920`), mobile 0.8.0 (`342c795`), desktop 0.2.0 (`f12f9df`), deploy
+`2393920`, backup UI copy/privacy/deep-link fixes `3b1309d`, `a37a494`,
+`fa003a4`, `249789e`), mobile 0.8.0 (`342c795`, OTA republished with fixes),
+desktop 0.2.0 (`f12f9df`, 5 platform assets + `.sha256` sidecars), deploy
 2026-12-24 02:19 CET. Earlier history (Dec 21–23 batch, release 0.7.0,
 desktop 0.1.4, IG call events) is in [DONE.md](../DONE.md).
 Policy lives in
@@ -52,14 +54,14 @@ Legend:
 | Instagram shared post/reel preview + carousel viewer | **Yes** | **Partial** | **Partial** | Yes | Shared post/reel media resolution server/bridge (`3698be0`, `d80e116`); mobile carousel viewer + hardened preview (`c5f258a`, `78a9869`). Web/desktop still lack the inline post carousel viewer (remaining gap). |
 | Profile photos, initials fallback, composite Instagram group avatars | **Yes** | **Yes** | **No** | Yes | Bridge avatar refresh/composite avatars + honest misses (`3698be0`, `d80e116`, `bbbbfd6`, `1fbcdcb`, `1867481`); mobile cache-bust/retry (`8150098`, `3bcf040`, `582d88f`) plus search/avatar smoothness: stale-while-refresh New chat, stable keys/memo rows, InitialsAvatar under photo, `?s=` avatar variants, stale label gating, variant failure keys and token-keyed headers (`a313403`, `4c257db`); web profile photos + initials fallback (`b466e07`). Desktop carries `avatar_url` in models but does not render avatars yet (remaining gap). |
 | Pure Material Design 3 baseline appearance + `System` / `Light` / `Dark` color scheme | **Yes** | **Yes** | **Yes** | Yes | Single visual system replacing all legacy looks/appearance options (`docs/M3-DESIGN.md`). Mobile `a67a4c1` + lockfile `859e3da`; web `0e77ba0` + `9cd7ffe`; desktop `106bfbd` + `03d7a4b`; spec `53a1326`. Only user setting is color scheme (default System, Light fallback); M3 palette, Roboto/system sans, components, motion, ripple/state layers, reduced motion. Removed appearance modes/palettes/YORD/wallpapers/avatar shapes/emoji-only/Gen-Z prompt/galleries. Residuals: desktop ripple/focus ring/hover scale/OS reduced-motion/typography tracking; web no browser E2E + drawer/thread enter-only. |
-| Google Drive encrypted per-user backups (settings UI + OAuth) | **Yes** | **Yes** | **No** (skipped) | Yes | Server `7af7925` (PPIPACBK encrypted archive, OAuth `drive.file`, auto/manual, retention, restore manual in `archive.rs`). Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations `2393920`; desktop UI skipped in 0.2.0 (release scope was M3; server endpoints shared, backlog §3). Live 02:19 CET deploy; `GOOGLE_CLIENT_ID/SECRET` missing → `drive_not_configured` until user supplies OAuth client. |
+| Google Drive encrypted per-user backups (settings UI + OAuth) | **Yes** | **Yes** | **No** (skipped) | Yes | Server `7af7925` (PPIPACBK encrypted archive, OAuth `drive.file`, auto/manual, retention, restore manual in `archive.rs`). Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations `2393920`; copy/privacy/deep-link fixes `3b1309d`, `a37a494`, `fa003a4`, `249789e` (web `invalid_grant` reconnect parity, accurate metadata/plaintext-header privacy copy, mobile locked callback deep link + param clearing; landed after the 02:19 deploy, so web redeploy pending); desktop UI skipped in 0.2.0 (release scope was M3; server endpoints shared, backlog §3). Live 02:19 CET deploy; `GOOGLE_CLIENT_ID/SECRET` missing → `drive_not_configured` until user supplies OAuth client. |
 | Experimental multi-platform feed (Instagram + TikTok) + TikTok chats WebView fallback | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Mobile P1–P5 feed/mix/actions/gestures/cache/save (`c6e3eb2`, `ee582ff`, `e6d5956`, `f0ab7f4`, fixes `b186f7d`, `02e578b`, `b0750db`, `a2a4670`); server Instagram like/save endpoints (`1659020`), TikTok oEmbed (`cfd0d19`). Web/desktop deliberately skipped: gesture-first phone surface; server APIs are reusable later. |
 | Experimental Reels full-screen TikTok/IG-style pager | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Full-bleed vertical FlatList paging (one reel/page, 60% viewability, active ±1 players/prefetch, shared playback arbiter/should-play predicate, cached URI first, loop/cover/poster/firstFrame/error handling); transparent top overlay (back/tabs/Filters/mute/TikTok inbox); IG-style white tabs/rail, no grey circles, right rail (avatar, heart+count with big→small flying heart 96dp→28.8dp, comment only when data, send, save if supported, more); bottom author/caption 3-line See more/less (+ CJK width weighting); tap pause/double-tap like/long-press actions; no horizontal swipe in Reels; Reels/Following mode persisted (`edd5d5b`); reliable video scrubber (RNGH event x, live seek, pause/resume, pending-seek guards: `491db20`, `bd0faa4`, `8e7562f`). Feed mode unchanged; source-agnostic mixed/TikTok posters allowed when IG is off (documented). `experimental.mixed.seeMore` i18n in 17 locales (`4a20988`, `ce32b05`, `c0ead41`, `882a5bf`, `5e683a4`, `7ac24ea`; 2328 mobile tests before late batch; new batch adds tests). Web/desktop skipped: gesture-first phone surface. |
 | Data saver: compact/limit sync, size variants, Range/ETag, EXIF, cache GC, boot speed | **Yes** | **Partial** | **Partial** | Mostly server + mobile | Server `63f47eb`, `d334c83` (compact raw_metadata allowlist, sync cursor tie-break, size variants, conditional caching/range safety, EXIF orientation); mobile `e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4` wire compact/limit params, auto-download/save prefs, cache GC and faster boot. Web API supports `compact`/`limit`/`messages` flags and uses `messages:false` sync, but workspace does not opt into compact/size variants; desktop still uses full payloads. Both lack data-saver controls/avatar variants. |
 | Custom emoji palette preference key in web/desktop registries | **Yes** | **Yes** | **Yes** | Yes | `0c08a9b` key validation/registry; superseded by palette editor/apply on web and desktop (`7570c3c`, `bf5c65b`). |
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
 | Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes); web/desktop use their existing lightweight UI. No semantic gap. |
-| License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.0 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0, tag `desktop-v0.2.0`); cross-platform release/docs, not a chat parity item. |
+| License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.0 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0, tag `desktop-v0.2.0`, 5 platform archives + `.sha256` sidecars; host `jachym-desktop` offline pending `--self-update`); cross-platform release/docs, not a chat parity item. |
 
 ## 2. Skipped-platform log (mobile-only rationale)
 
@@ -102,7 +104,11 @@ Drive backup settings UI. Remaining:
    `GOOGLE_CLIENT_ID/SECRET` still missing → Drive UI shows
    `drive_not_configured`; redirect
    `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
-   `openid email drive.file`); unlock vault PIN, re-add/verify Instagram and
+   `openid email drive.file`); web backup UI fixes (`3b1309d` + `249789e`) need a
+   web redeploy after the 02:19 deploy; mobile OTA 0.8.0 republished with
+   Drive UI copy/deep-link fixes (`fa003a4`, `249789e`) as
+   `40d08070-6970-5840-a486-883b2ee42619`, superseding
+   `894e4cb1-8733-5ed5-a993-f0ece54b6669`; unlock vault PIN, re-add/verify Instagram and
    verify IG call events on next real call; live verify Slack/Discord WebView
    logins; desktop host `jachym-desktop` offline for 0.2.0 self-update
    (`ppipac-desktop --self-update`); Resend mail domain/key; YORD logo decision
@@ -119,7 +125,7 @@ Drive backup settings UI. Remaining:
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree at `f12f9df` and the
+- Client status was checked against the `beta` tree at `249789e` and the
   commits named in the matrix. M3 batch: mobile **177 files / 2299 tests** +
   `tsc` (`a67a4c1`), web **28 files / 317 tests** + build (`0e77ba0`, `9cd7ffe`),
   desktop **186 tests** (`106bfbd`, `03d7a4b`). Google Drive backups: server
@@ -130,14 +136,16 @@ Drive backup settings UI. Remaining:
   `mobile-v0.8.0-beta`: APK `ppipac-mobile-0.8.0-beta.apk` 51,632,939 B,
   SHA-256 `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`
   (arm64-v8a, debug cert `fac61745…`), public `latest.json` serves 0.8.0 / 59,
-  `/dl` verified; OTA runtime 0.8.0 update id
-  `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
+  `/dl` verified; OTA runtime 0.8.0 republished with Drive UI copy/deep-link
+  fixes (`fa003a4`, `249789e`) as `40d08070-6970-5840-a486-883b2ee42619`
+  (10.85 MB, created 2026-12-24T02:01:11Z; public manifest verified),
+  superseding `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
   untouched. Users on 0.7.0/58 must install APK 59 manually (Play Protect
   bypass needed due SMS permissions), then Wi-Fi OTA; new APK needed for M3
   native config/splash/Kotlin colors.
 - Desktop release 0.2.0 `f12f9df`, tag `desktop-v0.2.0`, GitHub release
-  published 2026-12-24T01:40:53Z (platform assets built by
-  `.github/workflows/desktop-release.yml`; see release page); host
+  published 2026-12-24T01:40:53Z with 5 platform archives + `.sha256` sidecars
+  (10 assets; built by `.github/workflows/desktop-release.yml`); host
   `jachym-desktop` offline pending `--self-update`.
 - Stack last deployed 2026-12-24 02:19 CET (backup
   `/tmp/opencode/ppipac-deploy-20261224-021944/`): server + web live with Drive

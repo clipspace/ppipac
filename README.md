@@ -423,8 +423,14 @@ protocol is separate and never exposed to clients — see
   `ppipac-mobile-0.8.0-beta.apk` (51,632,939 B, SHA-256
   `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`) with
   public `latest.json` serving 0.8.0 / 59, `/dl` verified, and OTA runtime
-  0.8.0 update id `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 /
-  0.6.0 OTA untouched. Users on 0.7.0/58 must install APK 59 manually (Play
+  0.8.0 republished with Drive UI copy/deep-link fixes (`fa003a4`, `249789e`)
+  as `40d08070-6970-5840-a486-883b2ee42619` (10.85 MB, created
+  2026-12-24T02:01:11Z), superseding `894e4cb1-8733-5ed5-a993-f0ece54b6669`
+  (10.99 MB); public manifest verified; 0.7.0 / 0.6.0 OTA untouched. Desktop
+  release 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`) has 5
+  platform archives + `.sha256` sidecars published; host `jachym-desktop` is
+  still offline pending `ppipac-desktop --self-update`. Users on 0.7.0/58 must
+  install APK 59 manually (Play
   Protect bypass needed for SMS permissions), then Wi-Fi OTA. Resend mail
   (domain verification) is currently failing; iOS has no build pipeline.
 - Remaining web/desktop parity gaps: desktop lacks avatars, the inline

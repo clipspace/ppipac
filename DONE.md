@@ -6,9 +6,9 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
-### M3 rework + Google Drive encrypted backups + mobile 0.8.0 / desktop 0.2.0 (`f12f9df`, 2026-12-24 early morning)
+### M3 rework + Google Drive encrypted backups + mobile 0.8.0 / desktop 0.2.0 (`f12f9df`, `3b1309d`, `fa003a4`, `249789e`, 2026-12-24 early morning)
 
-Branch `beta` at `f12f9df` + docs. Canonical visual spec
+Branch `beta` at `249789e` + docs. Canonical visual spec
 [`docs/M3-DESIGN.md`](docs/M3-DESIGN.md) (`53a1326`). Tests: mobile **177 files /
 2299 tests** (M3 baseline) + `tsc`, then **2314 tests** after Drive UI; web
 **28 files / 317 tests** + build; desktop **186 tests**; server **602 tests
@@ -52,15 +52,34 @@ Branch `beta` at `f12f9df` + docs. Canonical visual spec
   `ppipac-mobile-0.8.0-beta.apk` 51,632,939 B, SHA-256
   `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`
   (arm64-v8a, debug cert `fac61745…`), `latest.json` 0.8.0 / versionCode 59,
-  `/dl` verified. OTA runtime 0.8.0 update id
-  `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB); 0.7.0 / 0.6.0 OTA
-  untouched. Users on 0.7.0/58 must install APK 59 manually (Play Protect
+  `/dl` verified. OTA runtime 0.8.0 initially
+  `894e4cb1-8733-5ed5-a993-f0ece54b6669` (10.99 MB), then republished as
+  `40d08070-6970-5840-a486-883b2ee42619` (10.85 MB, created
+  2026-12-24T02:01:11Z) with Drive UI copy/deep-link fixes (`fa003a4`,
+  `249789e`); 0.7.0 / 0.6.0 OTA untouched. Users on 0.7.0/58 must install APK
+  59 manually (Play Protect
   bypass needed due SMS permissions), then Wi-Fi OTA. New APK required for M3
   native config/splash/Kotlin colors.
 - **Desktop M3 release 0.2.0:** commit `f12f9df`, tag `desktop-v0.2.0`, GitHub
-  release published 2026-12-24T01:40:53Z (platform assets built by
-  `.github/workflows/desktop-release.yml`; see release page). Tailscale host
-  `jachym-desktop` offline pending `ppipac-desktop --self-update`.
+  release published 2026-12-24T01:40:53Z with 5 platform archives (Linux
+  aarch64/x86_64, macOS arm64/x86_64, Windows x86_64) plus `.sha256` sidecars
+  (10 assets total; built by `.github/workflows/desktop-release.yml`).
+  Tailscale host `jachym-desktop` offline pending
+  `ppipac-desktop --self-update`.
+- **Backup UI copy/privacy/deep-link fixes:** `3b1309d` accurate Drive
+  setup/privacy copy (server keeps encrypted OAuth token + Google email,
+  folder and backup metadata; filename, plaintext header and account name are
+  visible to Google; `BACKUP_TOKEN_KEY` required, `GOOGLE_REDIRECT_URI`
+  optional) and web `invalid_grant` reconnect parity (18 locales); `a37a494`
+  contracts `return_to` allowlist docs; `fa003a4` mobile restores locked Drive
+  callback deep link and clears one-shot callback params (pending callback
+  module + tests + copy); `249789e` updated copy translations across mobile
+  and web. Landed after the 02:19 deploy — live web still needs a redeploy;
+  mobile shipped in the OTA republish below.
+- **Mobile OTA 0.8.0 republished** with the Drive UI copy/deep-link fixes
+  (`fa003a4`, `249789e`) as `40d08070-6970-5840-a486-883b2ee42619` (10.85 MB,
+  created 2026-12-24T02:01:11Z; public manifest verified), superseding
+  `894e4cb1-8733-5ed5-a993-f0ece54b6669`.
 - **Audit residuals / follow-ups:** desktop no ripple/focus ring/hover scale/OS
   reduced-motion and typography tracking not applied; web no browser E2E,
   drawer/thread enter-only; unused direct `expo-font` dependency in
