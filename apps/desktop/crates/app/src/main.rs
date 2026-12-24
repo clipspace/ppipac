@@ -5,13 +5,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod m3;
 mod qr;
 mod sound;
 mod theme;
 
-use iced::{window, Size};
+use iced::{window, Font, Size};
 use ppipac_desktop_core::update;
+
+const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/FamiljenGrotesk-Variable.ttf");
+const READING_FONT: &[u8] = include_bytes!("../../../assets/fonts/Literata-Variable.ttf");
+const READING_ITALIC_FONT: &[u8] =
+    include_bytes!("../../../assets/fonts/Literata-Italic-Variable.ttf");
 
 fn main() -> iced::Result {
     // These two flags run before any window exists, so they work over ssh with
@@ -38,7 +42,13 @@ fn main() -> iced::Result {
             exit_on_close_request: true,
             ..window::Settings::default()
         })
-        .default_font(theme::default_font())
+        .font(UI_FONT)
+        .font(READING_FONT)
+        .font(READING_ITALIC_FONT)
+        .default_font(Font {
+            family: iced::font::Family::Name(theme::FONT_UI),
+            ..Font::DEFAULT
+        })
         .antialiasing(true)
         .run()
 }

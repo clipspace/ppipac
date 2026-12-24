@@ -84,9 +84,9 @@ apps/desktop/
 ├── crates/app/                # the iced GUI
 │   ├── src/app/mod.rs         # Elm state + update loop
 │   ├── src/app/view.rs        # all screens
-│   ├── src/m3.rs              # M3 baseline tokens: color, type, shape, elevation, state, motion
-│   ├── src/theme.rs           # active scheme + iced widget style helpers
+│   ├── src/theme.rs           # paper/ink/moss/rule/signal/spine
 │   └── src/qr.rs              # QR, typing-dot, and voice-waveform canvases
+└── assets/fonts/              # Familjen Grotesk + Literata (OFL, from Google Fonts)
 ```
 
 ## Build requirements
@@ -207,7 +207,7 @@ a recorded `/releases` body instead of calling GitHub.
 - Media: thumbnail first then full image; in-memory and on-disk cache;
   placeholders for video/audio/document/sticker; 410/Gone handling.
 - Settings: account, honest storage-mode explanation, lock behavior, reduce
-  motion, color scheme, updates, server URL, danger zone.
+  motion, appearance, updates, server URL, danger zone.
 - Self-update: one non-blocking check on launch (10 s timeout, switchable),
   a single quiet line in the conversation list header, and the same state in
   Settings → Updates. `--check-update` and `--self-update` do the same headless.
@@ -265,15 +265,8 @@ a recorded `/releases` body instead of calling GitHub.
 - This development host is headless, so the GUI was compiled and type-checked
   but not launched. No screenshots are included.
 
-## Fonts and visual system
+## Fonts
 
-The desktop client uses the pure Material Design 3 baseline palette and type
-scale (see `docs/M3-DESIGN.md` and `crates/app/src/m3.rs`). Only one user
-setting exists: Color scheme (`System`, `Light`, `Dark`; `System` follows the
-live OS appearance and falls back to Light when unknown). All five legacy
-appearance palettes and their bundled brand fonts are removed; text uses
-iced's system sans-serif fallback with the M3 type roles (weights 400/500) and
-no font CDN or bundled TTF is needed. Motion uses the M3 easing/duration tokens
-and respects the Reduce motion switch in Settings. Known M3 residuals in 0.2.0:
-no ripple, focus ring or hover scale; OS-level reduced-motion is not wired;
-typography letter-spacing/tracking tokens are not applied yet.
+`assets/fonts` contains the variable TTFs of Familjen Grotesk and Literata
+(with italic), downloaded from Google Fonts. Both are licensed under the SIL
+Open Font License 1.1. The client embeds them; it never requests a font CDN.

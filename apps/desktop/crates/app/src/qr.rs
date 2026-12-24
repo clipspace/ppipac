@@ -3,18 +3,12 @@
 use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::{m3, theme};
+use crate::theme;
 
-/// A scannable code keeps dark modules on a light quiet zone in every scheme —
-/// cameras do not follow the shell's palette. Both ends come from the fixed
-/// baseline M3 light roles so the pair stays maximally scannable.
-fn scan_paper() -> Color {
-    m3::LIGHT.surface_container_lowest
-}
-
-fn scan_ink() -> Color {
-    m3::LIGHT.scrim
-}
+/// A scannable code keeps dark modules on a light quiet zone in every
+/// appearance mode — cameras do not follow the shell's palette.
+const SCAN_PAPER: Color = Color::from_rgb8(0xFF, 0xFF, 0xFF);
+const SCAN_INK: Color = Color::from_rgb8(0x11, 0x1B, 0x21);
 
 pub struct QrCanvas {
     pub modules: Vec<bool>,
@@ -61,7 +55,7 @@ impl<Message> canvas::Program<Message> for QrCanvas {
         // Quiet zone background, always crisp. A pairing code has to scan
         // regardless of the shell's appearance, so the code itself keeps the
         // conventional dark-on-white pair instead of the active palette.
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), scan_paper());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), SCAN_PAPER);
 
         if reveal <= 0.0 {
             return vec![frame.into_geometry()];
@@ -79,7 +73,7 @@ impl<Message> canvas::Program<Message> for QrCanvas {
 
         let ink = Color {
             a: reveal,
-            ..scan_ink()
+            ..SCAN_INK
         };
         for y in 0..self.side {
             for x in 0..self.side {
@@ -170,11 +164,7 @@ impl<Message> canvas::Program<Message> for Waveform {
             frame.fill_rectangle(
                 Point::new(x, y),
                 Size::new(bar, height),
-                if played {
-                    self.color
-                } else {
-                    theme::outline_variant()
-                },
+                if played { self.color } else { theme::rule() },
             );
         }
         vec![frame.into_geometry()]

@@ -15,7 +15,7 @@ use iced::widget::{image, text_editor};
 use iced::{window, Animation, Subscription, Task};
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::cache::Cache;
-use ppipac_desktop_core::config::{ConfigStore, DesktopConfig, ThemeScheme};
+use ppipac_desktop_core::config::{AppearanceMode, ConfigStore, DesktopConfig};
 use ppipac_desktop_core::directory::{
     build_direct_start_payload, new_chat_error_message, normalize_new_chat_query,
     resolve_contact_action, DIRECTORY_DEBOUNCE_MS,
@@ -41,14 +41,13 @@ use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
 use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
 
-use crate::m3;
 use crate::qr::QrCanvas;
 use crate::sound::Chime;
 use crate::theme;
 
 const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = Duration::from_secs(4);
-const TOAST_TTL: Duration = Duration::from_secs(4);
+const TOAST_TTL: Duration = Duration::from_secs(7);
 const SAVED_PAGE_SIZE: u32 = 50;
 
 /// Process-relative clock for idle detection. Mouse movement is recorded here
@@ -321,9 +320,6 @@ pub struct Toast {
     pub text: String,
     pub tone: ToastTone,
     pub at: Instant,
-    /// Snackbar enter/exit progress (0 hidden, 1 shown).
-    pub anim: Animation<f32>,
-    pub closing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -641,8 +637,8 @@ pub enum Message {
     },
     ToggleTranscript(String),
     SetReduceMotion(bool),
-    SetThemeScheme(ThemeScheme),
-    SystemTheme(iced::theme::Mode),
+    SetAppearance(AppearanceMode),
+    SetAppearanceDark(bool),
     // Updates
     UpdateChecked(Result<Option<update::Release>, String>),
     CheckUpdatesNow,
@@ -794,8 +790,8 @@ pub struct App {
     pub new_chat_epoch: u64,
     pub new_chat_busy_key: Option<String>,
     pub new_chat_row_error: Option<(String, String)>,
-    pub custom_emoji_input: String,
-    pub custom_emoji_enabled: bool,
+    pub custom_palette_input: String,
+    pub custom_palette_enabled: bool,
 
     // Composer
     pub composer: text_editor::Content,
@@ -806,8 +802,6 @@ pub struct App {
     pub attach_path: String,
     pub pending_attachment: Option<MediaRef>,
     pub uploading: Option<(String, f32)>,
-    /// M3 determinate progress tween (300ms standard) for upload progress.
-    pub upload_anim: Animation<f32>,
     pub upload_epoch: u64,
     /// Inline retry errors shown on a failed row (missing companion media,
     /// reserved client id, etc.).
@@ -861,20 +855,12 @@ pub struct App {
     pub now: Instant,
     pub anim_origin: Instant,
     pub reduce_motion: bool,
-    /// Live OS brightness for the `System` scheme (unknown falls back to Light).
-    pub system_dark: bool,
-    /// Whether the async OS brightness query has answered once; the first
-    /// answer is applied without a colour transition so startup never flashes.
-    pub system_theme_known: bool,
     /// The newest release, if a check found one. See [`UpdateUi`].
     pub update: UpdateUi,
     pub rail: Animation<f32>,
     pub drawer: Animation<f32>,
     pub screen_fade: Animation<f32>,
     pub qr_anim: Animation<f32>,
-    pub scheme_tween: Animation<f32>,
-    pub confirm_anim: Animation<f32>,
-    pub confirm_closing: bool,
     pub arrivals: HashMap<String, Animation<f32>>,
 
     // Notifications
@@ -887,11 +873,9 @@ impl App {
             ConfigStore::default_path().unwrap_or_else(|_| PathBuf::from("ppipac-desktop.json"));
         let store = ConfigStore::new(store_path.clone());
         let config = store.load().unwrap_or_default();
-        // The M3 scheme is process-global so widget styles can read it without
-        // threading a theme through every helper. Boot starts with the System
-        // fallback (Light) and the async system-theme query updates it live.
-        theme::set_scheme(config.theme_scheme, false);
-        theme::finish_transition();
+        // The palette is process-global so widget styles can read it without
+        // threading a theme through every helper.
+        theme::set_appearance(config.appearance, config.appearance_dark);
 
         let cache = ConfigStore::default_cache_path()
             .and_then(Cache::open)
@@ -903,7 +887,7 @@ impl App {
             .ok()
             .map(|client| client.with_token(config.token.clone()));
 
-        let reduce_motion = m3::motion::reduced_motion(config.reduce_motion);
+        let reduce_motion = config.reduce_motion;
         let has_config = store.path().exists();
         let screen = if api.is_none() {
             Screen::Setup
@@ -987,8 +971,8 @@ impl App {
             new_chat_epoch: 0,
             new_chat_busy_key: None,
             new_chat_row_error: None,
-            custom_emoji_input: String::new(),
-            custom_emoji_enabled: false,
+            custom_palette_input: String::new(),
+            custom_palette_enabled: false,
             composer: text_editor::Content::new(),
             reply_to: None,
             editing: None,
@@ -997,9 +981,6 @@ impl App {
             attach_path: String::new(),
             pending_attachment: None,
             uploading: None,
-            upload_anim: Animation::new(0.0)
-                .easing(Easing::Custom(m3::motion::standard))
-                .duration(Duration::from_millis(m3::motion::MEDIUM2)),
             upload_epoch: 0,
             failed_retry_errors: HashMap::new(),
             send_in_flight: false,
@@ -1036,26 +1017,19 @@ impl App {
             now: Instant::now(),
             anim_origin: Instant::now(),
             reduce_motion,
-            system_dark: false,
-            system_theme_known: false,
             update: UpdateUi::Idle,
             rail: Animation::new(0.0)
-                .easing(Easing::Custom(m3::motion::emphasized))
-                .duration(Duration::from_millis(m3::motion::MEDIUM2)),
+                .easing(Easing::EaseOutCubic)
+                .duration(Duration::from_millis(240)),
             drawer: Animation::new(0.0)
-                .easing(Easing::Custom(m3::motion::emphasized))
-                .duration(Duration::from_millis(m3::motion::MEDIUM2)),
+                .easing(Easing::EaseOutCubic)
+                .duration(Duration::from_millis(220)),
             screen_fade: Animation::new(0.0)
-                .easing(Easing::Custom(m3::motion::emphasized_decelerate))
-                .duration(Duration::from_millis(m3::motion::SHORT3)),
+                .easing(Easing::EaseOut)
+                .duration(Duration::from_millis(260)),
             qr_anim: Animation::new(0.0)
-                .easing(Easing::Custom(m3::motion::emphasized_decelerate))
-                .duration(Duration::from_millis(m3::motion::SHORT4)),
-            scheme_tween: Animation::new(1.0)
-                .easing(Easing::Custom(m3::motion::standard))
-                .duration(Duration::from_millis(m3::motion::MEDIUM2)),
-            confirm_anim: Animation::new(0.0),
-            confirm_closing: false,
+                .easing(Easing::EaseOutCubic)
+                .duration(Duration::from_millis(320)),
             arrivals: HashMap::new(),
             chime: Chime::new(),
         };
@@ -1095,7 +1069,6 @@ impl App {
         } else {
             task
         };
-        let task = Task::batch([task, iced::system::theme().map(Message::SystemTheme)]);
 
         (app, task)
     }
@@ -1129,20 +1102,15 @@ impl App {
     /* --------------------------------------------------------------------- */
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![
-            iced::event::listen_with(global_event),
-            iced::system::theme_changes().map(Message::SystemTheme),
-        ];
+        let mut subscriptions = vec![iced::event::listen_with(global_event)];
 
         if self.needs_frames() {
             subscriptions.push(iced::window::frames().map(Message::Frame));
         }
 
-        if self.screen == Screen::Workspace || self.toast.is_some() {
-            subscriptions.push(iced::time::every(Duration::from_secs(1)).map(Message::Tick));
-        }
-
         if self.screen == Screen::Workspace {
+            subscriptions.push(iced::time::every(Duration::from_secs(1)).map(Message::Tick));
+
             if let (Some(token), true) = (self.config.token.clone(), self.api.is_some()) {
                 subscriptions.push(
                     Subscription::run_with(
@@ -1180,24 +1148,14 @@ impl App {
             self.ws_state,
             WsState::Connecting | WsState::Reconnecting(_)
         );
-        let toast = self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| toast.anim.is_animating(self.now));
-        let confirm = self.confirm.is_some() && self.confirm_anim.is_animating(self.now);
-        let upload = self.uploading.is_some() && self.upload_anim.is_animating(self.now);
         typing
             || arriving
             || view_once
             || connecting
-            || toast
-            || confirm
-            || upload
             || self.rail.is_animating(self.now)
             || self.drawer.is_animating(self.now)
             || self.screen_fade.is_animating(self.now)
             || self.qr_anim.is_animating(self.now)
-            || self.scheme_tween.is_animating(self.now)
     }
 
     /* --------------------------------------------------------------------- */
@@ -2034,15 +1992,8 @@ impl App {
             },
             Message::UploadProgress { epoch, progress } => {
                 if epoch == self.upload_epoch {
-                    let now = Instant::now();
-                    self.now = now;
                     if let Some((_, current)) = &mut self.uploading {
                         *current = progress;
-                    }
-                    if self.reduce_motion {
-                        self.upload_anim = Animation::new(progress);
-                    } else {
-                        self.upload_anim.go_mut(progress, now);
                     }
                 }
                 Task::none()
@@ -2168,12 +2119,10 @@ impl App {
                         }
                         let now = Instant::now();
                         self.now = now;
-                        let animation = reveal_animation(
-                            self.reduce_motion,
-                            now,
-                            m3::motion::emphasized_decelerate,
-                            m3::motion::MEDIUM2,
-                        );
+                        let mut animation = Animation::new(0.0)
+                            .easing(Easing::EaseOutCubic)
+                            .duration(Duration::from_millis(300));
+                        animation.go_mut(1.0, now);
                         self.view_once_reveal.insert(message_id, animation);
                     }
                     Err(error) => {
@@ -2212,14 +2161,12 @@ impl App {
             }
             Message::OpenSettings => {
                 self.workspace_view = WorkspaceView::Settings;
-                self.start_screen_fade();
                 self.close_drawer();
                 self.attach_open = false;
                 self.refresh_preferences()
             }
             Message::OpenWhatsApp => {
                 self.workspace_view = WorkspaceView::WhatsApp;
-                self.start_screen_fade();
                 self.close_drawer();
                 self.attach_open = false;
                 self.refresh_whatsapp_status()
@@ -2229,12 +2176,10 @@ impl App {
                     self.cancel_new_chat_state();
                 }
                 self.workspace_view = WorkspaceView::Conversation;
-                self.start_screen_fade();
                 Task::none()
             }
             Message::OpenAccounts => {
                 self.workspace_view = WorkspaceView::Accounts;
-                self.start_screen_fade();
                 self.close_drawer();
                 self.attach_open = false;
                 self.account_error = None;
@@ -2587,7 +2532,7 @@ impl App {
             }
             Message::RequestAccountDelete(account_id) => {
                 if let Some(account) = self.accounts.iter().find(|a| a.id == account_id) {
-                    self.open_confirm(Confirm::AccountDelete {
+                    self.confirm = Some(Confirm::AccountDelete {
                         account_id,
                         display_name: account.display_name.clone(),
                     });
@@ -2596,7 +2541,7 @@ impl App {
             }
             Message::RequestAccountLogout(account_id) => {
                 if let Some(account) = self.accounts.iter().find(|a| a.id == account_id) {
-                    self.open_confirm(Confirm::AccountLogout {
+                    self.confirm = Some(Confirm::AccountLogout {
                         account_id,
                         display_name: account.display_name.clone(),
                     });
@@ -2607,7 +2552,7 @@ impl App {
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
-                self.close_confirm();
+                self.confirm = None;
                 self.accounts_busy.insert(account_id.clone());
                 Task::perform(
                     async move {
@@ -3280,56 +3225,26 @@ impl App {
                 self.reduce_motion = value;
                 self.config.reduce_motion = value;
                 let _ = self.store.save(&self.config);
-                let now = Instant::now();
-                self.now = now;
                 if value {
                     self.rail = Animation::new(self.rail.value());
                     self.drawer = Animation::new(self.drawer.value());
                     self.screen_fade = Animation::new(1.0);
                     self.qr_anim = Animation::new(1.0);
-                    self.scheme_tween = Animation::new(1.0);
-                    theme::finish_transition();
-                    if self.confirm.is_some() {
-                        if self.confirm_closing {
-                            self.confirm = None;
-                            self.confirm_closing = false;
-                        } else {
-                            self.confirm_anim = Animation::new(1.0);
-                        }
-                    }
-                    let closing_toast = self.toast.as_ref().is_some_and(|toast| toast.closing);
-                    if closing_toast {
-                        self.toast = None;
-                    } else if let Some(toast) = &mut self.toast {
-                        toast.anim = Animation::new(1.0);
-                    }
-                    if let Some((_, progress)) = &self.uploading {
-                        self.upload_anim = Animation::new(*progress);
-                    }
                     self.arrivals.clear();
                     self.view_once_reveal.clear();
                 }
                 Task::none()
             }
-            Message::SetThemeScheme(scheme) => {
-                self.config.theme_scheme = scheme;
+            Message::SetAppearance(mode) => {
+                self.config.appearance = mode;
+                theme::set_appearance(mode, self.config.appearance_dark);
                 let _ = self.store.save(&self.config);
-                self.apply_scheme_change();
                 Task::none()
             }
-            Message::SystemTheme(mode) => {
-                let dark = matches!(mode, iced::theme::Mode::Dark);
-                let first = !self.system_theme_known;
-                self.system_theme_known = true;
-                self.system_dark = dark;
-                if first {
-                    // Startup query/fallback: resolve immediately, no flash.
-                    theme::set_scheme(self.config.theme_scheme, self.system_dark);
-                    theme::finish_transition();
-                    self.scheme_tween = Animation::new(1.0);
-                } else {
-                    self.apply_scheme_change();
-                }
+            Message::SetAppearanceDark(dark) => {
+                self.config.appearance_dark = dark;
+                theme::set_appearance(self.config.appearance, dark);
+                let _ = self.store.save(&self.config);
                 Task::none()
             }
             Message::SetCheckUpdates(value) => {
@@ -3428,7 +3343,7 @@ impl App {
             }
             Message::TogglePaletteEmoji(emoji) => {
                 let mut tokens: Vec<String> = self
-                    .custom_emoji_input
+                    .custom_palette_input
                     .split_whitespace()
                     .map(str::to_owned)
                     .collect();
@@ -3437,11 +3352,11 @@ impl App {
                 } else if tokens.len() < 6 {
                     tokens.push(emoji);
                 }
-                self.custom_emoji_input = tokens.join(" ");
+                self.custom_palette_input = tokens.join(" ");
                 Task::none()
             }
             Message::ToggleCustomPaletteEnabled(enabled) => {
-                self.custom_emoji_enabled = enabled;
+                self.custom_palette_enabled = enabled;
                 Task::none()
             }
             Message::SaveCustomPalette => {
@@ -3452,19 +3367,19 @@ impl App {
                     .unwrap_or("");
                 let existing = CustomEmojiPalette::parse(raw);
                 let palette = CustomEmojiPalette::edited_quick_input(
-                    &self.custom_emoji_input,
+                    &self.custom_palette_input,
                     &existing,
-                    self.custom_emoji_enabled,
+                    self.custom_palette_enabled,
                 );
-                self.custom_emoji_input = palette.quick.join(" ");
+                self.custom_palette_input = palette.quick.join(" ");
                 let value = serde_json::Value::String(palette.serialize());
                 let key = "messaging.custom_emoji_palette".to_owned();
                 if self.preferences.get(&key) == Some(&value) {
                     self.toast(
                         if value.as_str().is_some_and(str::is_empty) {
-                            "Quick reactions cleared."
+                            "Custom emoji palette cleared."
                         } else {
-                            "Quick reactions saved."
+                            "Custom emoji palette saved."
                         },
                         ToastTone::Success,
                     );
@@ -3473,12 +3388,12 @@ impl App {
                 self.update(Message::SetPreference { key, value })
             }
             Message::ClearCustomPalette => {
-                self.custom_emoji_input.clear();
-                self.custom_emoji_enabled = false;
+                self.custom_palette_input.clear();
+                self.custom_palette_enabled = false;
                 let key = "messaging.custom_emoji_palette".to_owned();
                 let value = serde_json::Value::String(String::new());
                 if self.preferences.get(&key) == Some(&value) {
-                    self.toast("Quick reactions cleared.", ToastTone::Success);
+                    self.toast("Custom emoji palette cleared.", ToastTone::Success);
                     return Task::none();
                 }
                 self.update(Message::SetPreference { key, value })
@@ -3489,7 +3404,7 @@ impl App {
                     Ok(preferences) => {
                         self.preferences = preferences;
                         self.preferences_error = None;
-                        self.sync_custom_emoji_input();
+                        self.sync_custom_palette_input();
                     }
                     Err(error) => self.preferences_error = Some(error),
                 }
@@ -3506,7 +3421,7 @@ impl App {
                     self.preferences = preferences;
                     self.preferences_error = None;
                     if key == "messaging.custom_emoji_palette" {
-                        self.sync_custom_emoji_input();
+                        self.sync_custom_palette_input();
                         let raw = self
                             .preferences
                             .get(&key)
@@ -3516,9 +3431,9 @@ impl App {
                         let cleared = palette.quick.is_empty() && palette.emojis.is_empty();
                         self.toast(
                             if cleared {
-                                "Quick reactions cleared."
+                                "Custom emoji palette cleared."
                             } else {
-                                "Quick reactions saved."
+                                "Custom emoji palette saved."
                             },
                             ToastTone::Success,
                         );
@@ -3537,9 +3452,9 @@ impl App {
                     }
                     self.preferences_error = Some(error.clone());
                     if palette_failed {
-                        self.sync_custom_emoji_input();
+                        self.sync_custom_palette_input();
                         self.toast(
-                            format!("Could not save the quick reactions. {error}"),
+                            format!("Could not save the custom emoji palette. {error}"),
                             ToastTone::Error,
                         );
                     }
@@ -3646,21 +3561,18 @@ impl App {
                         return self.reveal_message(message_id.clone(), *view_once);
                     }
                 }
-                self.open_confirm(confirm);
+                self.confirm = Some(confirm);
                 Task::none()
             }
             Message::CancelConfirm => {
-                self.close_confirm();
+                self.confirm = None;
                 Task::none()
             }
             Message::ConfirmAction => {
-                if self.confirm_closing {
-                    return Task::none();
-                }
-                let Some(confirm) = self.confirm.clone() else {
+                let Some(confirm) = self.confirm.take() else {
                     return Task::none();
                 };
-                let task = match confirm {
+                match confirm {
                     Confirm::Lock => self.update(Message::LockNow),
                     Confirm::Logout => self.update(Message::Logout),
                     Confirm::WhatsAppLogout => self.update(Message::WhatsAppLogoutConfirmed),
@@ -3682,9 +3594,7 @@ impl App {
                         let _ = message_id;
                         Task::none()
                     }
-                };
-                self.close_confirm();
-                task
+                }
             }
             Message::DeleteMessage {
                 message_id,
@@ -3693,7 +3603,7 @@ impl App {
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
-                self.close_confirm();
+                self.confirm = None;
                 let task_id = message_id.clone();
                 Task::perform(
                     async move {
@@ -3739,12 +3649,10 @@ impl App {
                         self.reload_selected_messages();
                         let now = Instant::now();
                         self.now = now;
-                        let animation = reveal_animation(
-                            self.reduce_motion,
-                            now,
-                            m3::motion::emphasized_decelerate,
-                            m3::motion::MEDIUM2,
-                        );
+                        let mut animation = Animation::new(0.0)
+                            .easing(Easing::EaseOutCubic)
+                            .duration(Duration::from_millis(300));
+                        animation.go_mut(1.0, now);
                         self.view_once_reveal.insert(message_id.clone(), animation);
                         if view_once {
                             self.view_once_opened.insert(message_id);
@@ -3832,9 +3740,6 @@ impl App {
             Message::Realtime(event) => self.handle_realtime(event),
             Message::Frame(now) => {
                 self.now = now;
-                if !self.reduce_motion {
-                    theme::set_transition(self.scheme_tween.interpolate_with(|value| value, now));
-                }
                 self.prune_ephemeral();
                 Task::none()
             }
@@ -3871,7 +3776,7 @@ impl App {
                 _ => Task::none(),
             },
             Message::DismissToast => {
-                self.dismiss_toast();
+                self.toast = None;
                 Task::none()
             }
         }
@@ -3929,24 +3834,6 @@ fn animate(animation: &mut Animation<f32>, target: f32, reduce_motion: bool, now
         *animation = Animation::new(target);
     } else {
         animation.go_mut(target, now);
-    }
-}
-
-/// M3 list-item / fade-in easing helper for new arrivals and reveals.
-fn reveal_animation(
-    reduce_motion: bool,
-    now: Instant,
-    curve: fn(f32) -> f32,
-    ms: u64,
-) -> Animation<f32> {
-    if reduce_motion {
-        Animation::new(1.0)
-    } else {
-        let mut animation = Animation::new(0.0)
-            .easing(Easing::Custom(curve))
-            .duration(Duration::from_millis(ms));
-        animation.go_mut(1.0, now);
-        animation
     }
 }
 
@@ -4186,113 +4073,24 @@ fn notification_mode_allows(mode: &str, mentioned: bool) -> bool {
 
 impl App {
     fn start_screen_fade(&mut self) {
-        if self.reduce_motion {
-            self.screen_fade = Animation::new(1.0);
-            return;
-        }
-        let now = Instant::now();
-        self.now = now;
-        self.screen_fade = reveal_animation(
-            false,
-            now,
-            m3::motion::emphasized_decelerate,
-            m3::motion::SHORT3,
-        );
-    }
-
-    fn apply_scheme_change(&mut self) {
-        let changed = theme::set_scheme(self.config.theme_scheme, self.system_dark);
-        if !changed {
-            return;
-        }
-        if self.reduce_motion {
-            theme::finish_transition();
-            self.scheme_tween = Animation::new(1.0);
-            return;
-        }
-        let now = Instant::now();
-        self.now = now;
-        self.scheme_tween = Animation::new(0.0)
-            .easing(Easing::Custom(m3::motion::standard))
-            .duration(Duration::from_millis(m3::motion::MEDIUM2));
-        self.scheme_tween.go_mut(1.0, now);
-        theme::set_transition(0.0);
-    }
-
-    fn open_confirm(&mut self, confirm: Confirm) {
-        let now = Instant::now();
-        self.now = now;
-        self.confirm = Some(confirm);
-        self.confirm_closing = false;
-        if self.reduce_motion {
-            self.confirm_anim = Animation::new(1.0);
+        self.screen_fade = Animation::new(0.0)
+            .easing(Easing::EaseOut)
+            .duration(Duration::from_millis(260));
+        if !self.reduce_motion {
+            let now = Instant::now();
+            self.now = now;
+            self.screen_fade.go_mut(1.0, now);
         } else {
-            self.confirm_anim = Animation::new(0.0)
-                .easing(Easing::Custom(m3::motion::emphasized_decelerate))
-                .duration(Duration::from_millis(m3::motion::MEDIUM2));
-            self.confirm_anim.go_mut(1.0, now);
+            self.screen_fade = Animation::new(1.0);
         }
-    }
-
-    fn close_confirm(&mut self) {
-        if self.confirm.is_none() {
-            return;
-        }
-        if self.reduce_motion {
-            self.confirm = None;
-            self.confirm_closing = false;
-            self.confirm_anim = Animation::new(0.0);
-            return;
-        }
-        if self.confirm_closing {
-            return;
-        }
-        let now = Instant::now();
-        self.now = now;
-        self.confirm_closing = true;
-        let current = self.confirm_anim.interpolate_with(|value| value, now);
-        self.confirm_anim = Animation::new(current)
-            .easing(Easing::Custom(m3::motion::emphasized_accelerate))
-            .duration(Duration::from_millis(m3::motion::SHORT4));
-        self.confirm_anim.go_mut(0.0, now);
     }
 
     fn toast(&mut self, text: impl Into<String>, tone: ToastTone) {
-        let now = Instant::now();
-        self.now = now;
-        let anim = reveal_animation(
-            self.reduce_motion,
-            now,
-            m3::motion::emphasized_decelerate,
-            m3::motion::MEDIUM1,
-        );
         self.toast = Some(Toast {
             text: text.into(),
             tone,
-            at: now,
-            anim,
-            closing: false,
+            at: Instant::now(),
         });
-    }
-
-    fn dismiss_toast(&mut self) {
-        if self.reduce_motion {
-            self.toast = None;
-            return;
-        }
-        let now = Instant::now();
-        self.now = now;
-        if let Some(toast) = &mut self.toast {
-            if toast.closing {
-                return;
-            }
-            toast.closing = true;
-            let current = toast.anim.interpolate_with(|value| value, now);
-            toast.anim = Animation::new(current)
-                .easing(Easing::Custom(m3::motion::emphasized_accelerate))
-                .duration(Duration::from_millis(m3::motion::SHORT4));
-            toast.anim.go_mut(0.0, now);
-        }
     }
 
     /// Route typed API failures to the right state instead of leaving the UI
@@ -4313,23 +4111,10 @@ impl App {
 
     fn prune_ephemeral(&mut self) {
         self.remote_typing.retain(|_, at| at.elapsed() < TYPING_TTL);
-        let toast_expired = self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| !toast.closing && toast.at.elapsed() > TOAST_TTL);
-        if toast_expired {
-            self.dismiss_toast();
-        }
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| toast.closing && !toast.anim.is_animating(self.now))
-        {
-            self.toast = None;
-        }
-        if self.confirm_closing && !self.confirm_anim.is_animating(self.now) {
-            self.confirm = None;
-            self.confirm_closing = false;
+        if let Some(toast) = &self.toast {
+            if toast.at.elapsed() > TOAST_TTL {
+                self.toast = None;
+            }
         }
         if let Some(qr) = &self.qr {
             if qr.expires_at.is_some_and(|expires| expires <= Utc::now()) {
@@ -4410,8 +4195,8 @@ impl App {
         self.new_chat_row_error = None;
         self.new_chat_token = self.new_chat_token.wrapping_add(1);
         self.new_chat_epoch = self.new_chat_epoch.wrapping_add(1);
-        self.custom_emoji_input.clear();
-        self.custom_emoji_enabled = false;
+        self.custom_palette_input.clear();
+        self.custom_palette_enabled = false;
         self.pending_attachment = None;
         self.uploading = None;
         self.upload_epoch = self.upload_epoch.wrapping_add(1);
@@ -4607,7 +4392,6 @@ impl App {
 
     fn open_saved(&mut self) -> Task<Message> {
         self.workspace_view = WorkspaceView::Saved;
-        self.start_screen_fade();
         self.search_focused = false;
         self.close_drawer();
         self.saved_loading = true;
@@ -4786,7 +4570,6 @@ impl App {
 
     fn open_new_chat(&mut self) -> Task<Message> {
         self.workspace_view = WorkspaceView::NewChat;
-        self.start_screen_fade();
         self.search_focused = false;
         self.close_drawer();
         self.cancel_new_chat_state();
@@ -4989,15 +4772,15 @@ impl App {
         Task::batch([select, fetch])
     }
 
-    fn sync_custom_emoji_input(&mut self) {
+    fn sync_custom_palette_input(&mut self) {
         let raw = self
             .preferences
             .get("messaging.custom_emoji_palette")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         let palette = CustomEmojiPalette::parse(raw);
-        self.custom_emoji_input = palette.quick.join(" ");
-        self.custom_emoji_enabled = palette.enabled;
+        self.custom_palette_input = palette.quick.join(" ");
+        self.custom_palette_enabled = palette.enabled;
     }
 
     pub fn custom_quick_emojis(&self) -> Vec<String> {
@@ -5720,12 +5503,10 @@ impl App {
         sync::sort_messages(&mut self.messages);
         let now = Instant::now();
         self.now = now;
-        let arrival = reveal_animation(
-            self.reduce_motion,
-            now,
-            m3::motion::standard_decelerate,
-            m3::motion::MEDIUM2,
-        );
+        let mut arrival = Animation::new(0.0)
+            .easing(Easing::EaseOutCubic)
+            .duration(Duration::from_millis(220));
+        arrival.go_mut(1.0, now);
         self.arrivals.insert(local_id.clone(), arrival);
 
         self.composer = text_editor::Content::new();
@@ -6106,7 +5887,6 @@ impl App {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<f32>();
         let epoch = self.upload_epoch;
         self.uploading = Some((attachment.file_name.clone(), 0.0));
-        self.upload_anim = Animation::new(0.0);
         let file_name = attachment.file_name.clone();
         let mime = attachment.mime_type.clone();
         let kind = attachment.kind.clone();
@@ -6320,13 +6100,13 @@ impl App {
                     if !sync::is_optimistic(&message) {
                         let now = Instant::now();
                         self.now = now;
-                        let animation = reveal_animation(
-                            self.reduce_motion,
-                            now,
-                            m3::motion::standard_decelerate,
-                            m3::motion::MEDIUM2,
-                        );
+                        let animation = Animation::new(0.0)
+                            .easing(Easing::EaseOutCubic)
+                            .duration(Duration::from_millis(240));
                         self.arrivals.insert(message.id.clone(), animation);
+                        if let Some(anim) = self.arrivals.get_mut(&message.id) {
+                            anim.go_mut(1.0, now);
+                        }
                     }
                     self.reload_chats();
                     let media = self.ensure_media();
@@ -6423,12 +6203,10 @@ impl App {
                 self.qr_error = None;
                 let now = Instant::now();
                 self.now = now;
-                self.qr_anim = reveal_animation(
-                    self.reduce_motion,
-                    now,
-                    m3::motion::emphasized_decelerate,
-                    m3::motion::SHORT4,
-                );
+                self.qr_anim = Animation::new(0.0)
+                    .easing(Easing::EaseOutCubic)
+                    .duration(Duration::from_millis(320));
+                self.qr_anim.go_mut(1.0, now);
                 Task::none()
             }
             WsEvent::WhatsAppStatus(status) => {
@@ -6611,7 +6389,7 @@ impl App {
         match key {
             Key::Named(iced::keyboard::key::Named::Escape) => {
                 if self.confirm.is_some() {
-                    self.close_confirm();
+                    self.confirm = None;
                 } else if self.details_open {
                     self.details_open = false;
                     let now = Instant::now();
