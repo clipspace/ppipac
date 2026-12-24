@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import {
   IgActionSpamError,
@@ -99,6 +99,7 @@ import {
   uploadInstagramVideo,
   type InstagramSendMediaKind,
 } from "./media.js";
+import { numericInstagramToken } from "./tokens.js";
 import {
   instagramPollNativeId,
   isPollLikeItem,
@@ -1491,7 +1492,9 @@ export class InstagramUserSession implements MetaSession {
    * `replied_to_item_id` and the target item's `replied_to_client_context`.
    * The library's typed helpers do not expose them, but each helper calls
    * `this.broadcast(options)` with an arbitrary `form`; proxying the entity
-   * injects both fields while preserving URL rewriting and uploads.
+   * injects both fields and our numeric context token (the library otherwise
+   * generates a UUID that Instagram parses as an integer) while preserving URL
+   * rewriting and uploads.
    */
   private instagramReplyFields(
     replyTo: string | null,
@@ -1516,10 +1519,17 @@ export class InstagramUserSession implements MetaSession {
     ) => Promise<T>,
   ): Promise<T> {
     const thread = ig.entity.directThread(remoteId);
-    if (replyFields === null) return action(thread);
+    const token = numericInstagramToken();
+    const tokenFields = {
+      client_context: token,
+      mutation_token: token,
+      offline_threading_id: token,
+    };
 
     // `broadcast` is private in the library's TypeScript surface but public at
-    // runtime; every entity helper funnels through it.
+    // runtime; every entity helper funnels through it. Our form fields win the
+    // library's Object.assign, replacing its UUID `client_context` and
+    // `mutation_token` and adding the missing `offline_threading_id`.
     type BroadcastOptions = { form?: Record<string, unknown>; [key: string]: unknown };
     const proxy = new Proxy(thread as unknown as Record<PropertyKey, unknown>, {
       get(target, property) {
@@ -1530,14 +1540,15 @@ export class InstagramUserSession implements MetaSession {
             }).broadcast;
             if (typeof original !== "function") {
               throw new UnsupportedCapabilityError(
-                "Instagram reply broadcast is unavailable in this client build",
+                "Instagram broadcast is unavailable in this client build",
               );
             }
             return original.call(target, {
               ...options,
               form: {
                 ...(asRecord(options.form) ?? {}),
-                ...replyFields,
+                ...(replyFields ?? {}),
+                ...tokenFields,
               },
             });
           };
@@ -1586,7 +1597,7 @@ export class InstagramUserSession implements MetaSession {
     text: string,
     replyFields: Record<string, string> | null,
   ): Promise<unknown> {
-    const mutationToken = randomUUID();
+    const mutationToken = numericInstagramToken();
     const state = ig.state as unknown as {
       cookieCsrfToken?: string;
       uuid?: string;
@@ -1750,7 +1761,7 @@ export class InstagramUserSession implements MetaSession {
     // broadcasts): the endpoint requires reaction_status created/deleted,
     // item_type/node_type and the standard send fields alongside item_id,
     // thread_ids and emoji. The response is `{status:"ok", action:"item_ack"}`.
-    const mutationToken = randomUUID();
+    const mutationToken = numericInstagramToken();
     try {
       await ig.request.send({
         url: "/api/v1/direct_v2/threads/broadcast/reaction/",
@@ -1851,7 +1862,7 @@ export class InstagramUserSession implements MetaSession {
     const optionIndexes = selected.map((option) =>
       found.poll.options.findIndex((entry) => entry.id === option.id),
     );
-    const token = randomUUID();
+    const token = numericInstagramToken();
     const form: Record<string, string> = {
       action: "send_item",
       thread_ids: JSON.stringify([this.threadIdForRemote(request.remote_id)]),

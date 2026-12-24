@@ -2,6 +2,7 @@
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 
 import type { InstagramClient } from "./client.js";
+import { numericInstagramToken } from "./tokens.js";
 
 type Json = Record<string, unknown>;
 
@@ -296,8 +297,8 @@ function commonBroadcastFields(
   ig: InstagramClient,
   target: InstagramBroadcastTarget,
   replyFields: Record<string, string> | null,
+  mutationToken: string = numericInstagramToken(),
 ): Record<string, string> {
-  const mutationToken = randomUUID();
   const deviceId = stateString(ig, "deviceId");
   const uuid = stateString(ig, "uuid");
   const csrf = stateString(ig, "cookieCsrfToken");
@@ -375,7 +376,7 @@ export async function broadcastInstagramVideoAttachment(
   dimensions: { width: number; height: number; durationMs: number },
   replyFields: Record<string, string> | null,
 ): Promise<unknown> {
-  const token = randomUUID();
+  const token = numericInstagramToken();
   const width = Math.max(1, Math.round(dimensions.width || 720));
   const height = Math.max(1, Math.round(dimensions.height || 1280));
   const durationSec = Math.max(
@@ -383,7 +384,7 @@ export async function broadcastInstagramVideoAttachment(
     Math.round(((dimensions.durationMs || 1_000) / 1_000) * 10) / 10,
   );
   const form: Record<string, string> = {
-    ...commonBroadcastFields(ig, target, replyFields),
+    ...commonBroadcastFields(ig, target, replyFields, token),
     recipient_users:
       typeof target === "string"
         ? "[]"
@@ -396,9 +397,6 @@ export async function broadcastInstagramVideoAttachment(
     video_result: mediaId,
     composition_id: randomUUID(),
     upload_id: uploadId,
-    client_context: token,
-    mutation_token: token,
-    offline_threading_id: token,
     timezone_offset: "0",
     configure_mode: "2",
     source_type: "3",

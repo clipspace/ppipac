@@ -5257,3 +5257,258 @@ describe("Instagram bridge hardening", () => {
     await session.stop();
   });
 });
+
+describe("Instagram numeric broadcast tokens", () => {
+  const UUID_PATTERN =
+    /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
+
+  function expectNumericTokenFields(
+    form: Record<string, unknown> | null | undefined,
+  ): string {
+    expect(form).toBeDefined();
+    const token = form?.["client_context"];
+    expect(typeof token).toBe("string");
+    expect(String(token)).toMatch(/^[0-9]{19}$/);
+    expect(String(token)).not.toMatch(UUID_PATTERN);
+    expect(form?.["mutation_token"]).toBe(token);
+    expect(form?.["offline_threading_id"]).toBe(token);
+    for (const key of [
+      "client_context",
+      "mutation_token",
+      "offline_threading_id",
+    ]) {
+      expect(String(form?.[key])).not.toMatch(UUID_PATTERN);
+    }
+    return String(token);
+  }
+
+  function signedBodyForm(
+    form: Record<string, unknown> | null | undefined,
+  ): Record<string, unknown> {
+    const body = form?.["signed_body"];
+    expect(typeof body).toBe("string");
+    return JSON.parse(String(body)) as Record<string, unknown>;
+  }
+
+  function uploadFetchMock(): ReturnType<typeof vi.fn> {
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "GET") {
+        return new Response(JSON.stringify({ offset: 0 }), { status: 200 });
+      }
+      const mediaId = url.includes("messenger_image")
+        ? "img-media-id"
+        : url.includes("messenger_video")
+          ? "vid-media-id"
+          : "aud-media-id";
+      return new Response(JSON.stringify({ media_id: mediaId }), { status: 200 });
+    });
+  }
+
+  const sendBase = {
+    remote_id: "t1",
+    kind: "text",
+    text: "hello",
+    media: null,
+    poll: null,
+    reply_to: null,
+    thread_id: null,
+    quick_replies: null,
+    template: null,
+  };
+
+  it("uses distinct numeric tokens for text, replies and first-contact sends", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const store = new MemoryInstagramStateStore();
+    const session = new InstagramUserSession(
+      context({}),
+      () => client.asClient(),
+      store,
+    );
+    await startSynced(session);
+
+    client.nextBroadcastResult = {
+      status: "ok",
+      payload: {
+        item_id: "out-numeric",
+        client_context: "1234567890123456789",
+      },
+    };
+    await session.send({ ...sendBase, text: "first text" });
+    const firstForm = client.broadcastCalls.at(-1)?.form;
+    const firstToken = expectNumericTokenFields(firstForm);
+    expect(firstForm?.["text"]).toBe("first text");
+    expect(
+      store.load(INSTAGRAM_ACCOUNT_ID)?.clientContexts["out-numeric"],
+    ).toBe("1234567890123456789");
+
+    await session.send({ ...sendBase, text: "second text" });
+    const secondForm = client.broadcastCalls.at(-1)?.form;
+    const secondToken = expectNumericTokenFields(secondForm);
+    expect(secondToken).not.toBe(firstToken);
+
+    await session.send({
+      ...sendBase,
+      text: "reply text",
+      reply_to: "out-numeric",
+    });
+    const replyForm = client.broadcastCalls.at(-1)?.form;
+    const replyToken = expectNumericTokenFields(replyForm);
+    expect(replyToken).not.toBe(secondToken);
+    expect(replyForm).toMatchObject({
+      text: "reply text",
+      replied_to_item_id: "out-numeric",
+      replied_to_client_context: "1234567890123456789",
+    });
+
+    // First message to a known peer with no thread uses the raw recipient
+    // broadcast path, which must also carry the same numeric token.
+    (
+      session as unknown as { pendingPeers: Set<string> }
+    ).pendingPeers.add("9001");
+    client.nextRequestBody = {
+      status: "ok",
+      payload: {
+        item_id: "out-first",
+        thread_id: "t-new",
+        client_context: "1234567890123456789",
+      },
+    };
+    const firstContact = await session.send({
+      ...sendBase,
+      remote_id: "9001",
+      text: "first contact",
+    });
+    expect(firstContact.remote_message_id).toBe("out-first");
+    const firstRequest = client.reactionRequests.at(-1);
+    expect(firstRequest?.url).toBe(
+      "/api/v1/direct_v2/threads/broadcast/text/",
+    );
+    expect(firstRequest?.form?.["recipient_users"]).toBe(
+      JSON.stringify(["9001"]),
+    );
+    const firstContactToken = expectNumericTokenFields(firstRequest?.form);
+    expect(firstContactToken).not.toBe(replyToken);
+    expect(new Set([firstToken, secondToken, replyToken, firstContactToken]).size).toBe(4);
+    await session.stop();
+  });
+
+  it("uses numeric tokens for media, reactions and poll votes", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const pollItem: Json = {
+      item_id: "poll-msg-1",
+      user_id: 7,
+      timestamp: "1700000001000000",
+      item_type: "poll",
+      poll: {
+        poll_id: "ig-poll-1",
+        question: "Lunch",
+        options: [
+          { id: "1", text: "Pizza", vote_count: 1 },
+          { id: "2", text: "Sushi", vote_count: 0 },
+        ],
+        voters: [{ pk: 7, username: "friend", option_id: "1" }],
+        expires_at: "2099-01-01T00:00:00Z",
+      },
+    };
+    client.pages = [[thread([item("m1", "hello"), pollItem])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    vi.stubGlobal("fetch", uploadFetchMock());
+    try {
+      const tokens: string[] = [];
+
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-photo" } };
+      await session.send({
+        ...sendBase,
+        kind: "image",
+        text: null,
+        media: {
+          id: "media-image",
+          kind: "image",
+          mime_type: "image/jpeg",
+          file_name: "photo.jpg",
+          view_once: false,
+        },
+      });
+      const photoRequest = client.reactionRequests.at(-1);
+      expect(photoRequest?.url).toBe(
+        "/api/v1/direct_v2/threads/broadcast/photo_attachment/",
+      );
+      tokens.push(expectNumericTokenFields(photoRequest?.form));
+
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-video" } };
+      await session.send({
+        ...sendBase,
+        kind: "video",
+        text: null,
+        media: {
+          id: "media-video",
+          kind: "video",
+          mime_type: "video/mp4",
+          file_name: "clip.mp4",
+          view_once: false,
+          duration_ms: 2_500,
+        },
+      });
+      const videoRequest = client.reactionRequests.at(-1);
+      expect(videoRequest?.url).toBe(
+        "/api/v1/direct_v2/threads/broadcast/raven_attachment/",
+      );
+      tokens.push(expectNumericTokenFields(signedBodyForm(videoRequest?.form)));
+
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-voice" } };
+      await session.send({
+        ...sendBase,
+        kind: "voice",
+        text: null,
+        media: {
+          id: "media-voice",
+          kind: "voice",
+          mime_type: "audio/mp4",
+          file_name: "voice.m4a",
+          view_once: false,
+          voice_note: true,
+        },
+      });
+      const voiceRequest = client.reactionRequests.at(-1);
+      expect(voiceRequest?.url).toBe(
+        "/api/v1/direct_v2/threads/broadcast/voice_attachment/",
+      );
+      tokens.push(expectNumericTokenFields(voiceRequest?.form));
+
+      await session.react({
+        remote_id: "t1",
+        message_remote_id: "m1",
+        emoji: "❤️",
+        remove: false,
+      });
+      const reactionRequest = client.reactionRequests.at(-1);
+      expect(reactionRequest?.url).toBe(
+        "/api/v1/direct_v2/threads/broadcast/reaction/",
+      );
+      tokens.push(expectNumericTokenFields(reactionRequest?.form));
+
+      await session.vote({
+        remote_id: "t1",
+        message_remote_id: "poll-msg-1",
+        option_ids: ["2"],
+        option_texts: ["Sushi"],
+      });
+      const voteRequest = client.reactionRequests.at(-1);
+      expect(voteRequest?.url).toBe(
+        "/api/v1/direct_v2/threads/broadcast/poll_vote/",
+      );
+      tokens.push(expectNumericTokenFields(voteRequest?.form));
+
+      expect(tokens).toHaveLength(5);
+      expect(new Set(tokens).size).toBe(tokens.length);
+    } finally {
+      vi.unstubAllGlobals();
+      await session.stop();
+    }
+  });
+});
