@@ -2821,6 +2821,13 @@ impl App {
         }
 
         if let Some((file_name, progress)) = &self.uploading {
+            let shown = if self.reduce_motion {
+                *progress
+            } else {
+                self.upload_anim
+                    .interpolate_with(|value| value, self.now)
+                    .clamp(0.0, 1.0)
+            };
             content = content.push(
                 column![
                     row![
@@ -2831,14 +2838,14 @@ impl App {
                         ),
                         space().width(Length::Fill),
                         label(
-                            format!("{}%", (progress * 100.0).round() as u32),
+                            format!("{}%", (shown * 100.0).round() as u32),
                             TypeRole::LabelSmall,
                             theme::on_surface_variant()
                         ),
                     ],
                     space().height(Length::Fixed(4.0)),
-                    progress_bar(0.0..=1.0, *progress)
-                        .girth(Length::Fixed(3.0))
+                    progress_bar(0.0..=1.0, shown)
+                        .girth(Length::Fixed(4.0))
                         .style(theme::progress),
                 ]
                 .spacing(0),

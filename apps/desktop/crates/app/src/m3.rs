@@ -408,6 +408,16 @@ pub mod motion {
         Duration::from_millis(effective_ms(ms, reduce_motion))
     }
 
+    /// Desktop reduced-motion detection point. iced 0.14 does not expose an
+    /// OS `prefers-reduced-motion` query through its windowing layer, so the
+    /// app's single Reduce motion switch is the shared source of truth; if a
+    /// future iced/winit version exposes the OS setting, wire it here without
+    /// touching components.
+    #[must_use]
+    pub const fn reduced_motion(configured: bool) -> bool {
+        configured
+    }
+
     /// Reduced motion removes spatial offsets (shared axis / slides).
     #[must_use]
     pub fn slide_offset(offset: f32, progress: f32, reduce_motion: bool) -> f32 {
@@ -870,6 +880,8 @@ mod tests {
         assert_eq!(motion::effective_ms(motion::MEDIUM2, false), 300);
         assert_eq!(motion::slide_offset(30.0, 0.0, true), 0.0);
         assert_eq!(motion::scale_value(0.9, 0.0, true), 1.0);
+        assert!(motion::reduced_motion(true));
+        assert!(!motion::reduced_motion(false));
     }
 
     #[test]

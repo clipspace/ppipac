@@ -806,6 +806,8 @@ pub struct App {
     pub attach_path: String,
     pub pending_attachment: Option<MediaRef>,
     pub uploading: Option<(String, f32)>,
+    /// M3 determinate progress tween (300ms standard) for upload progress.
+    pub upload_anim: Animation<f32>,
     pub upload_epoch: u64,
     /// Inline retry errors shown on a failed row (missing companion media,
     /// reserved client id, etc.).
@@ -901,7 +903,7 @@ impl App {
             .ok()
             .map(|client| client.with_token(config.token.clone()));
 
-        let reduce_motion = config.reduce_motion;
+        let reduce_motion = m3::motion::reduced_motion(config.reduce_motion);
         let has_config = store.path().exists();
         let screen = if api.is_none() {
             Screen::Setup
@@ -995,6 +997,9 @@ impl App {
             attach_path: String::new(),
             pending_attachment: None,
             uploading: None,
+            upload_anim: Animation::new(0.0)
+                .easing(Easing::Custom(m3::motion::standard))
+                .duration(Duration::from_millis(m3::motion::MEDIUM2)),
             upload_epoch: 0,
             failed_retry_errors: HashMap::new(),
             send_in_flight: false,
@@ -1180,12 +1185,14 @@ impl App {
             .as_ref()
             .is_some_and(|toast| toast.anim.is_animating(self.now));
         let confirm = self.confirm.is_some() && self.confirm_anim.is_animating(self.now);
+        let upload = self.uploading.is_some() && self.upload_anim.is_animating(self.now);
         typing
             || arriving
             || view_once
             || connecting
             || toast
             || confirm
+            || upload
             || self.rail.is_animating(self.now)
             || self.drawer.is_animating(self.now)
             || self.screen_fade.is_animating(self.now)
@@ -2027,8 +2034,15 @@ impl App {
             },
             Message::UploadProgress { epoch, progress } => {
                 if epoch == self.upload_epoch {
+                    let now = Instant::now();
+                    self.now = now;
                     if let Some((_, current)) = &mut self.uploading {
                         *current = progress;
+                    }
+                    if self.reduce_motion {
+                        self.upload_anim = Animation::new(progress);
+                    } else {
+                        self.upload_anim.go_mut(progress, now);
                     }
                 }
                 Task::none()
@@ -3288,6 +3302,9 @@ impl App {
                         self.toast = None;
                     } else if let Some(toast) = &mut self.toast {
                         toast.anim = Animation::new(1.0);
+                    }
+                    if let Some((_, progress)) = &self.uploading {
+                        self.upload_anim = Animation::new(*progress);
                     }
                     self.arrivals.clear();
                     self.view_once_reveal.clear();
@@ -6089,6 +6106,7 @@ impl App {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<f32>();
         let epoch = self.upload_epoch;
         self.uploading = Some((attachment.file_name.clone(), 0.0));
+        self.upload_anim = Animation::new(0.0);
         let file_name = attachment.file_name.clone();
         let mime = attachment.mime_type.clone();
         let kind = attachment.kind.clone();
