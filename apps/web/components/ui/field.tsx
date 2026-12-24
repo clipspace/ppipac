@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 export const inputClass =
-  "block w-full min-h-14 rounded-xs border border-outline bg-surface px-4 py-3.5 text-body-large text-on-surface placeholder:text-on-surface-variant transition-colors focus-visible:border-primary focus-visible:shadow-[inset_0_0_0_1px_var(--md-sys-color-primary)] focus-visible:outline-none disabled:cursor-not-allowed disabled:border-on-surface/12 disabled:bg-on-surface/12 disabled:text-on-surface/38";
+  "block w-full min-h-14 rounded-xs border border-outline bg-surface px-4 py-3.5 text-body-large text-on-surface placeholder:text-on-surface-variant transition-colors focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-on-surface/12 disabled:bg-on-surface/12 disabled:text-on-surface/38";
 
 interface FieldProps {
   label: string;

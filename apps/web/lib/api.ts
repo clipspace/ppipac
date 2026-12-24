@@ -8,6 +8,11 @@ import {
   type DirectorySearchResponse,
   type DirectStartRequest,
   type DirectStartResponse,
+  type DriveBackupList,
+  type DriveBackupStatus,
+  type DriveConnectRequest,
+  type DriveConnectResponse,
+  type DriveSettingsPatch,
   type ErrorEnvelope,
   type Health,
   type InstancePatch,
@@ -204,6 +209,11 @@ export class ApiError extends Error {
 
 export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
+}
+
+/** Stable server error code for a failed API call, if it came from the API. */
+export function apiErrorCode(error: unknown): string | null {
+  return error instanceof ApiError ? error.code : null;
 }
 
 export function errorKindForStatus(status: number): ApiErrorKind {
@@ -1307,6 +1317,47 @@ export const api = {
     }
 
     return response.blob();
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Google Drive encrypted vault backup                                     */
+  /* ----------------------------------------------------------------------- */
+
+  driveBackupStatus(signal?: AbortSignal): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/status", { signal });
+  },
+
+  driveBackupConnect(returnTo?: string): Promise<DriveConnectResponse> {
+    const body: DriveConnectRequest = returnTo ? { return_to: returnTo } : {};
+    return request<DriveConnectResponse>("/backup/drive/connect", {
+      method: "POST",
+      body,
+    });
+  },
+
+  driveBackupDisconnect(): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/disconnect", {
+      method: "POST",
+    });
+  },
+
+  driveBackupRun(): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/run", {
+      method: "POST",
+    });
+  },
+
+  driveBackupList(signal?: AbortSignal): Promise<DriveBackupList> {
+    return request<DriveBackupList>("/backup/drive/backups", { signal });
+  },
+
+  driveBackupUpdateSettings(
+    patch: DriveSettingsPatch,
+  ): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/settings", {
+      method: "PATCH",
+      body: patch,
+    });
   },
 
   /* ----------------------------------------------------------------------- */

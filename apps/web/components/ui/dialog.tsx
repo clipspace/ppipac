@@ -13,16 +13,46 @@ interface ModalProps {
   description?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  width?: "sm" | "md";
+  width?: "sm" | "md" | "lg";
   /** On narrow screens render as an M3 bottom sheet (28 top corners, handle). */
   sheet?: boolean;
 }
+
+const WIDTH_CLASS: Record<NonNullable<ModalProps["width"]>, string> = {
+  sm: "max-w-[35rem]",
+  md: "max-w-[42rem]",
+  lg: "max-w-[56rem]",
+};
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 let modalSequence = 0;
 const modalStack: number[] = [];
+
+let appShellInertCount = 0;
+let appShellInertTarget: HTMLElement | null = null;
+
+function inertAppShell(): () => void {
+  if (typeof document === "undefined") return () => {};
+  const shell = document.querySelector<HTMLElement>(".app-shell");
+  if (!shell) return () => {};
+  if (appShellInertCount === 0) {
+    appShellInertTarget = shell;
+    shell.setAttribute("inert", "");
+  }
+  appShellInertCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    appShellInertCount = Math.max(0, appShellInertCount - 1);
+    if (appShellInertCount === 0) {
+      appShellInertTarget?.removeAttribute("inert");
+      appShellInertTarget = null;
+    }
+  };
+}
 
 export function Modal({
   open,
@@ -104,12 +134,14 @@ export function Modal({
     document.addEventListener("keydown", onKeyDown);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const releaseInert = inertAppShell();
 
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       const index = modalStack.lastIndexOf(instance);
       if (index !== -1) modalStack.splice(index, 1);
       document.body.style.overflow = previousOverflow;
+      releaseInert();
       restoreRef.current?.focus();
     };
   }, [open]);
@@ -132,7 +164,7 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`m3-dialog-panel my-auto w-full max-w-[35rem] ${
+        className={`m3-dialog-panel my-auto w-full ${WIDTH_CLASS[width]} ${
           sheet ? "m3-bottom-sheet" : ""
         } ${leaving ? "m3-leaving" : ""}`}
         aria-hidden={leaving || undefined}

@@ -775,7 +775,7 @@ export function Composer({
             }
             maxLength={65536}
             disabled={pending}
-            className="block max-h-52 min-h-12 w-full resize-none border-0 bg-transparent px-1 py-3 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:outline-none disabled:opacity-38"
+            className="block max-h-52 min-h-12 w-full resize-none border-0 bg-transparent px-1 py-3 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary disabled:opacity-38"
           />
           {onSchedule && !editing ? (
             <div className="relative mb-0.5 shrink-0">

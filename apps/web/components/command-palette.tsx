@@ -16,6 +16,7 @@ import { api, isApiError } from "@/lib/api";
 import { chatSourceId, type SourceId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { messageSnippet } from "@/lib/format";
+import { inertSiblings } from "@/lib/inert";
 import { M3_MOTION } from "@/lib/m3";
 
 interface CommandPaletteProps {
@@ -132,6 +133,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
   const router = useRouter();
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const paletteRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const retryRef = useRef<number | null>(null);
   const [query, setQuery] = useState("");
@@ -339,12 +341,22 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
     return () => window.clearTimeout(timer);
   }, [open, rendered]);
 
+  // While the palette is open, keep the rest of the workspace out of the
+  // focus/accessibility tree without covering the palette itself.
+  useEffect(() => {
+    if (!open) return;
+    const node = paletteRef.current;
+    if (!node) return;
+    return inertSiblings(node);
+  }, [open]);
+
   if (!open && !rendered) return null;
 
   const showFilters = Boolean(results) || loading;
 
   return (
     <div
+      ref={paletteRef}
       className={`m3-dialog-scrim fixed inset-0 z-50 flex items-start justify-center px-3 pt-[10vh] sm:px-6 ${
         leaving ? "m3-leaving" : ""
       }`}

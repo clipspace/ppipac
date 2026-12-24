@@ -7,6 +7,7 @@ import Link from "next/link";
 import { RequireAuth } from "@/components/auth/require-auth";
 import { ConnectionsPanel } from "@/components/connections-panel";
 import { ControlRoom } from "@/components/control-room";
+import { DriveBackupSettings } from "@/components/drive-backup-settings";
 import { ExportBackup } from "@/components/export-backup";
 import { InstanceSettings } from "@/components/instance-settings";
 import { LegalLinks } from "@/components/legal/legal-links";
@@ -151,6 +152,16 @@ function SettingsBody() {
               Backup
             </h2>
             <ExportBackup />
+          </section>
+
+          <section className="py-6" aria-labelledby="drive-backup-settings-title">
+            <h2
+              id="drive-backup-settings-title"
+              className="text-title-small text-primary"
+            >
+              {t("settings.backupDrive.title")}
+            </h2>
+            <DriveBackupSettings />
           </section>
 
           <section className="py-6" aria-labelledby="language-settings-title">
