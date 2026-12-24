@@ -3701,10 +3701,13 @@ paths:
       operationId: connectDriveBackup
       summary: Start the Google Drive OAuth connection flow
       description: |
-        Returns a Google OAuth URL for the authenticated user. `return_to` must
-        be an allowlisted same-origin path; otherwise `400 invalid_return_to`.
-        Plain-mode vaults return `403 plain_mode_unsupported`. Unconfigured
-        servers return `503 drive_not_configured`.
+        Returns a Google OAuth URL for the authenticated user. `return_to`, when
+        present, must be either the absolute settings URL
+        `{PUBLIC_URL}/app/settings` (same scheme/host/port as PUBLIC_URL) or the
+        deep link `ppipac://settings`; relative paths are rejected with
+        `400 invalid_return_to`. Plain-mode vaults return
+        `403 plain_mode_unsupported`. Unconfigured servers return
+        `503 drive_not_configured`.
       requestBody:
         required: true
         content:
@@ -6436,7 +6439,10 @@ components:
       properties:
         return_to:
           type: string
-          description: Optional allowlisted same-origin return path.
+          description: >-
+            Optional allowlisted return target: either the absolute settings
+            URL `{PUBLIC_URL}/app/settings` or the deep link
+            `ppipac://settings`. Relative paths are rejected.
 
     DriveConnectResponse:
       type: object

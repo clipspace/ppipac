@@ -2084,8 +2084,10 @@ export interface DriveBackupStatus {
 }
 
 /**
- * Body for `POST /api/v1/backup/drive/connect`. `return_to` is an optional
- * same-origin return path; invalid values return `400 invalid_return_to`.
+ * Body for `POST /api/v1/backup/drive/connect`. `return_to` is optional and
+ * must be either the absolute settings URL `{PUBLIC_URL}/app/settings` or the
+ * deep link `ppipac://settings` (relative paths are rejected); invalid values
+ * return `400 invalid_return_to`. Omit it to return to the web settings page.
  */
 export interface DriveConnectRequest {
   return_to?: string;
