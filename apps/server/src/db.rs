@@ -1821,6 +1821,387 @@ impl Database {
         .await?;
         u32::try_from(count).map_err(|_| AppError::internal("scheduled count overflows u32"))
     }
+
+    /* --------------------------------------------------------------------- */
+    /* Google Drive vault backups                                            */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn upsert_drive_account(
+        &self,
+        user_id: Uuid,
+        google_email: Option<&str>,
+        refresh_token_enc: &[u8],
+        folder_id: Option<&str>,
+        now: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO drive_accounts \
+                (user_id, google_email, refresh_token_enc, folder_id, connected_at, dirty_since) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+                google_email = excluded.google_email, \
+                refresh_token_enc = excluded.refresh_token_enc, \
+                folder_id = COALESCE(excluded.folder_id, drive_accounts.folder_id), \
+                connected_at = excluded.connected_at, \
+                last_error_code = NULL, \
+                dirty_since = COALESCE(drive_accounts.dirty_since, excluded.dirty_since)",
+        )
+        .bind(user_id.to_string())
+        .bind(google_email)
+        .bind(refresh_token_enc)
+        .bind(folder_id)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_drive_account(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<DriveAccountRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT user_id, google_email, refresh_token_enc, folder_id, connected_at, \
+                last_backup_at, last_attempt_at, last_error_code, dirty_since, \
+                auto_enabled, include_media, retention_keep \
+             FROM drive_accounts WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(drive_account_from_row).transpose()
+    }
+
+    pub async fn list_drive_accounts(&self) -> Result<Vec<DriveAccountRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT user_id, google_email, refresh_token_enc, folder_id, connected_at, \
+                last_backup_at, last_attempt_at, last_error_code, dirty_since, \
+                auto_enabled, include_media, retention_keep \
+             FROM drive_accounts ORDER BY connected_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(drive_account_from_row).collect()
+    }
+
+    pub async fn update_drive_folder(
+        &self,
+        user_id: Uuid,
+        folder_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE drive_accounts SET folder_id = ? WHERE user_id = ?")
+            .bind(folder_id)
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn mark_drive_dirty(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET dirty_since = COALESCE(dirty_since, ?) WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn record_drive_attempt_error(
+        &self,
+        user_id: Uuid,
+        now: i64,
+        error_code: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET last_attempt_at = ?, last_error_code = ? WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(error_code)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The refresh token failed permanently (`invalid_grant`). Keep the row
+    /// settings/dirty marker but empty the token so the UI asks to reconnect.
+    pub async fn clear_drive_token_invalid(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET refresh_token_enc = X'', last_attempt_at = ?, \
+                last_error_code = 'reconnect_required' WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn record_drive_backup_success(
+        &self,
+        user_id: Uuid,
+        drive_file_id: &str,
+        name: &str,
+        size: i64,
+        sha256: &str,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE drive_accounts SET last_backup_at = ?, last_attempt_at = ?, \
+                last_error_code = NULL, dirty_since = NULL WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO drive_backups \
+                (id, user_id, drive_file_id, name, size, sha256, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(user_id.to_string())
+        .bind(drive_file_id)
+        .bind(name)
+        .bind(size)
+        .bind(sha256)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_drive_backup_record(
+        &self,
+        user_id: Uuid,
+        drive_file_id: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM drive_backups WHERE user_id = ? AND drive_file_id = ?")
+            .bind(user_id.to_string())
+            .bind(drive_file_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_drive_backup_records(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<DriveBackupRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, user_id, drive_file_id, name, size, sha256, created_at \
+             FROM drive_backups WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(drive_backup_from_row).collect()
+    }
+
+    pub async fn drive_backup_summary(
+        &self,
+        user_id: Uuid,
+    ) -> Result<(u32, Option<i64>), AppError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM drive_backups WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .fetch_one(&self.pool)
+            .await?;
+        let last_size: Option<i64> = sqlx::query_scalar(
+            "SELECT size FROM drive_backups WHERE user_id = ? \
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let count =
+            u32::try_from(count).map_err(|_| AppError::internal("backup count overflow"))?;
+        Ok((count, last_size))
+    }
+
+    pub async fn set_drive_settings(
+        &self,
+        user_id: Uuid,
+        auto_enabled: Option<bool>,
+        include_media: Option<bool>,
+        retention_keep: Option<i64>,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET \
+                auto_enabled = COALESCE(?, auto_enabled), \
+                include_media = COALESCE(?, include_media), \
+                retention_keep = COALESCE(?, retention_keep) \
+             WHERE user_id = ?",
+        )
+        .bind(auto_enabled.map(i64::from))
+        .bind(include_media.map(i64::from))
+        .bind(retention_keep)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_drive_account(&self, user_id: Uuid) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM drive_backups WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM drive_accounts WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM drive_oauth_states WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn create_drive_oauth_state(
+        &self,
+        state_hash: &[u8],
+        user_id: Uuid,
+        return_to: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM drive_oauth_states WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO drive_oauth_states (state_hash, user_id, return_to, expires_at) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(state_hash)
+        .bind(user_id.to_string())
+        .bind(return_to)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Atomically consume a one-time OAuth state. Expired or unknown states
+    /// return `None`; a replay of the same state also returns `None`.
+    pub async fn consume_drive_oauth_state(
+        &self,
+        state_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<DriveOAuthStateRow>, AppError> {
+        let row = sqlx::query(
+            "DELETE FROM drive_oauth_states WHERE state_hash = ? \
+             RETURNING user_id, return_to, expires_at",
+        )
+        .bind(state_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let user_id: String = row.try_get("user_id")?;
+        let return_to: String = row.try_get("return_to")?;
+        let expires_at: i64 = row.try_get("expires_at")?;
+        if expires_at <= now {
+            return Ok(None);
+        }
+        let user_id = Uuid::parse_str(&user_id)
+            .map_err(|_| AppError::internal("invalid user id in oauth state"))?;
+        Ok(Some(DriveOAuthStateRow { user_id, return_to }))
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Google Drive backup rows                                                  */
+/* ------------------------------------------------------------------------- */
+
+/// Stored Drive backup link/settings row. `refresh_token_enc` is empty after
+/// `invalid_grant` forced a reconnect.
+#[derive(Debug, Clone)]
+pub struct DriveAccountRow {
+    pub user_id: Uuid,
+    pub google_email: Option<String>,
+    pub refresh_token_enc: Vec<u8>,
+    pub folder_id: Option<String>,
+    pub connected_at: i64,
+    pub last_backup_at: Option<i64>,
+    pub last_attempt_at: Option<i64>,
+    pub last_error_code: Option<String>,
+    pub dirty_since: Option<i64>,
+    pub auto_enabled: bool,
+    pub include_media: bool,
+    pub retention_keep: i64,
+}
+
+impl DriveAccountRow {
+    #[must_use]
+    pub fn token_present(&self) -> bool {
+        !self.refresh_token_enc.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveBackupRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub drive_file_id: String,
+    pub name: String,
+    pub size: i64,
+    pub sha256: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveOAuthStateRow {
+    pub user_id: Uuid,
+    pub return_to: String,
+}
+
+fn drive_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveAccountRow, AppError> {
+    let user_id: String = row.try_get("user_id")?;
+    let user_id = Uuid::parse_str(&user_id)
+        .map_err(|_| AppError::internal("invalid user id in drive_accounts"))?;
+    Ok(DriveAccountRow {
+        user_id,
+        google_email: row.try_get("google_email")?,
+        refresh_token_enc: row.try_get("refresh_token_enc")?,
+        folder_id: row.try_get("folder_id")?,
+        connected_at: row.try_get("connected_at")?,
+        last_backup_at: row.try_get("last_backup_at")?,
+        last_attempt_at: row.try_get("last_attempt_at")?,
+        last_error_code: row.try_get("last_error_code")?,
+        dirty_since: row.try_get("dirty_since")?,
+        auto_enabled: row.try_get::<i64, _>("auto_enabled")? != 0,
+        include_media: row.try_get::<i64, _>("include_media")? != 0,
+        retention_keep: row.try_get("retention_keep")?,
+    })
+}
+
+fn drive_backup_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveBackupRow, AppError> {
+    let id: String = row.try_get("id")?;
+    let id = Uuid::parse_str(&id).map_err(|_| AppError::internal("invalid backup id"))?;
+    let user_id: String = row.try_get("user_id")?;
+    let user_id = Uuid::parse_str(&user_id)
+        .map_err(|_| AppError::internal("invalid user id in drive_backups"))?;
+    Ok(DriveBackupRow {
+        id,
+        user_id,
+        drive_file_id: row.try_get("drive_file_id")?,
+        name: row.try_get("name")?,
+        size: row.try_get("size")?,
+        sha256: row.try_get("sha256")?,
+        created_at: row.try_get("created_at")?,
+    })
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2282,6 +2663,41 @@ const SERVER_SCHEMA: &[&str] = &[
         ON reminders(due_at) WHERE fired_at IS NULL AND done_at IS NULL",
     "CREATE INDEX IF NOT EXISTS idx_reminders_user \
         ON reminders(user_id, done_at, due_at)",
+    // Per-user Google Drive backup link. The refresh token is AEAD-encrypted
+    // with BACKUP_TOKEN_KEY; an empty token means the user must reconnect.
+    "CREATE TABLE IF NOT EXISTS drive_accounts (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        google_email TEXT,
+        refresh_token_enc BLOB NOT NULL,
+        folder_id TEXT,
+        connected_at INTEGER NOT NULL,
+        last_backup_at INTEGER,
+        last_attempt_at INTEGER,
+        last_error_code TEXT,
+        dirty_since INTEGER,
+        auto_enabled INTEGER NOT NULL DEFAULT 1,
+        include_media INTEGER NOT NULL DEFAULT 0,
+        retention_keep INTEGER NOT NULL DEFAULT 10
+    )",
+    "CREATE TABLE IF NOT EXISTS drive_oauth_states (
+        state_hash BLOB PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        return_to TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_oauth_states_expires \
+        ON drive_oauth_states(expires_at)",
+    "CREATE TABLE IF NOT EXISTS drive_backups (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        drive_file_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_backups_user \
+        ON drive_backups(user_id, created_at DESC)",
 ];
 
 #[cfg(test)]

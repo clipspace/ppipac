@@ -156,6 +156,20 @@ impl AppError {
         Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)
     }
 
+    /// A 502 with a domain-specific stable code (for example
+    /// `drive_unavailable`).
+    #[must_use]
+    pub fn bad_gateway_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, code, message)
+    }
+
+    /// A 503 with a domain-specific stable code (for example
+    /// `drive_not_configured`).
+    #[must_use]
+    pub fn service_unavailable_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, code, message)
+    }
+
     /// The source/account does not advertise this capability.
     #[must_use]
     pub fn unsupported_capability(message: impl Into<String>) -> Self {

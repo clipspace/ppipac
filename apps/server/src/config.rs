@@ -80,6 +80,28 @@ pub struct Config {
     /// Google service account JSON for Firebase Cloud Messaging. Unset keeps
     /// Android push off; ntfy can still be configured separately.
     pub fcm_service_account: Option<PathBuf>,
+    /// Google OAuth client id/secret for per-user Drive backup linking.
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    /// OAuth redirect URI registered in Google Cloud Console. Defaults to
+    /// `{PUBLIC_URL}/api/v1/backup/drive/callback`.
+    pub google_redirect_uri: String,
+    /// 32-byte key that encrypts stored Google refresh tokens at rest.
+    /// Absent disables the Drive backup endpoints with `drive_not_configured`.
+    pub backup_token_key: Option<crate::crypto::UserKey>,
+    /// Google OAuth/Drive endpoints. Fixed in production; tests override them
+    /// with loopback mock servers.
+    pub google_oauth_url: String,
+    pub google_token_url: String,
+    pub google_userinfo_url: String,
+    pub google_drive_api_url: String,
+    pub google_drive_upload_url: String,
+    /// Run the background Drive backup watcher. Tests call `backup::tick`
+    /// directly instead.
+    pub backup_worker_enabled: bool,
+    /// Base delay for transient Google API retries (exponential); tests shrink
+    /// this to milliseconds.
+    pub backup_retry_base_ms: u64,
 }
 
 impl Config {
@@ -151,6 +173,23 @@ impl Config {
         let ntfy_topic = optional_env("NTFY_TOPIC");
         let ntfy_token = optional_env("NTFY_TOKEN");
         let fcm_service_account = optional_env("FCM_SERVICE_ACCOUNT").map(PathBuf::from);
+        let google_client_id = optional_env("GOOGLE_CLIENT_ID").unwrap_or_default();
+        let google_client_secret = optional_env("GOOGLE_CLIENT_SECRET").unwrap_or_default();
+        let google_redirect_uri = optional_env("GOOGLE_REDIRECT_URI")
+            .unwrap_or_else(|| format!("{public_url}/api/v1/backup/drive/callback"));
+        let backup_token_key = match optional_env("BACKUP_TOKEN_KEY") {
+            Some(raw) => {
+                let bytes = crate::crypto::b64_decode(&raw)
+                    .map_err(|_| anyhow::anyhow!("BACKUP_TOKEN_KEY must be valid base64"))?;
+                if bytes.len() != crate::crypto::KEY_LEN {
+                    anyhow::bail!("BACKUP_TOKEN_KEY must decode to 32 bytes");
+                }
+                let key = crate::crypto::UserKey::from_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("BACKUP_TOKEN_KEY must decode to 32 bytes"))?;
+                Some(key)
+            }
+            None => None,
+        };
         match (&ntfy_url, &ntfy_topic) {
             (Some(url), Some(topic)) => {
                 crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
@@ -219,7 +258,26 @@ impl Config {
             ntfy_topic,
             ntfy_token,
             fcm_service_account,
+            google_client_id,
+            google_client_secret,
+            google_redirect_uri,
+            backup_token_key,
+            google_oauth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_owned(),
+            google_userinfo_url: "https://www.googleapis.com/oauth2/v2/userinfo".to_owned(),
+            google_drive_api_url: "https://www.googleapis.com/drive/v3".to_owned(),
+            google_drive_upload_url: "https://www.googleapis.com/upload/drive/v3".to_owned(),
+            backup_worker_enabled: true,
+            backup_retry_base_ms: 500,
         })
+    }
+
+    /// True when the server has everything needed to link Google Drive.
+    #[must_use]
+    pub fn drive_configured(&self) -> bool {
+        !self.google_client_id.trim().is_empty()
+            && !self.google_client_secret.trim().is_empty()
+            && self.backup_token_key.is_some()
     }
 
     /// Create `DATA_DIR` and `DATA_DIR/users` with private permissions if they
@@ -299,6 +357,17 @@ impl Config {
             ntfy_topic: None,
             ntfy_token: None,
             fcm_service_account: None,
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
+            google_redirect_uri: "http://127.0.0.1:0/api/v1/backup/drive/callback".to_owned(),
+            backup_token_key: None,
+            google_oauth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_owned(),
+            google_userinfo_url: "https://www.googleapis.com/oauth2/v2/userinfo".to_owned(),
+            google_drive_api_url: "https://www.googleapis.com/drive/v3".to_owned(),
+            google_drive_upload_url: "https://www.googleapis.com/upload/drive/v3".to_owned(),
+            backup_worker_enabled: false,
+            backup_retry_base_ms: 1,
         }
     }
 }
@@ -338,6 +407,20 @@ impl fmt::Debug for Config {
                 "ntfy_token",
                 &self.ntfy_token.as_ref().map(|_| "<redacted>"),
             )
+            .field("google_client_id", &self.google_client_id)
+            .field("google_client_secret", &"<redacted>")
+            .field("google_redirect_uri", &self.google_redirect_uri)
+            .field(
+                "backup_token_key",
+                &self.backup_token_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("google_oauth_url", &self.google_oauth_url)
+            .field("google_token_url", &self.google_token_url)
+            .field("google_userinfo_url", &self.google_userinfo_url)
+            .field("google_drive_api_url", &self.google_drive_api_url)
+            .field("google_drive_upload_url", &self.google_drive_upload_url)
+            .field("backup_worker_enabled", &self.backup_worker_enabled)
+            .field("backup_retry_base_ms", &self.backup_retry_base_ms)
             .finish()
     }
 }

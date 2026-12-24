@@ -270,7 +270,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/whatsapp/stop", post(stop_whatsapp))
         .route("/whatsapp/logout", post(logout_whatsapp))
         .route("/whatsapp/contacts", get(whatsapp_contacts))
-        .route("/contacts/{id}/nickname", patch(set_contact_nickname));
+        .route("/contacts/{id}/nickname", patch(set_contact_nickname))
+        .merge(crate::backup::router());
 
     let bridge_internal = Router::new()
         .route("/bridge/events", post(bridge_events))

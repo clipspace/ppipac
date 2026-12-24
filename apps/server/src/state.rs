@@ -49,6 +49,9 @@ pub struct AppState {
     /// Per-account locks covering credentials read-modify-write (login persist
     /// vs. rotated-session update), so version CAS cannot race itself.
     pub account_credentials_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Per-user vault backup runtime: upload locks, change watches and cached
+    /// Google access tokens (never persisted).
+    pub backup: Arc<crate::backup::BackupRuntime>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -73,6 +76,7 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     pub async fn new(config: Config) -> Result<Self> {
         config.ensure_data_dirs()?;
+        crate::backup::cleanup_stale_temp(&config.data_dir);
 
         let db = Arc::new(Database::connect(&config).await?);
         let instance = Arc::new(RwLock::new(db.get_instance().await?));
@@ -147,10 +151,14 @@ impl AppState {
                 crate::directory::LocalDirectoryCache::new(),
             )),
             account_credentials_locks: Arc::new(Mutex::new(HashMap::new())),
+            backup: Arc::new(crate::backup::BackupRuntime::new()),
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
             crate::scheduler::spawn(&state);
+        }
+        if state.config.backup_worker_enabled {
+            crate::backup::spawn(&state);
         }
         Ok(state)
     }
@@ -180,6 +188,7 @@ impl AppState {
             directory_cache: Arc::clone(&self.directory_cache),
             local_directory_cache: Arc::clone(&self.local_directory_cache),
             account_credentials_locks: Arc::clone(&self.account_credentials_locks),
+            backup: Arc::clone(&self.backup),
         }
     }
 
@@ -256,6 +265,7 @@ impl AppState {
                         ws.broadcast(user_id, json!({"type": "vault.locked", "data": {}}));
                     }
                     Ok(UnlockEvent::Unlocked(user_id)) => {
+                        app.backup.wake_worker();
                         if let Err(error) = db.requeue_blocked_scheduled(user_id).await {
                             tracing::debug!(
                                 error = %error,

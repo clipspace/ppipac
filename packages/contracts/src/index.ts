@@ -28,7 +28,22 @@ export type ErrorCode =
   | "payload_too_large"
   | "not_implemented"
   | "bad_gateway"
-  | "internal_error";
+  | "internal_error"
+  | "plain_mode_unsupported"
+  | "drive_not_configured"
+  | "drive_not_connected"
+  | "invalid_oauth_state"
+  | "invalid_return_to"
+  | "drive_unavailable"
+  | "reconnect_required"
+  | "drive_auth_failed"
+  | "drive_rate_limited"
+  | "drive_folder_failed"
+  | "drive_upload_failed"
+  | "drive_delete_failed"
+  | "drive_list_failed"
+  | "drive_malformed_response"
+  | "archive_failed";
 
 export interface ApiError {
   code: ErrorCode | (string & {});
@@ -2034,6 +2049,83 @@ export interface ContactNicknameResponse {
 
 export interface WhatsAppContactsResponse {
   contacts: Contact[];
+}
+
+/* ------------------------------------------------------------------------- */
+/* Backup                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Per-user encrypted Google Drive vault backup status.
+ *
+ * `GET /api/v1/backup/drive/status`, `POST /api/v1/backup/drive/disconnect`,
+ * `POST /api/v1/backup/drive/run` (202), and
+ * `PATCH /api/v1/backup/drive/settings`. Encrypted mode only; plain vaults
+ * return `403 plain_mode_unsupported`.
+ */
+export interface DriveBackupStatus {
+  /** True when the server has Google OAuth configured. */
+  configured: boolean;
+  /** True when this user has a stored, valid Drive refresh token. */
+  connected: boolean;
+  google_email: string | null;
+  folder_id: string | null;
+  last_backup_at: string | null;
+  last_attempt_at: string | null;
+  /** Stable error code from the last attempt, e.g. `reconnect_required`. */
+  last_error_code: string | null;
+  backup_count: number;
+  last_backup_size: number | null;
+  auto_enabled: boolean;
+  include_media: boolean;
+  retention_keep: number;
+  /** True when local vault changes have not been backed up yet. */
+  dirty: boolean;
+}
+
+/**
+ * Body for `POST /api/v1/backup/drive/connect`. `return_to` is an optional
+ * same-origin return path; invalid values return `400 invalid_return_to`.
+ */
+export interface DriveConnectRequest {
+  return_to?: string;
+}
+
+/**
+ * Response of `POST /api/v1/backup/drive/connect`: Google OAuth URL to open.
+ * Errors: `503 drive_not_configured`.
+ */
+export interface DriveConnectResponse {
+  auth_url: string;
+}
+
+/** One encrypted vault backup file stored in the user's Drive folder. */
+export interface DriveBackupFile {
+  /** Google Drive file id. */
+  id: string;
+  name: string;
+  size: number;
+  sha256: string | null;
+  created_at: string;
+}
+
+/**
+ * Response of `GET /api/v1/backup/drive/backups`.
+ * Errors: `502 drive_unavailable`, `503 drive_not_configured`.
+ */
+export interface DriveBackupList {
+  backups: DriveBackupFile[];
+}
+
+/**
+ * Body for `PATCH /api/v1/backup/drive/settings`. Omitted fields keep their
+ * value; `retention_keep` is clamped/validated to 1..100.
+ * Errors: `400`, `409 drive_not_connected`, `503 drive_not_configured`.
+ */
+export interface DriveSettingsPatch {
+  auto_enabled?: boolean;
+  include_media?: boolean;
+  retention_keep?: number;
 }
 
 /* ------------------------------------------------------------------------- */

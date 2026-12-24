@@ -6,6 +6,7 @@
 mod api;
 mod assistant;
 mod auth;
+mod backup;
 mod bridge;
 mod caption_split;
 mod config;

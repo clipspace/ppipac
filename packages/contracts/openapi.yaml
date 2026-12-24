@@ -45,6 +45,8 @@ tags:
     description: Real-time events
   - name: sms
     description: SMS gateway devices, command queue, and inbound ingestion
+  - name: backup
+    description: Per-user encrypted Google Drive vault backups
 
 paths:
   /api/v1/health:
@@ -3671,6 +3673,247 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /api/v1/backup/drive/status:
+    get:
+      tags: [backup]
+      operationId: getDriveBackupStatus
+      summary: Get the user's Google Drive backup status
+      description: |
+        Encrypted vaults only. Plain-mode vaults return
+        `403 plain_mode_unsupported`.
+      responses:
+        "200":
+          description: Current Drive backup status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveBackupStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/backup/drive/connect:
+    post:
+      tags: [backup]
+      operationId: connectDriveBackup
+      summary: Start the Google Drive OAuth connection flow
+      description: |
+        Returns a Google OAuth URL for the authenticated user. `return_to` must
+        be an allowlisted same-origin path; otherwise `400 invalid_return_to`.
+        Plain-mode vaults return `403 plain_mode_unsupported`. Unconfigured
+        servers return `503 drive_not_configured`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DriveConnectRequest"
+      responses:
+        "200":
+          description: OAuth authorization URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveConnectResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Google Drive backup is not configured (`drive_not_configured`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/drive/callback:
+    get:
+      tags: [backup]
+      operationId: driveBackupCallback
+      summary: Google OAuth callback for Drive backup
+      description: |
+        Public OAuth redirect endpoint; no bearer token. On success redirects
+        (302) to a safe allowlisted return URL with `?drive=connected`, or
+        `?drive=error&reason=<static code>` on failure. Invalid state returns
+        `400 invalid_oauth_state`; unconfigured servers return
+        `503 drive_not_configured`.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to the allowlisted return URL with the Drive result query
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: Google Drive backup is not configured (`drive_not_configured`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/drive/disconnect:
+    post:
+      tags: [backup]
+      operationId: disconnectDriveBackup
+      summary: Disconnect the user's Google Drive backup
+      description: |
+        Removes the locally stored Google token; files already in Drive are
+        left untouched. Plain-mode vaults return
+        `403 plain_mode_unsupported`; unconfigured servers return
+        `503 drive_not_configured`.
+      responses:
+        "200":
+          description: Updated Drive backup status after disconnecting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveBackupStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Google Drive backup is not configured (`drive_not_configured`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/drive/run:
+    post:
+      tags: [backup]
+      operationId: runDriveBackup
+      summary: Trigger an immediate Google Drive backup
+      description: |
+        Manual backup bypasses the dirty/debounce delay. Errors:
+        `403 plain_mode_unsupported`, `409 drive_not_connected`,
+        `423 locked`, `503 drive_not_configured`; the returned status reflects
+        `dirty`, `last_error_code`, and any `reconnect_required` state.
+      responses:
+        "202":
+          description: Backup queued/started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveBackupStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Google Drive backup is not configured (`drive_not_configured`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/drive/backups:
+    get:
+      tags: [backup]
+      operationId: listDriveBackupFiles
+      summary: List the user's encrypted backups stored in Google Drive
+      description: |
+        Encrypted vaults only. Errors: `403 plain_mode_unsupported`,
+        `502 drive_unavailable`, `503 drive_not_configured`.
+      responses:
+        "200":
+          description: Backups found in the user's Drive backup folder
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveBackupList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: Google Drive is unavailable (`drive_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Google Drive backup is not configured (`drive_not_configured`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/drive/settings:
+    patch:
+      tags: [backup]
+      operationId: patchDriveBackupSettings
+      summary: Update the user's Google Drive backup settings
+      description: |
+        Encrypted vaults only. `retention_keep` must be 1..100. Errors:
+        `400`, `403 plain_mode_unsupported`, `409 drive_not_connected`,
+        `503 drive_not_configured`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DriveSettingsPatch"
+      responses:
+        "200":
+          description: Updated Drive backup status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveBackupStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Google Drive backup is not configured (`drive_not_configured`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -4805,7 +5048,7 @@ components:
           format: uri
         existing_chat:
           type: boolean
-          description: True when a local direct chat already exists (`action: open`).
+          description: 'True when a local direct chat already exists (`action: open`).'
         action:
           type: string
           enum: [open, create, existing_only]
@@ -6135,6 +6378,111 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Contact"
+
+    DriveBackupStatus:
+      type: object
+      required:
+        - configured
+        - connected
+        - google_email
+        - folder_id
+        - last_backup_at
+        - last_attempt_at
+        - last_error_code
+        - backup_count
+        - last_backup_size
+        - auto_enabled
+        - include_media
+        - retention_keep
+        - dirty
+      properties:
+        configured:
+          type: boolean
+          description: True when the server has Google OAuth configured.
+        connected:
+          type: boolean
+          description: True when this user has a stored Google refresh token.
+        google_email:
+          type: [string, "null"]
+        folder_id:
+          type: [string, "null"]
+        last_backup_at:
+          type: [string, "null"]
+          format: date-time
+        last_attempt_at:
+          type: [string, "null"]
+          format: date-time
+        last_error_code:
+          type: [string, "null"]
+          description: Stable error code from the last attempt, such as `reconnect_required`.
+        backup_count:
+          type: integer
+        last_backup_size:
+          type: [integer, "null"]
+        auto_enabled:
+          type: boolean
+        include_media:
+          type: boolean
+        retention_keep:
+          type: integer
+          minimum: 1
+          maximum: 100
+        dirty:
+          type: boolean
+          description: True when local vault changes have not been backed up yet.
+
+    DriveConnectRequest:
+      type: object
+      properties:
+        return_to:
+          type: string
+          description: Optional allowlisted same-origin return path.
+
+    DriveConnectResponse:
+      type: object
+      required: [auth_url]
+      properties:
+        auth_url:
+          type: string
+          format: uri
+
+    DriveBackupFile:
+      type: object
+      required: [id, name, size, sha256, created_at]
+      properties:
+        id:
+          type: string
+          description: Google Drive file id.
+        name:
+          type: string
+        size:
+          type: integer
+        sha256:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+
+    DriveBackupList:
+      type: object
+      required: [backups]
+      properties:
+        backups:
+          type: array
+          items:
+            $ref: "#/components/schemas/DriveBackupFile"
+
+    DriveSettingsPatch:
+      type: object
+      properties:
+        auto_enabled:
+          type: boolean
+        include_media:
+          type: boolean
+        retention_keep:
+          type: integer
+          minimum: 1
+          maximum: 100
 
     RuleField:
       type: string
