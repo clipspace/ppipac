@@ -22,6 +22,7 @@ import {
   recordingElapsed,
   recordingProgress,
   shouldAbortRecordingForSize,
+  shouldLoadCameraLenses,
   uploadAssetToCameraCapture,
   videoCapture,
   zoomFromPinch,
@@ -293,6 +294,36 @@ describe("camera framing and capture sizing", () => {
     expect(
       cameraLensChips([{ deviceType: "AVCaptureDeviceTypeBuiltInTelephotoCamera" }]),
     ).toEqual([]);
+  });
+
+  it("builds Android lens chips from the expo-camera patch ids", () => {
+    expect(
+      cameraLensChips([
+        { deviceType: "back-wide", localizedName: "Back Wide Angle Camera" },
+        { deviceType: "back-ultra-wide", localizedName: "Back Ultra Wide Camera" },
+      ]),
+    ).toEqual([
+      {
+        id: "ultraWide",
+        deviceType: "back-ultra-wide",
+        label: "0.5×",
+        accessibilityKey: "camera.lensUltraWide",
+      },
+      {
+        id: "wide",
+        deviceType: "back-wide",
+        label: "1×",
+        accessibilityKey: "camera.lensWide",
+      },
+    ]);
+  });
+
+  it("only loads lens chips where the platform supports them", () => {
+    expect(shouldLoadCameraLenses("ios", "back")).toBe(true);
+    expect(shouldLoadCameraLenses("ios", "front")).toBe(true);
+    expect(shouldLoadCameraLenses("android", "back")).toBe(true);
+    expect(shouldLoadCameraLenses("android", "front")).toBe(false);
+    expect(shouldLoadCameraLenses("web", "back")).toBe(false);
   });
 });
 

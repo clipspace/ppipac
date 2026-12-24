@@ -130,6 +130,20 @@ export interface CameraLensChip {
 }
 
 /**
+ * Whether this platform/facing pair can expose lens choices. iOS uses the
+ * native lens discovery for both cameras; Android only supports the back
+ * ultra-wide lens through our expo-camera patch.
+ */
+export function shouldLoadCameraLenses(
+  platform: string,
+  facing: string,
+): boolean {
+  if (platform === "ios") return true;
+  if (platform === "android") return facing === "back";
+  return false;
+}
+
+/**
  * Pick the wide + ultra-wide chips from expo-camera's lens list. Telephoto and
  * unknown lenses are ignored; no chips means the device has no extra lens.
  */
@@ -142,9 +156,18 @@ export function cameraLensChips(
     const deviceType = lens?.deviceType?.trim();
     if (!deviceType) continue;
     const normalized = deviceType.toLowerCase();
-    if (normalized.includes("ultrawide") && !ultraWide) {
+    if (
+      (normalized.includes("ultrawide") ||
+        normalized.includes("ultra-wide")) &&
+      !ultraWide
+    ) {
       ultraWide = deviceType;
-    } else if (normalized.includes("wideangle") && !wide) {
+    } else if (
+      (normalized.includes("wideangle") ||
+        normalized.includes("wide-angle") ||
+        normalized === "back-wide") &&
+      !wide
+    ) {
       wide = deviceType;
     }
   }

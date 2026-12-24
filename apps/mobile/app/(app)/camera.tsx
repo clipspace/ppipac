@@ -62,6 +62,7 @@ import {
   recordingElapsed,
   recordingProgress,
   shouldAbortRecordingForSize,
+  shouldLoadCameraLenses,
   uploadAssetToCameraCapture,
   videoCapture,
   zoomFromPinch,
@@ -225,14 +226,21 @@ export default function CameraScreen() {
   }, [cameraPermission, requestCameraPermission]);
 
   const refreshLenses = useCallback(() => {
-    if (Platform.OS !== "ios" || !cameraRef.current) return;
-    void cameraRef.current
-      .getAvailableLensesAsync()
-      .then((next) => {
-        if (mountedRef.current) setLenses(next ?? []);
-      })
-      .catch(() => {});
-  }, []);
+    const current = cameraRef.current;
+    if (!current || !shouldLoadCameraLenses(Platform.OS, facing)) return;
+    try {
+      // Guarded: an old/unpatched native build may not expose lens discovery,
+      // and unsupported devices must simply keep the lens chips hidden.
+      void current
+        .getAvailableLensesAsync()
+        .then((next) => {
+          if (mountedRef.current) setLenses(next ?? []);
+        })
+        .catch(() => {});
+    } catch {
+      // No lens API in this native build.
+    }
+  }, [facing]);
 
   // Android: pick the largest 4:3 still size within 4096 px so the captured
   // photo matches the 3:4 preview and does not re-encode a huge sensor frame.
@@ -256,9 +264,9 @@ export default function CameraScreen() {
     };
   }, [cameraKey, facing, pictureSize, ready]);
 
-  // iOS: discover wide / ultra-wide lenses once the camera session is ready.
+  // iOS/Android: discover wide / ultra-wide lenses once the camera session is ready.
   useEffect(() => {
-    if (Platform.OS !== "ios" || !ready) return;
+    if (!shouldLoadCameraLenses(Platform.OS, facing) || !ready) return;
     refreshLenses();
   }, [cameraKey, facing, ready, refreshLenses]);
 
@@ -292,6 +300,8 @@ export default function CameraScreen() {
       recordingRef.current = false;
       setPendingRecordMute(null);
       setTorch(false);
+      setSelectedLens(undefined);
+      setLenses([]);
       takeCameraResult(assets);
       if (router.canGoBack()) router.back();
       else router.replace("/(app)");
@@ -916,7 +926,9 @@ export default function CameraScreen() {
         ? t("camera.flashAuto")
         : t("camera.flashOn");
   const lensChips =
-    Platform.OS === "ios" && mode === "photo" && !recording
+    shouldLoadCameraLenses(Platform.OS, facing) &&
+    mode === "photo" &&
+    !recording
       ? cameraLensChips(lenses)
       : [];
   const lightLabel =
@@ -948,14 +960,21 @@ export default function CameraScreen() {
               zoom={zoom}
               ratio="4:3"
               pictureSize={pictureSize}
-              selectedLens={Platform.OS === "ios" ? selectedLens : undefined}
+              selectedLens={
+                shouldLoadCameraLenses(Platform.OS, facing)
+                  ? selectedLens
+                  : undefined
+              }
               videoQuality="720p"
               mute={!micAllowed}
               active={isFocused && !pending}
               onCameraReady={() => setReady(true)}
               onMountError={() => setMountError(true)}
               onAvailableLensesChanged={(event) => {
-                if (Platform.OS === "ios" && mountedRef.current) {
+                if (
+                  mountedRef.current &&
+                  shouldLoadCameraLenses(Platform.OS, facing)
+                ) {
                   setLenses(event.lenses ?? []);
                 }
               }}

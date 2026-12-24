@@ -82,6 +82,11 @@
         "react-dom",
         "react-native"
       ]
+    },
+    "autolinking": {
+      "buildFromSource": [
+        "expo-camera"
+      ]
     }
   }
 }
