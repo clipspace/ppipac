@@ -9,7 +9,9 @@
  * optimistic handlers, TikTok has no like/save API, reels have no comment
  * count and the model has no share count or follow API, so those are never
  * invented. Double-tap likes from the tap point, single tap toggles pause,
- * long-press opens the existing actions sheet.
+ * press-and-hold on video media runs playback at 2× while actually playing,
+ * and long-press on non-video media or the header/caption chrome opens the
+ * existing actions sheet (also reachable from the rail's More button).
  *
  * Source-agnostic by design: the pager renders whatever the selected platform
  * prefs produced. If Instagram is disabled while "Reels" is selected, TikTok
@@ -20,6 +22,7 @@
 import {
   useCallback,
   useEffect,
+  useReducer,
   useRef,
   useState,
   type ComponentRef,
@@ -111,6 +114,17 @@ import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { motion } from "@/lib/motion";
+import {
+  canStartReelHoldSpeed,
+  isReelChromeLongPressPoint,
+  REEL_HOLD_SPEED_IDLE,
+  REEL_HOLD_SPEED_THRESHOLD_MS,
+  REEL_NORMAL_PLAYBACK_RATE,
+  reelHoldPlaybackRate,
+  reelHoldSpeedReducer,
+  type ReelHoldRect,
+  type ReelHoldSpeedConditions,
+} from "@/lib/reels-hold-speed";
 import { colors, fonts, radius, space } from "@/lib/theme";
 import type { UpdateNetwork } from "@/lib/update-network";
 import {
@@ -132,6 +146,19 @@ function setReelScrubbingMode(player: ReelPlayerInstance, enabled: boolean) {
     };
   } catch {
     // Native build without scrubbing mode: pause + seek still works.
+  }
+}
+
+function setReelPlaybackRate(player: ReelPlayerInstance, rate: number): void {
+  try {
+    player.preservesPitch = true;
+  } catch {
+    // Pitch correction is best-effort across platform versions.
+  }
+  try {
+    player.playbackRate = rate;
+  } catch {
+    // Native build without playbackRate: keep normal-speed playback.
   }
 }
 
@@ -168,6 +195,10 @@ const REEL_TEXT_SHADOW = {
   textShadowRadius: 3,
   textShadowOffset: { width: 0, height: 1 },
 };
+/** Top row bottom offset from the safe-area inset: 6 dp padding + 44 dp row. */
+const REEL_HEADER_BOTTOM_OFFSET = 50;
+/** Distance from the safe-area inset to the 2× speed pill below the header. */
+const REEL_SPEED_BADGE_OFFSET = 80;
 
 function scrimColor(alpha: number): string {
   return `rgba(0,0,0,${alpha})`;
@@ -393,6 +424,15 @@ function pointFromReelEvent(
   return isValidFlyingLikePoint(point) ? point : null;
 }
 
+function localPointFromReelEvent(
+  event?: GestureResponderEvent,
+): { x: number; y: number } | null {
+  const native = event?.nativeEvent;
+  if (!native) return null;
+  const point = { x: native.locationX, y: native.locationY };
+  return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+}
+
 function useReelPress({
   onSingleTap,
   onDoubleTap,
@@ -400,12 +440,12 @@ function useReelPress({
 }: {
   onSingleTap: () => void;
   onDoubleTap?: (point: FlyingLikePoint | null) => void;
-  onLongPress: () => void;
+  onLongPress: (event?: GestureResponderEvent) => void;
 }): {
   onPress: (event?: GestureResponderEvent) => void;
   onPressIn: () => void;
   onPressOut: () => void;
-  onLongPress: () => void;
+  onLongPress: (event?: GestureResponderEvent) => void;
   cancelPending: () => void;
   cancelAll: () => void;
 } {
@@ -483,13 +523,16 @@ function useReelPress({
     [cancelPending],
   );
 
-  const handleLongPress = useCallback(() => {
-    settledRef.current = true;
-    consumedRef.current = true;
-    cancelPending();
-    detectorRef.current.reset();
-    callbacksRef.current.onLongPress();
-  }, [cancelPending]);
+  const handleLongPress = useCallback(
+    (event?: GestureResponderEvent) => {
+      settledRef.current = true;
+      consumedRef.current = true;
+      cancelPending();
+      detectorRef.current.reset();
+      callbacksRef.current.onLongPress(event);
+    },
+    [cancelPending],
+  );
 
   return {
     onPress,
@@ -544,7 +587,9 @@ function ReelVideoPlayer({
   muted,
   paused,
   scrubbing,
+  playbackRate,
   controlRef,
+  onExternalPause,
   onPlaybackState,
   onError,
 }: {
@@ -561,7 +606,9 @@ function ReelVideoPlayer({
   muted: boolean;
   paused: boolean;
   scrubbing: boolean;
+  playbackRate: number;
   controlRef: { current: ReelVideoControl | null };
+  onExternalPause?: () => void;
   onPlaybackState?: (state: ReelPlaybackState) => void;
   onError: (message: string | null) => void;
 }) {
@@ -570,6 +617,7 @@ function ReelVideoPlayer({
     instance.loop = true;
     instance.muted = muted;
     instance.timeUpdateEventInterval = 0.25;
+    setReelPlaybackRate(instance, REEL_NORMAL_PLAYBACK_RATE);
   });
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
@@ -598,16 +646,21 @@ function ReelVideoPlayer({
   }, [videoUri]);
 
   useEffect(() => {
-    playback.register(playbackId, () => player.pause());
+    playback.register(playbackId, () => {
+      player.pause();
+      setReelPlaybackRate(player, REEL_NORMAL_PLAYBACK_RATE);
+      onExternalPause?.();
+    });
     return () => {
       player.pause();
+      setReelPlaybackRate(player, REEL_NORMAL_PLAYBACK_RATE);
       playback.unregister(playbackId);
       scrubbingRef.current = false;
       pendingSeekRef.current = null;
       seekGuardRef.current = null;
       setReelScrubbingMode(player, false);
     };
-  }, [playbackId, player]);
+  }, [onExternalPause, playbackId, player]);
 
   useEventListener(player, "sourceLoad", ({ duration: loaded }) => {
     if (Number.isFinite(loaded) && loaded > 0) setDuration(loaded);
@@ -652,6 +705,7 @@ function ReelVideoPlayer({
     if (scrubbing) {
       scrubbingRef.current = true;
       player.pause();
+      setReelPlaybackRate(player, REEL_NORMAL_PLAYBACK_RATE);
     }
   }, [player, scrubbing]);
 
@@ -661,6 +715,7 @@ function ReelVideoPlayer({
         scrubbingRef.current = true;
         setReelScrubbingMode(player, true);
         player.pause();
+        setReelPlaybackRate(player, REEL_NORMAL_PLAYBACK_RATE);
       },
       seekLive(seconds) {
         const next = clampPlaybackTime(seconds, durationRef.current);
@@ -708,6 +763,13 @@ function ReelVideoPlayer({
       playback.requestPause(playbackId);
     }
   }, [playbackId, player, shouldPlay]);
+
+  const effectivePlaybackRate = shouldPlay
+    ? playbackRate
+    : REEL_NORMAL_PLAYBACK_RATE;
+  useEffect(() => {
+    setReelPlaybackRate(player, effectivePlaybackRate);
+  }, [effectivePlaybackRate, player]);
 
   const failed = status === "error";
   const loading =
@@ -761,10 +823,12 @@ function ReelBottomInfo({
   post,
   expanded,
   onToggleExpand,
+  onLayout,
 }: {
   post: FeedPost;
   expanded: boolean;
   onToggleExpand: () => void;
+  onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const { t } = useI18n();
   const avatarUri = post.author.avatarUrl;
@@ -792,7 +856,11 @@ function ReelBottomInfo({
   ].filter((part) => part !== "");
 
   return (
-    <View style={styles.bottomInfo} pointerEvents="box-none">
+    <View
+      style={styles.bottomInfo}
+      pointerEvents="box-none"
+      onLayout={onLayout}
+    >
       <View style={styles.authorRow} pointerEvents="none">
         <View style={styles.authorAvatar}>
           {showAvatar && avatarUri ? (
@@ -942,6 +1010,7 @@ function ReelPage({
   registerTargets,
 }: ReelPageProps) {
   const { t } = useI18n();
+  const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const media = post.media[0] ?? null;
   const postKey = feedPostKey(post);
@@ -978,6 +1047,24 @@ function ReelPage({
   const [paused, setPaused] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const [playback, setPlayback] = useState<ReelPlaybackState | null>(null);
+  const [holdSpeed, dispatchHoldSpeed] = useReducer(
+    reelHoldSpeedReducer,
+    REEL_HOLD_SPEED_IDLE,
+  );
+  const holdFastForwarding = holdSpeed.fastForwarding;
+  const releaseHold = useCallback(
+    () => dispatchHoldSpeed({ type: "release" }),
+    [],
+  );
+  const cancelHold = useCallback(
+    () => dispatchHoldSpeed({ type: "cancel" }),
+    [],
+  );
+  const bottomInfoRectRef = useRef<ReelHoldRect | null>(null);
+  const handleBottomInfoLayout = useCallback((event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    bottomInfoRectRef.current = { x, y, width, height };
+  }, []);
   const videoControlRef = useRef<ReelVideoControl | null>(null);
   const liveSeekAtRef = useRef(Number.NEGATIVE_INFINITY);
   const [videoError, setVideoError] = useState<string | null>(null);
@@ -1047,21 +1134,24 @@ function ReelPage({
   }, [eligible]);
 
   useEffect(() => {
+    cancelHold();
+    bottomInfoRectRef.current = null;
     setPaused(false);
     setScrubbing(false);
     setVideoError(null);
     setAttempt(0);
     setExpanded(false);
-  }, [pageKey]);
+  }, [cancelHold, pageKey]);
 
   useEffect(() => {
     if (!nearActive) {
+      cancelHold();
       setVideoError(null);
       setPaused(false);
       setScrubbing(false);
       setPlayback(null);
     }
-  }, [nearActive]);
+  }, [cancelHold, nearActive]);
 
   useEffect(() => {
     if (videoError) setScrubbing(false);
@@ -1114,6 +1204,56 @@ function ReelPage({
   );
   const heartStyle = useAnimatedStyle(() => ({
     transform: [{ scale: heartScale.value }],
+  }));
+
+  const speedBadgeOpacity = useSharedValue(0);
+  const speedBadgeScale = useSharedValue(0.92);
+  useEffect(() => {
+    cancelAnimation(speedBadgeOpacity);
+    cancelAnimation(speedBadgeScale);
+    if (reducedMotion) {
+      speedBadgeOpacity.value = holdFastForwarding ? 1 : 0;
+      speedBadgeScale.value = 1;
+      return;
+    }
+    if (holdFastForwarding) {
+      speedBadgeOpacity.value = withTiming(1, {
+        duration: motion.duration.press,
+        easing: motion.easing.out,
+      });
+      speedBadgeScale.value = withSequence(
+        withTiming(1.08, {
+          duration: motion.duration.press,
+          easing: motion.easing.out,
+        }),
+        withSpring(1, motion.spring.press),
+      );
+    } else {
+      speedBadgeOpacity.value = withTiming(0, {
+        duration: motion.duration.quick,
+        easing: motion.easing.in,
+      });
+      speedBadgeScale.value = withTiming(0.92, {
+        duration: motion.duration.quick,
+        easing: motion.easing.in,
+      });
+    }
+  }, [
+    holdFastForwarding,
+    reducedMotion,
+    speedBadgeOpacity,
+    speedBadgeScale,
+  ]);
+  useEffect(
+    () => () => {
+      cancelAnimation(speedBadgeOpacity);
+      cancelAnimation(speedBadgeScale);
+    },
+    [speedBadgeOpacity, speedBadgeScale],
+  );
+  const speedBadgeStyle = useAnimatedStyle(() => ({
+    opacity: speedBadgeOpacity.value,
+    transform: [{ scale: speedBadgeScale.value }],
   }));
 
   const hasMedia = Boolean(media);
@@ -1210,9 +1350,10 @@ function ReelPage({
 
   const handleScrubStart = useCallback(() => {
     liveSeekAtRef.current = Number.NEGATIVE_INFINITY;
+    cancelHold();
     setScrubbing(true);
     videoControlRef.current?.beginScrub();
-  }, []);
+  }, [cancelHold]);
 
   const handleScrubChange = useCallback((seconds: number | null) => {
     if (seconds === null) return;
@@ -1238,10 +1379,25 @@ function ReelPage({
     Boolean(resolvedReady) &&
     !videoError;
   const label = mediaLabel(post, media);
+  const holdConditions: ReelHoldSpeedConditions = {
+    isVideo,
+    ready: canTogglePlayback && Boolean(playback?.ready),
+    eligible,
+    paused,
+    scrubbing,
+  };
+  const holdAllowed = canStartReelHoldSpeed(holdConditions);
+
+  // Pause, scrub, blur/background, sheet open, page change or player error
+  // all invalidate an armed hold and must restore 1× immediately.
+  useEffect(() => {
+    if (!holdAllowed) cancelHold();
+  }, [cancelHold, holdAllowed]);
 
   const press = useReelPress({
     onSingleTap: () => {
       if (!canTogglePlayback || !eligible) return;
+      cancelHold();
       setPaused((value) => !value);
     },
     onDoubleTap: canLike
@@ -1250,17 +1406,31 @@ function ReelPage({
           if (applied || liked) tapMedium();
         }
       : undefined,
-    onLongPress: () => {
+    onLongPress: (event) => {
+      const point = localPointFromReelEvent(event);
+      const inChrome = isReelChromeLongPressPoint(point, {
+        headerBottom: insets.top + REEL_HEADER_BOTTOM_OFFSET,
+        caption: bottomInfoRectRef.current,
+      });
+      if (!isVideo || inChrome) {
+        tapMedium();
+        onOpenActions(post);
+        return;
+      }
+      if (!canStartReelHoldSpeed(holdConditions)) return;
+      dispatchHoldSpeed({ type: "holdStart", conditions: holdConditions });
       tapMedium();
-      onOpenActions(post);
     },
   });
 
   // A pending single-tap pause must never land on a reel that scrolled away,
   // blurred or was interrupted while the double-tap delay was still running.
   useEffect(() => {
-    if (!eligible || !nearActive) press.cancelAll();
-  }, [eligible, nearActive, press.cancelAll]);
+    if (!eligible || !nearActive) {
+      press.cancelAll();
+      cancelHold();
+    }
+  }, [cancelHold, eligible, nearActive, press.cancelAll]);
 
   // The pager tells mounted pages when a drag starts so a touch interrupted by
   // scrolling neither fires a stale single tap nor arms a double tap.
@@ -1269,7 +1439,8 @@ function ReelPage({
     if (scrollEpochRef.current === scrollEpoch) return;
     scrollEpochRef.current = scrollEpoch;
     press.cancelAll();
-  }, [scrollEpoch, press.cancelAll]);
+    cancelHold();
+  }, [cancelHold, scrollEpoch, press.cancelAll]);
 
   let mediaContent: ReactNode;
   if (!media) {
@@ -1321,7 +1492,9 @@ function ReelPage({
         muted={muted}
         paused={paused}
         scrubbing={scrubbing}
+        playbackRate={reelHoldPlaybackRate(holdFastForwarding)}
         controlRef={videoControlRef}
+        onExternalPause={cancelHold}
         onPlaybackState={isActive ? setPlayback : undefined}
         onError={setVideoError}
       />
@@ -1375,9 +1548,12 @@ function ReelPage({
         style={StyleSheet.absoluteFill}
         onPress={press.onPress}
         onPressIn={press.onPressIn}
-        onPressOut={press.onPressOut}
+        onPressOut={() => {
+          press.onPressOut();
+          releaseHold();
+        }}
         onLongPress={press.onLongPress}
-        delayLongPress={350}
+        delayLongPress={REEL_HOLD_SPEED_THRESHOLD_MS}
         accessibilityRole="button"
         accessibilityLabel={label}
       />
@@ -1398,6 +1574,33 @@ function ReelPage({
           </View>
         </View>
       ) : null}
+
+      <View
+        pointerEvents="none"
+        style={[
+          styles.speedBadgeWrap,
+          { top: insets.top + REEL_SPEED_BADGE_OFFSET },
+        ]}
+        accessibilityElementsHidden={!holdFastForwarding}
+        importantForAccessibility={
+          holdFastForwarding ? "auto" : "no-hide-descendants"
+        }
+      >
+        <Animated.View
+          accessible
+          accessibilityRole="text"
+          accessibilityLabel="2×"
+          style={[styles.speedBadge, speedBadgeStyle]}
+        >
+          <AppText
+            variant="label"
+            color={REEL_INK}
+            style={styles.speedBadgeText}
+          >
+            2×
+          </AppText>
+        </Animated.View>
+      </View>
 
       {noVideoPlayer && isActive ? (
         <View style={styles.centerOverlay} pointerEvents="none">
@@ -1637,6 +1840,7 @@ function ReelPage({
         post={post}
         expanded={expanded}
         onToggleExpand={() => setExpanded((value) => !value)}
+        onLayout={handleBottomInfoLayout}
       />
     </View>
   );
@@ -2212,6 +2416,29 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     borderRadius: radius.pill,
     backgroundColor: "rgba(0,0,0,0.42)",
+  },
+  speedBadgeWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    alignItems: "center",
+  },
+  speedBadge: {
+    minWidth: 46,
+    height: 30,
+    paddingHorizontal: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.18)",
+    backgroundColor: "rgba(0,0,0,0.62)",
+  },
+  speedBadgeText: {
+    fontFamily: fonts.uiBold,
+    fontSize: 15,
+    lineHeight: 18,
+    letterSpacing: 0.2,
   },
   messageCard: {
     alignItems: "center",
