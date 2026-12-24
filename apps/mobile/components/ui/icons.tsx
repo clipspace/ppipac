@@ -1,6 +1,6 @@
 import Svg, { Circle, Line, Path, Rect } from "react-native-svg";
 
-import { colors } from "@/lib/theme";
+import { useThemeVersion, colors } from "@/lib/theme";
 
 export type IconName =
   | "back"
@@ -79,6 +79,7 @@ export function Icon({
   /** Fill the glyph where a filled state exists (currently the heart). */
   filled?: boolean;
 }) {
+  useThemeVersion();
   const stroke = {
     stroke: color,
     strokeWidth,

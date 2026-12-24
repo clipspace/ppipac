@@ -19,7 +19,7 @@ import {
   queryKeys,
   useCachedData,
 } from "@/lib/query";
-import { colors, space } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, space } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 import type { Contact } from "@ppipac/contracts";
 
@@ -47,6 +47,7 @@ export function SendToChatSheet({
   /** Called after the message was accepted; receives the chat title if known. */
   onSent?: (title: string | null) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const contactsQuery = useCachedData<Contact[]>(queryKeys.contacts);
@@ -235,7 +236,7 @@ export function SendToChatSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: { gap: space.sm, paddingHorizontal: space.xs },
   headerTop: {
     flexDirection: "row",
@@ -267,4 +268,4 @@ const styles = StyleSheet.create({
     bottom: 0,
     justifyContent: "center",
   },
-});
+}));

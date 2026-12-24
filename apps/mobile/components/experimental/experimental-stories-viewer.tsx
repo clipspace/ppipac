@@ -1,3 +1,6 @@
+import { motion } from "@/lib/motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
+import { m3Durations } from "@/lib/m3-motion";
 /**
  * Full-screen Instagram Stories viewer for the experimental feed.
  *
@@ -62,7 +65,7 @@ import {
   getCachedFeedMedia,
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
-import { fonts } from "@/lib/theme";
+import { radius, m3Media, m3Colors, withAlpha, colors, createStyles, useThemeVersion, fonts, useResolvedScheme } from "@/lib/theme";
 import type {
   InstagramStoriesTrayItem,
   InstagramStoryItem,
@@ -82,19 +85,17 @@ function loadVideoModule(): VideoModule | null {
 const videoModule = loadVideoModule();
 const playback = sharedPlaybackArbiter;
 
-const STORY_BG = "#000000";
-const STORY_INK = "#FFFFFF";
-const STORY_INK_SOFT = "rgba(255,255,255,0.78)";
-const STORY_RING_UNSEEN = "#ec2555";
-const STORY_RING_SEEN = "rgba(255,255,255,0.45)";
-const STORY_TRACK = "rgba(255,255,255,0.34)";
+const STORY_BG = m3Media.scrim;
+const STORY_INK = m3Media.ink;
+const STORY_INK_SOFT = withAlpha(m3Media.ink, 0.78);
+const STORY_TRACK = withAlpha(m3Media.ink, 0.34);
 const STORY_TEXT_SHADOW = {
-  textShadowColor: "rgba(0,0,0,0.75)",
+  textShadowColor: withAlpha(m3Media.scrim, 0.75),
   textShadowRadius: 3,
   textShadowOffset: { width: 0, height: 1 },
 };
 const STORY_ICON_SHADOW = {
-  shadowColor: "#000000",
+  shadowColor: m3Media.scrim,
   shadowOpacity: 0.4,
   shadowRadius: 3,
   shadowOffset: { width: 0, height: 1 },
@@ -112,6 +113,7 @@ function StoryChromeButton({
   label: string;
   onPress: () => void;
 }) {
+  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="button"
@@ -157,6 +159,7 @@ function StoryVideo({
   onEnded: () => void;
   onError: () => void;
 }) {
+  useThemeVersion();
   const player = video.useVideoPlayer(uri, (instance) => {
     instance.loop = false;
     instance.muted = muted;
@@ -293,6 +296,7 @@ export function ExperimentalStoriesViewer({
   onClose,
   onSeen,
 }: ExperimentalStoriesViewerProps) {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const { t } = useI18n();
@@ -319,6 +323,10 @@ export function ExperimentalStoriesViewer({
   const imageStartedAtRef = useRef<number | null>(null);
   const autoDoneKeyRef = useRef("");
   const closeRef = useRef(onClose);
+  const resolvedScheme = useResolvedScheme();
+  const reducedMotion = useReducedMotion();
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   closeRef.current = onClose;
 
   useEffect(() => {
@@ -487,7 +495,7 @@ export function ExperimentalStoriesViewer({
     progress.value = storyProgress(elapsed, itemDuration);
     progress.value = withTiming(
       1,
-      { duration: Math.round(remaining), easing: Easing.linear },
+      { duration: Math.round(remaining), easing: motion.easing.linear },
       (finished) => {
         if (finished) runOnJS(completeItem)(itemKey);
       },
@@ -611,16 +619,36 @@ export function ExperimentalStoriesViewer({
         setHolding(false);
         if (storySwipeShouldClose(gesture.dy, gesture.vy)) {
           swipeAtRef.current = Date.now();
-          dragY.value = withTiming(700, { duration: 140 }, (finished) => {
-            if (finished) runOnJS(closeRef.current)();
-          });
+          if (reducedMotionRef.current) {
+            dragY.value = 0;
+            closeRef.current();
+            return;
+          }
+          dragY.value = withTiming(
+            700,
+            {
+              duration: m3Durations.short3,
+              easing: motion.easing.emphasizedAccelerate,
+            },
+            (finished) => {
+              if (finished) runOnJS(closeRef.current)();
+            },
+          );
           return;
         }
-        dragY.value = withSpring(0, { damping: 18, stiffness: 220 });
+        dragY.value = reducedMotionRef.current
+          ? 0
+          : withTiming(0, {
+              duration: m3Durations.medium1,
+              easing: motion.easing.emphasized,
+            });
       },
       onPanResponderTerminate: () => {
         setHolding(false);
-        dragY.value = withSpring(0, { damping: 18, stiffness: 220 });
+        dragY.value = withTiming(0, {
+          duration: m3Durations.medium1,
+          easing: motion.easing.emphasized,
+        });
       },
     }),
   ).current;
@@ -744,7 +772,9 @@ export function ExperimentalStoriesViewer({
       statusBarTranslucent
       presentationStyle="overFullScreen"
     >
-      {visible ? <StatusBar style="light" /> : null}
+      {visible ? (
+        <StatusBar style={resolvedScheme === "light" ? "dark" : "light"} />
+      ) : null}
       {visible && currentUser && currentItem ? (
         <Animated.View
           style={[styles.root, dragStyle]}
@@ -847,7 +877,7 @@ export function ExperimentalStoriesViewer({
                 pointerEvents="none"
                 style={[
                   styles.headerRing,
-                  { borderColor: userSeen ? STORY_RING_SEEN : STORY_RING_UNSEEN },
+                  { borderColor: userSeen ? colors.outlineVariant : colors.primary },
                 ]}
               >
                 <View style={styles.headerRingInner}>
@@ -942,7 +972,7 @@ export function ExperimentalStoriesViewer({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   root: {
     flex: 1,
     backgroundColor: STORY_BG,
@@ -961,7 +991,7 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    backgroundColor: "rgba(0,0,0,0.34)",
+    backgroundColor: withAlpha(m3Media.scrim, 0.34),
   },
   header: {
     position: "absolute",
@@ -979,14 +1009,14 @@ const styles = StyleSheet.create({
   progressTrack: {
     flex: 1,
     height: 3,
-    borderRadius: 2,
+    borderRadius: radius.extraSmall,
     backgroundColor: STORY_TRACK,
     overflow: "hidden",
   },
   progressFill: {
     height: "100%",
     backgroundColor: STORY_INK,
-    borderRadius: 2,
+    borderRadius: radius.extraSmall,
   },
   progressFillFull: {
     width: "100%",
@@ -1001,18 +1031,18 @@ const styles = StyleSheet.create({
   headerRing: {
     width: 38,
     height: 38,
-    borderRadius: 19,
+    borderRadius: radius.full,
     borderWidth: 2,
     padding: 2,
-    backgroundColor: "rgba(0,0,0,0.35)",
+    backgroundColor: withAlpha(m3Media.scrim, 0.35),
   },
   headerRingInner: {
     flex: 1,
-    borderRadius: 15,
+    borderRadius: radius.medium,
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.2)",
+    backgroundColor: withAlpha(m3Media.ink, 0.2),
   },
   headerAvatar: { width: "100%", height: "100%" },
   headerAvatarInitials: {
@@ -1036,10 +1066,10 @@ const styles = StyleSheet.create({
   pauseBadge: {
     width: 64,
     height: 64,
-    borderRadius: 32,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.45)",
+    backgroundColor: withAlpha(m3Media.scrim, 0.45),
   },
   errorBanner: {
     position: "absolute",
@@ -1049,7 +1079,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 10,
     paddingHorizontal: 14,
-    borderRadius: 12,
-    backgroundColor: "rgba(0,0,0,0.6)",
+    borderRadius: radius.medium,
+    backgroundColor: withAlpha(m3Media.scrim, 0.6),
   },
-});
+}));

@@ -18,9 +18,10 @@ import {
   signInStepProgress,
   type SignInStep,
 } from "@/lib/sign-in";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 export default function LoginScreen() {
+  useThemeVersion();
   const auth = useAuth();
   const { t } = useI18n();
   const router = useRouter();
@@ -170,9 +171,9 @@ export default function LoginScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   aside: { gap: 4 },
   inline: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   details: { gap: 2, marginTop: -12 },
   progress: { gap: 6 },
-});
+}));

@@ -6,7 +6,7 @@ import type { BetaMessage } from "@/lib/types";
 import { waveformBars } from "@/lib/beta";
 import { formatDuration } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
@@ -36,6 +36,7 @@ export function VoiceNote({
   /** Downloads the clip and returns its local URI; absent for view-once. */
   onPrepare?: () => Promise<string | null>;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const [showTranscript, setShowTranscript] = useState(false);
   const [localUri, setLocalUri] = useState<string | null>(null);
@@ -199,7 +200,7 @@ export function VoiceNote({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   card: {
     gap: 4,
     paddingHorizontal: 2,
@@ -210,7 +211,7 @@ const styles = StyleSheet.create({
   play: {
     width: 34,
     height: 34,
-    borderRadius: 17,
+    borderRadius: radius.full,
     backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
@@ -219,7 +220,7 @@ const styles = StyleSheet.create({
   pauseBar: {
     width: 3,
     height: 12,
-    borderRadius: 1,
+    borderRadius: radius.extraSmall,
     backgroundColor: colors.accentInk,
   },
   wave: {
@@ -231,7 +232,7 @@ const styles = StyleSheet.create({
     gap: 2,
     overflow: "hidden",
   },
-  bar: { width: 2, borderRadius: 1, backgroundColor: colors.muted },
+  bar: { width: 2, borderRadius: radius.extraSmall, backgroundColor: colors.muted },
   openBody: { flex: 1, minWidth: 60, gap: 1 },
   duration: {
     fontFamily: fonts.uiMedium,
@@ -248,4 +249,4 @@ const styles = StyleSheet.create({
   transcript: { gap: 2, paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.rule },
   transcriptLabel: { fontFamily: fonts.uiMedium },
   transcriptText: { fontSize: 15, lineHeight: 22 },
-});
+}));

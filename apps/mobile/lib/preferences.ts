@@ -128,7 +128,7 @@ export type PreferenceControl = "switch" | "choice" | "number" | "custom";
 
 /**
  * The control the settings screen should draw for a key. A `custom` key is
- * edited by its own screen (the custom emoji palette lives in Appearance), so
+ * edited by its own screen (the custom emoji palette lives in Preferences), so
  * the generic preference rows skip it instead of inventing a control.
  */
 export function preferenceControl(key: PreferenceKey): PreferenceControl {

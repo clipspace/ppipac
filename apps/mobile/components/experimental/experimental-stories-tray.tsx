@@ -1,3 +1,5 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
+import { m3Durations } from "@/lib/m3-motion";
 /**
  * Horizontal Instagram Stories tray for the experimental mixed feed.
  *
@@ -22,11 +24,9 @@ import { isStoryUserSeen, type StoriesSeenMap } from "@/lib/instagram-stories";
 import { initials } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import type { InstagramStoriesTrayItem } from "@/lib/types";
 
-const STORIES_RING_UNSEEN = "#ec2555";
-const STORIES_RING_SEEN = "rgba(128, 122, 118, 0.42)";
 const SKELETON_COUNT = 5;
 
 export interface ExperimentalStoriesTrayProps {
@@ -40,25 +40,31 @@ export interface ExperimentalStoriesTrayProps {
 }
 
 function TraySkeleton() {
+  useThemeVersion();
+  const reduced = useReducedMotion();
   const pulse = useRef(new Animated.Value(0.55)).current;
   useEffect(() => {
+    if (reduced) {
+      pulse.setValue(0.75);
+      return;
+    }
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, {
           toValue: 0.95,
-          duration: 650,
+          duration: m3Durations.extraLong3,
           useNativeDriver: true,
         }),
         Animated.timing(pulse, {
           toValue: 0.55,
-          duration: 650,
+          duration: m3Durations.extraLong3,
           useNativeDriver: true,
         }),
       ]),
     );
     animation.start();
     return () => animation.stop();
-  }, [pulse]);
+  }, [pulse, reduced]);
   return (
     <View style={styles.skeletonRow} accessibilityElementsHidden>
       {Array.from({ length: SKELETON_COUNT }).map((_, index) => (
@@ -72,6 +78,7 @@ function TraySkeleton() {
 }
 
 function TrayAvatar({ item }: { item: InstagramStoriesTrayItem }) {
+  useThemeVersion();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
@@ -106,6 +113,7 @@ export function ExperimentalStoriesTray({
   selfPk,
   onOpen,
 }: ExperimentalStoriesTrayProps) {
+  useThemeVersion();
   const { t } = useI18n();
   if (!accountId) return null;
   if (tray.length === 0) {
@@ -128,7 +136,7 @@ export function ExperimentalStoriesTray({
         const label = isSelf
           ? t("experimental.stories.yourStory")
           : entry.user.username;
-        const ringColor = isSeen ? STORIES_RING_SEEN : STORIES_RING_UNSEEN;
+        const ringColor = isSeen ? colors.outlineVariant : colors.primary;
         return (
           <Pressable
             key={entry.user.pk || entry.user.username || index}
@@ -170,7 +178,7 @@ export function ExperimentalStoriesTray({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   scroll: { marginHorizontal: -4 },
   row: {
     flexDirection: "row",
@@ -187,7 +195,7 @@ const styles = StyleSheet.create({
   ring: {
     width: 68,
     height: 68,
-    borderRadius: 34,
+    borderRadius: radius.full,
     borderWidth: 2.5,
     padding: 3,
     backgroundColor: colors.paper,
@@ -198,7 +206,7 @@ const styles = StyleSheet.create({
   },
   ringInner: {
     flex: 1,
-    borderRadius: 30,
+    borderRadius: radius.full,
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
@@ -232,13 +240,13 @@ const styles = StyleSheet.create({
   skeletonCircle: {
     width: 68,
     height: 68,
-    borderRadius: 34,
+    borderRadius: radius.full,
     backgroundColor: colors.rule,
   },
   skeletonLabel: {
     width: 48,
     height: 9,
-    borderRadius: 5,
+    borderRadius: radius.small,
     backgroundColor: colors.rule,
   },
-});
+}));

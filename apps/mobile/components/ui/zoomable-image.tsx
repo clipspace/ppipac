@@ -1,3 +1,5 @@
+import { m3Durations } from "@/lib/m3-motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import {
   forwardRef,
@@ -22,12 +24,11 @@ import { Image } from "expo-image";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
   type SharedValue,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 
 import { afterGesture } from "@/lib/close-guard";
 import { translateCurrent } from "@/lib/i18n/locales";
@@ -577,7 +578,10 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
               const exitX = direction === "next" ? -width : width;
               swipeXSV.value = withTiming(
                 exitX,
-                { duration: 250, easing: motion.easing.out },
+                {
+                duration: m3Durations.medium1,
+                easing: motion.easing.emphasizedDecelerate,
+              },
                 (finished) => {
                   "worklet";
                   if (finished) runOnJS(notifySwipe)(direction);
@@ -589,7 +593,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
               swipeXSV.value = reducedSV.value
                 ? 0
                 : withTiming(0, {
-                    duration: 180,
+                    duration: m3Durations.short4,
                     easing: motion.easing.out,
                   });
             }
@@ -609,20 +613,16 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
             const height = containerSV.value.height;
             // Far enough that even the smaller avatar frame is fully off screen.
             const exit = height > 0 ? height * 2.5 : 900;
-            offsetSV.value = withTiming(exit, { duration: 200 }, (finished) => {
+            offsetSV.value = withTiming(exit, { duration: m3Durations.short4 }, (finished) => {
               "worklet";
               if (finished) runOnJS(notifyDismiss)();
             });
-            progressSV.value = withTiming(1, { duration: 200 });
+            progressSV.value = withTiming(1, { duration: m3Durations.short4 });
             return;
           }
           if (offset > 0) {
-            offsetSV.value = withSpring(0, {
-              damping: 22,
-              stiffness: 300,
-              mass: 0.8,
-            });
-            progressSV.value = withTiming(0, { duration: 160 });
+            offsetSV.value = withSpring(0, motion.spring.snap);
+            progressSV.value = withTiming(0, { duration: m3Durations.short3 });
           }
         })
         .onFinalize((_event, success) => {
@@ -633,7 +633,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           const swipeAtRest = swipeXSV.value === 0;
           if (!success && !swipeAtRest && !reducedSV.value) {
             swipeXSV.value = withTiming(0, {
-              duration: 180,
+              duration: m3Durations.short4,
               easing: motion.easing.out,
             });
           } else if (!success && !swipeAtRest) {
@@ -641,12 +641,8 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           }
           if (success || dismissing.value || reducedSV.value) return;
           if (offsetSV.value !== 0) {
-            offsetSV.value = withSpring(0, {
-              damping: 22,
-              stiffness: 300,
-              mass: 0.8,
-            });
-            progressSV.value = withTiming(0, { duration: 160 });
+            offsetSV.value = withSpring(0, motion.spring.snap);
+            progressSV.value = withTiming(0, { duration: m3Durations.short3 });
           }
         });
 

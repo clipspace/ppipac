@@ -4,7 +4,6 @@ import emojiPresentationModule from "regenerate-unicode-properties/Binary_Proper
 
 import { EMOJI_CATALOG, bareEmoji, emojiEntry } from "./emoji-catalog";
 import { GEN_Z_EMOJI, GEN_Z_EMOJI_CHARS } from "./gen-z-emoji";
-import { emojiMeme } from "./emoji-memes";
 
 interface CodePointSet {
   contains(codePoint: number): boolean;
@@ -107,7 +106,6 @@ describe("emoji catalog", () => {
     expect(genZEntries.map((entry) => entry.char)).toEqual([...GEN_Z_EMOJI_CHARS]);
     for (const char of GEN_Z_EMOJI_CHARS) {
       expect(emojiEntry(char)?.group, char).toBe("Gen Z");
-      expect(emojiMeme(char), `${char} meme`).not.toBeNull();
     }
   });
 

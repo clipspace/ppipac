@@ -1,32 +1,30 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
+import { m3MotionPatterns } from "@/lib/m3-motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
 import { translateCurrent } from "@/lib/i18n/locales";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 /**
- * A progress rule that moves between values instead of jumping.
- *
- * The fill keeps a small stub once work has begun so a slow first chunk still
- * reads as "started", and a soft highlight drifts across the filled part while
- * `live` is set, so a stalled-but-working transfer does not look frozen. It
- * never overshoots: the width is clamped and only real values are painted.
+ * M3 linear progress indicator: 4dp height, full radius, active primary on
+ * surfaceContainerHighest track. Determinate updates animate 300ms standard;
+ * indeterminate work runs a continuous linear sheen (reduced motion: gentle
+ * 2s opacity pulse).
  */
 export function ProgressBar({
   value,
   label,
-  height = 6,
-  tone = colors.signal,
+  height = 4,
+  tone = colors.primary,
   live = false,
 }: {
   /** 0..1. */
@@ -34,50 +32,62 @@ export function ProgressBar({
   label?: string;
   height?: number;
   tone?: string;
-  /** Show the drifting highlight while an indeterminate amount of work runs. */
+  /** Show movement while an indeterminate amount of work runs. */
   live?: boolean;
 }) {
+  useThemeVersion();
   const reduced = useReducedMotion();
   const clamped = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
   const percent = Math.round(clamped * 100);
   const target = clamped > 0 ? Math.max(2, percent) : 0;
-  // The sheen travels in pixels; measuring the track keeps the drift smooth on
-  // both the native and the web renderer, where percentage transforms differ.
   const [trackWidth, setTrackWidth] = useState(0);
   const sheenWidth = Math.max(24, trackWidth * 0.45);
 
   const fill = useSharedValue(target);
   const drift = useSharedValue(0);
+  const pulse = useSharedValue(1);
 
   useEffect(() => {
     fill.value = reduced
       ? target
       : withTiming(target, {
-          duration: motion.duration.base,
-          easing: motion.easing.out,
+          duration: m3MotionPatterns.progress.determinateUpdate,
+          easing: motion.easing.standard,
         });
   }, [fill, reduced, target]);
 
   useEffect(() => {
-    if (!live || reduced || target === 0) {
+    if (!live || target === 0) {
       drift.value = 0;
+      pulse.value = 1;
+      return;
+    }
+    if (reduced) {
+      pulse.value = withRepeat(
+        withTiming(0.55, {
+          duration: m3MotionPatterns.progress.reducedPulse / 2,
+          easing: Easing.linear,
+        }),
+        -1,
+        true,
+      );
       return;
     }
     drift.value = 0;
     drift.value = withRepeat(
-      withTiming(1, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
+      withTiming(1, {
+        duration: m3MotionPatterns.progress.circularRotation,
+        easing: motion.easing.linear,
+      }),
       -1,
       false,
     );
-  }, [drift, live, reduced, target]);
+  }, [drift, live, pulse, reduced, target]);
 
-  // `width` is a layout property and repaints the row on every frame, so the
-  // fill is always full width and only its transform changes. A scaleX happens
-  // around the centre, so shift left by half of what the scale takes away to
-  // keep the bar anchored to its left edge on native and web alike.
   const fillStyle = useAnimatedStyle(() => {
     const scale = fill.value / 100;
     return {
+      opacity: pulse.value,
       transform: [
         { translateX: -(trackWidth * (1 - scale)) / 2 },
         { scaleX: scale },
@@ -109,19 +119,21 @@ export function ProgressBar({
           fillStyle,
         ]}
       >
-        <Animated.View
-          style={[styles.sheen, { width: sheenWidth }, driftStyle]}
-        />
+        {!reduced ? (
+          <Animated.View
+            style={[styles.sheen, { width: sheenWidth }, driftStyle]}
+          />
+        ) : null}
       </Animated.View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   track: {
     width: "100%",
     overflow: "hidden",
-    backgroundColor: colors.ruleStrong,
+    backgroundColor: colors.surfaceContainerHighest,
   },
   fill: {
     width: "100%",
@@ -130,6 +142,6 @@ const styles = StyleSheet.create({
   },
   sheen: {
     height: "100%",
-    backgroundColor: colors.sheen,
+    backgroundColor: colors.primaryContainer,
   },
-});
+}));

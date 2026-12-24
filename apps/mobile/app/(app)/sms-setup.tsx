@@ -30,7 +30,7 @@ import {
   type SmsSetupStatus,
 } from "@/lib/sms";
 import { requestSmsPermissions } from "@/lib/sms-native";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 const PERMISSION_LABEL: Record<SmsPermissionKey, TranslationKey> = {
   send: "sms.permissionSend",
@@ -39,6 +39,7 @@ const PERMISSION_LABEL: Record<SmsPermissionKey, TranslationKey> = {
 };
 
 export default function SmsSetupScreen() {
+  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const dialog = useDialog();
@@ -375,7 +376,7 @@ export default function SmsSetupScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -392,4 +393,4 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 16,
   },
-});
+}));

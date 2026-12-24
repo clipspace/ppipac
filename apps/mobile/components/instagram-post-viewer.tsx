@@ -42,7 +42,7 @@ import {
   type InstagramMediaItem,
   type InstagramReelErrorKind,
 } from "@/lib/instagram-reel-link";
-import { colors, fonts, radius, space } from "@/lib/theme";
+import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, radius, space } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
 
@@ -58,10 +58,10 @@ function loadVideoModule(): VideoModule | null {
 
 const videoModule = loadVideoModule();
 
-const WHITE = "#FFFFFF";
-const WHITE_SOFT = "rgba(255,255,255,0.72)";
-const OVERLAY = "rgba(0,0,0,0.56)";
-const BACKDROP = "#080808";
+const WHITE = m3Media.ink;
+const WHITE_SOFT = withAlpha(m3Media.ink, 0.72);
+const OVERLAY = withAlpha(m3Media.scrim, 0.56);
+const BACKDROP = m3Media.scrim;
 
 function errorCopyKey(kind: InstagramReelErrorKind): TranslationKey {
   switch (kind) {
@@ -81,6 +81,7 @@ function errorCopyKey(kind: InstagramReelErrorKind): TranslationKey {
 }
 
 function PostImagePage({ item }: { item: InstagramMediaItem }) {
+  useThemeVersion();
   const { t } = useI18n();
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -153,6 +154,7 @@ function PostVideoPage({
   label,
   onFailed,
 }: PostVideoPageProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const player = video.useVideoPlayer(item.url, (instance) => {
     instance.loop = true;
@@ -276,6 +278,7 @@ function VideoPosterFallback({
   failed: boolean;
   onOpen: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   return (
     <View style={styles.pageSurface}>
@@ -329,6 +332,7 @@ export function InstagramPostViewer({
   initialMedia = null,
   refreshInitialMedia = false,
 }: InstagramPostViewerProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { width: screenWidth } = useWindowDimensions();
@@ -699,7 +703,7 @@ export function InstagramPostViewer({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   root: { flex: 1, backgroundColor: BACKDROP },
   page: { flex: 1, backgroundColor: BACKDROP },
   pageSurface: { flex: 1, alignItems: "center", justifyContent: "center" },
@@ -714,7 +718,7 @@ const styles = StyleSheet.create({
   playBadge: {
     width: 52,
     height: 52,
-    borderRadius: 26,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: OVERLAY,
@@ -735,7 +739,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 10,
     paddingBottom: 10,
-    backgroundColor: "rgba(0,0,0,0.38)",
+    backgroundColor: withAlpha(m3Media.scrim, 0.38),
   },
   author: {
     flex: 1,
@@ -747,7 +751,7 @@ const styles = StyleSheet.create({
   avatar: {
     width: 30,
     height: 30,
-    borderRadius: 15,
+    borderRadius: radius.medium,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
@@ -764,7 +768,7 @@ const styles = StyleSheet.create({
   headerButton: {
     width: 34,
     height: 34,
-    borderRadius: 17,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: OVERLAY,
@@ -785,7 +789,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     paddingHorizontal: 16,
     paddingTop: 28,
-    backgroundColor: "rgba(0,0,0,0.45)",
+    backgroundColor: withAlpha(m3Media.scrim, 0.45),
   },
   caption: { lineHeight: 21 },
-});
+}));

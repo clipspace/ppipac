@@ -10,6 +10,7 @@
  */
 
 import { translate, translateCurrent } from "./i18n/locales";
+import { m3Colors } from "./m3";
 import type { AccountLoginCaptcha } from "./types";
 
 /**
@@ -232,15 +233,15 @@ export function captchaHtml(challenge: AccountLoginCaptcha): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <style>
-  html, body { margin: 0; padding: 0; background: #ffffff; }
+  html, body { margin: 0; padding: 0; background: ${m3Colors.light.surface}; }
   body {
     min-height: 100vh; box-sizing: border-box; padding: 24px 16px;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    font-family: -apple-system, Roboto, "Segoe UI", sans-serif; color: #333;
+    font-family: -apple-system, Roboto, "Segoe UI", sans-serif; color: ${m3Colors.light.onSurface};
   }
   p { margin: 0 0 20px; font-size: 15px; line-height: 1.45; text-align: center; }
   #captcha { max-width: 100%; }
-  #status { margin-top: 16px; font-size: 13px; color: #8a1c1c; text-align: center; }
+  #status { margin-top: 16px; font-size: 13px; color: ${m3Colors.light.error}; text-align: center; }
 </style>
 <script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=hcaptchaReady&recaptchacompat=off&host=discord.com" async defer></script>
 </head>

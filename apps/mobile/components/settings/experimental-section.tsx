@@ -20,7 +20,7 @@ import { clearFeedCache } from "@/lib/feed-cache";
 import { resetGalleryPermission } from "@/lib/auto-save";
 import { useI18n } from "@/lib/i18n";
 import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
-import { colors, fonts, radius, space } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts, radius, space } from "@/lib/theme";
 import {
   TIKTOK_FEED_MAX_URLS,
   addTikTokUrl,
@@ -30,6 +30,7 @@ import {
 import { useAccounts } from "@/lib/use-beta";
 
 export function ExperimentalSection() {
+  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const device = useDevicePrefs();
@@ -412,6 +413,7 @@ function PlatformChip({
   disabled?: boolean;
   onPress?: () => void;
 }) {
+  useThemeVersion();
   return (
     <Pressable
       accessibilityRole="checkbox"
@@ -436,7 +438,7 @@ function PlatformChip({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   body: { gap: 18 },
   group: { gap: 10 },
   chips: {
@@ -490,4 +492,4 @@ const styles = StyleSheet.create({
     minHeight: 32,
   },
   urlText: { flex: 1 },
-});
+}));

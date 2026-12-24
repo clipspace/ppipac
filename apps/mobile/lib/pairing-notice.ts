@@ -1,5 +1,5 @@
 /**
- * The Beeper-style heads-up for phone-number pairing.
+ * The heads-up notice for phone-number pairing.
  *
  * The hard part of linking is not the code, it is *holding* it: the code has
  * to be typed into WhatsApp's "Link with phone number instead" screen, which
@@ -19,6 +19,7 @@
  * drags a device module into a test run.
  */
 import { formatPairingCode } from "./pairing";
+import { m3Colors } from "./m3";
 import { translate, translateCurrent } from "./i18n/locales";
 
 export type PairingPlatform = "android" | "ios" | "web";
@@ -26,7 +27,7 @@ export type PairingPlatform = "android" | "ios" | "web";
 /** Stable: posting again with this id replaces the notice instead of stacking. */
 export const PAIRING_NOTICE_ID = "ppipac.pairing-code";
 
-/** The Beeper wording; the code stays out of it because Android truncates it. */
+/** Short wording; the code stays out of it because Android truncates it. */
 export const PAIRING_NOTICE_TITLE = translate("en", "pairing.noticeTitle");
 
 /** Its own channel so this never inherits the message channel's `blub` sound. */
@@ -246,7 +247,7 @@ export async function postPairingNotice(
         // would show as a second notification. The stable identifier already
         // replaces the notice in place.
         ...(Platform.OS === "android"
-          ? { priority: "high", color: "#C9A227" }
+          ? { priority: "high", color: m3Colors.light.primary }
           : {}),
       },
       // Android needs the channel to be the one created above (a bare `null`

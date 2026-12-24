@@ -1,3 +1,5 @@
+import { m3MotionPatterns } from "@/lib/m3-motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -17,11 +19,10 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withTiming,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { FullscreenVideo } from "@/components/video-player";
@@ -41,8 +42,7 @@ import {
 import { formatDuration, initials } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
-import {
-  colors,
+import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors,
   fonts,
   radius,
   rules,
@@ -91,10 +91,12 @@ function mediaAccessibilityLabel(
 }
 
 function FeedSeparator() {
+  useThemeVersion();
   return <View style={styles.separator} />;
 }
 
 function MediaArtwork({ media }: { media: InstagramFeedMedia }) {
+  useThemeVersion();
   const reducedMotion = useReducedMotion();
   const isVideo = media.kind === "video";
   const posterUri = media.url;
@@ -159,6 +161,7 @@ function SingleMedia({
   cardWidth: number;
   onOpenMedia: (item: InstagramFeedItem, media: InstagramFeedMedia) => void;
 }) {
+  useThemeVersion();
   const aspect = feedMediaAspect(media);
   return (
     <Pressable
@@ -188,6 +191,7 @@ function MediaCarousel({
   cardWidth: number;
   onOpenMedia: (item: InstagramFeedItem, media: InstagramFeedMedia) => void;
 }) {
+  useThemeVersion();
   const [page, setPage] = useRecyclingState(0, [item.id]);
   const first = media[0];
   if (!first) return null;
@@ -285,6 +289,7 @@ function FeedPostCard({
   cardWidth: number;
   onOpenMedia: (item: InstagramFeedItem, media: InstagramFeedMedia) => void;
 }) {
+  useThemeVersion();
   const reducedMotion = useReducedMotion();
   const { t } = useI18n();
   const avatarUri = item.author.avatar_url;
@@ -406,6 +411,7 @@ function FeedPostCard({
 }
 
 function FeedSkeleton() {
+  useThemeVersion();
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const pulse = useSharedValue(reducedMotion ? 1 : 0.55);
@@ -417,7 +423,10 @@ function FeedSkeleton() {
       return;
     }
     pulse.value = withRepeat(
-      withTiming(1, { duration: 900, easing: motion.easing.out }),
+      withTiming(1, {
+        duration: m3MotionPatterns.progress.reducedPulse / 2,
+        easing: motion.easing.standard,
+      }),
       -1,
       true,
     );
@@ -473,6 +482,7 @@ function FeedViewer({
   onToggleChrome: () => void;
   onClose: () => void;
 }) {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const animationType = reducedMotion ? ("none" as const) : ("fade" as const);
@@ -583,6 +593,7 @@ function FeedViewer({
 }
 
 export function InstagramFeedView({ accountId }: { accountId: string }) {
+  useThemeVersion();
   const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
@@ -923,7 +934,7 @@ export function InstagramFeedView({ accountId }: { accountId: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   root: { flex: 1, backgroundColor: colors.ground },
   listContent: { paddingBottom: space.xl },
   separator: { height: rules.line, backgroundColor: colors.rule },
@@ -1023,7 +1034,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     borderRadius: radius.compact,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
 
   carouselFrame: { backgroundColor: colors.skeleton, overflow: "hidden" },
@@ -1034,7 +1045,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     borderRadius: radius.pill,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
   carouselDotsWrap: {
     position: "absolute",
@@ -1050,7 +1061,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     borderRadius: radius.pill,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
   carouselDot: { width: 6, height: 6, borderRadius: radius.pill },
 
@@ -1105,7 +1116,7 @@ const styles = StyleSheet.create({
     gap: space.md,
     paddingHorizontal: space.md,
     paddingBottom: space.sm,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
   viewerBarCopy: { flex: 1, gap: 2 },
   viewerClose: {
@@ -1123,4 +1134,4 @@ const styles = StyleSheet.create({
     gap: space.sm,
     paddingHorizontal: space.xl,
   },
-});
+}));

@@ -191,7 +191,7 @@ interface ReceiptMessage {
 
 /**
  * The id of the newest outgoing message that carries visible readers. The
- * thread is newest-first, so the first match wins. Beeper semantics: the
+ * thread is newest-first, so the first match wins. Semantics: the
  * `Seen by` line belongs to the latest own message with receipts, not to every
  * bubble above it. Partial group receipts (delivered/sent with some readers)
  * qualify so the summary stays honest while the ticks stay uncoloured; failed

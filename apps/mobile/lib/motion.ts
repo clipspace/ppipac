@@ -1,48 +1,76 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
+/**
+ * Legacy motion facade mapped onto the M3 motion tokens in `lib/m3-motion.ts`.
+ *
+ * Existing call sites use `motion.duration.*` and `motion.easing.*`; both now
+ * resolve to M3 values. New code should use the named tokens below (or the
+ * pattern table) rather than inventing local timings. Springs remain only for
+ * direct gestures (the finger owns the animation) and are unchanged.
+ */
+
 import { Easing } from "react-native-reanimated";
 
-/**
- * One motion vocabulary for the app.
- *
- * The interface is warm graphite: motion should read as a slow, certain hand
- * rather than a bounce. Transitions stay inside 120–260 ms, and springs are
- * reserved for things the finger is actually holding (press feedback, drags,
- * the speed-dial) or a surface snapping into place. Everything that animates
- * must check `useReducedMotion()` at the call site and jump to the end state.
- *
- * Rules for new motion:
- * - Springs only drive `transform`; opacity always uses a timing curve.
- * - Never bounce content that appears in a list.
- * - One driver per node: never animate the same property from two values.
- * - `useReducedMotion()` must short-circuit every new animation.
- */
+import {
+  m3Durations,
+  m3EasingCurves,
+  motionDuration,
+  type M3EasingName,
+} from "./m3-motion";
+
+function bezier(name: M3EasingName) {
+  const [a, b, c, d] = m3EasingCurves[name];
+  return Easing.bezier(a, b, c, d);
+}
+
+export const easing = {
+  emphasized: bezier("emphasized"),
+  emphasizedDecelerate: bezier("emphasizedDecelerate"),
+  emphasizedAccelerate: bezier("emphasizedAccelerate"),
+  standard: bezier("standard"),
+  standardDecelerate: bezier("standardDecelerate"),
+  standardAccelerate: bezier("standardAccelerate"),
+  linear: bezier("linear"),
+} as const;
+
 export const motion = {
   duration: {
-    /** A surface acknowledging a finger. */
-    press: 120,
-    /** A small state swap, e.g. a skeleton leaving. */
-    quick: 160,
-    /** A panel, image or sheet arriving. */
-    base: 220,
-    /** A row or section settling into place. */
-    entrance: 260,
+    /* Legacy names, now M3 tokens. */
+    press: m3Durations.short2,
+    quick: m3Durations.short3,
+    base: m3Durations.medium2,
+    entrance: m3Durations.medium2,
+    /* Full M3 duration scale. */
+    ...m3Durations,
   },
   easing: {
-    /** Decelerate into rest; the default for arrivals. */
-    out: Easing.bezier(0.2, 0, 0.2, 1),
-    /** Accelerate away; for dismissals only. */
-    in: Easing.bezier(0.4, 0, 1, 1),
+    /* Legacy names: arrivals decelerate, dismissals accelerate. */
+    out: easing.emphasizedDecelerate,
+    in: easing.emphasizedAccelerate,
+    ...easing,
   },
   spring: {
     /** Finger feedback: tight, quick, and never wobbling under the finger. */
     press: { damping: 26, stiffness: 420, mass: 0.7 },
-    /** Sheets, dialogs and the viewer: a fast snap with no visible overshoot. */
+    /** Direct gesture settle, no overshoot. */
     snap: { damping: 22, stiffness: 300, mass: 0.8 },
-    /** Direct manipulation only (a drag the finger owns); never arrivals. */
+    /** Direct manipulation only (a drag the finger owns). */
     bouncy: { damping: 12, stiffness: 260, mass: 0.8 },
-    /** An arrival that must settle without bouncing. */
+    /** Gesture arrival that settles without bouncing. */
     gentle: { damping: 20, stiffness: 140, mass: 1 },
-    /** Legacy token for dragged or toggled elements; kept so call sites hold. */
+    /** Legacy token kept for dragged or toggled elements. */
     settle: { damping: 20, stiffness: 200 },
   },
 } as const;
+
+/** Timing config with reduced-motion collapse to ≤50 ms + linear. */
+export function timing(
+  duration: number,
+  curve: M3EasingName = "standard",
+  reduced = false,
+) {
+  return {
+    duration: motionDuration(duration, reduced),
+    easing: reduced ? easing.linear : easing[curve],
+  };
+}
+
+export { m3Durations, m3EasingCurves };

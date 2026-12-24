@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Switch, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import type {
   PreferenceKey,
   PreferenceValue,
@@ -8,6 +8,7 @@ import type {
 
 import { AppText } from "@/components/ui/app-text";
 import { Segmented } from "@/components/ui/field";
+import { Switch } from "@/components/ui/switch";
 import {
   clampAutoLockMinutes,
   hasPreferenceHint,
@@ -21,7 +22,7 @@ import {
 } from "@/lib/preferences";
 import { useI18n } from "@/lib/i18n";
 import { selection, tapLight } from "@/lib/haptics";
-import { colors, fonts, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
 
 interface ControlProps {
   preferences: UserPreferences;
@@ -50,6 +51,7 @@ function AutoLockStepper({
   disabled: boolean;
   onChange: (next: number) => void;
 }) {
+  useThemeVersion();
   const [draft, setDraft] = useState(String(value));
 
   useEffect(() => {
@@ -124,6 +126,7 @@ export function PreferenceRow({
   savingKeys,
   onSave,
 }: RowProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const value = preferences[prefKey];
   const label = t(`prefs.${prefKey}`);
@@ -173,9 +176,6 @@ export function PreferenceRow({
             onSave(prefKey, next);
           }}
           disabled={disabled}
-          trackColor={{ false: colors.wash, true: colors.signal }}
-          thumbColor={colors.ink}
-          ios_backgroundColor={colors.wash}
         />
       </View>
     );
@@ -227,6 +227,7 @@ export function PreferenceGroupRows({
   savingKeys,
   onSave,
 }: GroupProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const group = PREFERENCE_GROUPS.find((entry) => entry.id === id);
   if (!group) return null;
@@ -250,7 +251,7 @@ export function PreferenceGroupRows({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   preferenceGroup: { gap: 10, paddingTop: 4 },
   preference: { gap: 6 },
   preferenceRow: { flexDirection: "row", alignItems: "center", gap: 12 },
@@ -289,4 +290,4 @@ const styles = StyleSheet.create({
   },
   pressed: { opacity: 0.7 },
   dimmed: { opacity: 0.4 },
-});
+}));

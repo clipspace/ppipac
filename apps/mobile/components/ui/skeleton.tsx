@@ -2,27 +2,27 @@
 import { useEffect } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import Animated, {
-  Easing,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withDelay,
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
 
-import { colors } from "@/lib/theme";
+import { useReducedMotion } from "@/lib/reduced-motion";
+import { motion } from "@/lib/motion";
+import { m3MotionPatterns } from "@/lib/m3-motion";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 /**
- * A quiet breathing block for loading placeholders. The pulse is deliberately
- * slower than a transition (it is ambient, not feedback); reduce motion pins it
- * at a single readable opacity instead.
+ * M3 loading placeholder: shimmer/opacity pulse on surfaceContainerHighest,
+ * clipped to the M3 shape radius; reduced motion pins a static readable tone.
  */
 export function SkeletonBlock({
   style,
-  radiusValue = 4,
+  radiusValue = 8,
   delay = 0,
-  tone = colors.rule,
+  tone = colors.surfaceContainerHighest,
 }: {
   style?: StyleProp<ViewStyle>;
   /** Corner radius in points. */
@@ -31,6 +31,7 @@ export function SkeletonBlock({
   delay?: number;
   tone?: string;
 }) {
+  useThemeVersion();
   const reduced = useReducedMotion();
   const pulse = useSharedValue(reduced ? 0.46 : 0.3);
 
@@ -42,7 +43,10 @@ export function SkeletonBlock({
     pulse.value = withDelay(
       delay,
       withRepeat(
-        withTiming(0.55, { duration: 900, easing: Easing.inOut(Easing.quad) }),
+        withTiming(0.55, {
+          duration: m3MotionPatterns.progress.reducedPulse / 2,
+          easing: motion.easing.linear,
+        }),
         -1,
         true,
       ),

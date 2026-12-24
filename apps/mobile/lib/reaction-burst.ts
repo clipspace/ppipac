@@ -6,26 +6,25 @@
  * Native or Reanimated. `components/reaction-burst.tsx` renders from the same
  * numbers, and `TIMELINE` is the only place to tune them.
  *
- * Shape of one burst (all axis values are at their key frame):
+ * Shape of one M3 burst (300ms medium2, emphasized):
  *
- *   pop    0 → 180 ms   scale 0.35 → 1.18, opacity 0 → 1, lift 0 → -8, drift 0 → 1.5
- *   settle 180 → 250    scale 1.18 → 1.00, lift -8 → -9, drift 1.5 → 3
- *   hold   250 → 340    scale 1.00, opacity 1, lift -9, drift 3
- *   fade   340 → 520    scale 1.00 → 0.90, opacity 1 → 0, lift -9 → -10, drift 3 → 4
+ *   pop    0 → 120 ms   scale 0.35 → 1.18, opacity 0 → 1, lift 0 → -8, drift 0 → 1.5
+ *   settle 120 → 160    scale 1.18 → 1.00, lift -8 → -9, drift 1.5 → 3
+ *   hold   160 → 200    scale 1.00, opacity 1, lift -9, drift 3
+ *   fade   200 → 300    scale 1.00 → 0.90, opacity 1 → 0, lift -9 → -10, drift 3 → 4
  *
  * The overshoot lives in the `peak` scale: the burst is *not* a spring that
  * rings, it rises on a decelerating curve and settles once. `motion.ts` reserves
  * springs for things a finger is holding; a reaction is an arrival, so this
- * uses timed segments with cubic easing. The whole beat is 520 ms, snappy
- * enough to belong to the tap that caused it.
+ * uses M3 emphasized timing. The whole beat is 300 ms (medium2).
  */
 
 export const TIMELINE = {
-  /** Milliseconds per phase. Summed into `BURST_MS`. */
-  pop: 180,
-  settle: 70,
-  hold: 90,
-  fade: 180,
+  /** M3 medium2 burst (300ms emphasized). Milliseconds per phase. */
+  pop: 120,
+  settle: 40,
+  hold: 40,
+  fade: 100,
   scale: {
     /** First frame: almost nothing yet. */
     from: 0.35,

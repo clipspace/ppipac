@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { SCHEDULE_PRESETS, formatDueTime } from "@/lib/scheduling";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { Rule } from "./ui/rule";
@@ -39,6 +39,7 @@ export function ScheduleSheet({
   subtitle,
   extra,
 }: ScheduleSheetProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const now = new Date();
 
@@ -107,7 +108,7 @@ export function ScheduleSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: { gap: 3 },
   row: {
     flexDirection: "row",
@@ -117,4 +118,4 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   label: { flex: 1 },
-});
+}));

@@ -6,9 +6,11 @@ import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
 import { useI18n } from "@/lib/i18n";
 import { useShareIntentValue } from "@/lib/share-intent-native";
-import { colors } from "@/lib/theme";
+import { useThemeVersion, colors } from "@/lib/theme";
+import { m3MotionPatterns } from "@/lib/m3-motion";
 
 export default function AuthLayout() {
+  useThemeVersion();
   const { t } = useI18n();
   const { status } = useAuth();
   const { hasShareIntent } = useShareIntentValue();
@@ -30,9 +32,9 @@ export default function AuthLayout() {
     <Stack
       screenOptions={{
         headerShown: false,
-        contentStyle: { backgroundColor: colors.paper },
+        contentStyle: { backgroundColor: colors.surface },
         animation: "fade",
-        animationDuration: 180,
+        animationDuration: m3MotionPatterns.screenTransition.duration,
       }}
     />
   );

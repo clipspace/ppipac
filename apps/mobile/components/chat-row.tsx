@@ -17,8 +17,8 @@ import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { effectiveNotificationLevel } from "@/lib/notification-level";
 import { useI18n } from "@/lib/i18n";
-import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
-import { modeChromeOverrides, rowFrame, showsSourceBadge, tickInk, WHATSAPP_GREEN } from "@/lib/variant-style";
+import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, chromeTokens, colors, fonts, radius, variant } from "@/lib/theme";
+import { rowFrame, tickInk } from "@/lib/bubble-style";
 import { AppText } from "./ui/app-text";
 import { BrandMark } from "./brand-icons";
 import { ChatAvatar } from "./chat-avatar";
@@ -62,6 +62,7 @@ export const ChatRowItem = memo(function ChatRowItem({
   entrance,
   entranceIndex = 0,
 }: ChatRowItemProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const { chat, last_message } = row;
   const level = effectiveNotificationLevel(chat);
@@ -71,7 +72,6 @@ export const ChatRowItem = memo(function ChatRowItem({
   // or preview text. Its row reads as a quiet "Muted". Mentions-only chats
   // keep unread/previews and show an honest "Mentions" chip.
   const unread = !muted && chat.unread_count > 0;
-  const whatsapp = appearanceMode.id === "whatsapp";
   const unreadPlacement = variant["row.unreadPlacement"];
   const dotUnderTime = unread && unreadPlacement === "under-time";
   const unreadDot = unread && !dotUnderTime;
@@ -80,14 +80,14 @@ export const ChatRowItem = memo(function ChatRowItem({
     if (!entrance || !entranceEnabled) return {};
     // Eight rows is roughly one phone screen; beyond that the stagger would
     // only make the bottom of the list arrive late.
-    const stagger = Math.min(entranceIndex, 8) * 0.055;
+    const stagger = Math.min(entranceIndex, 8) * 0.025;
     const progress = Math.max(
       0,
       Math.min(1, (entrance.value - stagger) / (1 - stagger)),
     );
     return {
       opacity: progress,
-      transform: [{ translateY: (1 - progress) * 10 }],
+      transform: [{ translateY: (1 - progress) * 8 }],
     };
   });
   const snoozed = isSnoozed(chat, Date.now());
@@ -102,14 +102,8 @@ export const ChatRowItem = memo(function ChatRowItem({
     variant["row.senderPrefix"] && lastSender !== "" && lastSender !== UNKNOWN_MEMBER
       ? `${lastSender}: `
       : "";
-  // WhatsApp prefixes your own last message too, so the row reads tick,
-  // "You:", glyph, text. The sender prefix only exists on incoming groups.
-  const youPrefix =
-    !muted && whatsapp && last_message?.direction === "outgoing"
-      ? t("chat.youPrefix")
-      : "";
   // A draft is the row's subject; a sender prefix would read "You: Draft:".
-  const textPrefix = draft ? "" : youPrefix || senderPrefix;
+  const textPrefix = draft ? "" : senderPrefix;
   const previewBody = draft
     ? truncate(t("chat.draftPrefix", { draft }), 90)
     : muted
@@ -121,7 +115,6 @@ export const ChatRowItem = memo(function ChatRowItem({
     draft || muted
       ? { glyph: null, receipt: null }
       : previewSemantics(last_message);
-  /** WhatsApp's read receipt is blue; every other mode keeps its accent. */
   const receiptInk =
     semantics.receipt === "read" ? tickInk(variant, colors.accent) : colors.muted;
   const context = [
@@ -175,7 +168,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             enabled={sourceHasProfilePhotos(chat.source)}
             enlarge
           />
-          {showsSourceBadge(appearanceMode.id, chat.source, showSource) ? (
+          {showSource ? (
             <View
               // The badge sits on the photo; without this it would swallow the
               // tap instead of opening the photo.
@@ -189,7 +182,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             >
               {chat.source === "whatsapp" ? (
                 <Svg width={12} height={12} viewBox="0 0 24 24">
-                  <Path d={WHATSAPP_GLYPH} fill="#FFFFFF" />
+                  <Path d={WHATSAPP_GLYPH} fill={m3Media.ink} />
                 </Svg>
               ) : sourceBrandName(chat.source) ? (
                 <BrandMark name={sourceBrandName(chat.source)!} size={12} />
@@ -205,7 +198,8 @@ export const ChatRowItem = memo(function ChatRowItem({
         <View style={styles.body}>
           <View style={styles.top}>
             <AppText
-              variant="body"
+              variant="titleMedium"
+              color={colors.onSurface}
               numberOfLines={1}
               style={[styles.title, unread ? styles.titleUnread : null]}
             >
@@ -214,7 +208,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
             {mentionsOnly ? (
               <View style={styles.mentionsChip}>
-                <AppText variant="micro" style={styles.mentionsChipText}>
+                <AppText variant="labelSmall" color={colors.onSurfaceVariant}>
                   {t("chat.mentions")}
                 </AppText>
               </View>
@@ -225,14 +219,10 @@ export const ChatRowItem = memo(function ChatRowItem({
               <View style={styles.topTrailing}>
                 {time ? (
                   <AppText
-                    variant="micro"
+                    variant="labelSmall"
+                    color={colors.onSurfaceVariant}
                     numberOfLines={1}
-                    style={[
-                      styles.time,
-                      unread && variant["row.unreadTime"]
-                        ? styles.timeUnread
-                        : null,
-                    ]}
+                    style={styles.time}
                   >
                     {time}
                   </AppText>
@@ -265,44 +255,31 @@ export const ChatRowItem = memo(function ChatRowItem({
               dotUnderTime ? styles.bottomUnderTime : null,
             ]}
           >
-            {/* WhatsApp order: tick, prefix, glyph, text. Other modes keep
-                their glyph-then-tick order. */}
-            {whatsapp && semantics.receipt ? (
-              <Icon
-                name={semantics.receipt === "sent" ? "check" : "checks"}
-                size={12}
-                color={receiptInk}
-              />
-            ) : null}
             {textPrefix ? (
               <AppText
-                variant="meta"
+                variant="bodyMedium"
+                color={colors.onSurfaceVariant}
                 numberOfLines={1}
-                style={[
-                  styles.previewPrefix,
-                  youPrefix ? null : styles.previewSender,
-                ]}
+                style={[styles.previewPrefix, styles.previewSender]}
               >
                 {textPrefix}
               </AppText>
             ) : null}
-            {!whatsapp && semantics.glyph ? (
+            {semantics.glyph ? (
               <Icon name={semantics.glyph} size={12} color={colors.muted} />
             ) : null}
-            {!whatsapp && semantics.receipt ? (
+            {semantics.receipt ? (
               <Icon
                 name={semantics.receipt === "sent" ? "check" : "checks"}
                 size={12}
                 color={receiptInk}
               />
             ) : null}
-            {whatsapp && semantics.glyph ? (
-              <Icon name={semantics.glyph} size={12} color={colors.muted} />
-            ) : null}
             <AppText
-              variant="meta"
+              variant="bodyMedium"
+              color={draft ? colors.onSurface : colors.onSurfaceVariant}
               numberOfLines={1}
-              style={[styles.preview, draft ? styles.draft : null]}
+              style={styles.preview}
             >
               {previewBody}
             </AppText>
@@ -341,22 +318,19 @@ export const ChatRowItem = memo(function ChatRowItem({
 const frame = rowFrame(variant);
 /** Unread marker size: a clear dot that never grows into a badge. */
 const dotSize = Math.min(frame.badge, 10);
-/** Mode chrome on top of the measured tokens; empty for every other mode. */
-const chrome = modeChromeOverrides(appearanceMode.id, scheme);
-const badgeColor = chrome.unreadBadge ?? chromeTokens.unreadBadge;
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   rowWrap: { alignSelf: "stretch" },
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    paddingHorizontal: frame.inset,
-    paddingVertical: frame.paddingVertical,
-    minHeight: frame.minHeight,
-    backgroundColor: chromeTokens.listColor,
+    gap: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    minHeight: 72,
+    backgroundColor: colors.surface,
   },
-  pressed: { backgroundColor: chromeTokens.listPressed },
+  pressed: { backgroundColor: colors.surfaceContainerHigh },
   avatarWrap: {
     width: frame.avatar,
     height: frame.avatar,
@@ -368,19 +342,18 @@ const styles = StyleSheet.create({
     minWidth: 18,
     height: 18,
     paddingHorizontal: 3,
-    borderRadius: 6,
+    borderRadius: radius.small,
     borderWidth: 2,
     borderColor: chromeTokens.listColor,
     backgroundColor: colors.raised,
     alignItems: "center",
     justifyContent: "center",
   },
-  /** WhatsApp keeps its brand mark on a green circle, by owner request. */
   sourceTagWhatsapp: {
     minWidth: 18,
     paddingHorizontal: 0,
     borderRadius: radius.pill,
-    backgroundColor: WHATSAPP_GREEN,
+    backgroundColor: colors.primary,
   },
   sourceTagText: {
     fontFamily: fonts.uiSemibold,
@@ -389,56 +362,41 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
     color: colors.text,
   },
-  body: { flex: 1, gap: 4, minWidth: 0 },
-  top: { flexDirection: "row", alignItems: "center", gap: 5 },
-  topTrailing: { alignItems: "flex-end", flexShrink: 0, zIndex: 2 },
+  body: { flex: 1, gap: 2, minWidth: 0 },
+  top: { flexDirection: "row", alignItems: "center", gap: 6 },
+  topTrailing: { alignItems: "center", flexShrink: 0, zIndex: 2 },
   title: {
     flex: 1,
-    fontFamily: fonts.ui,
-    fontSize: frame.nameSize,
-    lineHeight: frame.nameLineHeight,
-    color: colors.text,
   },
-  titleUnread: { fontFamily: fonts.uiSemibold },
+  titleUnread: { fontWeight: "500" },
   time: {
     flexShrink: 0,
     marginLeft: 2,
-    fontSize: frame.timeSize,
-    lineHeight: frame.timeLineHeight,
   },
-  /** WhatsApp paints the time with the brand green while the row is unread. */
-  timeUnread: { color: badgeColor },
+  timeUnread: { color: colors.primary },
   bottom: { flexDirection: "row", alignItems: "center", gap: 6 },
   /** Room for the under-time dot overhanging from the row above. */
   bottomUnderTime: { paddingRight: dotSize + 12 },
   preview: {
     flex: 1,
     minWidth: 0,
-    fontSize: frame.previewSize,
-    lineHeight: frame.previewLineHeight,
-    color: colors.muted,
   },
   /** "You: " / "Sender: " before the snippet; the text keeps the remaining width. */
   previewPrefix: {
     flexShrink: 1,
-    fontSize: frame.previewSize,
-    lineHeight: frame.previewLineHeight,
-    color: colors.muted,
   },
   /** WhatsApp bolds the group sender, not "You:". */
   previewSender: { fontFamily: fonts.uiSemibold },
-  draft: { color: colors.accent },
-  label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
+  label: { flexShrink: 0 },
   mentionsChip: {
     flexShrink: 0,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: radius.pill,
-    backgroundColor: colors.raised,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.ruleStrong,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.small,
+    backgroundColor: colors.surfaceContainerHigh,
+    borderWidth: 1,
+    borderColor: colors.outlineVariant,
   },
-  mentionsChipText: { fontSize: 10, lineHeight: 13, color: colors.muted },
-  unreadDot: { backgroundColor: badgeColor, flexShrink: 0 },
+  unreadDot: { backgroundColor: colors.primary, flexShrink: 0 },
   unreadUnderTime: { position: "absolute", right: 0 },
-});
+}));

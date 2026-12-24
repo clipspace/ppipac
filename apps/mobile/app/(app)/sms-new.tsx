@@ -41,11 +41,12 @@ import {
 } from "@/lib/phone";
 import { queryClient, queryKeys } from "@/lib/query";
 import { isSmsEnabled, smsPhoneToE164 } from "@/lib/sms";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { useOffline } from "@/lib/use-offline";
 
 export default function NewSmsScreen() {
+  useThemeVersion();
   const router = useRouter();
   const params = useLocalSearchParams<{ phone?: string | string[] }>();
   const initialPhone = sanitizeSmsPhonePrefill(params.phone);
@@ -305,7 +306,7 @@ export default function NewSmsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -340,4 +341,4 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.edge,
   },
-});
+}));

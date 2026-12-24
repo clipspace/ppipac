@@ -3,17 +3,19 @@ import { useEffect, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
-import { colors } from "@/lib/theme";
+import { m3MotionPatterns } from "@/lib/m3-motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { AppText } from "./app-text";
 
 /** The small brass rule that opens an empty screen, drawn rather than loaded. */
 function EmptyMark() {
+  useThemeVersion();
   const reduced = useReducedMotion();
   const progress = useSharedValue(reduced ? 1 : 0);
 
@@ -23,14 +25,14 @@ function EmptyMark() {
       return;
     }
     progress.value = withTiming(1, {
-      duration: motion.duration.base,
-      easing: motion.easing.out,
+      duration: m3MotionPatterns.listItemAppear.duration,
+      easing: motion.easing.standardDecelerate,
     });
   }, [progress, reduced]);
 
   const animated = useAnimatedStyle(() => ({
     opacity: progress.value,
-    transform: [{ scaleX: 0.45 + progress.value * 0.55 }],
+    transform: reduced ? [] : [{ scaleX: 0.45 + progress.value * 0.55 }],
   }));
 
   return (
@@ -49,14 +51,15 @@ export function EmptyState({
   body?: string;
   action?: ReactNode;
 }) {
+  useThemeVersion();
   return (
     <View style={styles.wrap}>
       <EmptyMark />
-      <AppText variant="readingTitle" style={styles.title}>
+      <AppText variant="titleLarge">
         {title}
       </AppText>
       {body ? (
-        <AppText variant="body" color={colors.moss} style={styles.body}>
+        <AppText variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.body}>
           {body}
         </AppText>
       ) : null}
@@ -65,7 +68,7 @@ export function EmptyState({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   wrap: {
     paddingHorizontal: 28,
     paddingVertical: 48,
@@ -80,10 +83,9 @@ const styles = StyleSheet.create({
   mark: {
     width: 26,
     height: 2,
-    borderRadius: 1,
-    backgroundColor: colors.accent,
+    borderRadius: radius.extraSmall,
+    backgroundColor: colors.primary,
   },
-  title: { fontSize: 23, lineHeight: 32 },
   body: { maxWidth: 330 },
   action: { marginTop: 8 },
-});
+}));

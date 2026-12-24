@@ -4,7 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { useI18n } from "@/lib/i18n";
 import { formatFullTimestamp } from "@/lib/format";
 import { normalizeReaders, readerLabel } from "@/lib/seen-by";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import type { BetaMessage } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
@@ -31,6 +31,7 @@ export function SeenBySheet({
   names?: ReadonlyMap<string, string>;
   phones?: ReadonlyMap<string, string>;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   // The Sheet animates out after `message` is cleared, so the last list stays
   // on screen for that frame instead of flashing an empty sheet.
@@ -93,7 +94,7 @@ export function SeenBySheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   topBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -121,4 +122,4 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
   },
-});
+}));

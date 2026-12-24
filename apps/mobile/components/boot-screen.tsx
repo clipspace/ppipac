@@ -1,11 +1,12 @@
 import { StyleSheet, View } from "react-native";
 
 import { translateCurrent } from "@/lib/i18n/locales";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
 
 export function BootScreen({ message }: { message?: string }) {
+  useThemeVersion();
   const shown = message ?? translateCurrent("boot.reaching");
   return (
     <Screen edges={["top", "bottom"]}>
@@ -26,7 +27,7 @@ export function BootScreen({ message }: { message?: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   wrap: {
     flex: 1,
     paddingHorizontal: 24,
@@ -35,4 +36,4 @@ const styles = StyleSheet.create({
   },
   wordmark: { fontSize: 34, lineHeight: 36, letterSpacing: -1.5 },
   statement: { marginTop: 14, maxWidth: 290 },
-});
+}));

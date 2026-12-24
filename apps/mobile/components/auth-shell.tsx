@@ -11,7 +11,7 @@ import {
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { colors, fonts } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import { KeyboardAvoider } from "./ui/keyboard-avoiding";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
@@ -30,6 +30,7 @@ function ShellBlock({
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
+  useThemeVersion();
   // The unlock screen skips the entrance fade: while the OS biometric prompt
   // owns the window Reanimated frames may not advance, which would leave an
   // opacity-0 form behind a bare window. Plain views paint on the first frame.
@@ -56,6 +57,7 @@ export function AuthShell({
   letterhead?: boolean;
   animate?: boolean;
 }) {
+  useThemeVersion();
   const { serverUrl } = useAuth();
   const { t } = useI18n();
   /** Android IME height; see lib/use-keyboard.ts. */
@@ -134,7 +136,7 @@ export function AuthShell({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   flex: { flex: 1 },
   content: {
     flexGrow: 1,
@@ -145,18 +147,20 @@ const styles = StyleSheet.create({
     gap: 30,
   },
   wordmark: {
-    fontFamily: fonts.uiSemibold,
-    fontSize: 34,
-    lineHeight: 36,
-    letterSpacing: -1.5,
+    fontFamily: fonts.family,
+    fontWeight: "500",
+    fontSize: 36,
+    lineHeight: 44,
+    letterSpacing: 0,
+    color: colors.onSurface,
   },
-  statement: { marginTop: 14, maxWidth: 290 },
+  statement: { marginTop: 8, maxWidth: 320 },
   form: { gap: 20 },
   formInner: { gap: 8 },
-  title: { marginTop: 6 },
+  title: { marginTop: 4 },
   lede: { maxWidth: 340 },
-  fields: { marginTop: 18, gap: 18 },
+  fields: { marginTop: 16, gap: 16 },
   aside: { gap: 14 },
   asideInner: { gap: 12 },
   footer: { gap: 4, paddingTop: 10 },
-});
+}));

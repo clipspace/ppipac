@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { ActivityIndicator, Pressable, StyleSheet } from "react-native";
 
-import { colors } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
@@ -28,6 +28,7 @@ export function PhotoAction({
   disabled?: boolean;
   onPress: () => void;
 }) {
+  useThemeVersion();
   return (
     <Pressable
       onPress={onPress}
@@ -54,15 +55,15 @@ export function PhotoAction({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   button: {
     minWidth: 64,
     minHeight: 44,
     paddingHorizontal: 10,
-    borderRadius: 12,
+    borderRadius: radius.medium,
     alignItems: "center",
     justifyContent: "center",
     gap: 3,
     backgroundColor: colors.tintSoft,
   },
-});
+}));

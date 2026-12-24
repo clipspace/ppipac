@@ -8,9 +8,10 @@ import { Button } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 export function BackupSection() {
+  useThemeVersion();
   const dialog = useDialog();
   const { t } = useI18n();
   const [exporting, setExporting] = useState(false);
@@ -82,6 +83,6 @@ export function BackupSection() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   body: { gap: 7 },
-});
+}));

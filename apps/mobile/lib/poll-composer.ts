@@ -16,7 +16,7 @@ export interface PollComposerView {
   showAudienceOptions: boolean;
   /** False when the wire cannot carry the expiry choice (WhatsApp). */
   showExpiryOptions: boolean;
-  /** New polls default to public votes, matching WhatsApp/Beeper. */
+  /** New polls default to public votes. */
   defaultAnonymous: false;
   subtitle: string;
   note: string;

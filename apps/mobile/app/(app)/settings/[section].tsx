@@ -71,7 +71,7 @@ export default function SettingsSectionScreen() {
             else router.replace("/(app)/settings");
           }}
         />
-        <AppText variant="section">{sectionTitle(raw, t)}</AppText>
+        <AppText variant="titleLarge">{sectionTitle(raw, t)}</AppText>
       </View>
       <Rule />
 
@@ -98,14 +98,14 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 4,
-    minHeight: 54,
+    gap: 4,
+    paddingHorizontal: 12,
+    minHeight: 64,
   },
   content: {
-    paddingHorizontal: 20,
-    paddingTop: 22,
+    paddingHorizontal: 16,
+    paddingTop: 16,
     paddingBottom: 40,
-    gap: 18,
+    gap: 16,
   },
 });

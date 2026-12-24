@@ -1,23 +1,17 @@
 import type { ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
 
-import { colors } from "@/lib/theme";
+import { m3Shape } from "@/lib/m3";
+import { colors, createStyles, useThemeVersion } from "@/lib/theme";
 import { AppText } from "./app-text";
 
 export type NoticeTone = "plain" | "warn" | "danger" | "signal" | "offline";
 
-const tones: Record<NoticeTone, { rule: string; text: string }> = {
-  plain: { rule: colors.rule, text: colors.moss },
-  warn: { rule: colors.signal, text: colors.ink },
-  danger: { rule: colors.danger, text: colors.danger },
-  signal: { rule: colors.signal, text: colors.ink },
-  /**
-   * Not an error: the app is working, it just cannot reach the server. Moss
-   * keeps it quiet beside the danger notices for a broken bridge or account.
-   */
-  offline: { rule: colors.moss, text: colors.moss },
-};
-
+/**
+ * M3 inline notice/banner. Error = errorContainer/onErrorContainer, warning =
+ * tertiaryContainer/onTertiaryContainer, success/attention = primaryContainer/
+ * onPrimaryContainer. Colors are resolved at render time (live theme).
+ */
 export function Notice({
   children,
   tone = "plain",
@@ -27,12 +21,29 @@ export function Notice({
   tone?: NoticeTone;
   action?: ReactNode;
 }) {
-  const palette = tones[tone];
+  useThemeVersion();
+  const palette =
+    tone === "danger"
+      ? { container: colors.errorContainer, content: colors.onErrorContainer }
+      : tone === "warn"
+        ? {
+            container: colors.tertiaryContainer,
+            content: colors.onTertiaryContainer,
+          }
+        : tone === "signal"
+          ? {
+              container: colors.primaryContainer,
+              content: colors.onPrimaryContainer,
+            }
+          : {
+              container: colors.surfaceContainerHigh,
+              content: colors.onSurfaceVariant,
+            };
   return (
-    <View style={[styles.notice, { borderLeftColor: palette.rule }]}>
+    <View style={[styles.notice, { backgroundColor: palette.container }]}>
       <View style={styles.copy}>
         {typeof children === "string" ? (
-          <AppText variant="meta" color={palette.text}>
+          <AppText variant="meta" color={palette.content}>
             {children}
           </AppText>
         ) : (
@@ -44,15 +55,15 @@ export function Notice({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   notice: {
-    borderLeftWidth: 2,
-    paddingLeft: 12,
-    paddingVertical: 2,
+    borderRadius: m3Shape.small,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
   },
   copy: { flex: 1, gap: 2 },
   action: { flexShrink: 0 },
-});
+}));

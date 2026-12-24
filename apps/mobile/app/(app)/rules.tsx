@@ -31,7 +31,7 @@ import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { colors, fonts, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
 
 const FIELDS: { value: RuleField; labelKey: TranslationKey }[] = [
   { value: "source", labelKey: "rules.field.source" },
@@ -276,6 +276,7 @@ function ChipRow<T extends string>({
   onChange: (value: T) => void;
   label: string;
 }) {
+  useThemeVersion();
   return (
     <ScrollView
       horizontal
@@ -312,6 +313,7 @@ function ChipRow<T extends string>({
 }
 
 export default function RulesScreen() {
+  useThemeVersion();
   const router = useRouter();
   const dialog = useDialog();
   const { t } = useI18n();
@@ -949,7 +951,7 @@ export default function RulesScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -1011,4 +1013,4 @@ const styles = StyleSheet.create({
     borderLeftColor: colors.signal,
     paddingLeft: 10,
   },
-});
+}));

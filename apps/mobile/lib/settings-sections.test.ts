@@ -18,8 +18,7 @@ function state(
     accountStatus: "unlocked",
     storageMode: "encrypted",
     accountCount: 0,
-    appearanceName: "ppipac",
-    paletteName: "Graphite",
+    schemePreference: "system",
     notificationsMode: "all",
     incognito: false,
     scheduler: true,
@@ -98,14 +97,14 @@ describe("settings sections", () => {
     );
   });
 
-  it("names the appearance mode and the palette it paints", () => {
-    expect(valueOf(sections(state()), "appearance")).toBe("ppipac · Graphite");
+  it("names the active color scheme preference", () => {
+    expect(valueOf(sections(state()), "appearance")).toBe("System");
     expect(
-      valueOf(
-        sections(state({ appearanceName: "Beeper", paletteName: null })),
-        "appearance",
-      ),
-    ).toBe("Beeper");
+      valueOf(sections(state({ schemePreference: "light" })), "appearance"),
+    ).toBe("Light");
+    expect(
+      valueOf(sections(state({ schemePreference: "dark" })), "appearance"),
+    ).toBe("Dark");
   });
 
   it("reads the notification mode for muted and unmuted", () => {

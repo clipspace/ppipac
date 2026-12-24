@@ -17,11 +17,9 @@ import { Icon, type IconName } from "@/components/ui/icons";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
-import { appearanceById, appearanceOverridesPalette, readAppearanceMode } from "@/lib/appearance";
 import { currentBuildNumber } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
-import { paletteById, readPaletteId } from "@/lib/palettes";
 import { filterSettingsSections } from "@/lib/settings-search";
 import {
   sections,
@@ -29,7 +27,7 @@ import {
   type SettingsSectionId,
   type SettingsSectionState,
 } from "@/lib/settings-sections";
-import { colors, fonts } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors, fonts, useSchemePreference } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
@@ -55,6 +53,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconName> = {
  * also what each section header uses, so the two cannot disagree.
  */
 export default function SettingsScreen() {
+  useThemeVersion();
   const auth = useAuth();
   const { accounts } = useAccounts();
   const { t } = useI18n();
@@ -65,18 +64,14 @@ export default function SettingsScreen() {
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const build = currentBuildNumber();
-  const appearance = appearanceById(readAppearanceMode());
-  const palette = paletteById(readPaletteId());
+  const schemePreference = useSchemePreference();
   const notificationMode = preferences?.["notifications.mode"];
 
   const state: SettingsSectionState = {
     accountStatus: auth.status,
     storageMode: auth.storageMode,
     accountCount: accounts.length,
-    appearanceName: appearance.name,
-    paletteName: appearanceOverridesPalette(appearance.id)
-      ? null
-      : palette.name,
+    schemePreference,
     notificationsMode:
       notificationMode === "all" ||
       notificationMode === "mentions" ||
@@ -126,7 +121,7 @@ export default function SettingsScreen() {
             else router.replace("/(app)");
           }}
         />
-        <AppText variant="section">{t("settings.title")}</AppText>
+        <AppText variant="titleLarge">{t("settings.title")}</AppText>
       </View>
       <Rule />
 
@@ -137,27 +132,27 @@ export default function SettingsScreen() {
             accessibilityElementsHidden
             importantForAccessibility="no"
           >
-            <Icon name="search" size={18} color={colors.moss} />
+            <Icon name="search" size={24} color={colors.onSurfaceVariant} />
           </View>
           <TextInput
             value={query}
             onChangeText={setQuery}
             placeholder={t("settings.searchPlaceholder")}
-            placeholderTextColor={colors.moss}
+            placeholderTextColor={colors.onSurfaceVariant}
             accessibilityLabel={t("settings.searchPlaceholder")}
             accessibilityHint={t("settings.searchHint")}
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
-            selectionColor={colors.signal}
+            selectionColor={colors.primary}
             style={styles.searchInput}
           />
           {query.length > 0 ? (
             <IconButton
               icon="close"
               label={t("settings.searchClear")}
-              size={16}
-              color={colors.moss}
+              size={18}
+              color={colors.onSurfaceVariant}
               onPress={() => setQuery("")}
               style={styles.searchButton}
             />
@@ -215,7 +210,7 @@ export default function SettingsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -234,7 +229,7 @@ const styles = StyleSheet.create({
     paddingLeft: 14,
     paddingRight: 6,
     minHeight: 48,
-    borderRadius: 24,
+    borderRadius: radius.full,
     backgroundColor: colors.paperSunk,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
@@ -261,4 +256,4 @@ const styles = StyleSheet.create({
   },
   group: { gap: 18 },
   footer: { gap: 4, paddingTop: 6 },
-});
+}));

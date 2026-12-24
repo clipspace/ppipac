@@ -3,10 +3,11 @@ import { StyleSheet, View } from "react-native";
 import { AppText } from "@/components/ui/app-text";
 import { PreferenceGroupRows } from "@/components/settings/preference-rows";
 import { useI18n } from "@/lib/i18n";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
 
 export function NotificationsSection() {
+  useThemeVersion();
   const { t } = useI18n();
   const { preferences, unavailable, failed, savingKeys, save } =
     useSettingsPreferences();
@@ -47,6 +48,6 @@ export function NotificationsSection() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   body: { gap: 7 },
-});
+}));

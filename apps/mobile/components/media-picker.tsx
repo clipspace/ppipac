@@ -32,7 +32,7 @@ import {
   type GallerySelection,
 } from "@/lib/media-picker";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts, layout, radius, space } from "@/lib/theme";
+import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors, fonts, layout, radius, space } from "@/lib/theme";
 import { GalleryVideoThumb } from "./gallery-video-thumb";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -92,6 +92,7 @@ export function MediaPicker({
   onCamera: () => void;
   onPhone: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const { width } = useWindowDimensions();
   const [source, setSource] = useState<PickerSource>("phone");
@@ -699,7 +700,7 @@ export function MediaPicker({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   heading: { gap: 2, paddingTop: 2 },
   sources: {
     flexDirection: "row",
@@ -710,7 +711,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     padding: 3,
-    borderRadius: 14,
+    borderRadius: radius.medium,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.ruleStrong,
     backgroundColor: colors.raised,
@@ -718,7 +719,7 @@ const styles = StyleSheet.create({
   segmentItem: {
     flex: 1,
     minHeight: 36,
-    borderRadius: 11,
+    borderRadius: radius.small,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 6,
@@ -732,7 +733,7 @@ const styles = StyleSheet.create({
   camera: {
     width: 44,
     height: 44,
-    borderRadius: 22,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,
@@ -751,7 +752,7 @@ const styles = StyleSheet.create({
   allow: {
     minHeight: 40,
     paddingHorizontal: 18,
-    borderRadius: 20,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.accent,
@@ -762,7 +763,7 @@ const styles = StyleSheet.create({
     gap: GAP,
   },
   tile: {
-    borderRadius: 10,
+    borderRadius: radius.small,
     overflow: "hidden",
     backgroundColor: colors.raised,
   },
@@ -777,7 +778,7 @@ const styles = StyleSheet.create({
     minWidth: 22,
     height: 22,
     paddingHorizontal: 4,
-    borderRadius: 11,
+    borderRadius: radius.small,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.accent,
@@ -788,10 +789,10 @@ const styles = StyleSheet.create({
     right: 5,
     width: 20,
     height: 20,
-    borderRadius: 10,
+    borderRadius: radius.small,
     borderWidth: 1.5,
-    borderColor: "rgba(255,255,255,0.65)",
-    backgroundColor: "rgba(0,0,0,0.22)",
+    borderColor: withAlpha(m3Media.ink, 0.65),
+    backgroundColor: withAlpha(m3Media.scrim, 0.22),
   },
   pinnedHeader: { gap: space.sm },
   actionBar: {
@@ -832,4 +833,4 @@ const styles = StyleSheet.create({
   },
   addDisabled: { opacity: 0.4 },
   addText: { fontFamily: fonts.uiMedium },
-});
+}));

@@ -31,7 +31,7 @@ import { isOfflineNotice, offlineCopy } from "@/lib/offline";
 import { dismissChatNotification } from "@/lib/push";
 import { queryClient, queryKeys } from "@/lib/query";
 import { updateChat as updateChatCache } from "@/lib/sync";
-import { colors, fonts, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts, radius } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 import type { BetaChat, ChatRow } from "@/lib/types";
 import { AppText } from "./ui/app-text";
@@ -63,6 +63,7 @@ export function NotificationLevelSheet({
   chat: BetaChat | null;
   onClose: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const { offline } = useOffline();
   const [level, setLevel] = useState<NotificationLevel>("all");
@@ -249,7 +250,7 @@ export function NotificationLevelSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: { gap: 2, paddingBottom: 4 },
   option: {
     flexDirection: "row",
@@ -273,4 +274,4 @@ const styles = StyleSheet.create({
   },
   optionCopy: { flex: 1, minWidth: 0, gap: 1 },
   busyRow: { alignItems: "center", paddingVertical: 8 },
-});
+}));

@@ -5,14 +5,16 @@ import {
   useEffect,
   useMemo,
   useReducer,
+  useRef,
+  useState,
   type ReactNode,
 } from "react";
 import { Modal, Pressable, StyleSheet, View } from "react-native";
 import Animated, {
+  runOnJS,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
-  withSpring,
+  withTiming,
 } from "react-native-reanimated";
 
 import {
@@ -26,7 +28,10 @@ import {
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { colors, radius, space } from "@/lib/theme";
+import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
+import { m3Layout, m3Shape, m3State } from "@/lib/m3";
+import { useReducedMotion } from "@/lib/reduced-motion";
+import { createStyles, useThemeVersion, colors, withAlpha } from "@/lib/theme";
 
 import { AppText } from "./app-text";
 
@@ -38,11 +43,12 @@ type DialogApi = {
 const DialogContext = createContext<DialogApi | null>(null);
 
 /**
- * The app's own alert: a calm card on the ppipac surface instead of the
- * grey Android window. Mounted once at the root so every screen and every
- * sheet can call `useDialog()`; the Modal makes it paint above sheets.
+ * M3 basic dialog. Enter: 300ms emphasizedDecelerate opacity 0→1 + scale
+ * 0.9→1, scrim 0→32%; exit: 200ms emphasizedAccelerate opacity 1→0 + scale
+ * 1→0.95. Radius 28, padding 24, surfaceContainerHigh, level 3, text buttons.
  */
 export function DialogProvider({ children }: { children: ReactNode }) {
+  useThemeVersion();
   const { t } = useI18n();
   const [state, dispatch] = useReducer(dialogReducer, emptyDialogState);
 
@@ -54,27 +60,81 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   const api = useMemo(() => ({ show, dismiss }), [dismiss, show]);
 
   const current = state.current;
-  const actions = current ? dialogActions(current) : [];
   const reduced = useReducedMotion();
-  const cardScale = useSharedValue(0.96);
+  const [shown, setShown] = useState<DialogRequest | null>(null);
+  const closingRef = useRef(false);
+  const opacity = useSharedValue(0);
+  const scale = useSharedValue(0.9);
+  const scrim = useSharedValue(0);
 
   useEffect(() => {
-    if (!current) {
-      // The Modal is fading out; reset so the next card enters from .96.
-      cardScale.value = 0.96;
+    if (current) {
+      closingRef.current = false;
+      setShown(current);
+      opacity.value = reduced
+        ? 1
+        : withTiming(1, {
+            duration: m3MotionPatterns.dialogEnter.duration,
+            easing: motion.easing.emphasizedDecelerate,
+          });
+      scale.value = reduced
+        ? 1
+        : withTiming(1, {
+            duration: m3MotionPatterns.dialogEnter.duration,
+            easing: motion.easing.emphasizedDecelerate,
+          });
+      scrim.value = withTiming(1, {
+        duration: reduced ? m3Durations.short1 : m3MotionPatterns.dialogEnter.duration,
+        easing: motion.easing.standard,
+      });
       return;
     }
-    cardScale.value = reduced ? 1 : withSpring(1, motion.spring.snap);
-  }, [cardScale, current, reduced]);
+    if (!shown || closingRef.current) return;
+    closingRef.current = true;
+    const finish = () => {
+      setShown(null);
+      closingRef.current = false;
+    };
+    opacity.value = withTiming(0, {
+      duration: reduced
+        ? m3Durations.short1
+        : m3MotionPatterns.dialogExit.duration,
+      easing: motion.easing.emphasizedAccelerate,
+    });
+    scale.value = withTiming(
+      reduced ? 1 : m3MotionPatterns.dialogExit.scaleTo,
+      {
+        duration: reduced
+          ? m3Durations.short1
+          : m3MotionPatterns.dialogExit.duration,
+        easing: motion.easing.emphasizedAccelerate,
+      },
+    );
+    scrim.value = withTiming(
+      0,
+      {
+        duration: reduced
+          ? m3Durations.short1
+          : m3MotionPatterns.dialogExit.duration,
+        easing: motion.easing.emphasizedAccelerate,
+      },
+      (finished) => {
+        if (finished) runOnJS(finish)();
+      },
+    );
+  }, [current, opacity, reduced, scale, scrim, shown]);
 
   const cardStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: cardScale.value }],
+    opacity: opacity.value,
+    transform: [{ scale: scale.value }],
   }));
+  const scrimStyle = useAnimatedStyle(() => ({
+    opacity: scrim.value * m3State.scrim,
+  }));
+  const actions = shown ? dialogActions(shown) : [];
 
   function press(action: DialogAction) {
     tapLight();
-    // Dismiss before the callback: one that opens another dialog should see
-    // the queue, not the dialog it was pressed from.
     dispatch({ type: "dismiss" });
     action.onPress?.();
   }
@@ -84,16 +144,20 @@ export function DialogProvider({ children }: { children: ReactNode }) {
       {children}
       <Modal
         transparent
-        visible={current !== null}
-        animationType="fade"
+        visible={shown !== null}
+        animationType="none"
         onRequestClose={dismiss}
         statusBarTranslucent
         presentationStyle="overFullScreen"
       >
-        {current ? (
+        {shown ? (
           <View style={styles.root}>
+            <Animated.View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, styles.backdrop, scrimStyle]}
+            />
             <Pressable
-              style={[StyleSheet.absoluteFill, styles.backdrop]}
+              style={StyleSheet.absoluteFill}
               onPress={dismiss}
               accessibilityRole="button"
               accessibilityLabel={t("a11y.dismissDialog")}
@@ -102,18 +166,18 @@ export function DialogProvider({ children }: { children: ReactNode }) {
               style={[styles.card, cardStyle]}
               accessibilityViewIsModal
               accessibilityRole="alert"
-              accessibilityLabel={current.title}
+              accessibilityLabel={shown.title}
             >
               <View style={styles.copy}>
                 <AppText
-                  variant="section"
+                  variant="headlineSmall"
                   accessibilityLiveRegion="polite"
                 >
-                  {current.title}
+                  {shown.title}
                 </AppText>
-                {current.message ? (
-                  <AppText variant="body" color={colors.moss}>
-                    {current.message}
+                {shown.message ? (
+                  <AppText variant="bodyMedium" color={colors.onSurfaceVariant}>
+                    {shown.message}
                   </AppText>
                 ) : null}
               </View>
@@ -125,33 +189,28 @@ export function DialogProvider({ children }: { children: ReactNode }) {
               >
                 {actions.map((action, index) => {
                   const tone = dialogTone(action);
+                  const tint =
+                    tone === "danger"
+                      ? colors.error
+                      : tone === "cancel"
+                        ? colors.onSurfaceVariant
+                        : colors.primary;
                   return (
                     <Pressable
                       key={`${action.label}-${index}`}
                       accessibilityRole="button"
                       accessibilityLabel={action.label}
+                      android_ripple={{
+                        color: withAlpha(String(tint), m3State.ripplePressed),
+                        borderless: false,
+                      }}
                       onPress={() => press(action)}
-                      style={({ pressed }) => [
+                      style={[
                         styles.action,
                         actions.length <= 2 ? styles.actionGrow : null,
-                        tone === "danger"
-                          ? styles.actionDanger
-                          : tone === "cancel"
-                            ? styles.actionCancel
-                            : styles.actionPrimary,
-                        pressed ? { opacity: 0.78 } : null,
                       ]}
                     >
-                      <AppText
-                        variant="button"
-                        color={
-                          tone === "danger"
-                            ? colors.danger
-                            : tone === "cancel"
-                              ? colors.ink
-                              : colors.paper
-                        }
-                      >
+                      <AppText variant="labelLarge" color={tint}>
                         {action.label}
                       </AppText>
                     </Pressable>
@@ -174,55 +233,40 @@ export function useDialog(): DialogApi {
   return api;
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   root: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    padding: space.xl,
+    padding: 24,
   },
   backdrop: {
-    backgroundColor: colors.ink,
-    opacity: 0.42,
+    backgroundColor: colors.scrim,
   },
   card: {
     width: "100%",
-    maxWidth: 420,
-    backgroundColor: colors.paperRaised,
-    borderWidth: 1,
-    borderColor: colors.edge,
-    borderRadius: radius.sheet,
-    padding: space.xl,
-    gap: space.xl,
-    shadowColor: colors.ink,
-    shadowOpacity: 0.24,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 14,
+    maxWidth: m3Layout.dialogMaxWidth,
+    backgroundColor: colors.surfaceContainerHigh,
+    borderRadius: m3Shape.extraLarge,
+    padding: m3Layout.dialogPadding,
+    gap: 24,
+    elevation: 3,
+    shadowColor: colors.shadow,
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
   },
-  copy: { gap: space.sm },
-  actions: { gap: space.sm },
-  actionsRow: { flexDirection: "row" },
-  actionsColumn: { flexDirection: "column" },
-  actionGrow: { flex: 1 },
+  copy: { gap: 16 },
+  actions: { gap: 8 },
+  actionsRow: { flexDirection: "row", justifyContent: "flex-end" },
+  actionsColumn: { flexDirection: "column", alignItems: "stretch" },
+  actionGrow: { flexGrow: 1 },
   action: {
     minHeight: 48,
-    paddingHorizontal: space.lg,
-    borderRadius: radius.control,
-    borderWidth: 1,
+    paddingHorizontal: 12,
+    borderRadius: m3Shape.full,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
   },
-  actionPrimary: {
-    backgroundColor: colors.ink,
-    borderColor: colors.ink,
-  },
-  actionCancel: {
-    backgroundColor: colors.transparent,
-    borderColor: colors.edge,
-  },
-  actionDanger: {
-    backgroundColor: colors.transparent,
-    borderColor: colors.danger,
-  },
-});
+}));

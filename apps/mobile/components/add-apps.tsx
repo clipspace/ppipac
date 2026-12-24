@@ -24,7 +24,7 @@ import {
 } from "@/lib/add-apps";
 import { motion } from "@/lib/motion";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import type {
   AccountStatus,
   BridgeAccount,
@@ -70,6 +70,7 @@ export function AddAppsLauncher({
   reduced?: boolean;
   onPick: (source: Source) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const idle = useSharedValue(0);
   const detail = progress ?? idle;
@@ -137,6 +138,7 @@ function LauncherSection({
   reduced: boolean;
   onPick: (source: Source) => void;
 }) {
+  useThemeVersion();
   const connected = which === "connected";
   const list = launcherSources(accounts, whatsappConnected, which, smsConnected);
   if (list.length === 0) return null;
@@ -227,6 +229,7 @@ function LauncherTile({
   reduced: boolean;
   onPick: (source: Source) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   // The tile leaves (and returns) with an 18 ms stagger driven by the shared
   // `detail` progress, so no layout animation is needed and web behaves too.
@@ -286,7 +289,7 @@ function LauncherTile({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   launcher: { gap: 26 },
   section: { gap: 12 },
   sectionHead: {
@@ -308,4 +311,4 @@ const styles = StyleSheet.create({
     maxWidth: "100%",
   },
   unavailable: { opacity: 0.4 },
-});
+}));

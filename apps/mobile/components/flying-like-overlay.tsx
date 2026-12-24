@@ -1,3 +1,5 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
+import { motion } from "@/lib/motion";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import {
   StyleSheet,
@@ -6,10 +8,8 @@ import {
   type LayoutChangeEvent,
 } from "react-native";
 import Animated, {
-  Easing,
   runOnJS,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSequence,
   withTiming,
@@ -192,14 +192,14 @@ function FlightGlyph({
     progress.value = withSequence(
       withTiming(
         ARRIVE_FRACTION,
-        { duration: arriveMs, easing: Easing.linear },
+        { duration: arriveMs, easing: motion.easing.linear },
         (finished) => {
           if (finished) runOnJS(notifyArrive)();
         },
       ),
       withTiming(
         1,
-        { duration: tailMs, easing: Easing.linear },
+        { duration: tailMs, easing: motion.easing.linear },
         (finished) => {
           if (finished) runOnJS(notifyDone)();
         },

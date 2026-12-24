@@ -7,7 +7,7 @@ import type { ChatParticipant } from "@ppipac/contracts";
 import { formatPhone } from "@/lib/format";
 import { translateCurrent, useI18n } from "@/lib/i18n";
 import { tapLight } from "@/lib/haptics";
-import { colors, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
@@ -55,6 +55,7 @@ function ActionRow({
   label: string;
   onPress: () => void;
 }) {
+  useThemeVersion();
   return (
     <View>
       <Pressable
@@ -89,6 +90,7 @@ export function MemberSheet({
   participant: ChatParticipant | null;
   onClose: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   // The Sheet animates out after `participant` is cleared, so the last person
   // stays on screen for that frame instead of flashing a placeholder.
@@ -199,7 +201,7 @@ export function MemberSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   content: { gap: 12 },
   topBar: { flexDirection: "row", alignItems: "center" },
   identity: { alignItems: "center", gap: 5, paddingTop: 2 },
@@ -235,4 +237,4 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   note: { paddingTop: 2 },
-});
+}));

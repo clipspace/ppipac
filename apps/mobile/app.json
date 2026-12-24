@@ -6,8 +6,8 @@
     "version": "0.7.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
-    "backgroundColor": "#000000",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FEF7FF",
     "runtimeVersion": "0.7.0",
     "updates": {
       "url": "https://ppipac.solta.tech/api/v1/updates/manifest",
@@ -30,7 +30,7 @@
       "package": "dev.ppipac.mobile",
       "predictiveBackGestureEnabled": true,
       "adaptiveIcon": {
-        "backgroundColor": "#000000",
+        "backgroundColor": "#141218",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -48,7 +48,9 @@
         "CAMERA",
         "RECORD_AUDIO"
       ],
-      "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
+      "blockedPermissions": [
+        "android.permission.WRITE_CONTACTS"
+      ],
       "googleServicesFile": "./google-services.json"
     },
     "web": {
@@ -61,17 +63,16 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#f5f4f5",
+          "backgroundColor": "#FEF7FF",
           "image": "./assets/splash-icon.png",
           "dark": {
-            "backgroundColor": "#000000",
+            "backgroundColor": "#141218",
             "image": "./assets/splash-icon-dark.png"
           },
           "imageWidth": 128,
           "resizeMode": "contain"
         }
       ],
-      "expo-font",
       "expo-secure-store",
       "expo-sqlite",
       "expo-image",
@@ -95,7 +96,7 @@
       [
         "expo-contacts",
         {
-          "contactsPermission": "ppipac potřebuje kontakty, aby v @ nabídce ukázal jména tak, jak je máš uložené."
+          "contactsPermission": "ppipac pot\u0159ebuje kontakty, aby v @ nab\u00eddce uk\u00e1zal jm\u00e9na tak, jak je m\u00e1\u0161 ulo\u017een\u00e9."
         }
       ],
       "expo-updates",
@@ -110,8 +111,12 @@
       [
         "expo-share-intent",
         {
-          "androidIntentFilters": ["*/*"],
-          "androidMultiIntentFilters": ["*/*"]
+          "androidIntentFilters": [
+            "*/*"
+          ],
+          "androidMultiIntentFilters": [
+            "*/*"
+          ]
         }
       ]
     ],

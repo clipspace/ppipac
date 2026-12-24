@@ -14,7 +14,7 @@ import {
   parseCaptchaMessage,
 } from "@/lib/captcha";
 import { useI18n } from "@/lib/i18n";
-import { colors } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 import type { AccountLoginCaptcha } from "@/lib/types";
 
 type WebViewComponent = ComponentType<WebViewProps>;
@@ -60,6 +60,7 @@ export function CaptchaSheet({
   onToken: (token: string) => void;
   onCancel: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
@@ -165,7 +166,7 @@ export function CaptchaSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   safe: {
     flex: 1,
     backgroundColor: colors.paper,
@@ -183,9 +184,9 @@ const styles = StyleSheet.create({
     flex: 1,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
-    borderRadius: 12,
+    borderRadius: radius.medium,
     overflow: "hidden",
     backgroundColor: colors.paper,
   },
   web: { flex: 1, backgroundColor: colors.paper },
-});
+}));

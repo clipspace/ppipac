@@ -1,3 +1,4 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
@@ -5,8 +6,7 @@ import QRCode from "react-native-qrcode-svg";
 import Animated, {
   FadeIn,
   ZoomIn,
-  useReducedMotion,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
@@ -24,7 +24,7 @@ import {
   type AccountQrFlow,
 } from "@/lib/beta";
 import { formatCountdown } from "@/lib/format";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import type { BridgeAccount } from "@/lib/types";
 
 /**
@@ -50,6 +50,7 @@ export function AccountQrSheet({
   /** Switch away from the refused QR path to Discord's email + password flow. */
   onPassword?: () => void;
 }) {
+  useThemeVersion();
   const reduced = useReducedMotion();
   const { t } = useI18n();
   const { width } = useWindowDimensions();
@@ -218,7 +219,7 @@ export function AccountQrSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   panel: { gap: 14, paddingTop: 4 },
   qrPanel: { alignItems: "center", gap: 12 },
   qrFrame: {
@@ -228,4 +229,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.ink,
   },
   steps: { maxWidth: 320 },
-});
+}));

@@ -1,3 +1,5 @@
+import { m3MotionPatterns } from "@/lib/m3-motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
 /**
  * Experimental mixed feed view: Instagram and curated TikTok links share one
  * FlashList, one cache path and one mixing algorithm.
@@ -42,12 +44,11 @@ import Animated, {
   cancelAnimation,
   runOnJS,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSequence,
   withSpring,
   withTiming,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ExperimentalReels, ExperimentalReelsTopOverlay } from "@/components/experimental/experimental-reels";
@@ -176,8 +177,7 @@ import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { motion } from "@/lib/motion";
-import {
-  colors,
+import { m3Media, m3Colors, withAlpha, createStyles, useThemeVersion, colors,
   fonts,
   radius,
   rules,
@@ -325,6 +325,7 @@ function MediaArtwork({
   network: UpdateNetwork;
   visible: boolean;
 }) {
+  useThemeVersion();
   const reducedMotion = useReducedMotion();
   const isVideo = media.kind === "video";
   const policyAllowsLoad = feedDownloadAllowed(downloadPolicy, network);
@@ -430,6 +431,7 @@ function SingleMedia({
     from?: FlyingLikePoint | null,
   ) => boolean;
 }) {
+  useThemeVersion();
   const aspect = feedMediaAspect(media);
   const press = useFeedMediaPress({
     onOpen: () => onOpenMedia(post, media),
@@ -495,6 +497,7 @@ function MediaCarousel({
     from?: FlyingLikePoint | null,
   ) => boolean;
 }) {
+  useThemeVersion();
   const key = feedPostKey(post);
   const [page, setPage] = useRecyclingState(0, [key]);
   const first = media[0];
@@ -660,6 +663,7 @@ function FeedPostCard({
     targets: FeedCardTargets | null,
   ) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const avatarUri = post.author.avatarUrl;
@@ -722,8 +726,14 @@ function FeedPostCard({
     // flight, so the like tap never goes unacknowledged.
     cancelAnimation(heartScale);
     heartScale.value = withSequence(
-      withTiming(1.26, { duration: motion.duration.press }),
-      withSpring(1, motion.spring.press),
+      withTiming(1.2, {
+        duration: m3MotionPatterns.reactionToggle.duration,
+        easing: motion.easing.emphasized,
+      }),
+      withTiming(1, {
+        duration: m3MotionPatterns.reactionToggle.duration,
+        easing: motion.easing.emphasized,
+      }),
     );
   }, [heartScale]);
   const pulseForPost = useCallback(
@@ -1221,6 +1231,7 @@ function FeedViewer({
   onToggleChrome: () => void;
   onClose: () => void;
 }) {
+  useThemeVersion();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const animationType = reducedMotion ? ("none" as const) : ("fade" as const);
@@ -1419,6 +1430,7 @@ export function ExperimentalFeedView({
   /** Linked Instagram account pk, for the "Your story" label. */
   storiesSelfPk?: string | null;
 }) {
+  useThemeVersion();
   const router = useRouter();
   const isFocused = useIsFocused();
   const { width: windowWidth } = useWindowDimensions();
@@ -3407,10 +3419,11 @@ export function ExperimentalFeedView({
 }
 
 function FeedSeparator() {
+  useThemeVersion();
   return <View style={styles.separator} />;
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   root: { flex: 1, backgroundColor: colors.ground },
   reelsStateRoot: { flex: 1, backgroundColor: colors.ground },
   center: {
@@ -3621,7 +3634,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     borderRadius: radius.compact,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
 
   carouselFrame: { backgroundColor: colors.skeleton, overflow: "hidden" },
@@ -3632,7 +3645,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     borderRadius: radius.pill,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
   carouselDotsWrap: {
     position: "absolute",
@@ -3648,7 +3661,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     borderRadius: radius.pill,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
   carouselDot: { width: 6, height: 6, borderRadius: radius.pill },
 
@@ -3663,7 +3676,7 @@ const styles = StyleSheet.create({
     gap: space.md,
     paddingHorizontal: space.md,
     paddingBottom: space.sm,
-    backgroundColor: colors.scrim,
+    backgroundColor: withAlpha(String(colors.scrim), 0.55),
   },
   viewerBarCopy: { flex: 1, gap: 2 },
   viewerClose: {
@@ -3681,4 +3694,4 @@ const styles = StyleSheet.create({
     gap: space.sm,
     paddingHorizontal: space.xl,
   },
-});
+}));

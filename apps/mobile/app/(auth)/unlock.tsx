@@ -20,12 +20,13 @@ import {
   deviceUnlock,
   QUICK_PIN_PATTERN,
 } from "@/lib/quick-unlock";
-import { colors } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 
 type Mode = "quick" | "vault";
 
 export default function UnlockScreen() {
+  useThemeVersion();
   const auth = useAuth();
   const { t } = useI18n();
   const dialog = useDialog();
@@ -357,7 +358,7 @@ function describeUnlockError(
     : t("auth.serverDidNotAnswer");
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   aside: { gap: 6 },
   userRow: { gap: 2 },
   bio: {
@@ -368,11 +369,11 @@ const styles = StyleSheet.create({
   bioRing: {
     width: 84,
     height: 84,
-    borderRadius: 42,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
     borderColor: colors.signal,
     backgroundColor: colors.highlight,
   },
-});
+}));

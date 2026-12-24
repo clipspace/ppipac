@@ -18,12 +18,13 @@ import {
 } from "@/lib/experimental-instagram";
 import { useI18n } from "@/lib/i18n";
 import { useDevicePrefs } from "@/lib/local-prefs";
-import { colors } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 
 type InstagramTab = "feed" | "reels";
 
 export default function ExperimentalInstagramScreen() {
+  useThemeVersion();
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: string }>();
   const { t } = useI18n();
@@ -128,7 +129,7 @@ export default function ExperimentalInstagramScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -140,4 +141,4 @@ const styles = StyleSheet.create({
   tabs: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 10 },
   body: { flex: 1 },
   blocked: { flex: 1, paddingHorizontal: 4 },
-});
+}));

@@ -33,7 +33,7 @@ export const EMOJI_SIZE: Readonly<Record<EmojiSizeTier, EmojiSize>> = Object.fre
   many: Object.freeze({ fontSize: 24, lineHeight: 31 }),
 });
 
-/** Same ranges as `appearance-choices.ts` historically used. */
+/** Emoji code-point ranges used by the classifier. */
 const EMOJI_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x00a9, 0x00a9],
   [0x00ae, 0x00ae],
@@ -278,7 +278,7 @@ export function classifyEmoji(
   };
 }
 
-/** Backwards-compatible boolean used by the appearance choices. */
+/** Convenience boolean for emoji-only classification. */
 export function isEmojiOnlyText(text: string | null | undefined): boolean {
   return parseEmoji(text).emojiOnly;
 }

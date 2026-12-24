@@ -1,3 +1,4 @@
+import { radius, m3Media, m3Colors, withAlpha, useThemeVersion } from "@/lib/theme";
 /**
  * Custom in-app camera for chat attachments: live preview, photo capture and
  * video recording (up to 60 seconds) with our own controls, plus a review
@@ -72,11 +73,11 @@ import { useI18n } from "@/lib/i18n";
 /** Let the gallery's own pop animation finish before the camera pops too. */
 const GALLERY_RETURN_MS = 240;
 
-const WHITE = "#FFFFFF";
-const BLACK = "#000000";
-const MUTED_ON_DARK = "rgba(255,255,255,0.72)";
-const SURFACE_ON_DARK = "rgba(0,0,0,0.42)";
-const RECORD_RED = "#FF3B30";
+const WHITE = m3Media.ink;
+const BLACK = m3Media.scrim;
+const MUTED_ON_DARK = withAlpha(m3Media.ink, 0.72);
+const SURFACE_ON_DARK = withAlpha(m3Media.scrim, 0.42);
+const RECORD_RED = m3Colors.light.error;
 
 interface PendingCapture {
   capture: CameraCapture;
@@ -91,6 +92,7 @@ function deleteTempCapture(uri: string | null | undefined): void {
 }
 
 export default function CameraScreen() {
+  useThemeVersion();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
@@ -1203,20 +1205,20 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: StyleSheet.hairlineWidth,
-    backgroundColor: "rgba(255,255,255,0.35)",
+    backgroundColor: withAlpha(m3Media.ink, 0.35),
   },
   gridLineH: {
     position: "absolute",
     left: 0,
     right: 0,
     height: StyleSheet.hairlineWidth,
-    backgroundColor: "rgba(255,255,255,0.35)",
+    backgroundColor: withAlpha(m3Media.ink, 0.35),
   },
   readyOverlay: {
     ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.25)",
+    backgroundColor: withAlpha(m3Media.scrim, 0.25),
   },
   topBar: {
     position: "absolute",
@@ -1245,13 +1247,13 @@ const styles = StyleSheet.create({
   darkCircle: {
     width: 42,
     height: 42,
-    borderRadius: 21,
+    borderRadius: radius.full,
     backgroundColor: SURFACE_ON_DARK,
     alignItems: "center",
     justifyContent: "center",
   },
   darkCircleActive: {
-    backgroundColor: "rgba(255,255,255,0.22)",
+    backgroundColor: withAlpha(m3Media.ink, 0.22),
   },
   recordingPill: {
     flexDirection: "row",
@@ -1259,13 +1261,13 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 999,
+    borderRadius: radius.full,
     backgroundColor: SURFACE_ON_DARK,
   },
   recordingDot: {
     width: 9,
     height: 9,
-    borderRadius: 5,
+    borderRadius: radius.small,
     backgroundColor: RECORD_RED,
   },
   timerText: {
@@ -1280,8 +1282,8 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: "rgba(0,0,0,0.68)",
+    borderRadius: radius.medium,
+    backgroundColor: withAlpha(m3Media.scrim, 0.68),
   },
   bannerText: {
     flex: 1,
@@ -1289,8 +1291,8 @@ const styles = StyleSheet.create({
   bannerAction: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 8,
-    backgroundColor: "rgba(255,255,255,0.16)",
+    borderRadius: radius.small,
+    backgroundColor: withAlpha(m3Media.ink, 0.16),
   },
   bannerActionText: {
     color: WHITE,
@@ -1302,7 +1304,7 @@ const styles = StyleSheet.create({
   zoomChip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 999,
+    borderRadius: radius.full,
     backgroundColor: SURFACE_ON_DARK,
   },
   zoomChipText: {
@@ -1323,19 +1325,19 @@ const styles = StyleSheet.create({
   progressTrack: {
     width: "100%",
     height: 3,
-    borderRadius: 2,
+    borderRadius: radius.extraSmall,
     overflow: "hidden",
-    backgroundColor: "rgba(255,255,255,0.28)",
+    backgroundColor: withAlpha(m3Media.ink, 0.28),
   },
   progressFill: {
     height: "100%",
-    borderRadius: 2,
+    borderRadius: radius.extraSmall,
   },
   modeRow: {
     flexDirection: "row",
     alignSelf: "center",
     padding: 3,
-    borderRadius: 999,
+    borderRadius: radius.full,
     backgroundColor: SURFACE_ON_DARK,
     gap: 4,
   },
@@ -1343,7 +1345,7 @@ const styles = StyleSheet.create({
     minWidth: 88,
     paddingHorizontal: 18,
     paddingVertical: 8,
-    borderRadius: 999,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1364,7 +1366,7 @@ const styles = StyleSheet.create({
   sideIconCircle: {
     width: 48,
     height: 48,
-    borderRadius: 24,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: SURFACE_ON_DARK,
@@ -1382,7 +1384,7 @@ const styles = StyleSheet.create({
   shutterOuter: {
     width: 76,
     height: 76,
-    borderRadius: 38,
+    borderRadius: radius.full,
     borderWidth: 4,
     borderColor: WHITE,
     alignItems: "center",
@@ -1391,31 +1393,31 @@ const styles = StyleSheet.create({
   shutterInner: {
     width: 58,
     height: 58,
-    borderRadius: 29,
+    borderRadius: radius.full,
     backgroundColor: WHITE,
   },
   recordOuter: {
     width: 76,
     height: 76,
-    borderRadius: 38,
+    borderRadius: radius.full,
     borderWidth: 4,
     borderColor: WHITE,
     alignItems: "center",
     justifyContent: "center",
   },
   recordOuterActive: {
-    borderColor: "rgba(255,255,255,0.55)",
+    borderColor: withAlpha(m3Media.ink, 0.55),
   },
   recordInner: {
     width: 58,
     height: 58,
-    borderRadius: 29,
+    borderRadius: radius.full,
     backgroundColor: RECORD_RED,
   },
   recordStop: {
     width: 30,
     height: 30,
-    borderRadius: 6,
+    borderRadius: radius.small,
   },
   review: {
     ...StyleSheet.absoluteFill,
@@ -1430,7 +1432,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 999,
+    borderRadius: radius.full,
     backgroundColor: SURFACE_ON_DARK,
   },
   reviewActions: {
@@ -1450,7 +1452,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 50,
     paddingHorizontal: 18,
-    borderRadius: 999,
+    borderRadius: radius.full,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -1458,7 +1460,7 @@ const styles = StyleSheet.create({
     backgroundColor: WHITE,
   },
   permissionRoot: {
-    backgroundColor: "#111111",
+    backgroundColor: m3Media.scrim,
   },
   permissionHeader: {
     paddingHorizontal: 18,
@@ -1473,10 +1475,10 @@ const styles = StyleSheet.create({
   permissionBadge: {
     width: 68,
     height: 68,
-    borderRadius: 34,
+    borderRadius: radius.full,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.12)",
+    backgroundColor: withAlpha(m3Media.ink, 0.12),
     marginBottom: 4,
   },
   centerText: {

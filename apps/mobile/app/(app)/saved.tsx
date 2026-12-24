@@ -14,7 +14,7 @@ import { openChat } from "@/lib/chat-nav";
 import { messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { colors, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
 import type { BetaMessage, ChatRow } from "@/lib/types";
 
 function formatSavedAt(timestamp: string): string {
@@ -24,6 +24,7 @@ function formatSavedAt(timestamp: string): string {
 }
 
 export default function SavedScreen() {
+  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
@@ -205,7 +206,7 @@ export default function SavedScreen() {
 
 const SAVED_PAGE_SIZE = 100;
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -249,4 +250,4 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: radius.control,
   },
-});
+}));

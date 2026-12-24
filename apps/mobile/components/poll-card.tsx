@@ -1,12 +1,12 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withTiming,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 
 import type { Capabilities, ChatSource, Poll } from "@/lib/types";
 import {
@@ -30,7 +30,7 @@ import {
 import { isOfflineNotice } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { colors, fonts } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
@@ -65,6 +65,7 @@ export function PollCard({
   onVote,
   onClose,
 }: PollCardProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const mine = useMemo(() => selectedPollOptions(poll, userId), [poll, userId]);
   const [selected, setSelected] = useState<string[]>(mine);
@@ -370,6 +371,7 @@ export function PollCard({
  * never re-lays-out the option row. It is anchored left and settles quickly.
  */
 function PollBar({ percent }: { percent: number }) {
+  useThemeVersion();
   const reduced = useReducedMotion();
   const scale = useSharedValue(percent / 100);
 
@@ -394,7 +396,7 @@ function PollBar({ percent }: { percent: number }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   // The bubble pins the width; the card always takes all of it.
   poll: { gap: 5, paddingTop: 1, alignSelf: "stretch" },
   question: { fontFamily: fonts.uiMedium, fontSize: 16, lineHeight: 21 },
@@ -404,7 +406,7 @@ const styles = StyleSheet.create({
   option: {
     paddingVertical: 6,
     paddingHorizontal: 7,
-    borderRadius: 8,
+    borderRadius: radius.small,
     overflow: "hidden",
     gap: 2,
   },
@@ -440,8 +442,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  checkSquare: { borderRadius: 3 },
-  checkRound: { borderRadius: 8 },
+  checkSquare: { borderRadius: radius.extraSmall },
+  checkRound: { borderRadius: radius.small },
   // Open: the accent ring is the invitation, and the fill is the tick.
   checkActive: { borderWidth: 1.5, borderColor: colors.accent },
   checkOnActive: { backgroundColor: colors.accent, borderColor: colors.accent },
@@ -471,4 +473,4 @@ const styles = StyleSheet.create({
     minHeight: 18,
   },
   action: { alignSelf: "flex-start" },
-});
+}));

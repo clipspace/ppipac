@@ -1,3 +1,5 @@
+import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
+import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 /**
  * The updater's progress ring, a React Native port of Material 3's
@@ -29,13 +31,11 @@
 import { useEffect } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, {
-  Easing,
   useAnimatedProps,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withTiming,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 import Svg, { Path } from "react-native-svg";
 
 import { motion } from "@/lib/motion";
@@ -47,7 +47,7 @@ import {
   ringRadius,
   trackPath,
 } from "@/lib/progress-ring";
-import { colors } from "@/lib/theme";
+import { useThemeVersion, colors } from "@/lib/theme";
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
@@ -68,8 +68,8 @@ export function ProgressRing({
   fraction,
   indeterminate = false,
   stroke = 10,
-  color = colors.signal,
-  track = colors.edge,
+  color = colors.primary,
+  track = colors.secondaryContainer,
   amplitude = 1,
   wavelength,
 }: {
@@ -86,6 +86,7 @@ export function ProgressRing({
   /** Preferred wavelength in points; snapped so whole waves fit the ring. */
   wavelength?: number;
 }) {
+  useThemeVersion();
   const centre = size / 2;
   /** See `ringRadius`: room for the stroke and for the wave's crests. */
   const radius = ringRadius(size, stroke);
@@ -104,8 +105,8 @@ export function ProgressRing({
 
   useEffect(() => {
     drawn.value = withTiming(clamp01(fraction), {
-      duration: reduced ? 0 : M3_WAVE.progressMs,
-      easing: motion.easing.out,
+      duration: reduced ? m3Durations.short1 : m3MotionPatterns.progress.determinateUpdate,
+      easing: motion.easing.standard,
     });
   }, [drawn, fraction, reduced]);
 
@@ -118,7 +119,7 @@ export function ProgressRing({
     phase.value = withRepeat(
       withTiming(1, {
         duration: 1000 / M3_WAVE.waveSpeed,
-        easing: Easing.linear,
+        easing: motion.easing.linear,
       }),
       -1,
       false,
@@ -132,7 +133,7 @@ export function ProgressRing({
     }
     cycle.value = 0;
     cycle.value = withRepeat(
-      withTiming(1, { duration: M3_WAVE.cycleMs, easing: Easing.linear }),
+      withTiming(1, { duration: M3_WAVE.cycleMs, easing: motion.easing.linear }),
       -1,
       false,
     );

@@ -6,19 +6,6 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import { useFonts } from "expo-font";
-import { BricolageGrotesque_400Regular } from "@expo-google-fonts/bricolage-grotesque/400Regular";
-import { BricolageGrotesque_600SemiBold } from "@expo-google-fonts/bricolage-grotesque/600SemiBold";
-import { BricolageGrotesque_700Bold } from "@expo-google-fonts/bricolage-grotesque/700Bold";
-import { InstrumentSans_400Regular } from "@expo-google-fonts/instrument-sans/400Regular";
-import { InstrumentSans_400Regular_Italic } from "@expo-google-fonts/instrument-sans/400Regular_Italic";
-import { InstrumentSans_500Medium } from "@expo-google-fonts/instrument-sans/500Medium";
-import { InstrumentSans_600SemiBold } from "@expo-google-fonts/instrument-sans/600SemiBold";
-import { InstrumentSans_700Bold } from "@expo-google-fonts/instrument-sans/700Bold";
-import { Jost_400Regular } from "@expo-google-fonts/jost/400Regular";
-import { Jost_500Medium } from "@expo-google-fonts/jost/500Medium";
-import { Jost_600SemiBold } from "@expo-google-fonts/jost/600SemiBold";
-import { Unbounded_700Bold } from "@expo-google-fonts/unbounded/700Bold";
 
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
@@ -45,8 +32,8 @@ import {
   resolveBootSurface,
 } from "@/lib/startup";
 import { installCrashHandler } from "@/lib/crash-report";
-import { colors, scheme, appearanceMode } from "@/lib/theme";
-import { bootFontKeysForMode } from "@/lib/font-plan";
+import { m3MotionPatterns } from "@/lib/m3-motion";
+import { colors, createStyles, useResolvedScheme, useThemeVersion } from "@/lib/theme";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 // Before React renders: an uncaught JS error is stored for Settings → This
@@ -61,6 +48,8 @@ try {
 }
 
 function BootFallback({ message }: { message: string }) {
+  useThemeVersion();
+  const scheme = useResolvedScheme();
   // Deliberately plain View/Text: no providers, fonts, or Reanimated have
   // mounted yet when the root layout is still waiting on boot.
   return (
@@ -76,59 +65,37 @@ function BootFallback({ message }: { message: string }) {
   );
 }
 
-const bootStyles = StyleSheet.create({
+const bootStyles = createStyles(() => ({
   wrap: {
     flex: 1,
-    backgroundColor: colors.wall,
+    backgroundColor: colors.surface,
     paddingHorizontal: 24,
     paddingTop: 64,
     paddingBottom: 32,
     justifyContent: "space-between",
   },
   wordmark: {
-    color: colors.ink,
-    fontSize: 34,
-    lineHeight: 36,
-    fontWeight: "600",
-    letterSpacing: -1.5,
+    color: colors.onSurface,
+    fontSize: 36,
+    lineHeight: 44,
+    fontWeight: "400",
+    letterSpacing: 0,
   },
   message: {
-    color: colors.moss,
-    fontSize: 15,
-    lineHeight: 21,
+    color: colors.onSurfaceVariant,
+    fontSize: 14,
+    lineHeight: 20,
+    letterSpacing: 0.25,
     marginTop: 14,
   },
-});
+}));
 
-const FONT_ASSETS = {
-  BricolageGrotesque_400Regular,
-  BricolageGrotesque_600SemiBold,
-  BricolageGrotesque_700Bold,
-  InstrumentSans_400Regular,
-  InstrumentSans_400Regular_Italic,
-  InstrumentSans_500Medium,
-  InstrumentSans_600SemiBold,
-  InstrumentSans_700Bold,
-  Jost_400Regular,
-  Jost_500Medium,
-  Jost_600SemiBold,
-  Unbounded_700Bold,
-} as const;
-
-/**
- * Load only the bundled faces the active look paints with: four for the
- * default YORD (Jost + Unbounded) instead of all twelve, eight for the other
- * modes. A mode switch reloads the bundle, so the other set is never needed
- * in this process. Loading starts on the first render, alongside cache/auth.
- */
-const bootFonts = Object.fromEntries(
-  bootFontKeysForMode(appearanceMode.id).map((key) => [key, FONT_ASSETS[key]]),
-);
 
 export default function RootLayout() {
+  useThemeVersion();
+  const scheme = useResolvedScheme();
   const [cacheReady, setCacheReady] = useState(false);
   const [bootTimedOut, setBootTimedOut] = useState(false);
-  const [fontsLoaded, fontError] = useFonts(bootFonts);
 
   useEffect(() => {
     let active = true;
@@ -177,8 +144,8 @@ export default function RootLayout() {
 
   const boot = resolveBootSurface({
     cacheReady,
-    fontsLoaded,
-    fontError: Boolean(fontError),
+    fontsLoaded: true,
+    fontError: false,
     timedOut: bootTimedOut,
   });
 
@@ -188,10 +155,8 @@ export default function RootLayout() {
   }, [boot.ready]);
 
   // Providers that own startup work (auth restore, locale import) mount
-  // immediately, even while the boot fallback is on screen. Previously the
-  // whole tree waited for fonts + cache, so the session/unlock/network chain
-  // only started after both settled. The navigator still waits for the cache
-  // and active-mode fonts so the first workspace frame has data and no FOUT.
+  // immediately, even while the boot fallback is on screen. M3 typography uses
+  // system fonts, so only the persisted cache gates the first navigator frame.
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
@@ -211,7 +176,7 @@ export default function RootLayout() {
                       <ShareIntentRoot>
                         <StatusBar style={scheme === "light" ? "dark" : "light"} />
                         <View
-                          style={{ flex: 1, backgroundColor: colors.paper }}
+                          style={{ flex: 1, backgroundColor: colors.surface }}
                           onStartShouldSetResponderCapture={() => {
                             // Any touch keeps the idle lock from firing; returning
                             // false leaves the touch for the child that owns it.
@@ -222,15 +187,20 @@ export default function RootLayout() {
                           <Stack
                             screenOptions={{
                               headerShown: false,
-                              contentStyle: { backgroundColor: colors.paper },
+                              contentStyle: { backgroundColor: colors.surface },
                               animation: "fade",
-                              animationDuration: 180,
+                              animationDuration:
+                                m3MotionPatterns.screenTransition.duration,
                             }}
                           >
                             <Stack.Screen name="index" />
                             <Stack.Screen
                               name="setup"
-                              options={{ animation: "slide_from_right" }}
+                              options={{
+                                animation: "slide_from_right",
+                                animationDuration:
+                                  m3MotionPatterns.screenTransition.duration,
+                              }}
                             />
                             <Stack.Screen name="(auth)" />
                             <Stack.Screen name="(app)" />
@@ -238,6 +208,8 @@ export default function RootLayout() {
                               name="share"
                               options={{
                                 animation: "slide_from_bottom",
+                                animationDuration:
+                                  m3MotionPatterns.screenTransition.duration,
                                 gestureEnabled: false,
                               }}
                             />

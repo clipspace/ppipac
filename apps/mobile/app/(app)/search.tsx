@@ -15,7 +15,7 @@ import { api, describeError } from "@/lib/api";
 import { openChat as openChatRoute } from "@/lib/chat-nav";
 import { formatRelativeTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts, layout } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors, fonts, layout } from "@/lib/theme";
 import type {
   BetaMessage,
   SearchChatHit,
@@ -28,6 +28,7 @@ const SNIPPET_START = "\u0001";
 const SNIPPET_END = "\u0002";
 
 function Snippet({ value }: { value: string }) {
+  useThemeVersion();
   const parts: { text: string; marked: boolean }[] = [];
   let marked = false;
   let buffer = "";
@@ -73,6 +74,7 @@ function ResultRow({
   snippet: string;
   onPress: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const meta = [
     title,
@@ -121,6 +123,7 @@ function ChatHitRow({
   hit: SearchChatHit;
   onPress: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const meta = hit.subtitle ?? t("chat.conversationFallback");
   return (
@@ -152,6 +155,7 @@ type SearchListItem =
   | { kind: "message"; key: string; message: BetaMessage };
 
 export default function SearchScreen() {
+  useThemeVersion();
   const router = useRouter();
   const { t } = useI18n();
   const keyboardInset = useKeyboardInset();
@@ -328,34 +332,34 @@ export default function SearchScreen() {
             else router.replace("/(app)");
           }}
         />
-        <AppText variant="section" style={styles.title}>
+        <AppText variant="titleLarge" style={styles.title}>
           {t("search.title")}
         </AppText>
       </View>
       <Rule />
 
       <View style={styles.searchRow}>
-        <Icon name="search" size={17} color={colors.moss} />
+        <Icon name="search" size={24} color={colors.onSurfaceVariant} />
         <TextInput
           value={query}
           onChangeText={setQuery}
           placeholder={t("search.placeholder")}
-          placeholderTextColor={colors.moss}
+          placeholderTextColor={colors.onSurfaceVariant}
           accessibilityLabel={t("search.placeholder")}
           autoFocus
           autoCapitalize="none"
           autoCorrect={false}
           returnKeyType="search"
           clearButtonMode="while-editing"
-          selectionColor={colors.signal}
+          selectionColor={colors.primary}
           style={styles.searchInput}
         />
         {query.length > 0 ? (
           <IconButton
             icon="close"
             label={t("search.clear")}
-            size={15}
-            color={colors.moss}
+            size={18}
+            color={colors.onSurfaceVariant}
             onPress={() => setQuery("")}
           />
         ) : null}
@@ -434,29 +438,36 @@ export default function SearchScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    minHeight: 54,
+    minHeight: 64,
     paddingLeft: 4,
-    paddingRight: 20,
+    paddingRight: 16,
   },
   title: { flex: 1 },
   searchRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: layout.screenPadding,
-    minHeight: 48,
+    gap: 8,
+    marginHorizontal: 16,
+    marginVertical: 8,
+    paddingLeft: 16,
+    paddingRight: 6,
+    minHeight: 56,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceContainerHigh,
   },
   searchInput: {
     flex: 1,
-    minHeight: 44,
-    color: colors.ink,
-    fontFamily: fonts.ui,
-    fontSize: 15,
+    minHeight: 48,
+    color: colors.onSurface,
+    fontFamily: fonts.family,
+    fontSize: 16,
+    lineHeight: 24,
+    letterSpacing: 0.5,
   },
   resultMeta: {
     flexDirection: "row",
@@ -506,4 +517,4 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   footerSpacer: { height: 16 },
-});
+}));

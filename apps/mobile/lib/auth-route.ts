@@ -68,10 +68,10 @@ export function decideAuthRoute(
     if (pathname !== "" && !isAuthFormPath(pathname)) {
       return { kind: "render" };
     }
-    // A pending share wins over both the app redirect and the onboarding
-    // picker; ShareIntentGate is the single navigator to /share.
+    // A pending share wins over the app redirect; ShareIntentGate is the
+    // single navigator to /share.
     if (options.pendingShare === true) return { kind: "pending-share" };
-    // The first-run design picker is the one signed-in screen outside the app.
+    // The plain welcome screen is the one signed-in screen outside the app.
     if (pathname.endsWith(WELCOME_PATH)) {
       return { kind: "render" };
     }

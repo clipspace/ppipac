@@ -1,7 +1,8 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 import { memo, useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
-import { useReducedMotion } from "react-native-reanimated";
+;
 
 import { AppText } from "./ui/app-text";
 import { InstagramReelCard } from "./instagram-reel-card";
@@ -15,7 +16,7 @@ import {
   linkPreviewImageSource,
 } from "@/lib/link-preview-client";
 import { autoDownloadAllowed, shouldAutoLoadLinkPreview } from "@/lib/data-saver";
-import { colors, fonts, radius, rules } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, fonts, radius, rules } from "@/lib/theme";
 import { useI18n } from "@/lib/i18n";
 import {
   useAutoDownloadPolicy,
@@ -53,6 +54,7 @@ function hostFromUrl(rawUrl: string): string {
 }
 
 function PreviewSkeleton({ width }: { width: number }) {
+  useThemeVersion();
   const { t } = useI18n();
   return (
     <View
@@ -77,6 +79,7 @@ function LinkPreviewCardInner({
   maxWidth,
   onLongPress,
 }: LinkPreviewCardProps) {
+  useThemeVersion();
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const inViewport = useVideoInViewport(messageId);
@@ -304,13 +307,14 @@ function LinkPreviewCardInner({
 export const LinkPreviewCard = memo(function LinkPreviewCard(
   props: LinkPreviewCardProps,
 ) {
+  useThemeVersion();
   if (isInstagramReelUrl(props.url)) {
     return <InstagramReelCard key={props.url} {...props} />;
   }
   return <LinkPreviewCardInner key={props.url} {...props} />;
 });
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   card: {
     marginTop: 4,
     borderRadius: radius.card,
@@ -340,13 +344,13 @@ const styles = StyleSheet.create({
   favicon: {
     width: 14,
     height: 14,
-    borderRadius: 4,
+    borderRadius: radius.extraSmall,
     backgroundColor: colors.surface,
   },
   faviconFallback: {
     width: 14,
     height: 14,
-    borderRadius: 4,
+    borderRadius: radius.extraSmall,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.skeleton,
@@ -370,9 +374,9 @@ const styles = StyleSheet.create({
   },
   skeletonLine: {
     height: 9,
-    borderRadius: 4,
+    borderRadius: radius.extraSmall,
     backgroundColor: colors.skeleton,
     opacity: 0.55,
   },
   skeletonTitle: { height: 12, opacity: 0.7 },
-});
+}));

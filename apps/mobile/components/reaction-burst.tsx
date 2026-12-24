@@ -1,3 +1,4 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import {
   StyleSheet,
@@ -7,17 +8,15 @@ import {
   type LayoutChangeEvent,
 } from "react-native";
 import Animated, {
-  Easing,
   Extrapolation,
   interpolate,
   runOnJS,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSequence,
   withTiming,
   type SharedValue,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 import {
   anchorFromRect,
   BURST_INSET,
@@ -31,7 +30,8 @@ import {
   type BurstRequest,
   type ReactionSide,
 } from "@/lib/reaction-burst";
-import { colors } from "@/lib/theme";
+import { motion } from "@/lib/motion";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 /**
  * The overlay that pops a reacted emoji out of a message.
@@ -109,6 +109,7 @@ interface BurstBoxProps {
 
 /** One glyph on its way through the timeline. Keyed by burst id, so each fire starts fresh. */
 function BurstBox({ emoji, left, top, size, sparks, onDone }: BurstBoxProps) {
+  useThemeVersion();
   const progress = useSharedValue(0);
   // The caller passes a fresh arrow on each render; keeping it in a ref stops
   // the effect (and therefore the burst) from restarting with it.
@@ -121,19 +122,19 @@ function BurstBox({ emoji, left, top, size, sparks, onDone }: BurstBoxProps) {
     progress.value = withSequence(
       withTiming(POP_FRACTION, {
         duration: TIMELINE.pop,
-        easing: Easing.out(Easing.cubic),
+        easing: motion.easing.emphasized,
       }),
       withTiming(SETTLE_FRACTION, {
         duration: TIMELINE.settle,
-        easing: Easing.inOut(Easing.cubic),
+        easing: motion.easing.emphasized,
       }),
       withTiming(HOLD_FRACTION, {
         duration: TIMELINE.hold,
-        easing: Easing.linear,
+        easing: motion.easing.linear,
       }),
       withTiming(
         1,
-        { duration: TIMELINE.fade, easing: Easing.in(Easing.quad) },
+        { duration: TIMELINE.fade, easing: motion.easing.emphasizedAccelerate },
         (finished) => {
           if (finished) runOnJS(notifyDone)();
         },
@@ -218,6 +219,7 @@ function Spark({
   angleDeg: number;
   size: number;
 }) {
+  useThemeVersion();
   const style = useAnimatedStyle(() => {
     const value = progress.value;
     const grow = interpolate(
@@ -266,6 +268,7 @@ export function ReactionBurst({
   sparks = false,
   inset = BURST_INSET,
 }: ReactionBurstProps) {
+  useThemeVersion();
   const reducedMotion = useReducedMotion();
   const window = useWindowDimensions();
   const reducedRef = useRef(reducedMotion);
@@ -368,7 +371,7 @@ export function fireReactionBurstFromView(
   });
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   box: {
     position: "absolute",
     alignItems: "center",
@@ -383,7 +386,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     width: 1.5,
     height: 6,
-    borderRadius: 1,
+    borderRadius: radius.extraSmall,
     backgroundColor: colors.accent,
   },
-});
+}));

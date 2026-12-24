@@ -106,15 +106,11 @@ describe("reaction burst timeline", () => {
     expect(BURST_HOLD_END_MS).toBe(
       TIMELINE.pop + TIMELINE.settle + TIMELINE.hold,
     );
-    // The brief asks for a snappy 500–550 ms beat.
-    expect(BURST_MS).toBeGreaterThanOrEqual(500);
-    expect(BURST_MS).toBeLessThanOrEqual(550);
-    expect(TIMELINE.pop).toBeGreaterThanOrEqual(160);
-    expect(TIMELINE.pop).toBeLessThanOrEqual(180);
-    expect(TIMELINE.hold).toBeGreaterThanOrEqual(60);
-    expect(TIMELINE.hold).toBeLessThanOrEqual(100);
-    expect(TIMELINE.fade).toBeGreaterThanOrEqual(160);
-    expect(TIMELINE.fade).toBeLessThanOrEqual(180);
+    // M3 reaction burst: 300ms medium2.
+    expect(BURST_MS).toBe(300);
+    expect(TIMELINE.pop).toBe(120);
+    expect(TIMELINE.hold).toBe(40);
+    expect(TIMELINE.fade).toBe(100);
     expect(TIMELINE.scale.from).toBeCloseTo(0.35, 5);
     expect(TIMELINE.scale.peak).toBeCloseTo(1.18, 5);
     // Lift stays shallow: never deeper than 10 dp from the anchor.

@@ -53,7 +53,7 @@ import {
   type OtaHistory,
   type RuntimeGap,
 } from "@/lib/update-diagnostics";
-import { colors, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
 
@@ -89,6 +89,7 @@ function runtimeGapText(gap: RuntimeGap, t: DeviceTranslate): string {
 }
 
 export function DeviceSection() {
+  useThemeVersion();
   const auth = useAuth();
   const router = useRouter();
   const dialog = useDialog();
@@ -698,7 +699,7 @@ export function DeviceSection() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   body: { gap: 7 },
   preferenceGroup: { gap: 10, paddingTop: 4 },
   details: { gap: 3, paddingTop: 2 },
@@ -716,5 +717,5 @@ const styles = StyleSheet.create({
     backgroundColor: colors.raised,
   },
   iconChoiceDisabled: { opacity: 0.45 },
-  iconPreview: { width: 56, height: 56, borderRadius: 14 },
-});
+  iconPreview: { width: 56, height: 56, borderRadius: radius.medium },
+}));

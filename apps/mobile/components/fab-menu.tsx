@@ -1,21 +1,23 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect } from "react";
+import { m3Durations, m3MotionPatterns } from "@/lib/m3-motion";
+import { m3Shape } from "@/lib/m3";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withDelay,
   withSpring,
   withTiming,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 
 import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { useI18n } from "@/lib/i18n";
 import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
-import { colors } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 
 export interface FabMenuItem {
   key: string;
@@ -25,15 +27,15 @@ export interface FabMenuItem {
 }
 
 /**
- * Material-3-sized speed-dial: a 60 dp FAB in the signal colour opens a stack
- * of 48 dp action pills. The glyph crossfades paperclip → cross while the
+ * M3 speed-dial: a 56 dp primaryContainer FAB (radius 16, level 3) opens a
+ * stack of 48 dp action pills with a 30 ms stagger. The glyph crossfades paperclip → cross while the
  * pills rise from behind the button, nearest pill first, so the stack unfolds
  * upward from the finger. Everything jumps straight to the end state when the
  * system asks for reduced motion.
  */
 
-/** FAB edge and radius: 60 dp is a thumb target, not an ornament. */
-const FAB = 60;
+/** M3 FAB: 56 dp (level 3 elevation, 16 radius). */
+const FAB = 56;
 /** Minimum touch target for every action pill. */
 const PILL = 48;
 /** Gap between the pills in the stack. */
@@ -43,9 +45,9 @@ const FAB_GAP = 14;
 /** Right inset from the screen edge. */
 const INSET = 16;
 /** How far each pill travels while it arrives. */
-const RISE = 16;
+const RISE = m3MotionPatterns.fabMenu.rise;
 /** Delay per step of the opening stagger. */
-const STAGGER = 40;
+const STAGGER = m3MotionPatterns.fabMenu.stagger;
 
 export function FabMenu({
   open,
@@ -58,6 +60,7 @@ export function FabMenu({
   onToggle: () => void;
   items: FabMenuItem[];
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const progress = useSharedValue(open ? 1 : 0);
@@ -70,15 +73,22 @@ export function FabMenu({
     }
     /* Opening settles, closing gets out of the way. */
     progress.value = open
-      ? withSpring(1, motion.spring.settle)
+      ? withTiming(1, {
+          duration: m3MotionPatterns.fabMenu.openDuration,
+          easing: motion.easing.emphasizedDecelerate,
+        })
       : withTiming(0, {
-          duration: motion.duration.quick,
-          easing: motion.easing.in,
+          duration: m3MotionPatterns.fabMenu.closeDuration,
+          easing: motion.easing.emphasizedAccelerate,
         });
   }, [open, progress, reduced]);
 
   const fabStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 1 - press.value * 0.05 }],
+    transform: [
+      {
+        scale: 1 - press.value * (1 - m3MotionPatterns.fabPress.scalePressed),
+      },
+    ],
   }));
 
   /* The paperclip turns out of the way as the cross rotates into place. */
@@ -128,23 +138,28 @@ export function FabMenu({
           onPressIn={() => {
             if (!reduced) {
               press.value = withTiming(1, {
-                duration: motion.duration.press,
-                easing: motion.easing.out,
+                duration: m3MotionPatterns.fabPress.duration,
+                easing: motion.easing.emphasized,
               });
             }
           }}
           onPressOut={() => {
-            if (!reduced) press.value = withSpring(0, motion.spring.press);
+            if (!reduced) {
+              press.value = withTiming(0, {
+                duration: m3Durations.short4,
+                easing: motion.easing.emphasized,
+              });
+            }
           }}
           style={styles.fab}
           hitSlop={4}
         >
           <View style={styles.glyph}>
             <Animated.View style={[styles.glyphLayer, paperclipStyle]}>
-              <Icon name="attach" size={26} color={colors.paper} />
+              <Icon name="attach" size={26} color={colors.onPrimaryContainer} />
             </Animated.View>
             <Animated.View style={[styles.glyphLayer, crossStyle]}>
-              <Icon name="close" size={26} color={colors.paper} />
+              <Icon name="close" size={26} color={colors.onPrimaryContainer} />
             </Animated.View>
           </View>
         </Pressable>
@@ -170,6 +185,7 @@ function Pill({
   open: boolean;
   reduced: boolean;
 }) {
+  useThemeVersion();
   /** Steps from the button: the pill closest to it arrives first. */
   const rank = count - 1 - index;
   const value = useSharedValue(open ? 1 : 0);
@@ -180,10 +196,16 @@ function Pill({
       return;
     }
     value.value = open
-      ? withDelay(rank * STAGGER, withSpring(1, motion.spring.settle))
+      ? withDelay(
+          rank * STAGGER,
+          withTiming(1, {
+            duration: m3MotionPatterns.fabMenu.openDuration,
+            easing: motion.easing.emphasizedDecelerate,
+          }),
+        )
       : withTiming(0, {
-          duration: motion.duration.quick,
-          easing: motion.easing.in,
+          duration: m3MotionPatterns.fabMenu.closeDuration,
+          easing: motion.easing.emphasizedAccelerate,
         });
   }, [open, rank, reduced, value]);
 
@@ -210,14 +232,14 @@ function Pill({
           pressed ? styles.pillPressed : null,
         ]}
       >
-        <Icon name={item.icon} size={20} color={colors.ink} />
+        <Icon name={item.icon} size={20} color={colors.onSecondaryContainer} />
         <AppText variant="body">{item.label}</AppText>
       </Pressable>
     </Animated.View>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   wrap: {
     position: "absolute",
     right: INSET,
@@ -234,32 +256,31 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 18,
     paddingVertical: 10,
-    /* Fully rounded: half of the 48 dp height. */
-    borderRadius: PILL / 2,
-    backgroundColor: colors.paper,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-    /* A level-3 surface tinted with the palette ink, not a black smear. */
-    shadowColor: colors.ink,
-    shadowOpacity: 0.16,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 3,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceContainerHigh,
+    borderWidth: 1,
+    borderColor: colors.outlineVariant,
+    /* A level-2 surface tinted with the shadow token. */
+    shadowColor: colors.shadow,
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   pillPressed: { opacity: 0.7 },
   fab: {
     width: FAB,
     height: FAB,
-    borderRadius: FAB / 2,
-    backgroundColor: colors.signal,
+    borderRadius: m3Shape.large,
+    backgroundColor: colors.primaryContainer,
     alignItems: "center",
     justifyContent: "center",
     /* Material 3 level-3 FAB elevation. */
-    shadowColor: colors.ink,
+    shadowColor: colors.shadow,
     shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 6,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
   },
   glyph: { width: 26, height: 26 },
   glyphLayer: {
@@ -271,4 +292,4 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-});
+}));

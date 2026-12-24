@@ -1,3 +1,4 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect, useRef, useState } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
@@ -6,14 +7,13 @@ import Animated, {
   runOnJS,
   useAnimatedReaction,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
-} from "react-native-reanimated";
+} from "react-native-reanimated";;
 
 import { motion } from "@/lib/motion";
 import { useI18n } from "@/lib/i18n";
-import { colors } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors } from "@/lib/theme";
 import { quickScrollGrabberY } from "@/lib/media-picker";
 import { AppText } from "./ui/app-text";
 
@@ -46,6 +46,7 @@ export function GalleryScrollRail({
   onSeek: (index: number) => void;
   style?: StyleProp<ViewStyle>;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const [railHeight, setRailHeight] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -186,7 +187,7 @@ export function GalleryScrollRail({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   rail: {
     width: RAIL_WIDTH,
     alignItems: "center",
@@ -212,7 +213,7 @@ const styles = StyleSheet.create({
   gripLine: {
     width: 10,
     height: 2,
-    borderRadius: 1,
+    borderRadius: radius.extraSmall,
     backgroundColor: colors.muted,
   },
   bubble: {
@@ -222,11 +223,11 @@ const styles = StyleSheet.create({
     minWidth: 64,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 12,
+    borderRadius: radius.medium,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.raised,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
   },
-});
+}));

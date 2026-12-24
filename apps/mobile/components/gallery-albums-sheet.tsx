@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { colors, fonts } from "@/lib/theme";
+import { radius, createStyles, useThemeVersion, colors, fonts } from "@/lib/theme";
 import type { AlbumSummary } from "@/lib/media-picker";
 import { useI18n } from "@/lib/i18n";
 import { AppText } from "./ui/app-text";
@@ -37,6 +37,7 @@ export function GalleryAlbumsSheet({
   onClose: () => void;
   onPick: (albumId: string | null) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   return (
     <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.7}>
@@ -101,6 +102,7 @@ function Row({
   selected: boolean;
   onPress: () => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   return (
     <Pressable
@@ -134,7 +136,7 @@ function Row({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   heading: { gap: 3, paddingTop: 2, paddingBottom: 8 },
   list: { gap: 2 },
   row: {
@@ -143,11 +145,11 @@ const styles = StyleSheet.create({
     gap: 12,
     minHeight: 52,
     paddingHorizontal: 12,
-    borderRadius: 12,
+    borderRadius: radius.medium,
   },
   rowSelected: { backgroundColor: colors.raised },
   rowBody: { flex: 1, minWidth: 0, gap: 1 },
   rowTitle: { fontFamily: fonts.uiMedium },
   skeletons: { gap: 6, paddingTop: 10 },
   skeletonRow: { height: 44, width: "100%" },
-});
+}));

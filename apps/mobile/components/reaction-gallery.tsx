@@ -1,3 +1,4 @@
+import { useReducedMotion } from "@/lib/reduced-motion";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Dimensions,
@@ -8,7 +9,9 @@ import {
   useWindowDimensions,
   type LayoutChangeEvent,
 } from "react-native";
-import Animated, { FadeInDown, useReducedMotion } from "react-native-reanimated";
+import Animated, {
+  FadeInDown,
+} from "react-native-reanimated";;
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import type { Reaction } from "@ppipac/contracts";
 
@@ -38,7 +41,7 @@ import {
 import type { CustomEmojiPalette } from "@/lib/custom-emoji-palette";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { colors, radius } from "@/lib/theme";
+import { createStyles, useThemeVersion, colors, radius } from "@/lib/theme";
 import type { ChatSource } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { AppText } from "./ui/app-text";
@@ -59,6 +62,7 @@ const EmojiCell = memo(function EmojiCell({
   size: number;
   onPick: (emoji: string) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   return (
     <Pressable
@@ -93,6 +97,7 @@ const HeaderRow = memo(function HeaderRow({
 }: {
   item: EmojiHeaderItem;
 }) {
+  useThemeVersion();
   return (
     <View style={styles.groupHeader}>
       <AppText variant="micro" color={colors.moss}>
@@ -133,6 +138,7 @@ export function ReactionGallery({
   busy?: boolean;
   onPick: (emoji: string) => void;
 }) {
+  useThemeVersion();
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const window = useWindowDimensions();
@@ -322,7 +328,7 @@ export function ReactionGallery({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createStyles(() => ({
   root: { gap: 10, paddingBottom: 8 },
   remove: {
     flexDirection: "row",
@@ -367,4 +373,4 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 18,
   },
-});
+}));
