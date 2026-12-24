@@ -116,8 +116,10 @@ rationale.
   + manual `PPIPACBK` archives (gzip + streaming XChaCha20-Poly1305 under the
   vault DEK; vault without verifier, consistent `messages.db` snapshot,
   credentials, media optional off; retention default 10). Restore is manual
-  (`apps/server/src/backup/archive.rs`); nothing backup-related stays on the
-  server. Requires `GOOGLE_CLIENT_ID/SECRET`, optional `GOOGLE_REDIRECT_URI`,
+  (`apps/server/src/backup/archive.rs`); no backup archives stay on the server
+  (the DB keeps only the encrypted OAuth refresh token, Drive settings and
+  backup metadata; temp files during upload are removed). Requires
+  `GOOGLE_CLIENT_ID/SECRET`, optional `GOOGLE_REDIRECT_URI`,
   and `BACKUP_TOKEN_KEY`; missing config shows `drive_not_configured`.
 - **View-once media is archived on receipt**; the first view succeeds, the second
   returns `410`, and an explicit owner reveal makes it available again.
@@ -141,6 +143,9 @@ ppipac uses local poll cards. See [docs/SECURITY.md](docs/SECURITY.md) and
 [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
 
 ## Screenshots
+
+Screenshots below predate the M3 rework (2026-12-24) and show the previous
+look; refresh pending.
 
 | Web first run | Web conversation |
 | --- | --- |

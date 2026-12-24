@@ -106,8 +106,10 @@ HTTP import/restore endpoint yet**, and the UI says so.
 ### Drive encrypted backups
 
 Per-user encrypted vault archives uploaded to each user's own Google Drive
-(server `7af7925`). Nothing backup-related is stored on the server beyond
-transient temp files (0700 dirs / 0600 files) removed when the upload finishes.
+(server `7af7925`). No backup archives are stored on the server; the server DB
+keeps only the encrypted OAuth refresh token, Drive account/settings and Drive
+backup metadata, plus transient temp files (0700 dirs / 0600 files) removed
+when the upload finishes.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |

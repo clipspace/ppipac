@@ -37,8 +37,10 @@ Branch `beta` at `f12f9df` + docs. Canonical visual spec
   `reconnect_required`; env `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI` +
   `BACKUP_TOKEN_KEY`; plain-mode `403`, missing config `503 drive_not_configured`.
   Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations
-  `2393920`. No backups are stored on the server (transient temp only); each
-  user connects their own Drive (auto on change + manual); restore is manual.
+  `2393920`. No backup archives are stored on the server (DB keeps the
+  encrypted refresh token, Drive settings and backup metadata; transient temp
+  only); each user connects their own Drive (auto on change + manual); restore
+  is manual.
 - **Deploy 2026-12-24 02:19 CET** (backup
   `/tmp/opencode/ppipac-deploy-20261224-021944/`): server + web live,
   `BACKUP_TOKEN_KEY` added to `deploy/.env` (value not recorded);

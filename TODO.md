@@ -59,9 +59,10 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    unlock, per-user mutex; Drive folder `ppipac-backups`, multipart/resumable
    upload, retention default 10, retries, `reconnect_required`; env
    `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI/BACKUP_TOKEN_KEY`; plain mode `403`,
-   missing config `503 drive_not_configured`. No backups stored on the server
-   (transient temp only); each user connects their own Drive (auto on change +
-   manual); restore is manual.
+   missing config `503 drive_not_configured`. No backup archives stored on the
+   server (DB keeps the encrypted refresh token, Drive settings and backup
+   metadata; transient temp only); each user connects their own Drive (auto on
+   change + manual); restore is manual.
    - Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` +
      translations `2393920`. Tests: server 602 / 1 ignored; web 317 + build;
      mobile 2314.
@@ -138,8 +139,7 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      the API.
    - Clippy baseline: 177 pre-existing lints remain (check for new lints each
      batch).
-   - iOS/TestFlight blocked (no macOS/signing pipeline; desktop-app crate tests
-     skipped here because of disk space).
+   - iOS/TestFlight blocked (no macOS/signing pipeline).
    - Full WhatsApp protocol calls (`baileys-voip`): quick fallback (Call
      deep-link + call rows/notifications) shipped; real protocol calls await
      the user's decision.
@@ -147,7 +147,7 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - Optional view-once archive setting/UI note (`archive.keep_view_once`
      defaults `true`).
    - Old APK ≤49 passkey spinner: WebAuthn `FOR_APP` patch needed impossible
-     Instagram `assetlinks`; APK 57/58 removed it. On 5G auto Wi-Fi update
+     Instagram `assetlinks`; APK 57+ (including 59) removed it. On 5G auto Wi-Fi update
      checks are skipped — use Settings → This device → Check for updates or
      `/dl`. If APK 59 still spins, collect device logs.
 
