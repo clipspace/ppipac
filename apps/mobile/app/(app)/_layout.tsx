@@ -1,4 +1,10 @@
-import { Stack, usePathname } from "expo-router";
+import {
+  Stack,
+  useGlobalSearchParams,
+  usePathname,
+  useRouter,
+} from "expo-router";
+import { useEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 
 import { AppDock } from "@/components/app-dock";
@@ -10,6 +16,13 @@ import { FlyingLikeOverlay } from "@/components/flying-like-overlay";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
+import { parseDriveCallbackParams } from "@/lib/drive-backup";
+import {
+  driveCallbackRoute,
+  rememberPendingDriveCallback,
+  shouldRememberDriveCallback,
+  takePendingDriveCallback,
+} from "@/lib/drive-callback-pending";
 import { useI18n } from "@/lib/i18n";
 import { m3MotionPatterns } from "@/lib/m3-motion";
 import { colors, useThemeVersion } from "@/lib/theme";
@@ -26,6 +39,47 @@ export default function WorkspaceLayout() {
   const { t } = useI18n();
   const { status } = useAuth();
   const pathname = usePathname();
+  const router = useRouter();
+  const globalParams = useGlobalSearchParams<{
+    drive?: string | string[];
+    reason?: string | string[];
+  }>();
+  const rawDrive = globalParams.drive;
+  const rawReason = globalParams.reason;
+  const driveCallback = useMemo(
+    () => parseDriveCallbackParams({ drive: rawDrive, reason: rawReason }),
+    [rawDrive, rawReason],
+  );
+  const driveCallbackKey = driveCallback
+    ? `${driveCallback.result}|${driveCallback.reason ?? ""}`
+    : null;
+  const rememberDriveCallback = shouldRememberDriveCallback(
+    status,
+    pathname,
+    driveCallback,
+  );
+  const restoredDriveCallbackRef = useRef(false);
+
+  // A locked cold start from `ppipac://settings?drive=...` is redirected to
+  // `/unlock`, which drops the query. Save the callback until the vault opens.
+  useEffect(() => {
+    if (!rememberDriveCallback || !driveCallback) return;
+    void rememberPendingDriveCallback(driveCallback);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, pathname, driveCallbackKey, rememberDriveCallback]);
+
+  useEffect(() => {
+    if (status !== "unlocked" || restoredDriveCallbackRef.current) return;
+    restoredDriveCallbackRef.current = true;
+    void takePendingDriveCallback().then((pending) => {
+      if (!pending) return;
+      try {
+        router.replace(driveCallbackRoute(pending));
+      } catch {
+        // Router not ready; the callback stays consumed and the user can retry.
+      }
+    });
+  }, [router, status]);
 
   const decision = decideAuthRoute(status, "app", pathname);
   if (decision.kind === "boot") {

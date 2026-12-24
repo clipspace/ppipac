@@ -10,6 +10,7 @@ import {
   useFocusEffect,
   useIsFocused,
   useLocalSearchParams,
+  useRouter,
 } from "expo-router";
 import { isApiError } from "@ppipac/client-core";
 import type {
@@ -133,6 +134,7 @@ export function DriveBackupSection() {
   const auth = useAuth();
   const { t, locale } = useI18n();
   const dialog = useDialog();
+  const router = useRouter();
   const params = useLocalSearchParams<{
     drive?: string | string[];
     reason?: string | string[];
@@ -345,7 +347,10 @@ export function DriveBackupSection() {
     ? `${callback.result}|${callback.reason ?? ""}`
     : null;
   useEffect(() => {
-    if (!callback || !callbackKey) return;
+    if (!callback || !callbackKey) {
+      consumedCallbackRef.current = null;
+      return;
+    }
     if (consumedCallbackRef.current === callbackKey) return;
     consumedCallbackRef.current = callbackKey;
     const toast = driveCallbackToast(callback);
@@ -355,7 +360,9 @@ export function DriveBackupSection() {
     showSnack(tRef.current(toast.key), toast.tone);
     setPending(false);
     refreshStatus();
-  }, [callbackKey, refreshStatus, setPending, showSnack]);
+    // Clear the one-shot callback params so a remount cannot replay the snack.
+    router.setParams({ drive: undefined, reason: undefined });
+  }, [callbackKey, refreshStatus, router, setPending, showSnack]);
 
   async function handleConnect() {
     if (connectBusy) return;
