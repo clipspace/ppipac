@@ -65,16 +65,44 @@ object ReplyConfirmation {
    * banner without its generation (or a generation without its banner). The
    * generation is only bumped after `notify` succeeds.
    */
-  fun postBanner(context: Context, chatId: String, token: Long, post: () -> Unit) {
+  fun postBanner(context: Context, chatId: String, token: Long, post: () -> Unit): Long {
     synchronized(LOCK) {
       post()
       val prefs = prefs(context)
+      val slot = prefs.getLong(SLOT_GEN_PREFIX + chatId, 0L) + 1L
       val editor = prefs.edit()
         .putLong(BANNER_GEN_PREFIX + chatId, token)
-        .putLong(SLOT_GEN_PREFIX + chatId, prefs.getLong(SLOT_GEN_PREFIX + chatId, 0L) + 1L)
+        .putLong(SLOT_GEN_PREFIX + chatId, slot)
         .remove(PLACEHOLDER_SLOT_PREFIX + chatId)
         .remove(PLACEHOLDER_OWNER_PREFIX + chatId)
       editor.apply()
+      return slot
+    }
+  }
+
+  /**
+   * Silently re-post an existing banner (e.g. after its avatar finished
+   * downloading) only while [token] still owns the conversation and the slot
+   * generation is still the one that banner posted. A reply placeholder or a
+   * confirmation has a newer slot, so an avatar update can never overwrite it.
+   */
+  fun updateBannerIfCurrent(
+    context: Context,
+    chatId: String,
+    token: Long,
+    expectedSlot: Long,
+    update: () -> Unit,
+  ): Boolean {
+    synchronized(LOCK) {
+      val prefs = prefs(context)
+      val current = prefs.getLong(BANNER_GEN_PREFIX + chatId, 0L)
+      if (token > 0L && token != current) return false
+      if (expectedSlot > 0L && prefs.getLong(SLOT_GEN_PREFIX + chatId, 0L) != expectedSlot) {
+        return false
+      }
+      if (prefs.contains(PLACEHOLDER_SLOT_PREFIX + chatId)) return false
+      update()
+      return true
     }
   }
 
