@@ -212,7 +212,7 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
         >
           <StarIcon className="h-5 w-5" />
         </span>
-        <span className="text-label-medium text-on-surface">Saved</span>
+        <span className={`text-label-medium ${pathname === "/app/saved" ? "text-on-surface" : "text-on-surface-variant"}`}>Saved</span>
       </Link>
 
       <Link
@@ -229,7 +229,7 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
         >
           <RulesIcon className="h-5 w-5" />
         </span>
-        <span className="text-label-medium text-on-surface">Rules</span>
+        <span className={`text-label-medium ${pathname === "/app/rules" ? "text-on-surface" : "text-on-surface-variant"}`}>Rules</span>
       </Link>
 
       <div className="relative flex flex-1 flex-col items-center">
@@ -283,7 +283,7 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
               {initials(user?.username ?? "?")}
             </span>
           </span>
-          <span className="hidden max-w-full truncate text-label-small text-on-surface xl:block">
+          <span className={`hidden max-w-full truncate text-label-small xl:block ${pathname === "/app/settings" ? "text-on-surface" : "text-on-surface-variant"}`}>
             {user?.username ?? "Account"}
           </span>
           <SettingsIcon className="h-4 w-4 xl:hidden" />
@@ -393,6 +393,7 @@ export function StatusSheet({
       onClose={onClose}
       title="Status"
       description="The circuits that decide whether ppipac can work."
+      sheet
     >
       <div className="divide-y divide-outline-variant">
         {circuits.map((circuit) => (
@@ -416,7 +417,7 @@ export function StatusSheet({
                 circuit.onAction();
                 onClose();
               }}
-              className="min-h-10 shrink-0 rounded-full border border-outline px-4 text-label-large text-primary"
+              className="min-h-10 shrink-0 rounded-full border border-outline px-4 text-label-large text-primary max-md:min-h-12"
             >
               {circuit.action}
             </button>

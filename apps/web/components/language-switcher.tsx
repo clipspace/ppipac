@@ -27,7 +27,7 @@ export function LanguageSwitcher({
         id={id}
         value={locale}
         onChange={(event) => setLocale(event.target.value as Locale)}
-        className="min-h-10 rounded-xs border border-outline bg-surface px-3 py-1.5 pr-8 text-body-medium text-on-surface focus-visible:border-primary focus-visible:outline-none"
+        className="min-h-10 rounded-xs border border-outline bg-surface px-3 py-1.5 pr-8 text-body-medium text-on-surface focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
       >
         {locales.map((entry) => (
           <option key={entry.code} value={entry.code}>

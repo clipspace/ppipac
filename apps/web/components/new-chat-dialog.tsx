@@ -315,7 +315,7 @@ export function NewChatDialog({
             placeholder={t("newChat.placeholder")}
             aria-label={t("newChat.placeholder")}
             maxLength={NEW_CHAT_QUERY_MAX_LENGTH}
-            className="block min-h-14 w-full rounded-full border border-transparent bg-surface-container-high py-3 pr-4 pl-12 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none"
+            className="block min-h-14 w-full rounded-full border border-transparent bg-surface-container-high py-3 pr-4 pl-12 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
           />
         </div>
 
@@ -527,7 +527,7 @@ export function NewChatDialog({
                   placeholder="+420 777 123 456"
                   aria-label={t("newChat.smsQuickAction")}
                   maxLength={32}
-                  className="block min-h-12 min-w-0 flex-1 rounded-xs border border-outline bg-surface px-3 py-2 text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none"
+                  className="block min-h-12 min-w-0 flex-1 rounded-xs border border-outline bg-surface px-3 py-2 text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
                 />
                 <Button
                   type="submit"
@@ -569,7 +569,7 @@ export function NewChatDialog({
                 placeholder={t("chat.directPlaceholder")}
                 aria-label={t("chat.directPlaceholder")}
                 maxLength={64}
-                className="block min-h-12 min-w-0 flex-1 rounded-xs border border-outline bg-surface px-3 py-2 text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none"
+                className="block min-h-12 min-w-0 flex-1 rounded-xs border border-outline bg-surface px-3 py-2 text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
               />
               <Button
                 type="submit"

@@ -252,7 +252,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
               ) : null}
 
               {qrExpired ? (
-                <div className="border border-outline-variant bg-surface px-4 py-4 text-center">
+                <div className="rounded-md border border-outline-variant bg-surface-container-low px-4 py-4 text-center">
                   <p className="text-title-small text-on-surface">The code expired</p>
                   <p className="mt-1 text-body-small text-on-surface-variant">
                     Pairing codes are short-lived. Get a fresh code to continue.

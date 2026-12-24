@@ -99,7 +99,7 @@ export function ThreadPanel({
   return (
     <aside
       aria-label={`Thread from ${messageSnippet(parent)}`}
-      className="m3-sheet-right fixed inset-y-0 right-0 z-40 flex w-[min(24rem,100vw)] flex-col border-l border-outline-variant bg-surface-container-low xl:static xl:z-auto xl:w-auto xl:bg-surface"
+      className="m3-sheet-right fixed inset-y-0 right-0 z-40 flex w-[min(24rem,100vw)] flex-col border-l border-outline-variant bg-surface-container-low max-xl:rounded-l-lg xl:static xl:z-auto xl:w-auto xl:rounded-none xl:bg-surface"
     >
       <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-outline-variant px-4">
         <div className="min-w-0">

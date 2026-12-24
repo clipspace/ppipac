@@ -235,14 +235,14 @@ export function DetailsDrawer({
       <aside
         id="conversation-details"
         aria-label="Conversation details"
-        className="m3-sheet-right fixed inset-y-0 right-0 z-40 flex w-[min(22rem,100vw)] flex-col overflow-y-auto border-l border-outline-variant bg-surface-container-low xl:static xl:z-auto xl:w-auto xl:bg-surface"
+        className="m3-sheet-right fixed inset-y-0 right-0 z-40 flex w-[min(22.5rem,100vw)] flex-col overflow-y-auto border-l border-outline-variant bg-surface-container-low max-xl:rounded-l-lg xl:static xl:z-auto xl:w-auto xl:rounded-none xl:bg-surface"
       >
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-outline-variant px-4">
           <h2 className="text-title-medium text-on-surface">Details</h2>
           <button
             type="button"
             onClick={onClose}
-            className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant hover:text-on-surface xl:hidden"
+            className="grid h-10 w-10 place-items-center rounded-full text-on-surface-variant hover:text-on-surface max-md:h-12 max-md:w-12 xl:hidden"
             aria-label="Close details"
           >
             <CloseIcon className="h-4 w-4" />

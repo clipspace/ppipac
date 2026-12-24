@@ -347,7 +347,7 @@ function Switch({
       disabled={disabled}
       onClick={onToggle}
       className={[
-        "relative mt-0.5 inline-flex h-8 w-[52px] shrink-0 items-center rounded-full border-2 transition-colors",
+        "relative mt-0.5 inline-flex h-8 w-[52px] shrink-0 items-center rounded-full border-2 transition-colors after:absolute after:-inset-2 after:content-['']",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
         "disabled:cursor-not-allowed",
         checked

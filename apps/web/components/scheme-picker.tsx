@@ -38,7 +38,7 @@ export function SchemePicker() {
               role="radio"
               aria-checked={active}
               onClick={() => setAppearanceScheme(option)}
-              className={`m3-state inline-flex min-h-10 items-center gap-1.5 px-4 text-label-large whitespace-nowrap transition-[color,background-color] duration-[var(--md-sys-motion-duration-short3)] ease-[var(--md-sys-motion-easing-emphasized)] ${
+              className={`m3-state inline-flex min-h-10 items-center gap-1.5 px-4 max-md:min-h-12 text-label-large whitespace-nowrap transition-[color,background-color] duration-[var(--md-sys-motion-duration-short3)] ease-[var(--md-sys-motion-easing-emphasized)] ${
                 active
                   ? "bg-secondary-container text-on-secondary-container"
                   : "text-on-surface hover:text-on-surface"
@@ -50,17 +50,17 @@ export function SchemePicker() {
           );
         })}
       </div>
-      <p className="mt-2 text-body-small text-on-surface-variant">
-        {appearanceScheme === "system"
-          ? t("appearance.schemeFollows", {
-              scheme: t(
-                resolvedScheme === "dark"
-                  ? "appearance.schemeDark"
-                  : "appearance.schemeLight",
-              ),
-            })
-          : t("appearance.scheme")}
-      </p>
+      {appearanceScheme === "system" ? (
+        <p className="mt-2 text-label-small text-on-surface-variant">
+          {t("appearance.schemeFollows", {
+            scheme: t(
+              resolvedScheme === "dark"
+                ? "appearance.schemeDark"
+                : "appearance.schemeLight",
+            ),
+          })}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -227,10 +227,12 @@ export type M3TypeRole = keyof typeof M3_TYPE_SCALE;
 export const M3_SHAPE = {
   none: "0px",
   extraSmall: "4px",
+  extraSmallTop: "4px 4px 0 0",
   small: "8px",
   medium: "12px",
   large: "16px",
   extraLarge: "28px",
+  extraLargeTop: "28px 28px 0 0",
   full: "9999px",
 } as const;
 
@@ -404,9 +406,18 @@ export function readSchemePreference(
   try {
     const raw = target.getItem(SCHEME_STORAGE_KEY);
     if (raw === null) return DEFAULT_SCHEME_PREFERENCE;
-    const parsed = parseSchemePreference(raw);
-    if (parsed !== raw.trim().toLowerCase()) {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized !== "system" && normalized !== "light" && normalized !== "dark") {
       target.removeItem(SCHEME_STORAGE_KEY);
+      return DEFAULT_SCHEME_PREFERENCE;
+    }
+    const parsed = parseSchemePreference(raw);
+    if (raw !== parsed) {
+      try {
+        target.setItem(SCHEME_STORAGE_KEY, parsed);
+      } catch {
+        // Storage may be full; the resolved preference still applies.
+      }
     }
     return parsed;
   } catch {

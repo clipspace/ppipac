@@ -237,7 +237,7 @@ export function ChatList({
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("chat.searchPlaceholder")}
             aria-label={t("chat.searchPlaceholder")}
-            className="block min-h-14 w-full rounded-full border border-transparent bg-surface-container-high py-3 pr-4 pl-12 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none"
+            className="block min-h-14 w-full rounded-full border border-transparent bg-surface-container-high py-3 pr-4 pl-12 text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
           />
         </div>
 
@@ -298,7 +298,7 @@ export function ChatList({
               <select
                 value={accountFilter}
                 onChange={(event) => setAccountFilter(event.target.value)}
-                className="max-w-[9.5rem] min-h-8 rounded-xs border border-outline bg-surface px-2 text-label-medium text-on-surface focus-visible:border-primary focus-visible:outline-none"
+                className="max-w-[9.5rem] min-h-8 rounded-xs border border-outline bg-surface px-2 text-label-medium text-on-surface focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
                 aria-label={t("chat.filterByAccount")}
               >
                 <option value="all">{t("chat.allAccounts")}</option>
@@ -521,7 +521,11 @@ export function ChatList({
                         ) : null}
                         {chat.unread_count > 0 ? (
                           <span
-                            className="ml-auto inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-secondary-container px-1.5 text-label-small text-on-secondary-container"
+                            className={`ml-auto inline-flex min-h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-label-small ${
+                              selected
+                                ? "bg-primary text-on-primary"
+                                : "bg-secondary-container text-on-secondary-container"
+                            }`}
                             aria-label={t("chat.unread", {
                               count: chat.unread_count,
                             })}

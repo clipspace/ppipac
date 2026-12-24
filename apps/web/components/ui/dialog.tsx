@@ -14,6 +14,8 @@ interface ModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   width?: "sm" | "md";
+  /** On narrow screens render as an M3 bottom sheet (28 top corners, handle). */
+  sheet?: boolean;
 }
 
 const FOCUSABLE =
@@ -30,6 +32,7 @@ export function Modal({
   children,
   footer,
   width = "sm",
+  sheet = false,
 }: ModalProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -51,12 +54,15 @@ export function Modal({
     }
     if (!rendered) return;
     setLeaving(true);
-    const timer = window.setTimeout(() => {
-      setRendered(false);
-      setLeaving(false);
-    }, M3_MOTION.duration.short4);
+    const timer = window.setTimeout(
+      () => {
+        setRendered(false);
+        setLeaving(false);
+      },
+      sheet ? M3_MOTION.duration.medium1 : M3_MOTION.duration.short4,
+    );
     return () => window.clearTimeout(timer);
-  }, [open, rendered]);
+  }, [open, rendered, sheet]);
 
   useEffect(() => {
     if (!open) return;
@@ -113,8 +119,8 @@ export function Modal({
   return createPortal(
     <div
       className={`m3-dialog-scrim fixed inset-0 z-[60] grid place-items-center overflow-y-auto p-4 ${
-        leaving ? "m3-leaving" : ""
-      }`}
+        sheet ? "m3-bottom-sheet-scrim" : ""
+      } ${leaving ? "m3-leaving pointer-events-none" : ""}`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && open) onClose();
       }}
@@ -126,10 +132,17 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`m3-dialog-panel my-auto w-full ${
-          leaving ? "m3-leaving" : ""
-        } ${width === "md" ? "max-w-[42rem]" : "max-w-[35rem]"}`}
+        className={`m3-dialog-panel my-auto w-full max-w-[35rem] ${
+          sheet ? "m3-bottom-sheet" : ""
+        } ${leaving ? "m3-leaving" : ""}`}
+        aria-hidden={leaving || undefined}
       >
+        {sheet ? (
+          <div
+            aria-hidden="true"
+            className="mx-auto mt-4 mb-1 h-1 w-8 rounded-full bg-on-surface-variant/40 sm:hidden"
+          />
+        ) : null}
         <div className="flex items-start justify-between gap-4 px-6 pt-6">
           <div className="min-w-0">
             <h2 id={titleId} className="text-headline-small text-on-surface">

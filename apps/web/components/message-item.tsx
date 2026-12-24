@@ -357,9 +357,9 @@ export function MessageItem({
             );
             const canToggle =
               Boolean(onReact) && capabilities.reactions && !message.deleted;
-            const className = `reaction-chip m3-reaction-pop inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-label-medium ${
-              canToggle ? "m3-state" : ""
-            }${mine ? " ring-1 ring-current" : ""}`;
+            const className = `reaction-chip inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-label-medium ${
+              mine ? "m3-reaction-pop ring-1 ring-current" : ""
+            }${canToggle ? " m3-state" : ""}`;
             const label = `${count} ${count === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`;
             const content = (
               <>
@@ -441,7 +441,7 @@ export function MessageItem({
           <button
             type="button"
             onClick={() => onRetry(message)}
-            className="inline-flex min-h-6 items-center gap-1 text-error underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+            className="inline-flex min-h-6 items-center gap-1 text-error underline decoration-error/50 underline-offset-2 hover:decoration-error"
           >
             <RetryIcon className="h-3 w-3" />
             Retry
@@ -464,7 +464,7 @@ export function MessageItem({
               <button
                 type="button"
                 onClick={() => caption && onRetry(caption)}
-                className="inline-flex min-h-6 items-center gap-1 text-error underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+                className="inline-flex min-h-6 items-center gap-1 text-error underline decoration-error/50 underline-offset-2 hover:decoration-error"
               >
                 <RetryIcon className="h-3 w-3" />
                 {t("common.tryAgain")}

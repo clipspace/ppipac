@@ -8,18 +8,18 @@
 <link rel="icon" href="../ppipac-mark-light.svg" type="image/svg+xml">
 <style>
   :root {
-    --paper: #0c1512;
-    --raised: #131f1a;
-    --raised-2: #1b2a23;
-    --wash: #22332b;
-    --ink: #f2ede0;
-    --moss: #9daa9f;
-    --rule: rgba(242, 237, 224, 0.10);
-    --rule-strong: rgba(242, 237, 224, 0.22);
-    --brass: #d9a441;
-    --brass-soft: rgba(217, 164, 65, 0.14);
-    --sans: "Instrument Sans", "Bricolage Grotesque", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    --display: "Bricolage Grotesque", "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --paper: #141218;
+    --raised: #1D1B20;
+    --raised-2: #2B2930;
+    --wash: #36343B;
+    --ink: #E6E0E9;
+    --moss: #CAC4D0;
+    --rule: rgba(230, 224, 233, 0.10);
+    --rule-strong: rgba(230, 224, 233, 0.22);
+    --brass: #D0BCFF;
+    --brass-soft: rgba(208, 188, 255, 0.14);
+    --sans: "Roboto", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --display: "Roboto", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
     --wrap: 1240px;
     color-scheme: dark;
@@ -37,7 +37,7 @@
   }
   a { color: inherit; }
   .wrap { width: min(var(--wrap), calc(100% - 48px)); margin: 0 auto; }
-  .masthead { border-bottom: 1px solid var(--rule); background: #0b1411; }
+  .masthead { border-bottom: 1px solid var(--rule); background: #211F26; }
   .topbar {
     display: flex; align-items: center; justify-content: space-between; gap: 18px;
     padding: 22px 0 0;
@@ -54,7 +54,7 @@
     padding: 7px 11px; border-radius: 6px; border: 1px solid transparent;
     transition: color .15s ease, border-color .15s ease, background .15s ease;
   }
-  .topnav a:hover { color: var(--ink); border-color: var(--rule); background: rgba(242, 237, 224, 0.04); }
+  .topnav a:hover { color: var(--ink); border-color: var(--rule); background: rgba(230, 224, 233, 0.04); }
   .hero { padding: 56px 0 42px; max-width: 1000px; }
   .eyebrow {
     margin: 0 0 14px; color: var(--brass); font-size: 12px; font-weight: 650;
@@ -64,7 +64,7 @@
     margin: 0 0 18px; font-family: var(--display); font-weight: 650;
     font-size: clamp(38px, 6vw, 66px); line-height: 0.98; letter-spacing: -0.035em;
   }
-  .lede { margin: 0 0 24px; max-width: 820px; color: #c9c2b1; font-size: clamp(15px, 1.6vw, 17px); line-height: 1.6; }
+  .lede { margin: 0 0 24px; max-width: 820px; color: #E6E0E9; font-size: clamp(15px, 1.6vw, 17px); line-height: 1.6; }
   .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
   .pill {
     display: inline-flex; align-items: center; height: 30px; padding: 0 11px;
@@ -80,11 +80,11 @@
     transition: border-color .15s ease, background .15s ease, color .15s ease, transform .12s ease;
   }
   .btn svg { width: 15px; height: 15px; flex: none; }
-  .btn:hover { border-color: var(--ink); background: rgba(242, 237, 224, 0.06); }
+  .btn:hover { border-color: var(--ink); background: rgba(230, 224, 233, 0.06); }
   .btn:active { transform: translateY(1px); }
   .btn:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
-  .btn.primary { background: var(--brass); border-color: var(--brass); color: #131f1a; }
-  .btn.primary:hover { background: #e5b455; border-color: #e5b455; }
+  .btn.primary { background: var(--brass); border-color: var(--brass); color: #1D1B20; }
+  .btn.primary:hover { background: #D0BCFF; border-color: #D0BCFF; }
   .btn.small { height: 32px; padding: 0 10px; font-size: 12px; gap: 6px; }
   .btn.small svg { width: 13px; height: 13px; }
   .btn.replaying svg { animation: spin .55s linear; }
@@ -109,7 +109,7 @@
   }
   .filelist-grid a {
     display: flex; flex-direction: column; gap: 2px; padding: 11px 14px;
-    background: #0f1a16; text-decoration: none; transition: background .13s ease;
+    background: #0F0D13; text-decoration: none; transition: background .13s ease;
   }
   .filelist-grid a:hover { background: var(--raised-2); }
   .fl-name { font-family: var(--mono); font-size: 12px; color: var(--ink); }
@@ -125,7 +125,7 @@
   .card.wide { grid-column: span 2; }
   .stage {
     position: relative; aspect-ratio: 1 / 1; width: 100%;
-    background: var(--stage, #0b1511);
+    background: var(--stage, #211F26);
     display: grid; place-items: center; padding: 24px;
     border-bottom: 1px solid var(--rule);
   }
@@ -155,7 +155,7 @@
     border: 1px solid var(--rule); border-radius: 4px; color: var(--moss);
     font-family: var(--mono); font-size: 10.5px;
   }
-  .tag:first-child { color: var(--brass); border-color: rgba(217, 164, 65, 0.32); background: var(--brass-soft); }
+  .tag:first-child { color: var(--brass); border-color: rgba(208, 188, 255, 0.32); background: var(--brass-soft); }
   .card p { margin: 0; color: var(--moss); font-size: 13.5px; line-height: 1.55; flex: 1; }
   .actions { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 4px; }
   footer {
@@ -247,7 +247,7 @@
 <main class="wrap" id="grid">
   <section class="grid" aria-label="Animated SVG variants">
       <article class="card" data-file="stroke-in-left.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="stroke-in-left.svg" alt="Animated ppipac logo — Stroke in, left to right" loading="lazy" decoding="async">
           <span class="file-badge">stroke-in-left.svg</span>
         </div>
@@ -274,7 +274,7 @@
         </div>
       </article>
       <article class="card" data-file="fly-in-line-curl.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="fly-in-line-curl.svg" alt="Animated ppipac logo — Fly-in line curl" loading="lazy" decoding="async">
           <span class="file-badge">fly-in-line-curl.svg</span>
         </div>
@@ -301,7 +301,7 @@
         </div>
       </article>
       <article class="card" data-file="corners-to-logo.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="corners-to-logo.svg" alt="Animated ppipac logo — Corners to logo" loading="lazy" decoding="async">
           <span class="file-badge">corners-to-logo.svg</span>
         </div>
@@ -328,7 +328,7 @@
         </div>
       </article>
       <article class="card" data-file="wire-trace.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="wire-trace.svg" alt="Animated ppipac logo — Wire trace" loading="lazy" decoding="async">
           <span class="file-badge">wire-trace.svg</span>
         </div>
@@ -355,7 +355,7 @@
         </div>
       </article>
       <article class="card" data-file="unfold.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="unfold.svg" alt="Animated ppipac logo — Unfold" loading="lazy" decoding="async">
           <span class="file-badge">unfold.svg</span>
         </div>
@@ -382,7 +382,7 @@
         </div>
       </article>
       <article class="card" data-file="glow-snap.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="glow-snap.svg" alt="Animated ppipac logo — Glow snap" loading="lazy" decoding="async">
           <span class="file-badge">glow-snap.svg</span>
         </div>
@@ -409,7 +409,7 @@
         </div>
       </article>
       <article class="card" data-file="draw-bounce.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="draw-bounce.svg" alt="Animated ppipac logo — Draw &amp; bounce" loading="lazy" decoding="async">
           <span class="file-badge">draw-bounce.svg</span>
         </div>
@@ -436,7 +436,7 @@
         </div>
       </article>
       <article class="card" data-file="skeleton-assemble.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="skeleton-assemble.svg" alt="Animated ppipac logo — Skeleton assemble" loading="lazy" decoding="async">
           <span class="file-badge">skeleton-assemble.svg</span>
         </div>
@@ -463,7 +463,7 @@
         </div>
       </article>
       <article class="card" data-file="orbit.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="orbit.svg" alt="Animated ppipac logo — Orbit" loading="lazy" decoding="async">
           <span class="file-badge">orbit.svg</span>
         </div>
@@ -490,7 +490,7 @@
         </div>
       </article>
       <article class="card" data-file="type-bridge.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="type-bridge.svg" alt="Animated ppipac logo — Type bridge" loading="lazy" decoding="async">
           <span class="file-badge">type-bridge.svg</span>
         </div>
@@ -517,7 +517,7 @@
         </div>
       </article>
       <article class="card" data-file="morph-square.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="morph-square.svg" alt="Animated ppipac logo — Morph square" loading="lazy" decoding="async">
           <span class="file-badge">morph-square.svg</span>
         </div>
@@ -544,7 +544,7 @@
         </div>
       </article>
       <article class="card" data-file="pulse-idle.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="pulse-idle.svg" alt="Animated ppipac logo — Pulse idle" loading="lazy" decoding="async">
           <span class="file-badge">pulse-idle.svg</span>
         </div>
@@ -571,7 +571,7 @@
         </div>
       </article>
       <article class="card" data-file="sweep.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="sweep.svg" alt="Animated ppipac logo — Sweep" loading="lazy" decoding="async">
           <span class="file-badge">sweep.svg</span>
         </div>
@@ -598,7 +598,7 @@
         </div>
       </article>
       <article class="card" data-file="light-tile.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="light-tile.svg" alt="Animated ppipac logo — Light tile" loading="lazy" decoding="async">
           <span class="file-badge">light-tile.svg</span>
         </div>
@@ -625,7 +625,7 @@
         </div>
       </article>
       <article class="card" data-file="mono-line.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="mono-line.svg" alt="Animated ppipac logo — Mono line — cream" loading="lazy" decoding="async">
           <span class="file-badge">mono-line.svg</span>
         </div>
@@ -652,7 +652,7 @@
         </div>
       </article>
       <article class="card" data-file="mono-line-ink.svg">
-        <div class="stage" style="--stage:#F2EDE0">
+        <div class="stage" style="--stage:#E6E0E9">
           <img class="preview" src="mono-line-ink.svg" alt="Animated ppipac logo — Mono line — ink" loading="lazy" decoding="async">
           <span class="file-badge">mono-line-ink.svg</span>
         </div>
@@ -679,7 +679,7 @@
         </div>
       </article>
       <article class="card" data-file="transparent-mark.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="transparent-mark.svg" alt="Animated ppipac logo — Transparent mark" loading="lazy" decoding="async">
           <span class="file-badge">transparent-mark.svg</span>
         </div>
@@ -706,7 +706,7 @@
         </div>
       </article>
       <article class="card" data-file="mono-trace-loop.svg">
-        <div class="stage" style="--stage:#0b1511">
+        <div class="stage" style="--stage:#211F26">
           <img class="preview" src="mono-trace-loop.svg" alt="Animated ppipac logo — Mono trace loop" loading="lazy" decoding="async">
           <span class="file-badge">mono-trace-loop.svg</span>
         </div>
@@ -733,7 +733,7 @@
         </div>
       </article>
       <article class="card wide" data-file="lockup-reveal.svg">
-        <div class="stage" style="--stage:#F2EDE0">
+        <div class="stage" style="--stage:#E6E0E9">
           <img class="preview" src="lockup-reveal.svg" alt="Animated ppipac logo — Lockup reveal" loading="lazy" decoding="async">
           <span class="file-badge">lockup-reveal.svg</span>
         </div>
@@ -764,7 +764,7 @@
     <p>All files live in <code>/brand/logo/animate/</code> next to their static masters. Drop any SVG into <code>&lt;img src="…svg"&gt;</code> or <code>&lt;object&gt;</code> — it plays on load. Reload with a cache-busting query string to replay; no scripts inside the SVGs. Lockup preview is framed on cream because its wordmark is racing green.</p>
     <div class="foot-meta">
       <span>ppipac brand · paperclip spectacles</span>
-      <span>Brass <code>#D9A441</code> · cream <code>#F2EDE0</code> · racing green <code>#131F1A</code></span>
+      <span>Brass <code>#D0BCFF</code> · cream <code>#E6E0E9</code> · racing green <code>#1D1B20</code></span>
     </div>
   </footer>
 </main>

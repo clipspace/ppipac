@@ -357,8 +357,9 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
         aria-modal="true"
         aria-label="Search messages and conversations"
         className={`m3-search-view flex w-full max-w-[42rem] flex-col overflow-hidden rounded-xl border border-outline-variant bg-surface-container-high shadow-[var(--md-sys-elevation-level3)] ${
-          leaving ? "m3-leaving" : ""
+          leaving ? "m3-leaving pointer-events-none" : ""
         }`}
+        aria-hidden={leaving || undefined}
       >
         <div className="flex items-center gap-3 border-b border-outline-variant px-4 py-2">
           <SearchIcon className="h-5 w-5 shrink-0 text-on-surface-variant" />
@@ -380,7 +381,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
             onKeyDown={onKeyDown}
             placeholder="Search messages or jump to a conversation"
             aria-label="Search messages or conversations"
-            className="min-h-12 w-full border-0 bg-transparent text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:outline-none"
+            className="min-h-12 w-full border-0 bg-transparent text-body-large text-on-surface placeholder:text-on-surface-variant focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
           />
           {loading ? (
             <span className="shrink-0 text-label-small text-on-surface-variant">Searching…</span>

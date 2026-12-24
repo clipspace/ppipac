@@ -97,108 +97,108 @@
   --radius-pill: var(--md-sys-shape-corner-full);
 
   /* Exact M3 type scale utilities: text-display-large, text-title-medium, … */
-  --text-display-large: 3.5625rem;
-  --text-display-large--line-height: 4rem;
-  --text-display-large--letter-spacing: -0.015625rem;
-  --text-display-large--font-weight: 400;
-  --text-display-medium: 2.8125rem;
-  --text-display-medium--line-height: 3.25rem;
-  --text-display-medium--letter-spacing: 0rem;
-  --text-display-medium--font-weight: 400;
-  --text-display-small: 2.25rem;
-  --text-display-small--line-height: 2.75rem;
-  --text-display-small--letter-spacing: 0rem;
-  --text-display-small--font-weight: 400;
-  --text-headline-large: 2rem;
-  --text-headline-large--line-height: 2.5rem;
-  --text-headline-large--letter-spacing: 0rem;
-  --text-headline-large--font-weight: 400;
-  --text-headline-medium: 1.75rem;
-  --text-headline-medium--line-height: 2.25rem;
-  --text-headline-medium--letter-spacing: 0rem;
-  --text-headline-medium--font-weight: 400;
-  --text-headline-small: 1.5rem;
-  --text-headline-small--line-height: 2rem;
-  --text-headline-small--letter-spacing: 0rem;
-  --text-headline-small--font-weight: 400;
-  --text-title-large: 1.375rem;
-  --text-title-large--line-height: 1.75rem;
-  --text-title-large--letter-spacing: 0rem;
-  --text-title-large--font-weight: 400;
-  --text-title-medium: 1rem;
-  --text-title-medium--line-height: 1.5rem;
-  --text-title-medium--letter-spacing: 0.009375rem;
-  --text-title-medium--font-weight: 500;
-  --text-title-small: 0.875rem;
-  --text-title-small--line-height: 1.25rem;
-  --text-title-small--letter-spacing: 0.00625rem;
-  --text-title-small--font-weight: 500;
-  --text-body-large: 1rem;
-  --text-body-large--line-height: 1.5rem;
-  --text-body-large--letter-spacing: 0.03125rem;
-  --text-body-large--font-weight: 400;
-  --text-body-medium: 0.875rem;
-  --text-body-medium--line-height: 1.25rem;
-  --text-body-medium--letter-spacing: 0.015625rem;
-  --text-body-medium--font-weight: 400;
-  --text-body-small: 0.75rem;
-  --text-body-small--line-height: 1rem;
-  --text-body-small--letter-spacing: 0.025rem;
-  --text-body-small--font-weight: 400;
-  --text-label-large: 0.875rem;
-  --text-label-large--line-height: 1.25rem;
-  --text-label-large--letter-spacing: 0.00625rem;
-  --text-label-large--font-weight: 500;
-  --text-label-medium: 0.75rem;
-  --text-label-medium--line-height: 1rem;
-  --text-label-medium--letter-spacing: 0.03125rem;
-  --text-label-medium--font-weight: 500;
-  --text-label-small: 0.6875rem;
-  --text-label-small--line-height: 1rem;
-  --text-label-small--letter-spacing: 0.03125rem;
-  --text-label-small--font-weight: 500;
+  --text-display-large: var(--md-sys-typescale-display-large-size);
+  --text-display-large--line-height: var(--md-sys-typescale-display-large-line-height);
+  --text-display-large--letter-spacing: var(--md-sys-typescale-display-large-tracking);
+  --text-display-large--font-weight: var(--md-sys-typescale-display-large-weight);
+  --text-display-medium: var(--md-sys-typescale-display-medium-size);
+  --text-display-medium--line-height: var(--md-sys-typescale-display-medium-line-height);
+  --text-display-medium--letter-spacing: var(--md-sys-typescale-display-medium-tracking);
+  --text-display-medium--font-weight: var(--md-sys-typescale-display-medium-weight);
+  --text-display-small: var(--md-sys-typescale-display-small-size);
+  --text-display-small--line-height: var(--md-sys-typescale-display-small-line-height);
+  --text-display-small--letter-spacing: var(--md-sys-typescale-display-small-tracking);
+  --text-display-small--font-weight: var(--md-sys-typescale-display-small-weight);
+  --text-headline-large: var(--md-sys-typescale-headline-large-size);
+  --text-headline-large--line-height: var(--md-sys-typescale-headline-large-line-height);
+  --text-headline-large--letter-spacing: var(--md-sys-typescale-headline-large-tracking);
+  --text-headline-large--font-weight: var(--md-sys-typescale-headline-large-weight);
+  --text-headline-medium: var(--md-sys-typescale-headline-medium-size);
+  --text-headline-medium--line-height: var(--md-sys-typescale-headline-medium-line-height);
+  --text-headline-medium--letter-spacing: var(--md-sys-typescale-headline-medium-tracking);
+  --text-headline-medium--font-weight: var(--md-sys-typescale-headline-medium-weight);
+  --text-headline-small: var(--md-sys-typescale-headline-small-size);
+  --text-headline-small--line-height: var(--md-sys-typescale-headline-small-line-height);
+  --text-headline-small--letter-spacing: var(--md-sys-typescale-headline-small-tracking);
+  --text-headline-small--font-weight: var(--md-sys-typescale-headline-small-weight);
+  --text-title-large: var(--md-sys-typescale-title-large-size);
+  --text-title-large--line-height: var(--md-sys-typescale-title-large-line-height);
+  --text-title-large--letter-spacing: var(--md-sys-typescale-title-large-tracking);
+  --text-title-large--font-weight: var(--md-sys-typescale-title-large-weight);
+  --text-title-medium: var(--md-sys-typescale-title-medium-size);
+  --text-title-medium--line-height: var(--md-sys-typescale-title-medium-line-height);
+  --text-title-medium--letter-spacing: var(--md-sys-typescale-title-medium-tracking);
+  --text-title-medium--font-weight: var(--md-sys-typescale-title-medium-weight);
+  --text-title-small: var(--md-sys-typescale-title-small-size);
+  --text-title-small--line-height: var(--md-sys-typescale-title-small-line-height);
+  --text-title-small--letter-spacing: var(--md-sys-typescale-title-small-tracking);
+  --text-title-small--font-weight: var(--md-sys-typescale-title-small-weight);
+  --text-body-large: var(--md-sys-typescale-body-large-size);
+  --text-body-large--line-height: var(--md-sys-typescale-body-large-line-height);
+  --text-body-large--letter-spacing: var(--md-sys-typescale-body-large-tracking);
+  --text-body-large--font-weight: var(--md-sys-typescale-body-large-weight);
+  --text-body-medium: var(--md-sys-typescale-body-medium-size);
+  --text-body-medium--line-height: var(--md-sys-typescale-body-medium-line-height);
+  --text-body-medium--letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+  --text-body-medium--font-weight: var(--md-sys-typescale-body-medium-weight);
+  --text-body-small: var(--md-sys-typescale-body-small-size);
+  --text-body-small--line-height: var(--md-sys-typescale-body-small-line-height);
+  --text-body-small--letter-spacing: var(--md-sys-typescale-body-small-tracking);
+  --text-body-small--font-weight: var(--md-sys-typescale-body-small-weight);
+  --text-label-large: var(--md-sys-typescale-label-large-size);
+  --text-label-large--line-height: var(--md-sys-typescale-label-large-line-height);
+  --text-label-large--letter-spacing: var(--md-sys-typescale-label-large-tracking);
+  --text-label-large--font-weight: var(--md-sys-typescale-label-large-weight);
+  --text-label-medium: var(--md-sys-typescale-label-medium-size);
+  --text-label-medium--line-height: var(--md-sys-typescale-label-medium-line-height);
+  --text-label-medium--letter-spacing: var(--md-sys-typescale-label-medium-tracking);
+  --text-label-medium--font-weight: var(--md-sys-typescale-label-medium-weight);
+  --text-label-small: var(--md-sys-typescale-label-small-size);
+  --text-label-small--line-height: var(--md-sys-typescale-label-small-line-height);
+  --text-label-small--letter-spacing: var(--md-sys-typescale-label-small-tracking);
+  --text-label-small--font-weight: var(--md-sys-typescale-label-small-weight);
 
   /* Legacy size aliases remapped onto the M3 scale. */
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: 1rem;
-  --text-2xs--letter-spacing: 0.03125rem;
-  --text-2xs--font-weight: 500;
-  --text-xs: 0.75rem;
-  --text-xs--line-height: 1rem;
-  --text-xs--letter-spacing: 0.025rem;
-  --text-xs--font-weight: 400;
-  --text-sm: 0.875rem;
-  --text-sm--line-height: 1.25rem;
-  --text-sm--letter-spacing: 0.015625rem;
-  --text-sm--font-weight: 400;
-  --text-base: 1rem;
-  --text-base--line-height: 1.5rem;
-  --text-base--letter-spacing: 0.03125rem;
-  --text-base--font-weight: 400;
-  --text-md: 1rem;
-  --text-md--line-height: 1.5rem;
-  --text-md--letter-spacing: 0.03125rem;
-  --text-md--font-weight: 400;
-  --text-lg: 1.375rem;
-  --text-lg--line-height: 1.75rem;
-  --text-lg--letter-spacing: 0rem;
-  --text-lg--font-weight: 400;
-  --text-xl: 1.375rem;
-  --text-xl--line-height: 1.75rem;
-  --text-xl--letter-spacing: 0rem;
-  --text-xl--font-weight: 400;
-  --text-2xl: 1.75rem;
-  --text-2xl--line-height: 2.25rem;
-  --text-2xl--letter-spacing: 0rem;
-  --text-2xl--font-weight: 400;
-  --text-3xl: 2rem;
-  --text-3xl--line-height: 2.5rem;
-  --text-3xl--letter-spacing: 0rem;
-  --text-3xl--font-weight: 400;
-  --text-4xl: 2.25rem;
-  --text-4xl--line-height: 2.75rem;
-  --text-4xl--letter-spacing: 0rem;
-  --text-4xl--font-weight: 400;
+  --text-2xs: var(--md-sys-typescale-label-small-size);
+  --text-2xs--line-height: var(--md-sys-typescale-label-small-line-height);
+  --text-2xs--letter-spacing: var(--md-sys-typescale-label-small-tracking);
+  --text-2xs--font-weight: var(--md-sys-typescale-label-small-weight);
+  --text-xs: var(--md-sys-typescale-body-small-size);
+  --text-xs--line-height: var(--md-sys-typescale-body-small-line-height);
+  --text-xs--letter-spacing: var(--md-sys-typescale-body-small-tracking);
+  --text-xs--font-weight: var(--md-sys-typescale-body-small-weight);
+  --text-sm: var(--md-sys-typescale-body-medium-size);
+  --text-sm--line-height: var(--md-sys-typescale-body-medium-line-height);
+  --text-sm--letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+  --text-sm--font-weight: var(--md-sys-typescale-body-medium-weight);
+  --text-base: var(--md-sys-typescale-body-large-size);
+  --text-base--line-height: var(--md-sys-typescale-body-large-line-height);
+  --text-base--letter-spacing: var(--md-sys-typescale-body-large-tracking);
+  --text-base--font-weight: var(--md-sys-typescale-body-large-weight);
+  --text-md: var(--md-sys-typescale-body-large-size);
+  --text-md--line-height: var(--md-sys-typescale-body-large-line-height);
+  --text-md--letter-spacing: var(--md-sys-typescale-body-large-tracking);
+  --text-md--font-weight: var(--md-sys-typescale-body-large-weight);
+  --text-lg: var(--md-sys-typescale-title-large-size);
+  --text-lg--line-height: var(--md-sys-typescale-title-large-line-height);
+  --text-lg--letter-spacing: var(--md-sys-typescale-title-large-tracking);
+  --text-lg--font-weight: var(--md-sys-typescale-title-large-weight);
+  --text-xl: var(--md-sys-typescale-title-large-size);
+  --text-xl--line-height: var(--md-sys-typescale-title-large-line-height);
+  --text-xl--letter-spacing: var(--md-sys-typescale-title-large-tracking);
+  --text-xl--font-weight: var(--md-sys-typescale-title-large-weight);
+  --text-2xl: var(--md-sys-typescale-headline-medium-size);
+  --text-2xl--line-height: var(--md-sys-typescale-headline-medium-line-height);
+  --text-2xl--letter-spacing: var(--md-sys-typescale-headline-medium-tracking);
+  --text-2xl--font-weight: var(--md-sys-typescale-headline-medium-weight);
+  --text-3xl: var(--md-sys-typescale-headline-large-size);
+  --text-3xl--line-height: var(--md-sys-typescale-headline-large-line-height);
+  --text-3xl--letter-spacing: var(--md-sys-typescale-headline-large-tracking);
+  --text-3xl--font-weight: var(--md-sys-typescale-headline-large-weight);
+  --text-4xl: var(--md-sys-typescale-display-small-size);
+  --text-4xl--line-height: var(--md-sys-typescale-display-small-line-height);
+  --text-4xl--letter-spacing: var(--md-sys-typescale-display-small-tracking);
+  --text-4xl--font-weight: var(--md-sys-typescale-display-small-weight);
 
   --default-transition-duration: var(--md-sys-motion-duration-short3);
   --default-transition-timing-function: var(--md-sys-motion-easing-standard);
@@ -389,7 +389,7 @@
   /* Fade-through page enter: 300ms total, incoming 92% -> 100%. */
   .m3-page {
     animation: m3-fade-through var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) both;
+      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
   }
 
   @keyframes m3-fade-through {
@@ -410,7 +410,7 @@
   /* Shared-axis enter for hierarchical panels/pages. */
   .m3-shared-axis-y {
     animation: m3-shared-axis-y var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) both;
+      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
   }
 
   @keyframes m3-shared-axis-y {
@@ -428,7 +428,7 @@
   .m3-dialog-scrim {
     background: color-mix(in srgb, var(--md-sys-color-scrim) 32%, transparent);
     animation: m3-scrim-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-standard) both;
+      var(--md-sys-motion-easing-standard) backwards;
   }
 
   .m3-dialog-scrim.m3-leaving {
@@ -442,7 +442,7 @@
     color: var(--md-sys-color-on-surface);
     box-shadow: var(--md-sys-elevation-level3);
     animation: m3-dialog-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) both;
+      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
   }
 
   .m3-dialog-panel.m3-leaving {
@@ -490,6 +490,51 @@
     }
   }
 
+  /* Bottom sheet variant of the dialog on narrow screens. */
+  @media (max-width: 639px) {
+    .m3-bottom-sheet-scrim {
+      place-items: end stretch;
+      padding: 0;
+    }
+
+    .m3-bottom-sheet {
+      margin: 0;
+      width: 100%;
+      max-width: none;
+      max-height: 85dvh;
+      border-radius: var(--md-sys-shape-corner-extra-large-top);
+      animation: m3-sheet-up var(--md-sys-motion-duration-medium3)
+        var(--md-sys-motion-easing-emphasized-decelerate) backwards;
+    }
+
+    .m3-bottom-sheet.m3-leaving {
+      animation: m3-sheet-up-out var(--md-sys-motion-duration-medium1)
+        var(--md-sys-motion-easing-emphasized-accelerate) both;
+    }
+  }
+
+  @keyframes m3-sheet-up {
+    from {
+      opacity: 0;
+      transform: translateY(100%);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes m3-sheet-up-out {
+    from {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(100%);
+    }
+  }
+
   /* Menus / pickers: scale 0.9 -> 1 + fade, anchored at the trigger. */
   .m3-menu {
     border-radius: var(--md-sys-shape-corner-extra-small);
@@ -498,7 +543,11 @@
     box-shadow: var(--md-sys-elevation-level2);
     transform-origin: var(--m3-menu-origin, top right);
     animation: m3-menu-in var(--md-sys-motion-duration-short4)
-      var(--md-sys-motion-easing-emphasized-decelerate) both;
+      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
+  }
+
+  .m3-menu button {
+    border-radius: var(--md-sys-shape-corner-extra-small);
   }
 
   .m3-menu.m3-leaving {
@@ -531,7 +580,7 @@
   /* Search bar -> search view / command palette. */
   .m3-search-view {
     animation: m3-search-view-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized) both;
+      var(--md-sys-motion-easing-emphasized) backwards;
   }
 
   @keyframes m3-search-view-in {
@@ -545,10 +594,26 @@
     }
   }
 
+  .m3-search-view.m3-leaving {
+    animation: m3-search-view-out var(--md-sys-motion-duration-short4)
+      var(--md-sys-motion-easing-emphasized-accelerate) both;
+  }
+
+  @keyframes m3-search-view-out {
+    from {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(-0.75rem) scale(0.96);
+    }
+  }
+
   /* Side sheets / drawers: slide in from the edge. */
   .m3-sheet-right {
     animation: m3-sheet-right var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-emphasized-decelerate) both;
+      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
     box-shadow: var(--md-sys-elevation-level1);
   }
 
@@ -586,7 +651,7 @@
     color: var(--md-sys-color-inverse-on-surface);
     box-shadow: var(--md-sys-elevation-level3);
     animation: m3-snackbar-in var(--md-sys-motion-duration-medium1)
-      var(--md-sys-motion-easing-emphasized-decelerate) both;
+      var(--md-sys-motion-easing-emphasized-decelerate) backwards;
   }
 
   .m3-snackbar.m3-leaving {
@@ -619,7 +684,7 @@
   /* List item appear: 300ms standardDecelerate, stagger 25ms first 8 items. */
   .m3-list-item {
     animation: m3-list-item-in var(--md-sys-motion-duration-medium2)
-      var(--md-sys-motion-easing-standard-decelerate) both;
+      var(--md-sys-motion-easing-standard-decelerate) backwards;
     animation-delay: calc(
       var(--m3-list-index, 0) * var(--md-sys-motion-duration-short1) / 2
     );
@@ -637,7 +702,7 @@
   }
 
   .m3-reaction-pop {
-    animation: m3-reaction-pop var(--md-sys-motion-duration-medium2)
+    animation: m3-reaction-pop var(--md-sys-motion-duration-short3)
       var(--md-sys-motion-easing-emphasized);
   }
 
@@ -884,12 +949,13 @@
 
 .msg-group .msg-quote {
   border-left: 2px solid currentColor;
-  color: color-mix(in srgb, currentColor 80%, transparent);
+  color: inherit;
 }
 
 .msg-group .reaction-chip {
-  border-color: color-mix(in srgb, currentColor 34%, transparent);
-  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
   border-radius: var(--md-sys-shape-corner-full);
 }
 
@@ -923,6 +989,7 @@ html[data-m3-scheme="dark"] .msg-group-out {
   .m3-shared-axis-y,
   .m3-dialog-scrim,
   .m3-dialog-panel,
+  .m3-bottom-sheet,
   .m3-menu,
   .m3-search-view,
   .m3-sheet-right,
@@ -985,6 +1052,6 @@ html[data-m3-scheme="dark"] .msg-group-out {
 
   input:not([type="checkbox"]):not([type="radio"]),
   select {
-    min-height: 2.75rem;
+    min-height: 3rem;
   }
 }

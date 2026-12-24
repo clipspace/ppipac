@@ -655,7 +655,7 @@ export function Composer({
         ) : null}
 
         {file ? (
-          <div className="mb-2 border border-outline-variant bg-surface-container-high px-3 py-2">
+          <div className="mb-2 rounded-md border border-outline-variant bg-surface-container-high px-3 py-2">
             <div className="flex items-center gap-2">
               <FileIcon className="h-4 w-4 shrink-0 text-on-surface-variant" />
               <div className="min-w-0 flex-1">
@@ -711,7 +711,10 @@ export function Composer({
             aria-label={t("composer.mentions")}
             className="relative"
           >
-            <div className="m3-menu absolute bottom-1 left-0 z-20 max-h-52 w-full overflow-y-auto py-2">
+            <div
+              className="m3-menu absolute bottom-1 left-0 z-20 max-h-52 w-full overflow-y-auto py-2"
+              style={{ "--m3-menu-origin": "bottom left" } as React.CSSProperties}
+            >
               {mentionSuggestions.map((participant) => (
                 <button
                   key={participant.id}

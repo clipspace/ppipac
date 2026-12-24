@@ -84,13 +84,22 @@ export default function RootLayout({
       data-m3-scheme="light"
       suppressHydrationWarning
     >
-      <body className="min-h-dvh bg-surface font-sans text-on-surface antialiased">
+      <head>
         {/* Pre-paint scheme boot: reads only ppipac.m3.scheme, deletes legacy
             appearance keys, sets data-m3-scheme before the first paint. */}
         <script
           id="m3-scheme-boot"
           dangerouslySetInnerHTML={{ __html: schemeBootScript() }}
         />
+        <link
+          rel="preload"
+          href="/fonts/roboto/roboto-latin.woff2"
+          as="font"
+          type="font/woff2"
+          crossOrigin="anonymous"
+        />
+      </head>
+      <body className="min-h-dvh bg-surface font-sans text-on-surface antialiased">
         <a className="skip-link" href="#main">
           Skip to content
         </a>

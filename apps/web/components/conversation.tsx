@@ -388,7 +388,7 @@ export function Conversation({
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search loaded messages"
               aria-label="Search loaded messages"
-              className="min-h-9 w-full border-0 bg-transparent text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:outline-none"
+              className="min-h-12 w-full rounded-xs border-0 bg-transparent text-body-medium text-on-surface placeholder:text-on-surface-variant focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
             />
             <span className="shrink-0 text-label-small text-on-surface-variant">
               {normalizedQuery
@@ -401,7 +401,7 @@ export function Conversation({
                 setQuery("");
                 setSearchOpen(false);
               }}
-              className="min-h-9 shrink-0 rounded-full px-2 text-label-small text-on-surface-variant hover:bg-surface hover:text-on-surface"
+              className="min-h-10 shrink-0 rounded-full px-3 text-label-large text-primary max-md:min-h-12"
             >
               Close
             </button>

@@ -263,10 +263,12 @@ describe("M3 typography, shape, state and motion tokens", () => {
     expect(M3_SHAPE).toEqual({
       none: "0px",
       extraSmall: "4px",
+      extraSmallTop: "4px 4px 0 0",
       small: "8px",
       medium: "12px",
       large: "16px",
       extraLarge: "28px",
+      extraLargeTop: "28px 28px 0 0",
       full: "9999px",
     });
   });
@@ -345,6 +347,8 @@ describe("m3-tokens.css mirrors the token module", () => {
     expect(css).toContain("--md-sys-typescale-display-large-size: 3.5625rem;");
     expect(css).toContain("--md-sys-typescale-body-medium-line-height: 1.25rem;");
     expect(css).toContain("--md-sys-shape-corner-extra-large: 28px;");
+    expect(css).toContain("--md-sys-shape-corner-extra-small-top: 4px 4px 0 0;");
+    expect(css).toContain("--md-sys-shape-corner-extra-large-top: 28px 28px 0 0;");
     expect(css).toContain("--md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);");
     expect(css).toContain("--md-sys-motion-duration-medium2: 300ms;");
     expect(css).toContain("--md-sys-motion-duration-extra-long4: 1000ms;");
@@ -352,6 +356,25 @@ describe("m3-tokens.css mirrors the token module", () => {
     expect(css).toContain("--md-sys-state-pressed-opacity: 0.1;");
     expect(css).toContain("--md-sys-state-disabled-content-opacity: 0.38;");
     expect(css).toContain("--md-sys-elevation-level3:");
+    for (const weight of [400, 500, 700]) {
+      expect(css).toContain(`font-weight: ${weight};`);
+    }
+    expect(css).toContain('font-family: "Roboto";');
+    expect(css).toContain('src: url("/fonts/roboto/roboto-latin.woff2")');
+  });
+
+  it("maps Tailwind type utilities onto the token CSS variables", () => {
+    const globals = fs.readFileSync(
+      path.join(__dirname, "..", "app", "globals.css"),
+      "utf8",
+    );
+    expect(globals).toContain(
+      "--text-body-large: var(--md-sys-typescale-body-large-size);",
+    );
+    expect(globals).toContain(
+      "--text-label-small--line-height: var(--md-sys-typescale-label-small-line-height);",
+    );
+    expect(globals).toContain("--md-sys-typescale-display-large-size");
   });
 });
 
@@ -397,6 +420,13 @@ describe("scheme preference persistence and migration", () => {
     storage.setItem(SCHEME_STORAGE_KEY, "nonsense");
     expect(readSchemePreference(storage)).toBe("system");
     expect(storage.getItem(SCHEME_STORAGE_KEY)).toBeNull();
+  });
+
+  it("normalizes a padded stored value", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(SCHEME_STORAGE_KEY, "  Light ");
+    expect(readSchemePreference(storage)).toBe("light");
+    expect(storage.getItem(SCHEME_STORAGE_KEY)).toBe("light");
   });
 
   it("drops every legacy appearance key instead of migrating old values", () => {

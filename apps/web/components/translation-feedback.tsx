@@ -102,7 +102,7 @@ export function TranslationFeedback({
               onChange={(event) =>
                 setKey(event.target.value as TranslationKey)
               }
-              className="block min-h-14 w-full rounded-xs border border-outline bg-surface px-4 py-3.5 text-body-large text-on-surface focus-visible:border-primary focus-visible:outline-none"
+              className="block min-h-14 w-full rounded-xs border border-outline bg-surface px-4 py-3.5 text-body-large text-on-surface focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
             >
               {TRANSLATION_KEYS.map((entry) => (
                 <option key={entry} value={entry}>

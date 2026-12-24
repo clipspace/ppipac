@@ -121,7 +121,7 @@ export function ScheduleMenu({
               setCustom(event.target.value);
               setError(null);
             }}
-            className="min-w-0 flex-1 rounded-xs border border-outline bg-surface px-2 py-2 text-body-small text-on-surface focus-visible:border-primary focus-visible:outline-none"
+            className="min-w-0 flex-1 rounded-xs border border-outline bg-surface px-2 py-2 text-body-small text-on-surface focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset focus-visible:outline-none"
           />
           <Button
             type="button"
