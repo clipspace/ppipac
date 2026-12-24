@@ -1496,6 +1496,12 @@ pub struct BridgeAccount {
     /// rotated Instagram session updates); 0 for sources without versioning.
     #[serde(default)]
     pub credentials_version: u64,
+    /// True only when the user explicitly stopped/disconnected this account.
+    /// Crash, bridge restart, vault lock and bridge-reported disconnects leave
+    /// it false so resume starts the stored session again. Not part of the
+    /// public account payload.
+    #[serde(skip)]
+    pub user_disconnected: bool,
     pub capabilities: Capabilities,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

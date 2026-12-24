@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::Result;
 use serde_json::json;
@@ -49,6 +50,13 @@ pub struct AppState {
     /// Per-account locks covering credentials read-modify-write (login persist
     /// vs. rotated-session update), so version CAS cannot race itself.
     pub account_credentials_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Per-account single-flight gates for lazy session self-heal on send.
+    /// Concurrent sends that hit an inactive bridge session serialize here so
+    /// only one start request reaches the bridge.
+    pub account_session_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Last self-heal start attempt per account and whether it made the
+    /// session ready, so a burst of concurrent sends shares one start result.
+    pub account_session_attempts: Arc<Mutex<HashMap<uuid::Uuid, (Instant, bool)>>>,
     /// Per-user vault backup runtime: upload locks, change watches and cached
     /// Google access tokens (never persisted).
     pub backup: Arc<crate::backup::BackupRuntime>,
@@ -151,6 +159,8 @@ impl AppState {
                 crate::directory::LocalDirectoryCache::new(),
             )),
             account_credentials_locks: Arc::new(Mutex::new(HashMap::new())),
+            account_session_locks: Arc::new(Mutex::new(HashMap::new())),
+            account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
             backup: Arc::new(crate::backup::BackupRuntime::new()),
         };
         state.spawn_unlock_listener();
@@ -188,6 +198,8 @@ impl AppState {
             directory_cache: Arc::clone(&self.directory_cache),
             local_directory_cache: Arc::clone(&self.local_directory_cache),
             account_credentials_locks: Arc::clone(&self.account_credentials_locks),
+            account_session_locks: Arc::clone(&self.account_session_locks),
+            account_session_attempts: Arc::clone(&self.account_session_attempts),
             backup: Arc::clone(&self.backup),
         }
     }
@@ -207,6 +219,42 @@ impl AppState {
             .entry(account_id)
             .or_insert_with(|| Arc::new(AsyncMutex::new(())))
             .clone()
+    }
+
+    /// Single-flight gate for one account's lazy session self-heal. Same
+    /// lifetime rule as [`Self::account_credentials_lock`]: entries are never
+    /// evicted while a caller may hold a clone, bounded by seen accounts.
+    pub async fn account_session_lock(&self, account_id: uuid::Uuid) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.account_session_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry(account_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    /// Recent self-heal result for this account: `Some(true)` means a start
+    /// just succeeded (retry the send), `Some(false)` means a start just
+    /// failed (surface the error without hammering the bridge). `None` means
+    /// expired or never attempted.
+    pub fn account_session_recent_attempt(&self, account_id: uuid::Uuid) -> Option<bool> {
+        let attempts = match self.account_session_attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        attempts.get(&account_id).and_then(|(at, ready)| {
+            (at.elapsed() < std::time::Duration::from_secs(3)).then_some(*ready)
+        })
+    }
+
+    pub fn record_account_session_attempt(&self, account_id: uuid::Uuid, ready: bool) {
+        let mut attempts = match self.account_session_attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        attempts.insert(account_id, (Instant::now(), ready));
     }
 
     /// Drop one user's cached local directory snapshot after creating a chat.

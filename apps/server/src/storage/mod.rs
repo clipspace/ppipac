@@ -622,7 +622,7 @@ const SMS_COMMAND_COLUMNS: &str = "id, device_id, chat_id, message_id, client_id
 const THUMBNAIL_MAX_EDGE: u32 = 512;
 const THUMBNAIL_JPEG_QUALITY: u8 = 78;
 /// Cached downscaled thumbnail widths the API serves (`512` reuses `.thumb`).
-const THUMBNAIL_VARIANT_WIDTHS: [u32; 2] = [128, 256];
+const THUMBNAIL_VARIANT_WIDTHS: [u32; 3] = [128, 256, 1280];
 
 /* ------------------------------------------------------------------------- */
 /* Filesystem helpers                                                        */
@@ -976,8 +976,8 @@ impl UserPaths {
         Some(self.media_dir().join(name))
     }
 
-    /// Path for a cached downscaled thumbnail variant (`w` is validated by the
-    /// API to one of 128/256/512; 512 reuses the base `.thumb` file).
+    /// Path for a cached thumbnail variant (`w` is validated by the API to one
+    /// of 128/256/512/1280; 512 reuses the base `.thumb` file).
     #[must_use]
     pub fn media_thumbnail_variant_file(&self, media_id: &str, width: u32) -> Option<PathBuf> {
         let stem = self.media_file(media_id)?;

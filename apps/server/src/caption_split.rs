@@ -203,6 +203,11 @@ pub(crate) struct CaptionContext<'a> {
     pub chat: &'a Chat,
     pub source: Source,
     pub account: Option<&'a BridgeAccount>,
+    /// Present when the caller has full app state/user handles, enabling lazy
+    /// session self-heal on an inactive account send (rules engine callers
+    /// only hold the bridge services and leave this off).
+    pub state: Option<&'a crate::state::AppState>,
+    pub user: Option<&'a crate::models::User>,
 }
 
 /// Send an already-stored caption row through the bridge. Caption rows carry
@@ -234,7 +239,11 @@ pub(crate) async fn send_caption_message(
             mention_all,
             client_id: caption.client_id.clone(),
         };
-        context.bridge.send_account(account.id, &request).await
+        if let (Some(state), Some(user)) = (context.state, context.user) {
+            crate::api::send_account_with_self_heal(state, user, account, &request).await
+        } else {
+            context.bridge.send_account(account.id, &request).await
+        }
     } else if let Some(remote_id) = context.chat.remote_id.as_deref() {
         let request = SendMessageRequest {
             remote_id: remote_id.to_owned(),

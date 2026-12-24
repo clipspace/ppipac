@@ -860,6 +860,8 @@ impl RuleEngine {
                 chat: &target,
                 source,
                 account: account.as_ref(),
+                state: None,
+                user: None,
             };
             match crate::caption_split::ensure_linked_caption(
                 &context,

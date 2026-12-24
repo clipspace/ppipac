@@ -383,25 +383,25 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             timestamp: now().to_rfc3339(),
         })
     } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
-        state
-            .bridge_for(account.source)
-            .send_account(
-                account.id,
-                &AccountSendRequest {
-                    remote_id: remote_id.to_owned(),
-                    kind: kind.as_str().to_owned(),
-                    text: delivery_text.clone(),
-                    media: media_payload,
-                    poll: None,
-                    view_once: message.view_once,
-                    reply_to: reply_to_remote_id,
-                    thread_id: claim.thread_id.clone(),
-                    mentions: Vec::new(),
-                    mention_all: false,
-                    client_id: message.client_id.clone(),
-                },
-            )
-            .await
+        crate::api::send_account_with_self_heal(
+            state,
+            &user,
+            account,
+            &AccountSendRequest {
+                remote_id: remote_id.to_owned(),
+                kind: kind.as_str().to_owned(),
+                text: delivery_text.clone(),
+                media: media_payload,
+                poll: None,
+                view_once: message.view_once,
+                reply_to: reply_to_remote_id,
+                thread_id: claim.thread_id.clone(),
+                mentions: Vec::new(),
+                mention_all: false,
+                client_id: message.client_id.clone(),
+            },
+        )
+        .await
     } else if let Some(remote_id) = chat.remote_id.as_deref() {
         state
             .bridge_for(source)
@@ -510,6 +510,8 @@ async fn ensure_scheduled_caption(
         chat,
         source,
         account,
+        state: Some(state),
+        user: Some(user),
     };
     let (caption, is_new) =
         crate::caption_split::ensure_linked_caption(&context, media, caption_text, None).await?;
