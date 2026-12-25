@@ -213,6 +213,8 @@ interface MessageRowProps {
   captionRetrying?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
+  /** Long-pressing a reaction chip opens who reacted with that emoji. */
+  onOpenReactions?: (message: BetaMessage, emojiKey: string) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
   onRetry: (message: BetaMessage) => void;
@@ -746,6 +748,8 @@ function ReactionChip({
   messageId,
   emojiKey,
   onPress,
+  onLongPress,
+  peopleLabel,
 }: {
   glyph: string;
   count: number;
@@ -758,6 +762,10 @@ function ReactionChip({
   messageId: string;
   emojiKey: string;
   onPress: (event: GestureResponderEvent) => void;
+  /** Long-press opens the reaction people sheet when the chat wires it. */
+  onLongPress?: () => void;
+  /** Accessibility action label for opening the reaction people sheet. */
+  peopleLabel?: string;
 }) {
   const scale = useSharedValue(pop ? CHIP_POP_SCALE : 1);
   const chipRef = useRef<ComponentRef<typeof View>>(null);
@@ -845,6 +853,13 @@ function ReactionChip({
   const popStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
+  const canOpenPeople = onLongPress !== undefined;
+  /**
+   * RN Pressability cancels onPress when onLongPress fires, but keep a guard
+   * so a long press can never toggle the reaction even on a platform that
+   * delivers both callbacks. `onPressIn` clears it for the next gesture.
+   */
+  const longPressGuard = useRef(false);
   return (
     <Animated.View
       ref={chipRef}
@@ -854,16 +869,47 @@ function ReactionChip({
       style={popStyle}
     >
       <Pressable
-        disabled={!interactive}
-        onPress={onPress}
+        // A chip without reaction toggling still opens the people sheet on
+        // long-press, so only disable it when neither gesture is available.
+        disabled={!interactive && !canOpenPeople}
+        onPressIn={() => {
+          longPressGuard.current = false;
+        }}
+        onPress={(event) => {
+          if (longPressGuard.current || !interactive) return;
+          onPress(event);
+        }}
+        onLongPress={
+          canOpenPeople
+            ? () => {
+                longPressGuard.current = true;
+                onLongPress?.();
+              }
+            : undefined
+        }
+        delayLongPress={350}
         hitSlop={4}
-        accessibilityRole={interactive ? "button" : "text"}
+        accessibilityRole={interactive || canOpenPeople ? "button" : "text"}
         accessibilityLabel={label}
         accessibilityHint={hint}
+        accessibilityActions={
+          canOpenPeople && peopleLabel
+            ? [{ name: "people", label: peopleLabel }]
+            : undefined
+        }
+        onAccessibilityAction={
+          canOpenPeople
+            ? (event) => {
+                if (event.nativeEvent.actionName === "people") {
+                  onLongPress?.();
+                }
+              }
+            : undefined
+        }
         style={({ pressed }) => [
           styles.reaction,
           mine ? styles.reactionMine : null,
-          pressed && interactive ? { opacity: 0.7 } : null,
+          pressed && (interactive || canOpenPeople) ? { opacity: 0.7 } : null,
         ]}
       >
         <AppText style={styles.reactionEmoji}>{glyph}</AppText>
@@ -907,6 +953,7 @@ export const MessageRow = memo(function MessageRow({
   onQuotePress,
   onActions,
   onOpenSeenBy,
+  onOpenReactions,
   onSenderPress,
   onRetry,
   onViewed,
@@ -2337,6 +2384,7 @@ export const MessageRow = memo(function MessageRow({
                 const interactive =
                   supports(capabilities, "reactions") &&
                   Boolean(onToggleReaction);
+                const canOpenPeople = Boolean(onOpenReactions);
                 const reactionLabel =
                   group.names.length > 0
                     ? t("message.reactionLabelFrom", {
@@ -2358,8 +2406,12 @@ export const MessageRow = memo(function MessageRow({
                     label={reactionLabel}
                     hint={
                       interactive
-                        ? t("message.addsOrRemovesReaction")
-                        : undefined
+                        ? canOpenPeople
+                          ? t("reaction.chipHint")
+                          : t("message.addsOrRemovesReaction")
+                        : canOpenPeople
+                          ? t("reaction.longPressHint")
+                          : undefined
                     }
                     pop={!reduced && addedReactionKeys.has(chipKey)}
                     reduced={reduced}
@@ -2369,6 +2421,12 @@ export const MessageRow = memo(function MessageRow({
                       const anchor = pointFromPressEvent(event);
                       applyReaction(group.emoji, !group.mine, anchor);
                     }}
+                    onLongPress={
+                      onOpenReactions
+                        ? () => onOpenReactions(message, chipKey)
+                        : undefined
+                    }
+                    peopleLabel={t("reaction.showPeople")}
                   />
                 );
               })}

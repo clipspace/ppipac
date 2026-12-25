@@ -47,6 +47,7 @@ import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SeenBySheet } from "@/components/seen-by-sheet";
+import { ReactionsSheet } from "@/components/reactions-sheet";
 import { latestSeenByMessageId } from "@/lib/seen-by";
 import { chatAllowsLinkPreviews } from "@/lib/link-preview";
 import { TabSwipe } from "@/components/tab-swipe";
@@ -501,6 +502,12 @@ export default function ConversationScreen() {
   /** The group sender whose profile sheet is open, if any. */
   const [profileSender, setProfileSender] = useState<BetaMessage | null>(null);
   const [seenByMessage, setSeenByMessage] = useState<BetaMessage | null>(null);
+  const [reactionsMessage, setReactionsMessage] = useState<BetaMessage | null>(
+    null,
+  );
+  const [reactionsEmojiKey, setReactionsEmojiKey] = useState<string | null>(
+    null,
+  );
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusyId, setPollBusyId] = useState<string | null>(null);
@@ -1342,6 +1349,18 @@ export default function ConversationScreen() {
     },
     [],
   );
+
+  const openReactions = useCallback(
+    (message: BetaMessage, emojiKey: string) => {
+      setReactionsEmojiKey(emojiKey);
+      setReactionsMessage(message);
+    },
+    [],
+  );
+  const closeReactions = useCallback(() => {
+    setReactionsMessage(null);
+    setReactionsEmojiKey(null);
+  }, []);
 
   /**
    * Tapping a quote: jump when the original is loaded, fetch its context once
@@ -2777,6 +2796,7 @@ export default function ConversationScreen() {
           onReply={setReplyTo}
           onActions={setActionMessage}
           onOpenSeenBy={setSeenByMessage}
+          onOpenReactions={openReactions}
           onSenderPress={setProfileSender}
           onRetry={retry}
           onViewed={markViewed}
@@ -2802,6 +2822,7 @@ export default function ConversationScreen() {
       markViewed,
       mentionNames,
       onQuotePress,
+      openReactions,
       openThread,
       participantNames,
       participantPhoneLabels,
@@ -3307,6 +3328,14 @@ export default function ConversationScreen() {
         message={seenByMessage}
         onClose={() => setSeenByMessage(null)}
         selfIds={selfIds}
+        names={readerLookup.names}
+        phones={readerLookup.phones}
+      />
+      <ReactionsSheet
+        message={reactionsMessage}
+        initialEmojiKey={reactionsEmojiKey}
+        onClose={closeReactions}
+        userId={auth.user?.id ?? null}
         names={readerLookup.names}
         phones={readerLookup.phones}
       />
