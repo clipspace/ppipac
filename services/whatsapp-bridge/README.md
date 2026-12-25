@@ -4,8 +4,8 @@ Internal sidecar that owns the WhatsApp connection. It speaks to the ppipac
 server over loopback HTTP and is never exposed to browsers.
 
 - Runtime: Node.js 20.19, TypeScript strict, Fastify 5
-- WhatsApp client: [`baileys@7.1.1`](https://github.com/WhiskeySockets/Baileys)
-  plus `patches/baileys+7.1.1.patch` (pairing fixes, see below)
+- WhatsApp client: [`baileys@7.2.3`](https://github.com/WhiskeySockets/Baileys)
+  (the old local 7.1.1 pairing patch is upstream; see below)
 - Bind address: `127.0.0.1` only (`BRIDGE_BIND_ADDR`)
 - Auth: every `/sessions/*` route requires `x-bridge-token: $BRIDGE_TOKEN`
   (constant-time comparison; all session routes fail closed when the token is
@@ -85,26 +85,81 @@ a node — and then calls `requestPairingCode`, exposing the result as a
 `pairing_code` event. On the phone: **Linked devices → Link a device → Link with
 phone number instead**.
 
-`patches/baileys+7.1.1.patch` (applied by `patch-package` from the root
-`postinstall`) fixes four upstream bugs that make this flow fail with
-*"Couldn't link device"*:
+The four pairing fixes that the old `patches/baileys+7.1.1.patch` carried are
+upstream as of Baileys 7.2.3 (guarded by `test/baileys-patch.test.ts`):
 
-1. `link_code_pairing_nonce` was the string `'0'` (byte `0x30`); WhatsApp Web
-   sends one NUL byte. The phone rejects the wrong nonce.
-2. The first `link_code_companion_reg` notification has no stage and no crypto
-   fields; reading them threw *Invalid buffer* before the real `primary_hello`
-   notification arrived.
-3. `requestPairingCode` used `sendNode`, so a refused request (bad number, rate
-   limit) still returned a code that could never link. It now awaits the IQ
-   answer and rejects, and the bridge surfaces the reason instead of a dead code.
-4. `companion_platform_id` is derived from the Baileys browser name; a brand
-   name maps to `OTHER_WEB_CLIENT` (9), which WhatsApp refuses. The bridge
-   therefore uses `Browsers.ubuntu("Chrome")` (id 1).
+1. `link_code_pairing_nonce` is one NUL byte (it used to be the string `'0'`).
+2. `link_code_companion_reg` notifications without pairing data are ignored.
+3. `requestPairingCode` awaits WhatsApp's answer and rejects a refused request.
+4. `companion_platform_id` is derived from the Baileys browser tuple; a brand
+   name maps to `OTHER_WEB_CLIENT` (9), which WhatsApp refuses. The web
+   companion uses `Browsers.ubuntu("Chrome")` (id 1); the Android companion
+   keeps id 1 too (see below).
 
 The bridge also treats close code `515` as *restart required* (reconnect with
 the fresh credentials), not as a failed pairing, and keeps a QR-paired identity:
 only the code flow sets `creds.registered`, so `creds.account` marks a completed
 pairing when deciding whether a stored `me` is a leftover.
+
+## Companion identity: web vs Android (view-once) and re-pairing
+
+Since WhatsApp's November 2026 update, **web-class companions no longer receive
+view-once media**. Incoming view-once messages arrive as an unavailable stub
+(`view_once_unavailable_fanout`, no ciphertext/media key) and the bridge emits
+the honest "View-once photo" placeholder instead of media. Outgoing view-once
+photos are unaffected and work from every client. This is a WhatsApp server
+policy, not a read-receipt or Baileys regression (Baileys #2930, whatsmeow
+#1362).
+
+The bridge can optionally pair as an **experimental Android companion** (Baileys
+PR #2201), which WhatsApp still delivers view-once media to in reports
+(Baileys #2930; personal accounts). Configuration:
+
+| Env | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `WA_BROWSER` (alias `WA_PAIRED_AS`) | `web` \| `android` | `web` | Companion identity for **new pairings**. Unknown values fail startup. |
+| `WA_ANDROID_VERSION` | `13`, `14`, `14.0` (1–2 digits per part) | `13` | Android OS version reported when `WA_BROWSER=android`. |
+
+Why the default stays `web`: Android companion pairing is experimental and has
+open upstream reports of pairing/login failures (#3010, #3210), and WhatsApp
+Business accounts reject the Android identity ("You can only link to another
+WhatsApp Business app", #2782). Do **not** switch a working Business session.
+
+Implementation (`src/whatsapp/browser.ts`): the Android tuple exposes indexed
+`[version, "Android", ""]` so Baileys sends `UserAgent.Platform.ANDROID`,
+omits `webInfo`, and registers
+`DeviceProps.PlatformType=ANDROID_PHONE`, while iterating as the Ubuntu/Chrome
+tuple so `companion_platform_id` stays Chrome (1) instead of the rejected
+`OTHER_WEB_CLIENT` (9). The same tuple is used for both QR and phone-number
+pairing because both share the socket config.
+
+**Pairing identity is fixed at pairing time.** Changing `WA_BROWSER` does not
+migrate an already-linked device, and the bridge never wipes credentials
+automatically; it logs a hint when the stored `creds.platform` makes the
+mismatch clear. To move an existing account to Android:
+
+1. Put `WA_BROWSER=android` (optionally `WA_ANDROID_VERSION=14`) in
+   `deploy/.env` and rebuild/restart the stack (`deploy/run.sh` or the systemd
+   unit; `deploy/run.sh` and `ppipac-stack.sh` export everything from
+   `deploy/.env`). Existing paired sessions keep working as web until re-paired.
+2. On the phone, optionally remove the old ppipac linked device, then in
+   ppipac open **Accounts → WhatsApp → Manage WhatsApp** (connect screen) and
+   tap **Unlink WhatsApp**. Stored chats stay; the bridge deletes the WhatsApp
+   credentials.
+3. Pair again (**Pair WhatsApp**). Enter the phone number to get a code — on the
+   phone: WhatsApp → **Linked devices → Link a device → Link with phone number
+   instead** — or tap **Scan a QR code instead** and scan it from **Linked
+   devices → Link a device**. (QR is the fallback if Android phone-code pairing
+   is refused by WhatsApp.)
+4. New incoming view-once photos should now arrive with media. View-once
+   messages received before the re-pair stay as placeholders (their media was
+   never sent to the bridge). To revert, set `WA_BROWSER=web`, unlink, and pair
+   again.
+
+Caveats: this is an upstream experimental identity that Facebook/WhatsApp can
+stop accepting at any time; a failed Android link may leave the account
+unlinked until it is paired again as `web`. The bridge keeps the view-once stub
+placeholder as a fallback whenever media is still withheld.
 
 ## URL allowlist
 
@@ -198,6 +253,13 @@ history import, before WhatsApp's one-time media URL expires. This is
 best-effort: WhatsApp still controls the media key, a recipient can screenshot,
 and a compromised client can cache the bytes. The server owns reveal/consume
 semantics and must not serve view-once thumbnails before reveal.
+
+On the default **web companion**, WhatsApp withholds incoming view-once media
+since November 2026: the bridge receives only an unavailable stub and emits a
+placeholder row (`raw_metadata.content_type = "view_once_unavailable"`,
+`media_unavailable = true`) with no media. Outgoing view-once sends work. See
+"Companion identity: web vs Android (view-once) and re-pairing" above for the
+experimental Android companion option; the placeholder remains as fallback.
 
 Disappearing messages (`ephemeralMessage` wrappers and chat timers) are marked
 with `ephemeral: true` and an `expires_at` computed from the sender's timer.

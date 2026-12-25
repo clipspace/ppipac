@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 
 import makeWASocket, {
-  Browsers,
   BufferJSON,
   delay,
   downloadMediaMessage,
@@ -49,6 +48,12 @@ import {
 } from "../errors.js";
 import { SlidingWindowRateLimiter } from "../rate-limit.js";
 import { SendIdempotency } from "../send-idempotency.js";
+import {
+  storedPlatformIsBusiness,
+  storedPlatformLooksAndroid,
+  storedPlatformLooksWeb,
+  whatsAppBrowserTuple,
+} from "./browser.js";
 import {
   applyDecryptedBallot,
   normalizePollInput,
@@ -569,15 +574,32 @@ class BaileysSession implements WhatsAppSession {
     const version = await fetchLatestBaileysVersion()
       .then((result) => result.version)
       .catch(() => undefined);
+    const { whatsappBrowser, whatsappAndroidVersion } = this.context.config;
+    const browser = whatsAppBrowserTuple(
+      whatsappBrowser,
+      whatsappAndroidVersion,
+    );
+    if (whatsappBrowser === "android") {
+      this.logger.warn(
+        {
+          env: "WA_BROWSER",
+          androidVersion: whatsappAndroidVersion,
+        },
+        "pairing as an experimental Android companion: view-once media may be delivered, but WhatsApp Business accounts reject this identity and an already-paired session keeps its old identity until it is unlinked and paired again",
+      );
+      this.logStoredBrowserHint(auth.creds);
+    } else {
+      this.logStoredBrowserHint(auth.creds);
+    }
 
     const sock = makeWASocket({
       auth,
       printQRInTerminal: false,
-      // `companion_platform_id` is derived from `browser[1]` by Baileys and
-      // must be a real browser type (Chrome=1 … Safari=6). A brand name such
-      // as "ppipac" maps to OTHER_WEB_CLIENT (9) and WhatsApp refuses the
-      // pairing request.
-      browser: Browsers.ubuntu("Chrome"),
+      // Companion identity: Web Chrome by default; the experimental Android
+      // companion (`WA_BROWSER=android`) is the only identity that still
+      // receives view-once media. Built in `whatsapp/browser.ts`, which also
+      // keeps `companion_platform_id` on Chrome (1) so pairing is accepted.
+      browser,
       syncFullHistory: true,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -664,6 +686,43 @@ class BaileysSession implements WhatsAppSession {
     }
 
     this.startPendingMediaRetry();
+  }
+
+  /**
+   * The companion identity is fixed by the initial pairing; changing
+   * `WA_BROWSER` afterwards does not migrate an existing linked device (and
+   * never wipes it). Say so when the stored platform makes the mismatch clear.
+   */
+  private logStoredBrowserHint(creds: AuthenticationCreds): void {
+    if (!creds.registered && creds.account === undefined) return;
+    const configured = this.context.config.whatsappBrowser;
+    const storedPlatform = creds.platform;
+    if (configured === "android") {
+      if (storedPlatformIsBusiness(storedPlatform)) {
+        this.logger.warn(
+          { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+          "this WhatsApp Business pairing usually cannot link as an Android companion; keep WA_BROWSER=web for Business accounts",
+        );
+        return;
+      }
+      if (storedPlatformLooksAndroid(storedPlatform)) return;
+      if (storedPlatformLooksWeb(storedPlatform)) {
+        this.logger.warn(
+          { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+          "stored WhatsApp pairing was linked as a web companion; WA_BROWSER=android only takes effect on a fresh pairing — unlink and pair again to receive view-once media",
+        );
+      } else {
+        this.logger.info(
+          { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+          "stored WhatsApp pairing keeps its original companion identity; unlink and pair again to apply WA_BROWSER=android",
+        );
+      }
+    } else if (storedPlatformLooksAndroid(storedPlatform)) {
+      this.logger.info(
+        { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+        "stored WhatsApp pairing is an Android companion; WA_BROWSER=web only applies to future pairings",
+      );
+    }
   }
 
   async stop(): Promise<void> {
