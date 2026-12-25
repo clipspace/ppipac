@@ -28,10 +28,16 @@ pub const BRIDGE_SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// Instagram's first start took 14–17 s in production, so it gets its own
 /// ceiling instead of the normal request timeout.
 pub const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
-/// Interactive sign-in makes a provider round-trip (and may solve a challenge).
-/// It must stay above the bridge's 15 s provider request timeout so the bridge
-/// can answer with its structured result instead of the server giving up first.
+/// Interactive sign-in start (Telegram/Discord/Instagram/Snapchat). It must
+/// stay above the bridge's provider request timeout so the bridge can answer
+/// with its structured result instead of the server giving up first. The
+/// Snapchat Web bridge caps login/start at 20 s.
 pub const BRIDGE_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Interactive sign-in verification opens a provider session (Snapchat Web
+/// launches headless Chromium and waits for identity, capped at 45 s on the
+/// sidecar). Give it headroom so the bridge can return `state:"error"` with a
+/// machine code instead of the HTTP request timing out first.
+pub const BRIDGE_LOGIN_VERIFY_TIMEOUT: Duration = Duration::from_secs(75);
 /// On-demand directory search fans out per connected account and must stay
 /// snappy enough for the "New chat" search-as-you-type sheet.
 pub const BRIDGE_DIRECTORY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1437,10 +1443,20 @@ impl BridgeClient {
         account_id: Uuid,
         request: &AccountLoginVerifyRequest,
     ) -> Result<AccountLoginResult, BridgeError> {
+        self.login_verify_account_with_timeout(account_id, request, BRIDGE_LOGIN_VERIFY_TIMEOUT)
+            .await
+    }
+
+    async fn login_verify_account_with_timeout(
+        &self,
+        account_id: Uuid,
+        request: &AccountLoginVerifyRequest,
+        timeout: Duration,
+    ) -> Result<AccountLoginResult, BridgeError> {
         self.post_structured_with_timeout(
             &self.account_path(account_id, "login/verify"),
             request,
-            BRIDGE_LOGIN_TIMEOUT,
+            timeout,
         )
         .await
     }
@@ -1960,6 +1976,83 @@ mod tests {
         };
         let wire = serde_json::to_value(&no_key).expect("serialize");
         assert!(wire.get("client_id").is_none());
+
+        // Account-scoped sends (including Snapchat) carry the same field.
+        let account_request = AccountSendRequest {
+            remote_id: "snap-peer".to_owned(),
+            kind: "text".to_owned(),
+            text: Some("hi".to_owned()),
+            media: None,
+            poll: None,
+            view_once: false,
+            reply_to: None,
+            thread_id: None,
+            mentions: Vec::new(),
+            mention_all: false,
+            client_id: Some("snap-client-1".to_owned()),
+        };
+        let wire = serde_json::to_value(&account_request).expect("serialize account send");
+        assert_eq!(wire["client_id"], "snap-client-1");
+        let account_no_key = AccountSendRequest {
+            client_id: None,
+            ..account_request
+        };
+        let wire = serde_json::to_value(&account_no_key).expect("serialize account send");
+        assert!(wire.get("client_id").is_none());
+    }
+
+    #[test]
+    fn login_timeouts_cover_snapchat_browser_verification() {
+        assert_eq!(BRIDGE_LOGIN_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(BRIDGE_LOGIN_VERIFY_TIMEOUT, Duration::from_secs(75));
+        assert!(BRIDGE_LOGIN_TIMEOUT >= Duration::from_secs(20));
+        assert!(BRIDGE_LOGIN_VERIFY_TIMEOUT >= Duration::from_secs(45));
+    }
+
+    #[tokio::test]
+    async fn login_verify_timeout_is_a_transport_timeout_not_a_hang() {
+        let app = Router::new().route(
+            "/accounts/{id}/login/verify",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Json(serde_json::json!({
+                    "state": "connected",
+                    "detail": "too late",
+                    "credentials": {}
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let error = client
+            .login_verify_account_with_timeout(
+                Uuid::new_v4(),
+                &AccountLoginVerifyRequest {
+                    source: "snapchat".to_owned(),
+                    credentials: serde_json::json!({}),
+                    code: None,
+                    password: None,
+                    captcha: None,
+                    cookies: None,
+                    user_agent: None,
+                    storage_state: None,
+                },
+                Duration::from_millis(30),
+            )
+            .await
+            .expect_err("slow verify must time out");
+        match &error {
+            BridgeError::Transport(inner) => assert!(inner.is_timeout(), "{inner:?}"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let mapped: AppError = error.into();
+        assert_eq!(mapped.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]

@@ -8721,6 +8721,17 @@ async fn run_account_login(
         } else {
             detail
         };
+        // A browser/session-launch failure is transient (the user can retry
+        // the same login), while a rejected sign-in stays terminal.
+        let retryable = matches!(
+            result.code.as_deref(),
+            Some("browser_unavailable" | "temporarily_unavailable" | "rate_limited" | "timeout")
+        );
+        let last_error_code = if retryable {
+            "temporarily_unavailable"
+        } else {
+            "login_failed"
+        };
         let updated = state
             .db
             .update_bridge_account(
@@ -8729,7 +8740,7 @@ async fn run_account_login(
                 BridgeAccountUpdate {
                     status: Some(AccountStatus::Error),
                     last_error: Some(Some(one_line_detail(detail))),
-                    last_error_code: Some(Some("login_failed".to_owned())),
+                    last_error_code: Some(Some(last_error_code.to_owned())),
                     ..BridgeAccountUpdate::default()
                 },
             )
@@ -8900,6 +8911,14 @@ fn login_bridge_error(error: crate::bridge::BridgeError) -> AppError {
         crate::bridge::BridgeError::Rejected { status: 423, .. }
         | crate::bridge::BridgeError::Status { status: 423 } => {
             AppError::locked("the bridge session is locked")
+        }
+        // A timeout or unreachable sign-in bridge is retryable: report a
+        // stable bridge_unavailable instead of a generic WhatsApp-worded 502.
+        crate::bridge::BridgeError::Transport(inner) if inner.is_timeout() => {
+            AppError::bridge_unavailable("the bridge timed out; try again")
+        }
+        crate::bridge::BridgeError::Transport(_) | crate::bridge::BridgeError::Config(_) => {
+            AppError::bridge_unavailable("the source bridge is unavailable")
         }
         other => other.into(),
     }
@@ -21361,6 +21380,17 @@ mod tests {
                     .push(body.clone());
                 let snapchat = body.get("source").and_then(Value::as_str) == Some("snapchat");
                 if snapchat {
+                    if body
+                        .pointer("/credentials/user_agent")
+                        .and_then(Value::as_str)
+                        == Some("force-browser-unavailable")
+                    {
+                        return Json(json!({
+                            "state": "error",
+                            "code": "browser_unavailable",
+                            "detail": "Snapchat Web could not be opened for verification. Try again.",
+                        }));
+                    }
                     let cookies = body
                         .pointer("/credentials/cookies")
                         .and_then(Value::as_array)
@@ -33828,6 +33858,398 @@ mod tests {
             assert_eq!(captured.directs.len(), 1);
             assert_eq!(captured.directs[0]["username"], "snap-friend");
         }
+    }
+
+    async fn snapchat_send_fixture(
+        username: &str,
+    ) -> (
+        TestServer,
+        String,
+        User,
+        Uuid,
+        Uuid,
+        Arc<std::sync::Mutex<LoginCapture>>,
+        String,
+    ) {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_snapchat_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, username).await;
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "snapchat",
+                    "credentials": {
+                        "cookies": [{"name": "sc-main", "value": "abc"}],
+                        "user_agent": "SnapWeb/1"
+                    }
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+        let snap_bridge_token = server.state.config.bridge_token_snapchat.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                &format!("{username}-chat-1"),
+                json!({"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"}),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, chats) = server
+            .json(get_request("/api/v1/chats?source=snapchat", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chats}");
+        let chat_id = chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["title"] == "Snap Friend")
+            .and_then(|chat| chat["id"].as_str())
+            .expect("snapchat chat")
+            .to_owned();
+        let chat_id = Uuid::parse_str(&chat_id).expect("chat uuid");
+        (
+            server,
+            token,
+            user,
+            account_id,
+            chat_id,
+            captured,
+            snap_bridge_token,
+        )
+    }
+
+    #[tokio::test]
+    async fn snapchat_send_receipt_and_self_echo_settle_without_duplicates() {
+        let (server, token, user, account_id, chat_id, captured, snap_bridge_token) =
+            snapchat_send_fixture("snap-receipts").await;
+
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hey snap", "client_id": "snap-cid-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["status"], "pending", "{sent}");
+        assert_eq!(sent["client_id"], "snap-cid-1", "{sent}");
+        let message_id = sent["id"].as_str().expect("message id").to_owned();
+        {
+            let captured = captured.lock().expect("capture");
+            assert_eq!(captured.sends.len(), 1);
+            assert_eq!(captured.sends[0]["client_id"], "snap-cid-1");
+            assert_eq!(captured.sends[0]["remote_id"], "snap-peer");
+        }
+
+        let echo_event = |event_id: &str, remote_id: &str, status: &str| {
+            account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                event_id,
+                json!({
+                    "chat": {"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"},
+                    "message": {
+                        "remote_id": remote_id,
+                        "sender_remote_id": "snap-self",
+                        "sender_name": "snap-receipts",
+                        "timestamp": "2026-12-25T10:00:00Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "hey snap",
+                        "client_id": "snap-cid-1",
+                        "status": status
+                    }
+                }),
+                &snap_bridge_token.clone(),
+            )
+        };
+        let receipt_event = |event_id: &str, remote_id: &str, status: &str| {
+            account_event_request(
+                "receipt",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                event_id,
+                json!({
+                    "chat_remote_id": "snap-peer",
+                    "message_remote_ids": [remote_id],
+                    "status": status,
+                    "timestamp": "2026-12-25T10:00:01Z"
+                }),
+                &snap_bridge_token.clone(),
+            )
+        };
+
+        // The observer's own echo arrives before the receipt ack: it reconciles
+        // with the optimistic row and does not duplicate it or clear pending.
+        let (status, body) = server
+            .json(echo_event("snap-echo-1", "snap-message-1", "pending"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(page["messages"][0]["id"], message_id);
+        assert_eq!(page["messages"][0]["status"], "pending");
+
+        // The sidecar's post-send receipt settles the row as sent.
+        let (status, body) = server
+            .json(receipt_event("snap-receipt-1", "snap-message-1", "sent"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(page["messages"][0]["id"], message_id);
+        assert_eq!(page["messages"][0]["status"], "sent");
+
+        // A late pending echo cannot regress `sent`, even with a new remote id
+        // because the client_id still owns the same row.
+        let (status, body) = server
+            .json(echo_event("snap-echo-2", "snap-echo-remote-2", "pending"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(page["messages"][0]["status"], "sent");
+
+        let (status, body) = server
+            .json(receipt_event(
+                "snap-receipt-2",
+                "snap-message-1",
+                "delivered",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"][0]["status"], "delivered");
+
+        // A send without client_id still serializes without the field and is
+        // settled by its own receipt.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "no cid"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert!(sent.get("client_id").is_none(), "{sent}");
+        {
+            let captured = captured.lock().expect("capture");
+            assert_eq!(captured.sends.len(), 2);
+            assert!(captured.sends[1].get("client_id").is_none());
+        }
+        let (status, body) = server
+            .json(receipt_event("snap-receipt-3", "snap-message-2", "sent"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let sent_row = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "no cid")
+            .expect("second message");
+        assert_eq!(sent_row["status"], "sent");
+    }
+
+    #[tokio::test]
+    async fn snapchat_scheduled_send_uses_bridge_without_client_id_and_settles_status() {
+        let (server, token, user, account_id, chat_id, captured, snap_bridge_token) =
+            snapchat_send_fixture("snap-scheduled").await;
+        let key = server.state.unlocks.peek_key(user.id);
+        let id = enqueue_scheduled(
+            &server,
+            &user,
+            key.as_ref(),
+            chat_id,
+            "scheduled snap",
+            crate::models::from_ms(crate::models::now_ms() - 1_000),
+        )
+        .await;
+        server
+            .state
+            .db
+            .force_scheduled_due(id, crate::models::now_ms() - 1_000)
+            .await
+            .expect("due");
+        crate::scheduler::tick(&server.state).await.expect("tick");
+
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let row = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "scheduled snap")
+            .expect("scheduled row");
+        let message_id = row["id"].as_str().expect("id").to_owned();
+        assert!(row.get("client_id").is_none(), "{row}");
+        assert_eq!(row["status"], "pending", "{row}");
+        {
+            let captured = captured.lock().expect("capture");
+            assert_eq!(captured.sends.len(), 1);
+            assert_eq!(captured.sends[0]["text"], "scheduled snap");
+            assert!(captured.sends[0].get("client_id").is_none());
+        }
+
+        let (status, body) = server
+            .json(account_event_request(
+                "receipt",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-scheduled-receipt-1",
+                json!({
+                    "chat_remote_id": "snap-peer",
+                    "message_remote_ids": ["snap-message-1"],
+                    "status": "sent",
+                    "timestamp": "2026-12-25T10:00:01Z"
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let row = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["id"] == message_id)
+            .expect("scheduled row");
+        assert_eq!(row["status"], "sent", "{row}");
+    }
+
+    #[tokio::test]
+    async fn snapchat_login_bridge_failure_is_retryable() {
+        let (server, token, _user, account_id, _chat_id, _captured, _snap_token) =
+            snapchat_send_fixture("snap-login-retry").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({
+                    "cookies": "sc-main=abc",
+                    "user_agent": "force-browser-unavailable"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "error", "{body}");
+        assert_eq!(body["code"], "browser_unavailable", "{body}");
+        let (status, account) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(account["status"], "error", "{account}");
+        assert_eq!(
+            account["last_error_code"], "temporarily_unavailable",
+            "{account}"
+        );
+
+        // Retrying the same browser sign-in succeeds without recreating the
+        // account.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({
+                    "cookies": "sc-main=abc",
+                    "user_agent": "Mozilla/5.0 SnapWeb"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+    }
+
+    #[tokio::test]
+    async fn login_bridge_timeout_maps_to_retryable_gateway_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(30))
+            .build()
+            .expect("client");
+        let error = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .expect_err("request must time out");
+        assert!(error.is_timeout(), "{error:?}");
+        let mapped = login_bridge_error(crate::bridge::BridgeError::Transport(error));
+        assert_eq!(mapped.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(mapped.code(), "bridge_unavailable");
+        assert!(
+            mapped.message().contains("timed out"),
+            "{}",
+            mapped.message()
+        );
     }
 
     #[tokio::test]
