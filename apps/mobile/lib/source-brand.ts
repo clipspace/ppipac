@@ -11,7 +11,8 @@ export type SourceBrand =
   | "slack"
   | "matrix"
   | "instagram"
-  | "facebook";
+  | "facebook"
+  | "snapchat";
 
 const SOURCE_BRANDS: Partial<Record<ChatSource, SourceBrand>> = {
   whatsapp: "whatsapp",
@@ -21,6 +22,7 @@ const SOURCE_BRANDS: Partial<Record<ChatSource, SourceBrand>> = {
   matrix: "matrix",
   instagram: "instagram",
   facebook: "facebook",
+  snapchat: "snapchat",
 };
 
 /** Fallback letters for a source with no brand mark (or local rooms). */
@@ -32,6 +34,7 @@ const MONOGRAMS: Record<ChatSource, string> = {
   matrix: "MX",
   instagram: "IG",
   facebook: "FB",
+  snapchat: "SC",
   sms: "SMS",
   local: "PP",
 };

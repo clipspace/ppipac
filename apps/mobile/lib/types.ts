@@ -25,6 +25,7 @@ export type Source =
   | "matrix"
   | "instagram"
   | "facebook"
+  | "snapchat"
   | "sms";
 
 /** Chat.source in the beta contract plus the pre-beta `local` value. */
@@ -427,6 +428,12 @@ export interface AccountLoginResult {
   method?: AccountLoginMethod | null;
   /** Masked delivery target (e.g. `j***@gmail.com`), never a full address. */
   destination?: string | null;
+  /** Present when `state` is `browser_required` (Snapchat browser sign-in). */
+  login_url?: string | null;
+  /** Browser/WebView UA to present for browser sign-in. */
+  user_agent?: string | null;
+  /** Cookie domains to harvest after browser sign-in. */
+  cookie_domains?: string[] | null;
 }
 
 export interface AccountLoginVerifyRequest {
@@ -434,6 +441,21 @@ export interface AccountLoginVerifyRequest {
   password?: string;
   /** Token from the captcha widget; relayed once to the network. */
   captcha?: string;
+  /** Snapchat WebView cookies, sent once to `/login/verify`. */
+  cookies?: Array<{
+    name: string;
+    value: string;
+    domain?: string;
+    path?: string;
+    secure?: boolean;
+    httpOnly?: boolean;
+    sameSite?: string;
+    expirationDate?: number;
+  }>;
+  /** Desktop UA used for the WebView that produced `cookies`. */
+  user_agent?: string;
+  /** Optional Playwright storage state from a browser capture. */
+  storage_state?: Record<string, unknown>;
 }
 
 /**

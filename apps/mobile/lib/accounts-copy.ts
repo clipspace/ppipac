@@ -93,6 +93,20 @@ export function isDiscordAuthFailureError(
   );
 }
 
+/**
+ * Snapchat's bridge reports a cookie/session refusal. Old rows may carry the
+ * raw adapter text; keep matching both class-style and sentence messages.
+ */
+export function isSnapchatAuthFailureError(
+  message: string | null | undefined,
+): boolean {
+  const text = (message ?? "").trim();
+  if (!text) return false;
+  return /snapchat authentication failed|snapchat user credentials|snapchat web|did not accept these cookies|login_rejected|login_required|session rejected|invalid cookie|expired or signed out/i.test(
+    text,
+  );
+}
+
 /** True when the row must offer a fresh sign-in instead of a plain Reconnect. */
 export function accountNeedsSignInAgain(
   account: Pick<BridgeAccount, "source" | "status" | "mode" | "last_error">,
@@ -114,6 +128,13 @@ export function accountNeedsSignInAgain(
       account.mode !== "bot" &&
       (isIncompleteCredentialsError(error) ||
         isSlackAuthFailureError(error))
+    );
+  }
+  if (account.source === "snapchat") {
+    return (
+      account.status === "error" ||
+      isIncompleteCredentialsError(error) ||
+      isSnapchatAuthFailureError(error)
     );
   }
   return false;
@@ -142,6 +163,12 @@ export function accountDisplayError(
     isSlackAuthFailureError(raw)
   ) {
     return translateCurrent("slack.sessionRejected");
+  }
+  if (
+    account.source === "snapchat" &&
+    isSnapchatAuthFailureError(raw)
+  ) {
+    return translateCurrent("snapchat.sessionRejected");
   }
   if (
     account.source === "discord" &&

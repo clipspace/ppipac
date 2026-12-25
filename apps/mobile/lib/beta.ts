@@ -50,6 +50,7 @@ export const SOURCE_IDS: Source[] = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
   "sms",
 ];
 
@@ -391,6 +392,21 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     limit: "Needs a Meta app and a Page token.",
     partial: ["replies", "deletes", "attachments", "voice", "mentions"],
   },
+  snapchat: {
+    id: "snapchat",
+    label: "Snapchat",
+    // Matches the Snapchat bridge: text, media and replies work; reactions,
+    // edits, polls, read receipts, typing, presence and attachments do not.
+    capabilities: caps({
+      media: true,
+      replies: true,
+    }),
+    credential_fields: [],
+    docs_url: null,
+    limit:
+      "Sign in through Snapchat Web in the app browser. Text, photos and videos are supported; reactions, edits and polls are not.",
+    partial: ["reactions", "edits", "polls"],
+  },
   /**
    * SMS has no bridge account: this Android phone is the gateway and the
    * server just queues commands for it. Text only - a plain SMS cannot carry
@@ -446,6 +462,7 @@ const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "instagram",
   "discord",
   "slack",
+  "snapchat",
 ]);
 
 /** Sources whose sign-in can start from a scanned QR instead of a password. */
@@ -1283,6 +1300,8 @@ export function reconnectNeedsLogin(
   // Slack's personal path stores the browser's xoxc token + d cookie; replaying
   // an expired pair never helps, so reconnect opens the browser sign-in again.
   if (account.source === "slack") return account.mode !== "bot";
+  // Snapchat stores WebView cookies; refresh them through the browser flow.
+  if (account.source === "snapchat") return true;
   return account.source === "discord" && account.mode !== "bot";
 }
 

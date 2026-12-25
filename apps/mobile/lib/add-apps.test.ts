@@ -113,6 +113,7 @@ describe("add-apps source classification", () => {
       "matrix",
       "instagram",
       "facebook",
+      "snapchat",
       "sms",
     ]);
   });

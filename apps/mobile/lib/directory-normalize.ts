@@ -24,6 +24,7 @@ const SOURCES: readonly Source[] = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
   "sms",
 ];
 

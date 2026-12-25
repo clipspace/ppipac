@@ -135,11 +135,35 @@ function message(overrides: Partial<BetaMessage> = {}): BetaMessage {
 }
 
 describe("source metadata and gating", () => {
-  it("ships all eight beta sources with fallback metadata", () => {
-    expect(DEFAULT_SOURCES).toHaveLength(8);
+  it("ships all nine beta sources with fallback metadata", () => {
+    expect(DEFAULT_SOURCES).toHaveLength(9);
     expect(sourceLabel("instagram")).toBe("Instagram");
+    expect(sourceLabel("snapchat")).toBe("Snapchat");
     expect(sourceLabel("sms")).toBe("SMS");
     expect(sourceLabel("local")).toBe("ppipac");
+  });
+
+  it("matches the Snapchat contract capabilities", () => {
+    const snapchat = SOURCE_META.snapchat.capabilities;
+    expect(snapchat).toMatchObject({
+      text: true,
+      media: true,
+      replies: true,
+      attachments: false,
+      reactions: false,
+      edits: false,
+      native_polls: false,
+      local_polls: false,
+      read_receipts: false,
+      typing: false,
+      presence: false,
+      private_reply: false,
+    });
+    const caps = capabilitiesForChat(
+      chat({ source: "snapchat", account_id: null }),
+      [],
+    );
+    expect(caps).toEqual(snapchat);
   });
 
   it("keeps the server-local lobby text-only", () => {
@@ -568,7 +592,7 @@ describe("normalisation", () => {
     expect(telegram?.label).toBe("Telegram (work)");
     expect(telegram?.capabilities.native_polls).toBe(false);
     expect(telegram?.capabilities.text).toBe(true);
-    expect(sources).toHaveLength(8);
+    expect(sources).toHaveLength(9);
   });
 
   it("masks secret fields from the server's kind/secret metadata", () => {
@@ -1182,6 +1206,7 @@ describe("connections", () => {
     expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("discord")).toBe(true);
     expect(supportsInteractiveLogin("slack")).toBe(true);
+    expect(supportsInteractiveLogin("snapchat")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 
@@ -1583,6 +1608,7 @@ describe("reconnect", () => {
     expect(reconnectNeedsLogin({ source: "telegram", mode: "user" })).toBe(false);
     expect(reconnectNeedsLogin({ source: "slack", mode: "user" })).toBe(true);
     expect(reconnectNeedsLogin({ source: "slack", mode: "bot" })).toBe(false);
+    expect(reconnectNeedsLogin({ source: "snapchat", mode: null })).toBe(true);
   });
 });
 

@@ -17,9 +17,11 @@ describe("source brand icons", () => {
       "matrix",
       "instagram",
       "facebook",
+      "snapchat",
     ] as const) {
       expect(sourceBrandName(source)).toBe(source);
     }
+    expect(sourceMonogram("snapchat")).toBe("SC");
   });
 
   it("keeps local rooms as the ppipac monogram", () => {

@@ -412,6 +412,21 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     typeof record?.code === "string" && record.code.trim()
       ? record.code.trim().slice(0, 80)
       : null;
+  const loginUrl =
+    typeof record?.login_url === "string" && record.login_url.trim()
+      ? record.login_url.trim().slice(0, 2048)
+      : null;
+  const userAgent =
+    typeof record?.user_agent === "string" && record.user_agent.trim()
+      ? record.user_agent.trim().slice(0, 512)
+      : null;
+  const cookieDomains = Array.isArray(record?.cookie_domains)
+    ? record.cookie_domains
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .slice(0, 32)
+    : null;
   return {
     state,
     detail,
@@ -419,6 +434,9 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     captcha: normalizeCaptchaChallenge(record?.captcha),
     method,
     destination,
+    login_url: loginUrl,
+    user_agent: userAgent,
+    cookie_domains: cookieDomains && cookieDomains.length > 0 ? cookieDomains : null,
   };
 }
 

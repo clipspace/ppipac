@@ -25,6 +25,11 @@ import {
   slackBrowserAvailable,
   type SlackConnectOutcome,
 } from "@/components/slack-login-sheet";
+import {
+  SnapchatLoginSheet,
+  snapchatBrowserAvailable,
+  type SnapchatConnectOutcome,
+} from "@/components/snapchat-login-sheet";
 import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
@@ -97,6 +102,16 @@ import {
   slackSessionError,
   type SlackWebSession,
 } from "@/lib/slack-session";
+import {
+  SNAPCHAT_DEFAULT_LOGIN_CONFIG,
+  snapchatAccountFailure,
+  snapchatLoginCodeMessage,
+  snapchatLoginConfig,
+  snapchatSessionError,
+  snapchatVerifyRequest,
+  type SnapchatLoginConfig,
+  type SnapchatWebSession,
+} from "@/lib/snapchat-session";
 import { useRealtime } from "@/lib/realtime";
 import { isSmsEnabled } from "@/lib/sms";
 import { colors, fonts, radius } from "@/lib/theme";
@@ -165,6 +180,17 @@ export default function AccountsScreen() {
   const [slackOpen, setSlackOpen] = useState(false);
   /** Slack manual token/cookie fallback instead of the browser flow. */
   const [slackManual, setSlackManual] = useState(false);
+  /** Snapchat's own sign-in page is open over the form. */
+  const [snapchatOpen, setSnapchatOpen] = useState(false);
+  /** The account the Snapchat browser is signing in (new or relogin). */
+  const [snapchatAccount, setSnapchatAccount] = useState<BridgeAccount | null>(null);
+  /** Reconnecting an existing Snapchat account: cancelling keeps it. */
+  const [snapchatReconnect, setSnapchatReconnect] = useState(false);
+  /** Login URL/UA/domains from Snapchat's login/start handshake. */
+  const [snapchatConfig, setSnapchatConfig] = useState<SnapchatLoginConfig>(() => ({
+    ...SNAPCHAT_DEFAULT_LOGIN_CONFIG,
+    cookieDomains: [...SNAPCHAT_DEFAULT_LOGIN_CONFIG.cookieDomains],
+  }));
   const [loginPhone, setLoginPhone] = useState("");
   /** A QR sign-in needs an account first; it stays here while the sheet polls. */
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
@@ -237,6 +263,8 @@ export default function AccountsScreen() {
     selected === "discord" && activeMode === "user" && !discordManual;
   const slackBrowserMode =
     selected === "slack" && activeMode === "user" && !slackManual;
+  const snapchatBrowserMode =
+    selected === "snapchat" && activeMode === "user";
   const formFields = fields.filter(
     (field) =>
       !(
@@ -252,7 +280,8 @@ export default function AccountsScreen() {
       !(
         slackBrowserMode &&
         (field.name === "user_token" || field.name === "cookie")
-      ),
+      ) &&
+      !snapchatBrowserMode,
   );
   const requiredFields = formFields.filter((field) => field.required);
   const optionalFields = formFields.filter((field) => !field.required);
@@ -269,6 +298,13 @@ export default function AccountsScreen() {
     setDiscordManual(false);
     setSlackOpen(false);
     setSlackManual(false);
+    setSnapchatOpen(false);
+    setSnapchatAccount(null);
+    setSnapchatReconnect(false);
+    setSnapchatConfig({
+      ...SNAPCHAT_DEFAULT_LOGIN_CONFIG,
+      cookieDomains: [...SNAPCHAT_DEFAULT_LOGIN_CONFIG.cookieDomains],
+    });
     setLoginPhone("");
     setReloginAccount(null);
   }
@@ -619,6 +655,98 @@ export default function AccountsScreen() {
     setSlackOpen(true);
   }
 
+  /**
+   * Open Snapchat's own sign-in page. A new account is created empty first so
+   * the server can return the login handshake (`browser_required` with URL, UA
+   * and cookie domains), then the WebView captures cookies and login/verify
+   * finishes the connection. An existing account reuses its id so its stored
+   * row is refreshed instead of duplicated.
+   */
+  async function openSnapchatLogin(account?: BridgeAccount) {
+    if (!snapchatBrowserAvailable) {
+      setError(t("snapchat.unavailable"));
+      return;
+    }
+    const existing =
+      account ??
+      (reloginAccount?.source === "snapchat" ? reloginAccount : null);
+    if (existing) {
+      prepareSource("snapchat");
+      setReloginAccount(existing);
+      setAddAppsAnchor(null);
+      setAddAppsDirect(true);
+      setAddApps({ phase: "login", source: "snapchat" });
+    } else if (selected !== "snapchat") {
+      prepareSource("snapchat");
+    }
+    setSnapchatReconnect(Boolean(existing));
+    setSnapchatConfig({
+      ...SNAPCHAT_DEFAULT_LOGIN_CONFIG,
+      cookieDomains: [...SNAPCHAT_DEFAULT_LOGIN_CONFIG.cookieDomains],
+    });
+    setError(null);
+    setNotice(null);
+    setFormBusy(true);
+    let pending: BridgeAccount | null = existing;
+    let createdNew = false;
+    try {
+      if (!pending) {
+        const displayName = selectedInfo?.label ?? sourceLabel("snapchat");
+        pending = await api.createAccount({
+          source: "snapchat",
+          display_name: displayName,
+          credentials: {},
+        });
+        createdNew = true;
+        upsertAccountCache(pending);
+        setSnapchatAccount(pending);
+        refetch();
+      }
+      const start = await api.startAccountLogin(pending.id);
+      if (start.state === "connected") {
+        setNotice(
+          t("accounts.accountAdded", { account: pending.display_name }),
+        );
+        clearForm();
+        setAddApps(ADD_APPS_CLOSED);
+        refetch();
+        return;
+      }
+      if (start.state !== "browser_required") {
+        const message =
+          snapchatLoginCodeMessage(start.code) ??
+          start.detail ??
+          snapchatAccountFailure(pending) ??
+          t("snapchat.sessionRejected");
+        if (createdNew) {
+          removeAccountCache(pending.id);
+          void api.deleteAccount(pending.id).then(refetch).catch(refetch);
+          setSnapchatAccount(null);
+        }
+        setError(message);
+        refetch();
+        return;
+      }
+      setSnapchatAccount(pending);
+      setSnapchatConfig(snapchatLoginConfig(start));
+      setSnapchatOpen(true);
+    } catch (cause) {
+      if (createdNew && pending) {
+        removeAccountCache(pending.id);
+        void api.deleteAccount(pending.id).then(refetch).catch(refetch);
+        setSnapchatAccount(null);
+      }
+      if (isTimeoutFailure(cause)) {
+        setError(t("accounts.stillConnecting"));
+        refetch();
+      } else {
+        setError(snapchatSessionError(cause) ?? describeError(cause));
+      }
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
   /** Leave the refused QR sheet and offer Discord's password path instead. */
   function usePasswordInsteadOfQr() {
     const pending = qrAccount;
@@ -765,6 +893,64 @@ export default function AccountsScreen() {
   }
 
   /**
+   * The Snapchat browser produced cookies: send them once to login/verify.
+   * The server validates them in a throwaway Chromium context and stores the
+   * encrypted session; a refused session stays in the sheet with its reason.
+   */
+  async function connectWithSnapchatSession(
+    session: SnapchatWebSession,
+  ): Promise<SnapchatConnectOutcome> {
+    const account = snapchatAccount;
+    if (!account) {
+      return { ok: false, error: t("snapchat.notSignedIn") };
+    }
+    setFormBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.verifyAccountLogin(
+        account.id,
+        snapchatVerifyRequest(session),
+      );
+      if (result.state !== "connected") {
+        const message =
+          snapchatLoginCodeMessage(result.code) ??
+          result.detail ??
+          t("snapchat.sessionRejected");
+        setError(message);
+        if (snapchatReconnect) refetch();
+        return { ok: false, error: message };
+      }
+      const displayName =
+        snapchatReconnect && reloginAccount
+          ? reloginAccount.display_name
+          : account.display_name;
+      setNotice(
+        snapchatReconnect
+          ? t("connections.login.connected")
+          : t("accounts.accountAdded", { account: displayName }),
+      );
+      setSnapchatOpen(false);
+      clearForm();
+      setAddApps(ADD_APPS_CLOSED);
+      refetch();
+      return { ok: true };
+    } catch (cause) {
+      if (isTimeoutFailure(cause)) {
+        const message = t("accounts.stillConnecting");
+        setError(message);
+        refetch();
+        return { ok: false, error: message };
+      }
+      const message = snapchatSessionError(cause) ?? describeError(cause);
+      setError(message);
+      return { ok: false, error: message };
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
+  /**
    * The Discord browser produced a session token: create the account with
    * `{mode:"user", user_token}`, remove a rejected attempt, and close on
    * success. The returned outcome keeps a rejected session in the sheet.
@@ -885,6 +1071,25 @@ export default function AccountsScreen() {
     // A half-finished sign-in leaves an account that can never connect. Drop it
     // instead of parking it in the list.
     if (pending) void api.deleteAccount(pending.id).then(refetch).catch(refetch);
+    refetch();
+  }
+
+  /** Close the Snapchat browser; a brand-new pending account is removed. */
+  function cancelSnapchatLogin() {
+    const pending = snapchatAccount;
+    const reconnecting = snapchatReconnect;
+    const wasRelogin = Boolean(reloginAccount);
+    setSnapchatOpen(false);
+    setSnapchatAccount(null);
+    setSnapchatReconnect(false);
+    if (pending && !reconnecting) {
+      removeAccountCache(pending.id);
+      void api.deleteAccount(pending.id).then(refetch).catch(refetch);
+    }
+    if (wasRelogin) {
+      clearForm();
+      setAddApps(ADD_APPS_CLOSED);
+    }
     refetch();
   }
 
@@ -1052,6 +1257,10 @@ export default function AccountsScreen() {
         openDiscordLogin(account);
         return;
       }
+      if (account.source === "snapchat") {
+        void openSnapchatLogin(account);
+        return;
+      }
       setAddApps(ADD_APPS_CLOSED);
       setQrReconnect(true);
       setQrAccount(account);
@@ -1072,6 +1281,10 @@ export default function AccountsScreen() {
     }
     if (account.source === "discord") {
       openDiscordLogin(account);
+      return;
+    }
+    if (account.source === "snapchat") {
+      void openSnapchatLogin(account);
       return;
     }
     if (reconnectNeedsLogin(account)) {
@@ -1418,6 +1631,19 @@ export default function AccountsScreen() {
               <AppText variant="micro">{t("slack.manualHint")}</AppText>
             </Reveal>
           ) : null}
+          {selected === "snapchat" && activeMode === "user" ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <AppText variant="micro">{t("snapchat.hint")}</AppText>
+            </Reveal>
+          ) : null}
+          {selected === "snapchat" &&
+          activeMode === "user" &&
+          snapchatBrowserMode &&
+          !snapchatBrowserAvailable ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <Notice tone="warn">{t("snapchat.unavailable")}</Notice>
+            </Reveal>
+          ) : null}
 
           {requiredFields.length > 0 ? (
             <View style={styles.fieldGroup}>
@@ -1578,6 +1804,17 @@ export default function AccountsScreen() {
             {t("accounts.signInWithSlack")}
           </AppText>
         </Button>
+      ) : selected === "snapchat" && activeMode === "user" ? (
+        <Button
+          variant="signal"
+          onPress={() => void openSnapchatLogin()}
+          loading={formBusy}
+          disabled={!supported}
+        >
+          <AppText variant="button" color={colors.accentInk}>
+            {t("accounts.signInWithSnapchat")}
+          </AppText>
+        </Button>
       ) : (
         <Button
           variant="signal"
@@ -1685,7 +1922,7 @@ export default function AccountsScreen() {
                     {t("accounts.addApp")}
                   </AppText>
                   <AppText variant="micro" numberOfLines={1}>
-                    Telegram, Discord, Slack, Matrix, Instagram, Facebook
+                    Telegram, Discord, Slack, Matrix, Instagram, Facebook, Snapchat
                   </AppText>
                 </View>
                 <Icon name="chevronRight" size={16} color={colors.moss} />
@@ -1793,6 +2030,15 @@ export default function AccountsScreen() {
           setError(null);
         }}
         onDone={(session) => connectWithSlackSession(session)}
+      />
+
+      <SnapchatLoginSheet
+        visible={snapchatOpen}
+        loginUrl={snapchatConfig.loginUrl}
+        userAgent={snapchatConfig.userAgent}
+        cookieDomains={snapchatConfig.cookieDomains}
+        onCancel={cancelSnapchatLogin}
+        onDone={(session) => connectWithSnapchatSession(session)}
       />
     </Screen>
     </TabSwipe>

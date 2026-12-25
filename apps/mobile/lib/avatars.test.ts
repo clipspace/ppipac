@@ -18,6 +18,7 @@ describe("avatar source rules", () => {
     expect(sourceHasProfilePhotos("whatsapp")).toBe(true);
     expect(sourceHasProfilePhotos("instagram")).toBe(true);
     expect(sourceHasProfilePhotos("telegram")).toBe(false);
+    expect(sourceHasProfilePhotos("snapchat")).toBe(false);
     expect(sourceHasProfilePhotos("local")).toBe(false);
     expect(sourceHasProfilePhotos("sms")).toBe(false);
     expect(sourceHasProfilePhotos(null)).toBe(false);

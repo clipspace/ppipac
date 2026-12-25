@@ -9,6 +9,7 @@ import {
   isIncompleteCredentialsError,
   isInstagramSignInRequiredError,
   isSlackAuthFailureError,
+  isSnapchatAuthFailureError,
   isTimeoutFailure,
   qrFailureCopy,
   SIGN_IN_AGAIN_SENTENCE,
@@ -201,6 +202,34 @@ describe("accounts copy", () => {
     });
     expect(accountNeedsSignInAgain(bot)).toBe(false);
     expect(accountRowAction(bot).kind).toBe("reconnect");
+  });
+
+  it("offers Sign in again for a rejected Snapchat session", () => {
+    const row = account({
+      source: "snapchat",
+      mode: null,
+      status: "error",
+      last_error: "Snapchat did not accept these cookies. Sign in again.",
+    });
+    expect(isSnapchatAuthFailureError(row.last_error)).toBe(true);
+    expect(accountDisplayError(row)).toBe(
+      translate("en", "snapchat.sessionRejected"),
+    );
+    expect(accountNeedsSignInAgain(row)).toBe(true);
+    expect(accountRowAction(row)).toEqual({
+      kind: "sign_in_again",
+      label: "Sign in again",
+      disabled: false,
+    });
+    // A browser failure row is still an error the person can retry.
+    const browser = account({
+      source: "snapchat",
+      mode: null,
+      status: "error",
+      last_error: "Snapchat Web could not be opened for verification.",
+    });
+    expect(accountNeedsSignInAgain(browser)).toBe(true);
+    expect(accountRowAction(browser).kind).toBe("sign_in_again");
   });
 
   it("keeps generic errors readable and connected rows as logout", () => {
