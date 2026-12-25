@@ -73,8 +73,9 @@ function defaultSleep(ms: number): Promise<void> {
 export function isSnapchatLoginUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
-    if (!parsed.hostname.endsWith("snapchat.com")) return false;
-    if (parsed.hostname.startsWith("accounts.")) return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "snapchat.com" && !host.endsWith(".snapchat.com")) return false;
+    if (host.startsWith("accounts.")) return true;
     return parsed.pathname.startsWith("/login") || parsed.pathname.startsWith("/v2/login");
   } catch {
     return false;

@@ -134,6 +134,16 @@ creation time, with deterministic event ids:
 snapchat:<accountId>:msg:<sha256(conversationId:messageId)[:40]>
 ```
 
+Own-authored store messages are skipped entirely: the server's optimistic row
+plus the bridge's local `receipt` (`status: "sent"`) represents outbound sends,
+so a store echo with a different local id cannot create a second bubble.
+
+**V1 limitation — no persistent cursor:** the baseline/seen set lives only in
+process memory. Messages that arrive while the bridge process is down are not
+replayed from history on restart (and messages already in the store at start
+are treated as baseline); this is documented rather than migrating a durable
+cursor in v1.
+
 Content types map to ppipac kinds:
 
 | Snapchat `contentType` | ppipac handling |
@@ -161,21 +171,39 @@ via a player, so snaps remain unopened.
 `POST /accounts/:id/send` follows the bridge-chat/Meta body
 `{remote_id, kind, text?, media?, reply_to?, view_once?, client_id?}`:
 
-- text → `sendTextMessage` with a numeric `BigInt` message id (or the quoted
-  message id for `reply_to`), serialized per account with
+- text → `sendTextMessage`. Per the live Snapchat Web bundle, the third
+  argument's `messageId` is forwarded as the content's `quotedMessageId` (the
+  quote target), not a new-message id; plain text sends pass no options, quote
+  replies pass `{messageId: BigInt(quotedId)}` only for numeric ids (a
+  non-numeric quote id is rejected instead of hanging the native queue). The
+  new message id is correlated from the new self-authored store message (or a
+  unique fallback token if the store has not caught up);
+- media → server attachment is fetched from
+  `GET /internal/accounts/:id/media/:mediaId`, sent as a `File` through
+  `sendMediaMessage`; images and videos only. The returned id is correlated by
+  diffing self-message ids before/after the send and preferring a new
+  media-bearing message (never a pre-existing/other-device message), falling
+  back to a unique token. A non-empty caption is sent as a follow-up text
+  after the media. Audio/voice/document/sticker, polls, thread ids, and
+  view-once sends return structured `unsupported_capability` errors;
+- ordering/rate limits → sends are serialized per account with
   `SNAPCHAT_SEND_MIN_INTERVAL_MS` (default 1000 ms) and a bounded FIFO queue
   (`SNAPCHAT_SEND_QUEUE_LIMIT`, default 32; overflow → HTTP 429
   `rate_limited`);
-- media → server attachment is fetched from
-  `GET /internal/accounts/:id/media/:mediaId`, sent as a `File` through
-  `sendMediaMessage`; images and videos only. Audio/voice/document/sticker,
-  polls, thread ids, and view-once sends return structured
-  `unsupported_capability` errors. A non-empty caption is sent as a follow-up
-  text after the media.
+- idempotency → `client_id` is deduplicated per account (in-flight coalescing
+  + bounded TTL cache, 10 minutes / 2000 entries) so retries return the same
+  `{remote_message_id, timestamp}` without calling Snapchat again; rejected
+  sends are not cached.
 
-Self-authored store echoes around a local send are suppressed so the server's
-outbound row is not duplicated. Own messages sent from another device are
-emitted as `direction: "outgoing"`.
+Immediately after a successful send, the bridge emits the standard bridge
+`receipt` event with `status: "sent"` for that own message (delayed by
+`SNAPCHAT_SENT_RECEIPT_DELAY_MS`, default 300 ms, so the server has stored the
+send response's remote id). This is a local ppipac delivery-status update that
+moves the server's outbound row from `pending` to `sent`; it is **not** a read
+or view receipt toward the Snapchat recipient. Pending receipts are flushed on
+an explicit stop, and observer store echoes for own messages are skipped so no
+duplicate outbound row is created. Messages sent from another device while the
+bridge is running are therefore not imported in v1.
 
 ### Media flow
 
@@ -184,9 +212,14 @@ Bridges follow the server's account media API (same as bridge-chat/meta):
 - inbound Snapchat media is uploaded by the bridge with
   `POST /internal/accounts/:id/media` (multipart, `view_once`, ≤
   `MAX_MEDIA_BYTES` default 25 MiB), and the returned media ref is attached to
-  the `message` event;
+  the `message` event. Transient upload failures (`502`/`429`) are retried a
+  bounded number of times (`SNAPCHAT_MEDIA_UPLOAD_RETRIES`, default 2) before
+  emitting a placeholder; the page script enforces the same byte cap before
+  base64 encoding, and the Node side clamps the base64 length/decoded size
+  before uploading;
 - outbound ppipac attachments are fetched by the bridge with
-  `GET /internal/accounts/:id/media/:mediaId`.
+  `GET /internal/accounts/:id/media/:mediaId`; the response body is read as a
+  stream with a hard byte cap even when `Content-Length` is missing/chunked.
 
 The sidecar itself exposes no media HTTP route.
 
@@ -238,9 +271,16 @@ Mobile login handshake:
    `state:"error", code:"browser_unavailable"`.
 
 Events (POSTed to the `event_url` from `start` with `Authorization: Bearer` and
-`x-bridge-token`, bounded at-least-once retry queue with deterministic
-`event_id` dedup; delivery is serialized, but a retried event rejoins the tail
-so strict cross-event ordering is not guaranteed after a retry):
+`x-bridge-token`): bounded at-least-once retry queue with deterministic
+`event_id` dedup. Delivery is strictly serialized per account; a retryable
+failure blocks the head of the queue (head-of-line blocking with exponential
+backoff up to `EVENT_RETRY_ATTEMPTS`) so newer events cannot overtake it.
+When the queue is full, a critical `connection`/`receipt` event may evict an
+older queued non-critical message; explicit stop/start-failure calls `drain`
+for a bounded 500 ms (including retry waits) before closing so final
+connection/receipt updates are not dropped silently, and logs if the budget
+expires. `EVENT_CONCURRENCY` is accepted but delivery stays serialized to keep
+per-account order.
 
 ```json
 {
@@ -274,6 +314,25 @@ Connection events use `data.state` (`connecting`/`connected`/`disconnected`/
 `error`), `remote_account_id`, `display_name`, `capabilities`, `last_error`,
 `last_error_code`. `capabilities.read_receipts` is false.
 
+Local sent receipt after an outbound send:
+
+```json
+{
+  "type": "receipt",
+  "user_id": "<owner>",
+  "account_id": "<account>",
+  "source": "snapchat",
+  "event_id": "snapchat:<account>:receipt:<hash>",
+  "timestamp": "...",
+  "data": {
+    "chat_remote_id": "<conversation uuid>",
+    "message_remote_ids": ["<remote message id returned by send>"],
+    "status": "sent",
+    "timestamp": "..."
+  }
+}
+```
+
 ---
 
 ## Environment
@@ -289,7 +348,7 @@ Connection events use `data.state` (`connecting`/`connected`/`disconnected`/
 | `BRIDGE_EVENT_URL` / `EVENT_URL` | — | Optional fallback `event_url` when `start` omits it |
 | `BRIDGE_INTERNAL_BASE_URL` / `INTERNAL_URL` | — | Optional fallback `internal_base_url` when `start` omits it |
 | `EVENT_RETRY_ATTEMPTS` | `5` | Event retries after first failure (0–10) |
-| `EVENT_CONCURRENCY` | `1` | Event delivery concurrency |
+| `EVENT_CONCURRENCY` | `1` | Accepted for compatibility; delivery is always serialized per account to preserve order |
 | `EVENT_QUEUE_LIMIT` | `1000` | Bounded event queue |
 | `EVENT_REQUEST_TIMEOUT_MS` | `10000` | Event POST timeout |
 | `EVENT_MAX_BYTES` | `1048576` | Reject oversized event envelopes |
@@ -298,10 +357,21 @@ Connection events use `data.state` (`connecting`/`connected`/`disconnected`/
 | `SNAPCHAT_POLL_INTERVAL_MS` | `1500` | Store poll interval (250–60000) |
 | `SNAPCHAT_SEND_MIN_INTERVAL_MS` | `1000` | Minimum gap between outbound send starts |
 | `SNAPCHAT_SEND_QUEUE_LIMIT` | `32` | Max queued sends before 429 |
-| `SNAPCHAT_START_TIMEOUT_MS` | `45000` | Wait for app shell/store readiness |
-| `SNAPCHAT_NAVIGATION_TIMEOUT_MS` | `45000` | `web.snapchat.com` navigation timeout |
-| `SNAPCHAT_HELPER_TIMEOUT_MS` | `15000` | Page helper timeout config (available for tuning) |
+| `SNAPCHAT_SENT_RECEIPT_DELAY_MS` | `300` | Delay before posting the local `receipt: sent` after a send response (0–5000) |
+| `SNAPCHAT_MEDIA_UPLOAD_RETRIES` | `2` | Bounded retries for transient inbound media uploads (0–5) |
+| `SNAPCHAT_MEDIA_UPLOAD_RETRY_DELAY_MS` | `250` | Base backoff for media upload retries |
+| `SNAPCHAT_MAX_CONCURRENT_LOGINS` | `2` | Global cap on concurrent login/verify Chromium checks (per-account serialized) |
+| `SNAPCHAT_LAUNCH_TIMEOUT_MS` | `8000` | Chromium launch timeout (2–15 s) |
+| `SNAPCHAT_NAVIGATION_TIMEOUT_MS` | `8000` | `web.snapchat.com` navigation timeout (2–15 s) |
+| `SNAPCHAT_START_TIMEOUT_MS` | `8000` | Wait for app shell/store readiness (2–15 s) |
+| `SNAPCHAT_HELPER_TIMEOUT_MS` | `8000` | Per-evaluate page helper timeout (1–120 s) |
 | `SNAPCHAT_CHROMIUM_EXECUTABLE_PATH` | — | Optional explicit Chromium/headless-shell binary |
+
+Timeout budget note: worst-case `login/verify` is launch + navigation +
+identity wait = 8 + 8 + 8 = 24 s, fitting inside the server's 30 s
+`BRIDGE_LOGIN_TIMEOUT`; account `start` has the same 24 s worst case inside the
+server's 60 s start budget. Raising the individual values through env can
+break that fit.
 
 ---
 
@@ -371,11 +441,16 @@ Before relying on it, validate with a test account:
    export keys on the current production bundle; repeat after Snapchat
    deploys because minified export keys can change even when source strings
    match.
-3. **Text send:** `sendTextMessage` serialized conversation id resolution from
-   `messaging.feed`/store, `BigInt` message id behavior, quoted replies, and
-   "IS USING SNAPCHAT FOR WEB" status notice created by Snapchat.
+3. **Text send + receipts:** `sendTextMessage` serialized conversation id
+   resolution from `messaging.feed`/store, new-message-id correlation from the
+   store, quote replies (`opts.messageId` as `quotedMessageId`), the "IS USING
+   SNAPCHAT FOR WEB" status notice created by Snapchat, and the server's
+   outbound row flipping from `pending` to `sent` after the delayed local
+   `receipt` event (and not turning into "failed" on the server's unacked
+   timer).
 4. **Media send:** `sendMediaMessage` image/video `File` upload, video MIME
-   patch, resulting store message id capture, and caption follow-up text.
+   patch, new-media store-id correlation, caption follow-up text, and a local
+   `receipt: sent` for both media and caption rows.
 5. **Media decrypt/download:** snaps (`chat_snap` + zip overlay compositing),
    saved chat media (`chat_media`/`chat_snap` context fallback), content-type
    sniffing, and whether any Snapchat prefetch/decrypt side effect changes

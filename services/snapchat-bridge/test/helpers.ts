@@ -35,6 +35,11 @@ export function testConfig(
     snapchatStartTimeoutMs: 2_000,
     snapchatHelperTimeoutMs: 2_000,
     snapchatNavigationTimeoutMs: 2_000,
+    snapchatLaunchTimeoutMs: 2_000,
+    snapchatSentReceiptDelayMs: 5,
+    snapchatMediaUploadRetryDelayMs: 5,
+    eventRetryAttempts: 0,
+    eventRequestTimeoutMs: 200,
     allowedOrigins: ["http://127.0.0.1:9"],
     ...overrides,
   };
@@ -261,6 +266,8 @@ export class FakeMediaClient implements MediaClient {
   };
   fetchError: unknown = null;
   uploadError: unknown = null;
+  uploadFailures: unknown[] = [];
+  uploadAttempts = 0;
   uploadKindOverride: MediaRef["kind"] | null = null;
 
   async fetchMedia(_baseUrl: string, _accountId: string, _mediaId: string): Promise<FetchedMedia> {
@@ -273,6 +280,10 @@ export class FakeMediaClient implements MediaClient {
     accountId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef> {
+    this.uploadAttempts += 1;
+    if (this.uploadFailures.length > 0) {
+      throw this.uploadFailures.shift();
+    }
     if (this.uploadError !== null) throw this.uploadError;
     this.uploads.push({ baseUrl, accountId, input });
     return {

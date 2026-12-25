@@ -177,6 +177,55 @@ describe("SnapchatObserver", () => {
     observer2.stop();
   });
 
+  it("does not process an in-flight poll result after stop()", async () => {
+    const emitted: string[] = [];
+    let releasePoll!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    let pollCalls = 0;
+    const observer = new SnapchatObserver({
+      poll: async () => {
+        pollCalls += 1;
+        if (pollCalls === 1) return snapshotWith([]);
+        await gate;
+        return snapshotWith([{ id: "late" }]);
+      },
+      onMessage: (context) => {
+        emitted.push(context.message.id);
+      },
+      pollIntervalMs: 100,
+      logger: testLogger(),
+      schedule: () => ({}) as ReturnType<typeof setTimeout>,
+      cancel: () => {},
+    });
+    await observer.start();
+    const polling = observer.pollOnce();
+    observer.stop();
+    releasePoll();
+    await polling;
+    expect(emitted).toEqual([]);
+    expect(observer.seenCount).toBe(0);
+  });
+
+  it("stops emitting remaining messages when stop() lands mid-batch", async () => {
+    const emitted: string[] = [];
+    let observerRef: SnapchatObserver | null = null;
+    const observer = new SnapchatObserver({
+      poll: async () => snapshotWith([]),
+      onMessage: (context) => {
+        emitted.push(context.message.id);
+        observerRef?.stop();
+      },
+      pollIntervalMs: 100,
+      logger: testLogger(),
+    });
+    observerRef = observer;
+    await observer.start();
+    await observer.processSnapshot(snapshotWith([{ id: "first" }, { id: "second" }]));
+    expect(emitted).toEqual(["first"]);
+  });
+
   it("retries failed handlers on later snapshots, then drops after three attempts", async () => {
     const emitted: string[] = [];
     let badAttempts = 0;

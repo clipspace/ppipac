@@ -1,10 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import type { SnapchatBridgeConfig } from "../config.js";
-import {
-  cookiesFromContext,
-  toPlaywrightCookies,
-} from "../cookies.js";
+import { toPlaywrightCookies } from "../cookies.js";
 import { SNAPCHAT_WEB_URL } from "../constants.js";
 import {
   BadRequestError,
@@ -17,8 +14,10 @@ import {
 } from "../errors.js";
 import {
   snapchatMessageEventId,
+  snapchatReceiptEventId,
   type LoggerLike,
 } from "../events.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import type { MediaClient } from "../media.js";
 import {
   buildMessagePayload,
@@ -70,8 +69,6 @@ export type SessionEmit = <T extends BridgeEventType>(
 
 export interface SnapchatWebSessionOptions {
   accountId: string;
-  userId: string;
-  eventUrl: string;
   internalBaseUrl: string;
   credentials: SnapchatCredentials;
   config: SnapchatBridgeConfig;
@@ -115,15 +112,6 @@ export function disconnectedStatus(
   };
 }
 
-interface IdentityPageResult {
-  ok?: unknown;
-  reason?: unknown;
-  authenticated?: unknown;
-  userId?: unknown;
-  displayName?: unknown;
-  username?: unknown;
-}
-
 interface DecryptPageResult {
   ok?: unknown;
   reason?: unknown;
@@ -134,6 +122,13 @@ interface DecryptPageResult {
   bytes?: unknown;
   mergedOverlay?: unknown;
   error?: unknown;
+}
+
+interface PendingReceipt {
+  timer: ReturnType<typeof setTimeout> | null;
+  chatRemoteId: string;
+  messageRemoteId: string;
+  timestamp: string;
 }
 
 interface SendPageResult {
@@ -220,7 +215,6 @@ export function directoryFromSnapshot(
 
 export class SnapchatWebSession implements SnapchatSession {
   private readonly accountId: string;
-  private readonly eventUrl: string;
   private readonly internalBaseUrl: string;
   private readonly credentials: SnapchatCredentials;
   private readonly config: SnapchatBridgeConfig;
@@ -229,6 +223,8 @@ export class SnapchatWebSession implements SnapchatSession {
   private readonly driver: BrowserDriver;
   private readonly emit: SessionEmit;
   private readonly sendQueue: SendQueue;
+  private readonly sendIdempotency = new SendIdempotency();
+  private readonly pendingReceipts = new Set<PendingReceipt>();
 
   private browser: SnapBrowserLike | null = null;
   private context: SnapContextLike | null = null;
@@ -247,7 +243,6 @@ export class SnapchatWebSession implements SnapchatSession {
 
   constructor(options: SnapchatWebSessionOptions) {
     this.accountId = options.accountId;
-    this.eventUrl = options.eventUrl;
     this.internalBaseUrl = options.internalBaseUrl;
     this.credentials = options.credentials;
     this.config = options.config;
@@ -323,6 +318,9 @@ export class SnapchatWebSession implements SnapchatSession {
     // Set stopping before taking the page lock so a concurrent recover()
     // either sees it before relaunching or is cancelled after the launch.
     this.stopping = true;
+    // Deliver any local "sent" receipt still waiting on its short delay so a
+    // quick stop cannot leave the server's optimistic row pending.
+    this.flushPendingReceipts();
     this.observer?.stop();
     this.observer = null;
     await this.withPageLock(async () => {
@@ -343,6 +341,14 @@ export class SnapchatWebSession implements SnapchatSession {
   }
 
   async send(request: SendRequest): Promise<SendResult> {
+    return this.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => this.performSend(request),
+    );
+  }
+
+  private async performSend(request: SendRequest): Promise<SendResult> {
     this.requireConnected();
     if (request.kind === "poll") {
       throw new UnsupportedCapabilityError("Snapchat Web does not support polls");
@@ -450,7 +456,9 @@ export class SnapchatWebSession implements SnapchatSession {
         throw sendFailureToBridgeError(result.reason, "media");
       }
       const remoteId = result.messageId || clientToken;
+      const sentAt = new Date().toISOString();
       this.observer?.markSent(request.remote_id, remoteId);
+      this.scheduleSentReceipt(request.remote_id, remoteId, sentAt);
       if (text !== null) {
         // Sending a caption after the attachment is best-effort; a caption
         // failure must not fail the already-delivered media.
@@ -465,7 +473,7 @@ export class SnapchatWebSession implements SnapchatSession {
       }
       return {
         remote_message_id: remoteId,
-        timestamp: new Date().toISOString(),
+        timestamp: sentAt,
       };
     });
   }
@@ -538,11 +546,70 @@ export class SnapchatWebSession implements SnapchatSession {
       throw sendFailureToBridgeError(result.reason, "message");
     }
     const remoteId = result.messageId || messageId;
+    const sentAt = new Date().toISOString();
     this.observer?.markSent(conversationId, remoteId);
+    this.scheduleSentReceipt(conversationId, remoteId, sentAt);
     return {
       remote_message_id: remoteId,
-      timestamp: new Date().toISOString(),
+      timestamp: sentAt,
     };
+  }
+
+  /**
+   * Emit the standard bridge `receipt` event (status `sent`) for our own
+   * outbound row. This is a local delivery-status update to ppipac, not a
+   * read/view receipt toward the Snapchat recipient. A short delay lets the
+   * server store the send response's remote id first.
+   */
+  private scheduleSentReceipt(
+    chatRemoteId: string,
+    messageRemoteId: string,
+    timestamp: string,
+  ): void {
+    if (messageRemoteId === "") return;
+    const entry: PendingReceipt = {
+      timer: null,
+      chatRemoteId,
+      messageRemoteId,
+      timestamp,
+    };
+    const delay = this.config.snapchatSentReceiptDelayMs;
+    if (delay <= 0) {
+      this.emitReceiptNow(entry);
+      return;
+    }
+    entry.timer = setTimeout(() => {
+      this.pendingReceipts.delete(entry);
+      this.emitReceiptNow(entry);
+    }, delay);
+    entry.timer.unref?.();
+    this.pendingReceipts.add(entry);
+  }
+
+  private emitReceiptNow(entry: PendingReceipt): void {
+    const receipt = {
+      chat_remote_id: entry.chatRemoteId,
+      message_remote_ids: [entry.messageRemoteId],
+      status: "sent" as const,
+      timestamp: entry.timestamp,
+    };
+    this.emit("receipt", receipt, {
+      eventId: snapchatReceiptEventId(
+        this.accountId,
+        entry.chatRemoteId,
+        entry.messageRemoteId,
+        "sent",
+      ),
+      timestamp: entry.timestamp,
+    });
+  }
+
+  private flushPendingReceipts(): void {
+    for (const entry of [...this.pendingReceipts]) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      this.pendingReceipts.delete(entry);
+      this.emitReceiptNow(entry);
+    }
   }
 
   /** No-op by design: Snapchat Web must never send a read receipt. */
@@ -665,8 +732,13 @@ export class SnapchatWebSession implements SnapchatSession {
   private async handleSnapshotMessage(
     context: ObserverMessageContext,
   ): Promise<void> {
+    if (this.stopping || this.state !== "connected") return;
     const { conversation, message, snapshot } = context;
     const selfId = snapshot.userId || this.remoteUserId || "";
+    // Own messages are already represented by the server's optimistic row +
+    // the local `sent` receipt after a send. Emitting a store echo too would
+    // duplicate rows when Snapchat assigns a different local id.
+    if (selfId !== "" && message.senderId === selfId) return;
     const classification = classifyMessage(message);
     const now = Date.now();
     const historical =
@@ -706,6 +778,7 @@ export class SnapchatWebSession implements SnapchatSession {
       message.id,
       classification,
     );
+    if (this.stopping || this.state !== "connected") return;
     if (resolved.ok) {
       const payload = buildMessagePayload({
         conversation,
@@ -780,6 +853,13 @@ export class SnapchatWebSession implements SnapchatSession {
       );
       return { ok: false, reason: result.reason };
     }
+    const maxBase64Chars = Math.ceil(this.config.maxMediaBytes / 3) * 4 + 8;
+    if (
+      result.bytes > this.config.maxMediaBytes ||
+      result.mediaBase64.length > maxBase64Chars
+    ) {
+      return { ok: false, reason: "too_large" };
+    }
     let buffer: Buffer;
     try {
       buffer = Buffer.from(result.mediaBase64, "base64");
@@ -787,6 +867,9 @@ export class SnapchatWebSession implements SnapchatSession {
       return { ok: false, reason: "invalid_media" };
     }
     if (buffer.byteLength === 0) return { ok: false, reason: "invalid_media" };
+    if (result.bytes > 0 && buffer.byteLength !== result.bytes) {
+      return { ok: false, reason: "invalid_media" };
+    }
     if (buffer.byteLength > this.config.maxMediaBytes) {
       return { ok: false, reason: "too_large" };
     }
@@ -798,31 +881,55 @@ export class SnapchatWebSession implements SnapchatSession {
           ? "video/mp4"
           : "image/jpeg";
     const extension = extensionForMime(mimeType, kind);
-    try {
-      const media = await this.media.uploadMedia(
-        this.internalBaseUrl,
-        this.accountId,
-        {
-          buffer,
-          kind,
-          mimeType,
-          fileName: `${kind}-${messageId}.${extension}`,
-          viewOnce: classification.viewOnce,
-        },
-      );
-      return { ok: true, kind, media, mergedOverlay: result.mergedOverlay };
-    } catch (error) {
-      this.logger.warn(
-        {
-          accountId: this.accountId,
-          conversationId,
-          messageId,
-          error: safeErrorMessage(error),
-        },
-        "Snapchat inbound media upload to server failed",
-      );
-      return { ok: false, reason: "media_upload_failed" };
+    const uploadInput = {
+      buffer,
+      kind,
+      mimeType,
+      fileName: `${kind}-${messageId}.${extension}`,
+      viewOnce: classification.viewOnce,
+    } as const;
+    const retries = this.config.snapchatMediaUploadRetries;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        const media = await this.media.uploadMedia(
+          this.internalBaseUrl,
+          this.accountId,
+          uploadInput,
+        );
+        return { ok: true, kind, media, mergedOverlay: result.mergedOverlay };
+      } catch (error) {
+        const retryable = isTransientUploadError(error);
+        if (attempt < retries && retryable) {
+          this.logger.debug(
+            {
+              accountId: this.accountId,
+              conversationId,
+              messageId,
+              attempt: attempt + 1,
+              error: safeErrorMessage(error),
+            },
+            "transient Snapchat inbound media upload failure; retrying",
+          );
+          await delay(this.config.snapchatMediaUploadRetryDelayMs * 2 ** attempt);
+          if (this.stopping || this.state !== "connected") {
+            return { ok: false, reason: "media_upload_failed" };
+          }
+          continue;
+        }
+        this.logger.warn(
+          {
+            accountId: this.accountId,
+            conversationId,
+            messageId,
+            attempts: attempt + 1,
+            error: safeErrorMessage(error),
+          },
+          "Snapchat inbound media upload to server failed",
+        );
+        return { ok: false, reason: "media_upload_failed" };
+      }
     }
+    return { ok: false, reason: "media_upload_failed" };
   }
 
   private handlePollError(error: unknown): void {
@@ -904,6 +1011,7 @@ export class SnapchatWebSession implements SnapchatSession {
   private async launchPage(): Promise<void> {
     this.browser = await this.driver.launch({
       headless: true,
+      timeout: this.config.snapchatLaunchTimeoutMs,
       ...(this.config.chromiumExecutablePath === ""
         ? {}
         : { executablePath: this.config.chromiumExecutablePath }),
@@ -1027,6 +1135,7 @@ function parseDecryptPageResult(value: unknown): {
   mediaBase64: string;
   mime: string;
   kind: string;
+  bytes: number;
   mergedOverlay: boolean;
 } {
   const record = asRecord(value) as DecryptPageResult;
@@ -1040,6 +1149,12 @@ function parseDecryptPageResult(value: unknown): {
     mediaBase64: stringOrEmpty(record.mediaBase64),
     mime: stringOrEmpty(record.mime),
     kind: stringOrEmpty(record.kind),
+    bytes:
+      typeof record.bytes === "number" &&
+      Number.isFinite(record.bytes) &&
+      record.bytes >= 0
+        ? record.bytes
+        : 0,
     mergedOverlay: record.mergedOverlay === true,
   };
 }
@@ -1079,11 +1194,30 @@ function sendFailureToBridgeError(reason: string, target: "message" | "media"): 
       );
     case "send_failed":
       return new BridgeUnavailableError(SEND_FAILURE_MESSAGE);
+    case "invalid_quote":
+      return new BridgeUnavailableError(
+        "Snapchat quote reply needs a numeric remote message id.",
+      );
     default:
       return new BridgeUnavailableError(
         `Snapchat could not send the ${target} (${reason || "unknown"}).`,
       );
   }
+}
+
+function isTransientUploadError(error: unknown): boolean {
+  return (
+    error instanceof BridgeError &&
+    (error.code === "bridge_unavailable" || error.code === "rate_limited")
+  );
+}
+
+function delay(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 function extensionForMime(mime: string, kind: "image" | "video"): string {
@@ -1126,9 +1260,4 @@ function isFatalPageError(error: unknown): boolean {
   return /target.*closed|page crashed|browser.*disconnect|context.*closed|execution context was destroyed|target closed|navigation|helper timeout/i.test(
     message,
   );
-}
-
-/** Used by login verification tests to keep the cookie helper in one place. */
-export function cookiesForContext(value: unknown): ReturnType<typeof cookiesFromContext> {
-  return cookiesFromContext(value);
 }

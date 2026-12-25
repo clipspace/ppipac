@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseCredentials } from "../src/cookies.js";
-import { snapchatMessageEventId } from "../src/events.js";
+import { snapchatMessageEventId, snapchatReceiptEventId } from "../src/events.js";
 import {
   SnapchatWebSession,
   type SessionEmitOptions,
@@ -44,8 +44,6 @@ function makeSession(
   const config = overrides.config ?? testConfig();
   const session = new SnapchatWebSession({
     accountId: ACCOUNT_ID,
-    userId: USER_ID,
-    eventUrl: "http://127.0.0.1:9/events",
     internalBaseUrl: "http://127.0.0.1:9",
     credentials: parseCredentials(sampleCredentials()),
     config,
@@ -188,8 +186,6 @@ describe("SnapchatWebSession lifecycle", () => {
     const events: EmittedEvent[] = [];
     const session = new SnapchatWebSession({
       accountId: ACCOUNT_ID,
-      userId: USER_ID,
-      eventUrl: "http://127.0.0.1:9/events",
       internalBaseUrl: "http://127.0.0.1:9",
       credentials: parseCredentials(sampleCredentials()),
       config: testConfig(),
@@ -547,15 +543,138 @@ describe("SnapchatWebSession inbound messages", () => {
         snapchat: { placeholder: true, reason: "media_upload_failed" },
       },
     });
+    expect(media.uploadAttempts).toBe(1);
+    await session.stop();
+  });
+
+  it("retries transient inbound media upload failures before giving up", async () => {
+    const { BridgeUnavailableError } = await import("../src/errors.js");
+    const driver = new FakeBrowserDriver();
+    const media = new FakeMediaClient();
+    media.uploadFailures = [
+      new BridgeUnavailableError("temporary", 502),
+      new BridgeUnavailableError("temporary", 502),
+    ];
+    let snapshot = defaultSnapshot();
+    routePageScripts(driver, {
+      snapshot: () => snapshot,
+      decrypt: () => ({
+        ok: true,
+        mediaBase64: Buffer.from("bytes").toString("base64"),
+        mime: "image/png",
+        kind: "image",
+        bytes: 5,
+        mergedOverlay: false,
+      }),
+    });
+    const { session, events } = makeSession({
+      driver,
+      media,
+      config: testConfig({
+        snapchatMediaUploadRetries: 2,
+        snapchatMediaUploadRetryDelayMs: 1,
+      }),
+    });
+    await session.start();
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "204",
+              senderId: "friend-1",
+              createdAt: Date.now(),
+              contentType: 1,
+              text: "",
+              hasMedia: true,
+              remoteMediaCount: 1,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await waitFor(() => events.some((event) => event.type === "message"), 2_000);
+    expect(media.uploadAttempts).toBe(3);
+    expect(media.uploads).toHaveLength(1);
+    const messageEvent = events.find((event) => event.type === "message");
+    expect(messageEvent?.data).toMatchObject({
+      message: { kind: "image", view_once: true },
+      raw_metadata: { snapchat: { decrypted: true } },
+    });
+    await session.stop();
+  });
+
+  it("rejects oversized decrypted media before decoding base64", async () => {
+    const driver = new FakeBrowserDriver();
+    const media = new FakeMediaClient();
+    let snapshot = defaultSnapshot();
+    routePageScripts(driver, {
+      snapshot: () => snapshot,
+      decrypt: () => ({
+        ok: true,
+        mediaBase64: Buffer.alloc(64).toString("base64"),
+        mime: "image/png",
+        kind: "image",
+        bytes: 64,
+        mergedOverlay: false,
+      }),
+    });
+    const { session, events } = makeSession({
+      driver,
+      media,
+      config: testConfig({ maxMediaBytes: 8 }),
+    });
+    await session.start();
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "205",
+              senderId: "friend-1",
+              createdAt: Date.now(),
+              contentType: 1,
+              text: "",
+              hasMedia: true,
+              remoteMediaCount: 1,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await waitFor(() => events.some((event) => event.type === "message"), 2_000);
+    expect(media.uploadAttempts).toBe(0);
+    expect(events.find((event) => event.type === "message")?.data).toMatchObject({
+      raw_metadata: { snapchat: { placeholder: true, reason: "too_large" } },
+    });
     await session.stop();
   });
 });
 
 describe("SnapchatWebSession send / read / typing", () => {
-  it("sends text through sendTextMessage with a BigInt messageId", async () => {
+  it("sends text through sendTextMessage and emits a local sent receipt", async () => {
     const driver = new FakeBrowserDriver();
     let sendArg: Record<string, unknown> | null = null;
-    let sendScript = "";
     routePageScripts(driver, {
       sendText: (arg) => {
         sendArg = arg as Record<string, unknown>;
@@ -583,10 +702,104 @@ describe("SnapchatWebSession send / read / typing", () => {
     expect(String(sendArg?.["messageId"])).toMatch(/^\d+$/);
     const page = driver.lastPage;
     const textCall = page?.scripts.find((entry) => entry.script.includes("sendTextMessage"));
-    sendScript = textCall?.script ?? "";
-    expect(sendScript).toContain("BigInt(messageId)");
+    const sendScript = textCall?.script ?? "";
     expect(sendScript).toContain("sendTextMessage");
+    expect(sendScript).toContain("quotedMessageId");
+    expect(sendScript).not.toContain("BigInt(messageId)");
+    await waitFor(() => events.some((event) => event.type === "receipt"));
+    const receipt = events.find((event) => event.type === "receipt");
+    expect(receipt?.data).toMatchObject({
+      chat_remote_id: "conv-1",
+      message_remote_ids: ["777"],
+      status: "sent",
+      timestamp: result.timestamp,
+    });
+    expect(receipt?.options?.eventId).toBe(
+      snapchatReceiptEventId(ACCOUNT_ID, "conv-1", "777", "sent"),
+    );
     expect(events.some((event) => event.type === "message")).toBe(false);
+    await session.stop();
+  });
+
+  it("ignores own store echoes instead of duplicating the outbound row", async () => {
+    const driver = new FakeBrowserDriver();
+    let snapshot = defaultSnapshot();
+    routePageScripts(driver, {
+      snapshot: () => snapshot,
+    });
+    const { session, events } = makeSession({ driver });
+    await session.start();
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "700",
+              senderId: "11111111-1111-4111-8111-111111111111",
+              createdAt: Date.now(),
+              contentType: 2,
+              text: "hello back",
+              hasMedia: false,
+              remoteMediaCount: 0,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(events.some((event) => event.type === "message")).toBe(false);
+    await session.stop();
+  });
+
+  it("deduplicates retries by client_id and returns the same result without re-sending", async () => {
+    const driver = new FakeBrowserDriver();
+    let sends = 0;
+    routePageScripts(driver, {
+      sendText: () => {
+        sends += 1;
+        return { ok: true, messageId: `idem-${sends}` };
+      },
+    });
+    const { session, events } = makeSession({ driver });
+    await session.start();
+    const request = {
+      remote_id: "conv-1",
+      kind: "text" as const,
+      text: "once",
+      media: null,
+      reply_to: null,
+      view_once: false,
+      ephemeral: false,
+      client_id: "client-1",
+    };
+    const first = await session.send(request);
+    const second = await session.send(request);
+    expect(first).toEqual(second);
+    expect(first.remote_message_id).toBe("idem-1");
+    expect(sends).toBe(1);
+    const third = await session.send({ ...request, client_id: "client-2" });
+    expect(third.remote_message_id).toBe("idem-2");
+    expect(sends).toBe(2);
+    await waitFor(
+      () => events.filter((event) => event.type === "receipt").length >= 1,
+    );
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "receipt" &&
+          (event.data as { message_remote_ids: string[] }).message_remote_ids[0] === "idem-1",
+      ),
+    ).toHaveLength(1);
     await session.stop();
   });
 
@@ -643,7 +856,7 @@ describe("SnapchatWebSession send / read / typing", () => {
         return { ok: true, messageId: "media-9" };
       },
     });
-    const { session } = makeSession({ driver, media });
+    const { session, events } = makeSession({ driver, media });
     await session.start();
     const result = await session.send({
       remote_id: "conv-1",
@@ -667,6 +880,13 @@ describe("SnapchatWebSession send / read / typing", () => {
       mimeType: "image/png",
       mediaBase64: Buffer.from("image-bytes").toString("base64"),
     });
+    await waitFor(() =>
+      events.some(
+        (event) =>
+          event.type === "receipt" &&
+          (event.data as { message_remote_ids: string[] }).message_remote_ids.includes("media-9"),
+      ),
+    );
     await expect(
       session.send({
         remote_id: "conv-1",

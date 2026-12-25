@@ -131,9 +131,11 @@ export class SnapchatObserver {
     this.inFlight = true;
     try {
       const snapshot = await this.poll();
+      if (this.stopped) return;
       this.lastSnapshot = snapshot;
       await this.processSnapshot(snapshot);
     } catch (error) {
+      if (this.stopped) return;
       this.logger.warn(
         { error: safeErrorMessage(error) },
         "Snapchat store poll failed",
@@ -149,7 +151,7 @@ export class SnapchatObserver {
    * awaiting the handler so overlapping callers can never emit it twice.
    */
   async processSnapshot(snapshot: SnapSnapshot): Promise<number> {
-    if (!snapshot.ok) return 0;
+    if (!snapshot.ok || this.stopped) return 0;
     const selfId = snapshot.userId;
     const pending: Array<{ conversation: RawSnapConversation; message: RawSnapMessage }> = [];
     for (const conversation of snapshot.conversations) {
@@ -168,6 +170,7 @@ export class SnapchatObserver {
     );
     let emitted = 0;
     for (const item of pending) {
+      if (this.stopped) break;
       const key = SnapchatObserver.key(item.conversation.id, item.message.id);
       try {
         await this.onMessage({
@@ -175,9 +178,11 @@ export class SnapchatObserver {
           message: item.message,
           snapshot,
         });
+        if (this.stopped) break;
         this.handlerAttempts.delete(key);
         emitted += 1;
       } catch (error) {
+        if (this.stopped) break;
         const attempts = (this.handlerAttempts.get(key) ?? 0) + 1;
         if (attempts < 3) {
           // Retry transient handler failures on a later snapshot rather than

@@ -566,6 +566,123 @@ describe("SnapchatSessionManager", () => {
     expect(sessions[1]?.stopOptions[0]).toEqual({ reportConnection: false });
   });
 
+  it("bounds concurrent login verifications globally and serializes per account", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let started = 0;
+    const releases: Array<() => void> = [];
+    const outcome = {
+      result: {
+        state: "connected" as const,
+        detail: "ok",
+        credentials: { cookies: [], user_agent: "UA" },
+      },
+      credentials: null,
+      remoteUserId: null,
+      displayName: null,
+    };
+    const manager = new SnapchatSessionManager({
+      config: testConfig({ snapchatMaxConcurrentLogins: 1 }),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: {
+        async launch() {
+          throw new Error("unused");
+        },
+      },
+      loginVerifier: async () => {
+        started += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+        active -= 1;
+        return outcome;
+      },
+    });
+    const first = manager.loginVerify(ACCOUNT_ID, {});
+    const second = manager.loginVerify(SECOND_ACCOUNT_ID, {});
+    await waitFor(() => started === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(started).toBe(1);
+    releases.shift()?.();
+    await waitFor(() => started === 2);
+    releases.shift()?.();
+    await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+    expect(maxActive).toBe(1);
+    await manager.shutdown();
+
+    // Same account is also serialized even when global slots exist.
+    let sameStarted = 0;
+    const sameReleases: Array<() => void> = [];
+    const manager2 = new SnapchatSessionManager({
+      config: testConfig({ snapchatMaxConcurrentLogins: 4 }),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: {
+        async launch() {
+          throw new Error("unused");
+        },
+      },
+      loginVerifier: async () => {
+        sameStarted += 1;
+        await new Promise<void>((resolve) => {
+          sameReleases.push(resolve);
+        });
+        return outcome;
+      },
+    });
+    const a = manager2.loginVerify(ACCOUNT_ID, {});
+    const b = manager2.loginVerify(ACCOUNT_ID, {});
+    await waitFor(() => sameStarted === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sameStarted).toBe(1);
+    sameReleases.shift()?.();
+    await waitFor(() => sameStarted === 2);
+    sameReleases.shift()?.();
+    await Promise.all([a, b]);
+    await manager2.shutdown();
+  });
+
+  it("shutdown waits for in-progress account operations instead of clearing locks early", async () => {
+    const sessions: FakeSession[] = [];
+    let releaseStart!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    const manager = new SnapchatSessionManager({
+      config: testConfig(),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: {
+        async launch() {
+          throw new Error("unused");
+        },
+      },
+      sessionFactory: (sessionOptions) => {
+        const session = new FakeSession(sessionOptions.accountId);
+        session.emit = sessionOptions.emit;
+        session.startGate = gate;
+        sessions.push(session);
+        return session;
+      },
+    });
+    const starting = manager.start(ACCOUNT_ID, startRequest());
+    await waitFor(() => sessions.length === 1 && sessions[0]?.events[0] === "start-begin");
+    let shutdownDone = false;
+    const shutdown = manager.shutdown().then(() => {
+      shutdownDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(shutdownDone).toBe(false);
+    expect(sessions[0]?.stopCalls).toBe(1);
+    releaseStart();
+    await Promise.allSettled([starting, shutdown]);
+    expect(shutdownDone).toBe(true);
+    expect(manager.status(ACCOUNT_ID).state).toBe("disconnected");
+  });
+
   it("returns browser_required from login/start and delegates login/verify", async () => {
     const calls: VerifyLoginOptions[] = [];
     const { manager } = makeManager({

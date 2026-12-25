@@ -24,6 +24,7 @@ export interface EventDispatcherCloseOptions {
 export interface EventDispatcherOptions {
   token: string;
   retryAttempts: number;
+  /** Accepted for config compatibility; delivery is strictly serialized per dispatcher. */
   concurrency?: number;
   queueLimit?: number;
   maxBytes?: number;
@@ -40,8 +41,8 @@ interface DeliveryTask {
   failures: number;
 }
 
-const DEFAULT_CONCURRENCY = 1;
 const DEFAULT_QUEUE_LIMIT = 1000;
+const CRITICAL_QUEUE_RESERVE = 16;
 const DEFAULT_MAX_BYTES = 1_048_576;
 const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_MAX_RETRY_MS = 8_000;
@@ -49,6 +50,10 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
 /** Statuses worth a retry: transient or explicitly "come back later". */
 const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
+
+function digest(parts: readonly string[]): string {
+  return createHash("sha256").update(parts.join(":"), "utf8").digest("hex").slice(0, 40);
+}
 
 /**
  * Deterministic event id for a Snapchat store message. Stable across reconnects
@@ -59,10 +64,17 @@ export function snapchatMessageEventId(
   conversationId: string,
   messageId: string,
 ): string {
-  const key = `${conversationId}:${messageId}`;
-  const digest = createHash("sha256").update(key, "utf8").digest("hex");
-  // Keep ids bounded and within the server's allowed [A-Za-z0-9._:-]{8,200}.
-  return `snapchat:${accountId}:msg:${digest.slice(0, 40)}`;
+  return `snapchat:${accountId}:msg:${digest([conversationId, messageId])}`;
+}
+
+/** Deterministic event id for a locally generated delivery receipt. */
+export function snapchatReceiptEventId(
+  accountId: string,
+  chatRemoteId: string,
+  messageRemoteId: string,
+  status: string,
+): string {
+  return `snapchat:${accountId}:receipt:${digest([chatRemoteId, messageRemoteId, status])}`;
 }
 
 export function createEventEnvelope<T extends BridgeEventType>(params: {
@@ -126,20 +138,43 @@ function validateEnvelope(
       return "message.direction is invalid";
     }
   }
+  if (envelope.type === "receipt") {
+    const data = envelope.data as BridgeEventDataMap["receipt"];
+    if (!data || typeof data !== "object") return "receipt data is missing";
+    if (typeof data.chat_remote_id !== "string" || data.chat_remote_id.length === 0) {
+      return "receipt.chat_remote_id is missing";
+    }
+    if (
+      !Array.isArray(data.message_remote_ids) ||
+      data.message_remote_ids.length === 0 ||
+      data.message_remote_ids.length > 1_000 ||
+      data.message_remote_ids.some(
+        (id) => typeof id !== "string" || id.length === 0 || id.length > 512,
+      )
+    ) {
+      return "receipt.message_remote_ids is invalid";
+    }
+    if (data.status !== "sent" && data.status !== "delivered" && data.status !== "read") {
+      return "receipt.status is invalid";
+    }
+    if (typeof data.timestamp !== "string") return "receipt.timestamp is missing";
+  }
   return null;
 }
 
 /**
- * Bounded, at-least-once event delivery queue.
+ * Bounded, at-least-once event delivery queue with strict per-account order.
  *
- * Enqueueing is synchronous so the store observer never waits on the server.
- * Events keep their `event_id` across retries so the server can deduplicate.
+ * Events are delivered one at a time. A retryable failure blocks the head of
+ * the queue (with exponential backoff up to `retryAttempts`) so a newer event
+ * can never overtake an older one; the queue itself stays bounded. Connection
+ * and receipt events get priority when the queue is full: an older queued
+ * message is evicted rather than losing a final connection/receipt update.
  * Only routing metadata is logged; never message content or credentials.
  */
 export class EventDispatcher {
   private readonly token: string;
   private readonly retryAttempts: number;
-  private readonly concurrency: number;
   private readonly queueLimit: number;
   private readonly maxBytes: number;
   private readonly retryBaseDelayMs: number;
@@ -149,15 +184,15 @@ export class EventDispatcher {
   private logger: LoggerLike;
 
   private readonly pending: DeliveryTask[] = [];
-  private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly retryWaiters = new Map<ReturnType<typeof setTimeout>, () => void>();
   private readonly activeControllers = new Set<AbortController>();
-  private active = 0;
+  private current: DeliveryTask | null = null;
+  private running = false;
   private closed = false;
 
   constructor(options: EventDispatcherOptions) {
     this.token = options.token;
     this.retryAttempts = options.retryAttempts;
-    this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
     this.queueLimit = options.queueLimit ?? DEFAULT_QUEUE_LIMIT;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS;
@@ -172,10 +207,10 @@ export class EventDispatcher {
   }
 
   get size(): number {
-    return this.pending.length + this.active;
+    return this.pending.length + (this.current === null ? 0 : 1);
   }
 
-  /** Returns false when the queue is full, closed, or the envelope is invalid. */
+  /** Returns false when the queue is full or closed, or the envelope is invalid. */
   enqueue(url: string, envelope: EventEnvelope): boolean {
     if (this.closed) return false;
     const invalid = validateEnvelope(envelope, this.maxBytes);
@@ -192,15 +227,49 @@ export class EventDispatcher {
       return false;
     }
     if (this.size >= this.queueLimit) {
-      this.logger.warn(
-        {
-          eventType: envelope.type,
-          eventId: envelope.event_id,
-          accountId: envelope.account_id,
-        },
-        "event queue is full; dropping event",
-      );
-      return false;
+      const critical = envelope.type === "connection" || envelope.type === "receipt";
+      const evictIndex = critical
+        ? this.pending.findIndex(
+            (task) =>
+              task.envelope.type !== "connection" && task.envelope.type !== "receipt",
+          )
+        : -1;
+      if (evictIndex >= 0) {
+        const [evicted] = this.pending.splice(evictIndex, 1);
+        if (evicted !== undefined) {
+          this.logger.warn(
+            {
+              eventType: evicted.envelope.type,
+              eventId: evicted.envelope.event_id,
+              accountId: evicted.envelope.account_id,
+            },
+            "event queue full; evicted older non-critical event for a critical event",
+          );
+        }
+      } else if (
+        critical &&
+        this.pending.length < this.queueLimit + CRITICAL_QUEUE_RESERVE
+      ) {
+        this.logger.warn(
+          {
+            eventType: envelope.type,
+            eventId: envelope.event_id,
+            accountId: envelope.account_id,
+            pending: this.pending.length,
+          },
+          "event queue full; using bounded critical-event reserve",
+        );
+      } else {
+        this.logger.warn(
+          {
+            eventType: envelope.type,
+            eventId: envelope.event_id,
+            accountId: envelope.account_id,
+          },
+          "event queue is full; dropping event",
+        );
+        return false;
+      }
     }
     this.pending.push({ url, envelope, failures: 0 });
     this.pump();
@@ -210,8 +279,11 @@ export class EventDispatcher {
   close(options: EventDispatcherCloseOptions = {}): void {
     this.closed = true;
     this.pending.length = 0;
-    for (const timer of this.retryTimers) clearTimeout(timer);
-    this.retryTimers.clear();
+    for (const [timer, finish] of [...this.retryWaiters.entries()]) {
+      clearTimeout(timer);
+      finish();
+    }
+    this.retryWaiters.clear();
     if (options.abortInFlight === true) {
       for (const controller of this.activeControllers) controller.abort();
       this.activeControllers.clear();
@@ -219,11 +291,11 @@ export class EventDispatcher {
   }
 
   /**
-   * Give already-enqueued events a bounded chance to finish before an
-   * explicit stop closes the dispatcher (e.g. a final `connection:
-   * disconnected` event). Never blocks shutdown for long.
+   * Flush already-enqueued events (including retry backoff waits) for a
+   * bounded time before an explicit stop closes the dispatcher. Logs when the
+   * budget expires with work still queued.
    */
-  async drain(timeoutMs = 250): Promise<void> {
+  async drain(timeoutMs = 500): Promise<void> {
     if (this.closed) return;
     const deadline = Date.now() + Math.max(0, timeoutMs);
     while (!this.closed && this.size > 0 && Date.now() < deadline) {
@@ -232,74 +304,122 @@ export class EventDispatcher {
         timer.unref?.();
       });
     }
+    if (!this.closed && this.size > 0) {
+      this.logger.warn(
+        {
+          pending: this.pending.length,
+          active: this.current !== null,
+          timeoutMs,
+        },
+        "event drain timed out with events still queued",
+      );
+    }
   }
 
   private pump(): void {
-    if (this.closed) return;
-    while (this.active < this.concurrency && this.pending.length > 0) {
-      const task = this.pending.shift();
-      if (task === undefined) return;
-      this.active += 1;
-      void this.deliver(task).finally(() => {
-        this.active -= 1;
-        this.pump();
-      });
-    }
+    if (this.closed || this.running) return;
+    const task = this.pending.shift();
+    if (task === undefined) return;
+    this.running = true;
+    this.current = task;
+    void this.deliver(task).finally(() => {
+      this.running = false;
+      this.current = null;
+      this.pump();
+    });
   }
 
   private async deliver(task: DeliveryTask): Promise<void> {
-    let response: Response | null = null;
-    let error: unknown = null;
-    const controller = new AbortController();
-    this.activeControllers.add(controller);
-    try {
-      response = await this.fetchImpl(task.url, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${this.token}`,
-          "x-bridge-token": this.token,
-        },
-        body: JSON.stringify(task.envelope),
-        // Never let a redirect carry the bridge token to another origin.
-        redirect: "error",
-        signal: AbortSignal.any([
-          AbortSignal.timeout(this.requestTimeoutMs),
-          controller.signal,
-        ]),
-      });
-    } catch (caught) {
-      error = caught;
-    } finally {
-      this.activeControllers.delete(controller);
-    }
-    if (this.closed) return;
+    while (!this.closed) {
+      let response: Response | null = null;
+      let error: unknown = null;
+      const controller = new AbortController();
+      this.activeControllers.add(controller);
+      try {
+        response = await this.fetchImpl(task.url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${this.token}`,
+            "x-bridge-token": this.token,
+          },
+          body: JSON.stringify(task.envelope),
+          // Never let a redirect carry the bridge token to another origin.
+          redirect: "error",
+          signal: AbortSignal.any([
+            AbortSignal.timeout(this.requestTimeoutMs),
+            controller.signal,
+          ]),
+        });
+      } catch (caught) {
+        error = caught;
+      } finally {
+        this.activeControllers.delete(controller);
+      }
+      if (this.closed) return;
 
-    if (response !== null && response.ok) {
-      this.logger.debug(
-        {
-          eventType: task.envelope.type,
-          eventId: task.envelope.event_id,
-          accountId: task.envelope.account_id,
-        },
-        "event delivered",
+      if (response !== null && response.ok) {
+        this.logger.debug(
+          {
+            eventType: task.envelope.type,
+            eventId: task.envelope.event_id,
+            accountId: task.envelope.account_id,
+          },
+          "event delivered",
+        );
+        return;
+      }
+
+      const status = response?.status ?? null;
+      const rejection =
+        response === null || (status !== null && status < 400)
+          ? null
+          : await readRejectionReason(response);
+      if (this.closed) return;
+
+      const retryable =
+        response === null ||
+        status === null ||
+        RETRYABLE_STATUSES.has(status) ||
+        status >= 500;
+
+      if (!retryable) {
+        this.logger.warn(
+          {
+            eventType: task.envelope.type,
+            eventId: task.envelope.event_id,
+            accountId: task.envelope.account_id,
+            status,
+            errorCode: rejection?.code ?? null,
+            reason: rejection?.message ?? null,
+          },
+          "event rejected by server; dropping",
+        );
+        return;
+      }
+
+      task.failures += 1;
+      if (task.failures > this.retryAttempts) {
+        this.logger.error(
+          {
+            eventType: task.envelope.type,
+            eventId: task.envelope.event_id,
+            accountId: task.envelope.account_id,
+            status,
+            errorCode: rejection?.code ?? null,
+            reason: rejection?.message ?? null,
+            failures: task.failures,
+            error: error === null ? null : safeErrorMessage(error),
+          },
+          "event delivery failed permanently",
+        );
+        return;
+      }
+
+      const delay = Math.min(
+        this.retryBaseDelayMs * 2 ** (task.failures - 1),
+        this.maxRetryDelayMs,
       );
-      return;
-    }
-
-    const status = response?.status ?? null;
-    const rejection =
-      response === null || (status !== null && status < 400)
-        ? null
-        : await readRejectionReason(response);
-
-    const retryable =
-      response === null ||
-      status === null ||
-      RETRYABLE_STATUSES.has(status) ||
-      status >= 500;
-
-    if (!retryable) {
       this.logger.warn(
         {
           eventType: task.envelope.type,
@@ -307,56 +427,30 @@ export class EventDispatcher {
           accountId: task.envelope.account_id,
           status,
           errorCode: rejection?.code ?? null,
-          reason: rejection?.message ?? null,
+          attempt: task.failures,
+          retryInMs: delay,
         },
-        "event rejected by server; dropping",
+        "event delivery failed; retrying in order",
       );
-      return;
+      await this.waitForRetry(delay);
     }
+  }
 
-    task.failures += 1;
-    if (task.failures > this.retryAttempts) {
-      this.logger.error(
-        {
-          eventType: task.envelope.type,
-          eventId: task.envelope.event_id,
-          accountId: task.envelope.account_id,
-          status,
-          errorCode: rejection?.code ?? null,
-          reason: rejection?.message ?? null,
-          failures: task.failures,
-          error: error === null ? null : safeErrorMessage(error),
-        },
-        "event delivery failed permanently",
-      );
-      return;
-    }
-
-    const delay = Math.min(
-      this.retryBaseDelayMs * 2 ** (task.failures - 1),
-      this.maxRetryDelayMs,
-    );
-    this.logger.warn(
-      {
-        eventType: task.envelope.type,
-        eventId: task.envelope.event_id,
-        accountId: task.envelope.account_id,
-        status,
-        errorCode: rejection?.code ?? null,
-        attempt: task.failures,
-        retryInMs: delay,
-      },
-      "event delivery failed; retrying",
-    );
-
-    const timer = setTimeout(() => {
-      this.retryTimers.delete(timer);
-      if (this.closed) return;
-      this.pending.push(task);
-      this.pump();
-    }, delay);
-    timer.unref?.();
-    this.retryTimers.add(timer);
+  private waitForRetry(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let done = false;
+      let timer!: ReturnType<typeof setTimeout>;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.retryWaiters.delete(timer);
+        resolve();
+      };
+      timer = setTimeout(finish, ms);
+      timer.unref?.();
+      this.retryWaiters.set(timer, finish);
+    });
   }
 }
 

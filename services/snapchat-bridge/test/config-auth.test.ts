@@ -18,6 +18,14 @@ describe("config", () => {
     expect(config.snapchatSendMinIntervalMs).toBe(1_000);
   });
 
+  it("uses server budget-compatible timeout defaults", () => {
+    const config = loadConfig({} as NodeJS.ProcessEnv);
+    expect(config.snapchatLaunchTimeoutMs + config.snapchatNavigationTimeoutMs + config.snapchatStartTimeoutMs).toBeLessThanOrEqual(25_000);
+    expect(config.snapchatSentReceiptDelayMs).toBe(300);
+    expect(config.snapchatMediaUploadRetries).toBe(2);
+    expect(config.snapchatMaxConcurrentLogins).toBe(2);
+  });
+
   it("prefers BRIDGE_TOKEN_SNAPCHAT over BRIDGE_TOKEN and BRIDGE_SNAPCHAT_PORT over PORT", () => {
     const config = loadConfig({
       BRIDGE_TOKEN_SNAPCHAT: "snap-token",

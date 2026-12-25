@@ -1,4 +1,4 @@
-import { BridgeError, safeErrorMessage } from "./errors.js";
+import { safeErrorMessage } from "./errors.js";
 import {
   credentialsBlob,
   cookiesFromContext,
@@ -42,13 +42,6 @@ export interface LoginResult {
   login_url?: string;
   user_agent?: string;
   cookie_domains?: string[];
-}
-
-export class LoginNotSupportedError extends BridgeError {
-  constructor(message = "login is not supported for this source") {
-    super("login_not_supported", message, 400);
-    this.name = "LoginNotSupportedError";
-  }
 }
 
 /**
@@ -105,6 +98,7 @@ export async function verifySnapchatLogin(
   try {
     browser = await options.driver.launch({
       headless: true,
+      timeout: options.config.snapchatLaunchTimeoutMs,
       ...(options.config.chromiumExecutablePath === ""
         ? {}
         : { executablePath: options.config.chromiumExecutablePath }),

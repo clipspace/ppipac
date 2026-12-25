@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { DESKTOP_CHROME_USER_AGENT, SNAPCHAT_LOGIN_URL } from "../src/constants.js";
 import { loginStartResult, verifySnapchatLogin } from "../src/login.js";
+import { isSnapchatLoginUrl } from "../src/snapchat/probe.js";
 import {
   FakeBrowserDriver,
   TOKEN,
@@ -10,6 +11,16 @@ import {
   testConfig,
   testLogger,
 } from "./helpers.js";
+
+describe("Snapchat login URL detection", () => {
+  it("requires an exact snapchat.com host or subdomain boundary", () => {
+    expect(isSnapchatLoginUrl("https://accounts.snapchat.com/v2/login")).toBe(true);
+    expect(isSnapchatLoginUrl("https://web.snapchat.com/login")).toBe(true);
+    expect(isSnapchatLoginUrl("https://web.snapchat.com/")).toBe(false);
+    expect(isSnapchatLoginUrl("https://evilsnapchat.com/v2/login")).toBe(false);
+    expect(isSnapchatLoginUrl("https://snapchat.com.evil.example/login")).toBe(false);
+  });
+});
 
 describe("Snapchat login handshake", () => {
   it("returns browser_required with login URL, desktop UA, and cookie domains", () => {

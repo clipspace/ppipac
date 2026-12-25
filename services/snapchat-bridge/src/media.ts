@@ -69,12 +69,14 @@ export class HttpMediaClient implements MediaClient {
       "application/octet-stream";
     const declared = Number.parseInt(response.headers.get("content-length") ?? "", 10);
     if (Number.isFinite(declared) && declared > this.maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancel errors
+      }
       throw new BridgeUnavailableError("media exceeds the configured size limit", 502);
     }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.byteLength > this.maxBytes) {
-      throw new BridgeUnavailableError("media exceeds the configured size limit", 502);
-    }
+    const buffer = await readBoundedBody(response, this.maxBytes);
     return { buffer, contentType };
   }
 
@@ -160,6 +162,44 @@ export class HttpMediaClient implements MediaClient {
 
 function trimBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
+}
+
+/**
+ * Read a response body with a hard byte cap even when Content-Length is
+ * missing or the response is chunked. Cancels the stream as soon as the cap
+ * is crossed so a hostile/huge attachment cannot exhaust memory.
+ */
+async function readBoundedBody(response: Response, maxBytes: number): Promise<Buffer> {
+  if (response.body === null) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength > maxBytes) {
+      throw new BridgeUnavailableError("media exceeds the configured size limit", 502);
+    }
+    return buffer;
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new BridgeUnavailableError("media exceeds the configured size limit", 502);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore release errors
+    }
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

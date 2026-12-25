@@ -129,6 +129,9 @@ export class SnapchatSessionManager {
   private readonly pendingLogin = new Map<string, AccountStatus>();
   private readonly accountTokens = new Map<string, string>();
   private readonly locks = new Map<string, Promise<void>>();
+  private readonly loginLocks = new Map<string, Promise<void>>();
+  private loginActive = 0;
+  private readonly loginWaiters: Array<() => void> = [];
   private shuttingDown = false;
 
   constructor(options: SnapchatSessionManagerOptions) {
@@ -150,8 +153,6 @@ export class SnapchatSessionManager {
       ((sessionOptions) =>
         new SnapchatWebSession({
           accountId: sessionOptions.accountId,
-          userId: sessionOptions.userId,
-          eventUrl: sessionOptions.eventUrl,
           internalBaseUrl: sessionOptions.internalBaseUrl,
           credentials: sessionOptions.credentials,
           config: sessionOptions.config,
@@ -247,6 +248,9 @@ export class SnapchatSessionManager {
         return status;
       }
       await this.detach(existing, false);
+      if (this.shuttingDown) {
+        throw new NotFoundError("bridge is shutting down");
+      }
     }
 
     this.pendingLogin.delete(accountId);
@@ -343,7 +347,7 @@ export class SnapchatSessionManager {
       entryRef.current = null;
       // Let a just-enqueued connection:error event reach the server; the
       // dispatcher request timeout bounds this even when the server is down.
-      await dispatcher.drain(250);
+      await dispatcher.drain(500);
       dispatcher.close();
       if (this.accounts.get(accountId) === entry) {
         this.accounts.delete(accountId);
@@ -453,14 +457,21 @@ export class SnapchatSessionManager {
     accountId: string,
     credentials: Record<string, unknown>,
   ): Promise<LoginResult> {
-    const outcome = await this.loginVerifier({
-      accountId,
-      rawCredentials: credentials,
-      driver: this.driver,
-      config: this.config,
-      logger: this.logger,
+    return this.withLoginLock(accountId, async () => {
+      const release = await this.acquireLoginSlot();
+      try {
+        const outcome = await this.loginVerifier({
+          accountId,
+          rawCredentials: credentials,
+          driver: this.driver,
+          config: this.config,
+          logger: this.logger,
+        });
+        return outcome.result;
+      } finally {
+        release();
+      }
     });
-    return outcome.result;
   }
 
   async shutdown(): Promise<void> {
@@ -469,7 +480,7 @@ export class SnapchatSessionManager {
     this.accounts.clear();
     this.pendingLogin.clear();
     this.accountTokens.clear();
-    this.locks.clear();
+    const pendingLocks = [...this.locks.values(), ...this.loginLocks.values()];
     await Promise.all(
       entries.map(async (entry) => {
         entry.dispatcher.close({ abortInFlight: true });
@@ -483,6 +494,55 @@ export class SnapchatSessionManager {
         }
       }),
     );
+    // Wait for in-progress start/stop/login operations to observe shuttingDown
+    // instead of dropping their lock state while they are still running.
+    await Promise.allSettled(pendingLocks);
+    this.locks.clear();
+    this.loginLocks.clear();
+  }
+
+  private async acquireLoginSlot(): Promise<() => void> {
+    const limit = Math.max(1, this.config.snapchatMaxConcurrentLogins);
+    if (this.loginActive < limit) {
+      this.loginActive += 1;
+    } else {
+      await new Promise<void>((resolve) => {
+        this.loginWaiters.push(resolve);
+      });
+      // The releasing caller transferred its slot; active count is unchanged.
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.loginWaiters.shift();
+      if (next !== undefined) {
+        next();
+      } else {
+        this.loginActive = Math.max(0, this.loginActive - 1);
+      }
+    };
+  }
+
+  private withLoginLock<T>(accountId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.loginLocks.get(accountId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.loginLocks.set(accountId, tail);
+    return (async () => {
+      await previous;
+      try {
+        return await task();
+      } finally {
+        release();
+        if (this.loginLocks.get(accountId) === tail) {
+          this.loginLocks.delete(accountId);
+        }
+      }
+    })();
   }
 
   private requireEntry(accountId: string): AccountEntry {
@@ -509,7 +569,7 @@ export class SnapchatSessionManager {
         "error stopping Snapchat session",
       );
     } finally {
-      await entry.dispatcher.drain(250);
+      await entry.dispatcher.drain(500);
       entry.dispatcher.close();
     }
     return entry.session.status();

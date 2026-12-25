@@ -226,6 +226,206 @@ describe("EventDispatcher", () => {
     dispatcher.close();
   });
 
+  it("keeps strict order when an older event is retrying (head-of-line blocking)", async () => {
+    const bodies: string[] = [];
+    let calls = 0;
+    const dispatcher = new EventDispatcher({
+      token: TOKEN,
+      retryAttempts: 2,
+      retryBaseDelayMs: 2,
+      maxRetryDelayMs: 4,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        calls += 1;
+        const body = String(init?.body ?? "");
+        if (calls === 1) {
+          return new Response("{}", { status: 503 });
+        }
+        bodies.push(body);
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+      logger: testLogger(),
+    });
+    const first = messageEnvelope({
+      event_id: "snapchat:test:order-1",
+      data: {
+        ...messageEnvelope().data,
+        message: {
+          ...messageEnvelope().data.message,
+          remote_id: "first",
+        },
+      },
+    });
+    const second = messageEnvelope({
+      event_id: "snapchat:test:order-2",
+      data: {
+        ...messageEnvelope().data,
+        message: {
+          ...messageEnvelope().data.message,
+          remote_id: "second",
+        },
+      },
+    });
+    dispatcher.enqueue("http://127.0.0.1:9/events", first);
+    dispatcher.enqueue("http://127.0.0.1:9/events", second);
+    const deadline = Date.now() + 1_000;
+    while (bodies.length < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toContain('"first"');
+    expect(bodies[1]).toContain('"second"');
+    dispatcher.close();
+  });
+
+  it("drain waits through retry backoff and flushes the event", async () => {
+    let calls = 0;
+    const dispatcher = new EventDispatcher({
+      token: TOKEN,
+      retryAttempts: 2,
+      retryBaseDelayMs: 20,
+      maxRetryDelayMs: 20,
+      fetchImpl: (async () => {
+        calls += 1;
+        return new Response("{}", { status: calls === 1 ? 503 : 200 });
+      }) as typeof fetch,
+      logger: testLogger(),
+    });
+    dispatcher.enqueue("http://127.0.0.1:9/events", messageEnvelope());
+    await dispatcher.drain(300);
+    expect(calls).toBe(2);
+    expect(dispatcher.size).toBe(0);
+    dispatcher.close();
+  });
+
+  it("evicts a queued message rather than a critical connection/receipt event when full", async () => {
+    const delivered: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    const dispatcher = new EventDispatcher({
+      token: TOKEN,
+      retryAttempts: 0,
+      queueLimit: 2,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        delivered.push(String(init?.body ?? ""));
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+      logger: testLogger(),
+    });
+    dispatcher.enqueue("http://127.0.0.1:9/events", messageEnvelope({ event_id: "snapchat:test:active-1" }));
+    dispatcher.enqueue(
+      "http://127.0.0.1:9/events",
+      messageEnvelope({
+        event_id: "snapchat:test:queued-2",
+        data: {
+          ...messageEnvelope().data,
+          message: { ...messageEnvelope().data.message, remote_id: "queued" },
+        },
+      }),
+    );
+    const receiptAccepted = dispatcher.enqueue(
+      "http://127.0.0.1:9/events",
+      createEventEnvelope({
+        userId: USER_ID,
+        accountId: ACCOUNT_ID,
+        source: "snapchat",
+        type: "receipt",
+        eventId: "snapchat:test:receipt-3",
+        data: {
+          chat_remote_id: "conv-1",
+          message_remote_ids: ["remote-1"],
+          status: "sent",
+          timestamp: new Date().toISOString(),
+        },
+      }),
+    );
+    expect(receiptAccepted).toBe(true);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(delivered).toHaveLength(2);
+    expect(delivered.join("\n")).not.toContain('"queued"');
+    expect(delivered.join("\n")).toContain('"receipt"');
+    dispatcher.close();
+  });
+
+  it("uses the bounded critical reserve when no queued message can be evicted", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    const dispatcher = new EventDispatcher({
+      token: TOKEN,
+      retryAttempts: 0,
+      queueLimit: 1,
+      fetchImpl: (async () => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+      logger: testLogger(),
+    });
+    dispatcher.enqueue("http://127.0.0.1:9/events", messageEnvelope());
+    const accepted = dispatcher.enqueue(
+      "http://127.0.0.1:9/events",
+      createEventEnvelope({
+        userId: USER_ID,
+        accountId: ACCOUNT_ID,
+        source: "snapchat",
+        type: "connection",
+        eventId: "snapchat:test:conn-reserve",
+        data: { state: "error" },
+      }),
+    );
+    expect(accepted).toBe(true);
+    release();
+    await dispatcher.drain(200);
+    dispatcher.close();
+  });
+
+  it("validates receipt event envelopes", () => {
+    const receipt = createEventEnvelope({
+      userId: USER_ID,
+      accountId: ACCOUNT_ID,
+      source: "snapchat",
+      type: "receipt",
+      eventId: "snapchat:test:receipt-1",
+      data: {
+        chat_remote_id: "conv-1",
+        message_remote_ids: ["remote-1"],
+        status: "sent",
+        timestamp: new Date().toISOString(),
+      },
+    });
+    expect(validateEnvelope(receipt, 1_000_000)).toBeNull();
+    expect(
+      validateEnvelope(
+        createEventEnvelope({
+          userId: USER_ID,
+          accountId: ACCOUNT_ID,
+          source: "snapchat",
+          type: "receipt",
+          eventId: "snapchat:test:receipt-2",
+          data: {
+            chat_remote_id: "conv-1",
+            message_remote_ids: [],
+            status: "sent",
+            timestamp: new Date().toISOString(),
+          },
+        }),
+        1_000_000,
+      ),
+    ).not.toBeNull();
+  });
+
   it("drain waits for a queued event to finish before close", async () => {
     let calls = 0;
     const dispatcher = new EventDispatcher({

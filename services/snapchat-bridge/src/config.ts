@@ -20,12 +20,21 @@ export interface SnapchatBridgeConfig {
   snapchatSendMinIntervalMs: number;
   /** Maximum number of queued outbound sends before rejecting with 429. */
   snapchatSendQueueLimit: number;
-  /** Time allowed for the web app shell and store/helpers to become ready. */
+  /** Time allowed for the web app shell and store to become ready. */
   snapchatStartTimeoutMs: number;
   /** Per-evaluate timeout for page-context helpers. */
   snapchatHelperTimeoutMs: number;
   /** Navigation timeout for web.snapchat.com. */
   snapchatNavigationTimeoutMs: number;
+  /** Browser launch timeout (kept inside the server login-verify budget). */
+  snapchatLaunchTimeoutMs: number;
+  /** Delay before posting the local "sent" receipt after a send response. */
+  snapchatSentReceiptDelayMs: number;
+  /** Bounded retries for transient inbound media uploads to the server. */
+  snapchatMediaUploadRetries: number;
+  snapchatMediaUploadRetryDelayMs: number;
+  /** Concurrent login/verify browser verifications across accounts. */
+  snapchatMaxConcurrentLogins: number;
   /** Optional fallback event URL when start omits event_url. */
   defaultEventUrl: string;
   /** Optional fallback server base URL when start omits internal_base_url. */
@@ -195,26 +204,63 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SnapchatBridge
       1,
       1_000,
     ),
+    // Worst-case login/verify = launch + navigation + identity wait = 24 s,
+    // leaving room inside the server's 30 s BRIDGE_LOGIN_TIMEOUT.
     snapchatStartTimeoutMs: parseInteger(
       "SNAPCHAT_START_TIMEOUT_MS",
       env["SNAPCHAT_START_TIMEOUT_MS"],
-      45_000,
+      8_000,
       2_000,
-      180_000,
+      15_000,
     ),
     snapchatHelperTimeoutMs: parseInteger(
       "SNAPCHAT_HELPER_TIMEOUT_MS",
       env["SNAPCHAT_HELPER_TIMEOUT_MS"],
-      15_000,
+      8_000,
       1_000,
       120_000,
     ),
     snapchatNavigationTimeoutMs: parseInteger(
       "SNAPCHAT_NAVIGATION_TIMEOUT_MS",
       env["SNAPCHAT_NAVIGATION_TIMEOUT_MS"],
-      45_000,
+      8_000,
       2_000,
-      180_000,
+      15_000,
+    ),
+    snapchatLaunchTimeoutMs: parseInteger(
+      "SNAPCHAT_LAUNCH_TIMEOUT_MS",
+      env["SNAPCHAT_LAUNCH_TIMEOUT_MS"],
+      8_000,
+      2_000,
+      15_000,
+    ),
+    snapchatSentReceiptDelayMs: parseInteger(
+      "SNAPCHAT_SENT_RECEIPT_DELAY_MS",
+      env["SNAPCHAT_SENT_RECEIPT_DELAY_MS"],
+      300,
+      0,
+      5_000,
+    ),
+    snapchatMediaUploadRetries: parseInteger(
+      "SNAPCHAT_MEDIA_UPLOAD_RETRIES",
+      env["SNAPCHAT_MEDIA_UPLOAD_RETRIES"],
+      2,
+      0,
+      5,
+    ),
+    snapchatMediaUploadRetryDelayMs: parseInteger(
+      "SNAPCHAT_MEDIA_UPLOAD_RETRY_DELAY_MS",
+      env["SNAPCHAT_MEDIA_UPLOAD_RETRY_DELAY_MS"],
+      250,
+      0,
+      5_000,
+    ),
+    snapchatMaxConcurrentLogins: parseInteger(
+      "SNAPCHAT_MAX_CONCURRENT_LOGINS",
+      env["SNAPCHAT_MAX_CONCURRENT_LOGINS"],
+      2,
+      1,
+      8,
     ),
     defaultEventUrl:
       env["BRIDGE_EVENT_URL"]?.trim() ?? env["EVENT_URL"]?.trim() ?? "",

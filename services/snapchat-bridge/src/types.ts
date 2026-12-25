@@ -285,9 +285,17 @@ export interface ConnectionEventData {
   last_error_code?: string | null;
 }
 
+export interface ReceiptEventData {
+  chat_remote_id: string;
+  message_remote_ids: string[];
+  status: "sent" | "delivered" | "read";
+  timestamp: string;
+}
+
 export interface BridgeEventDataMap {
   connection: ConnectionEventData;
   message: MessageEventData;
+  receipt: ReceiptEventData;
 }
 
 export type BridgeEventType = keyof BridgeEventDataMap;

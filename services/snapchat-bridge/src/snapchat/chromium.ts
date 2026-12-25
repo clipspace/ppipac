@@ -114,6 +114,7 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
     const browser = await chromium.launch({
       headless: options.headless ?? true,
       args: options.args ?? DEFAULT_ARGS,
+      timeout: options.timeout ?? 8_000,
       ...(executablePath === undefined ? {} : { executablePath }),
     });
     return new PlaywrightBrowser(browser as never);

@@ -87,6 +87,46 @@ describe("HttpMediaClient", () => {
     ).rejects.toBeInstanceOf(BridgeUnavailableError);
   });
 
+  it("streams chunked bodies with a hard byte cap even without Content-Length", async () => {
+    const chunked = (totalChunks: number, chunkSize: number): Response => {
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= totalChunks) {
+            controller.close();
+            return;
+          }
+          sent += 1;
+          controller.enqueue(new Uint8Array(chunkSize).fill(0x61));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "video/mp4" },
+      });
+    };
+    const okClient = new HttpMediaClient({
+      token: TOKEN,
+      maxBytes: 10,
+      fetchImpl: (async () => chunked(2, 4)) as typeof fetch,
+    });
+    const ok = await okClient.fetchMedia("http://127.0.0.1:9", "acc-1", "media-1");
+    expect(ok.buffer.byteLength).toBe(8);
+    expect(ok.contentType).toBe("video/mp4");
+
+    const overClient = new HttpMediaClient({
+      token: TOKEN,
+      maxBytes: 5,
+      fetchImpl: (async () => chunked(10, 2)) as typeof fetch,
+    });
+    await expect(
+      overClient.fetchMedia("http://127.0.0.1:9", "acc-1", "media-1"),
+    ).rejects.toMatchObject({
+      code: "bridge_unavailable",
+      message: expect.stringContaining("size limit"),
+    });
+  });
+
   it("sanitizes upload errors and rejects invalid upload responses", async () => {
     const failing = new HttpMediaClient({
       token: TOKEN,

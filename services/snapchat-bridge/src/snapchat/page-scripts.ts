@@ -1,11 +1,9 @@
 /**
- * Page-context scripts executed inside web.snapchat.com.
- *
  * Everything is discovered from stable source strings in Snapchat's webpack
- * chunks (Cloakchat style) at runtime; no webpack module or export id is
- * hardcoded. The scripts only read the store and call Snapchat's own send /
- * decrypt helpers. They deliberately contain no receipt, view, screenshot or
- * replay calls.
+ * chunks (Cloakchat style) at runtime; no webpack module id is hardcoded.
+ * Minified export names are Cloakchat hints with a single-function fallback.
+ * The scripts only read the store and call Snapchat's own send / decrypt
+ * helpers. They never send read or viewed updates to Snapchat.
  */
 
 const PRELUDE = `
@@ -170,6 +168,8 @@ const messageText = (message) => {
   }
   return "";
 };
+// Export keys are Cloakchat hints; module discovery uses the stable source
+// strings above, with a single-function fallback when a minified key changes.
 const helperSpecs = [
   ["getSnapDoc", ["chat_snap_play_once_missing_duration", "ViewableOnWeb"], "_Q"],
   ["toMediaReference", ["Please ensure video uses H264 encoding", "get_audio_info_attempt"], "pU"],
@@ -300,6 +300,42 @@ const resolveSerializedConversationId = (state, convId) => {
     if (item && item.conversationId && item.conversationId.str === convId) return item.conversationId;
   }
   return null;
+};
+const selfMessageIds = (state, conversationId, selfId) => {
+  const ids = new Set();
+  const entry = getConversationEntry(state, conversationId);
+  if (!entry || !entry.conv) return ids;
+  for (const message of conversationMessages(entry.conv)) {
+    if (!message || !message.descriptor) continue;
+    if (idOf(message.senderId) !== selfId) continue;
+    const id = idOf(message.descriptor.messageId);
+    if (id) ids.add(id);
+  }
+  return ids;
+};
+const findNewSelfMessageId = async (store, conversationId, beforeIds, selfId, predicate, timeoutMs) => {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  for (;;) {
+    try {
+      const freshState = store.getState();
+      const entry = getConversationEntry(freshState, conversationId);
+      if (entry && entry.conv) {
+        const candidates = [];
+        for (const message of conversationMessages(entry.conv)) {
+          if (!message || !message.descriptor) continue;
+          if (idOf(message.senderId) !== selfId) continue;
+          const id = idOf(message.descriptor.messageId);
+          if (!id || beforeIds.has(id)) continue;
+          if (predicate && !predicate(message)) continue;
+          candidates.push({ id, at: toMillis(message.metadata && message.metadata.createdAt) });
+        }
+        candidates.sort((a, b) => (a.at - b.at) || String(a.id).localeCompare(String(b.id)));
+        if (candidates.length > 0) return candidates[0].id;
+      }
+    } catch (error) {}
+    if (Date.now() >= deadline) return "";
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 };
 `;
 
@@ -504,6 +540,9 @@ const isZip = (input) => {
   const head = new Uint8Array(input, 0, Math.min(4, input.byteLength));
   return head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
 };
+if (!isZip(buffer) && maxBytes > 0 && buffer.byteLength > maxBytes) {
+  return { ok: false, reason: "too_large" };
+}
 const sniffMime = (bytes, fallback) => {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
@@ -519,7 +558,9 @@ if (isZip(buffer)) {
     const unzipped = await h.unzipSnap(buffer);
     if (!unzipped || !unzipped.mediaArrayBuffer) return { ok: false, reason: "unzip_failed" };
     buffer = unzipped.mediaArrayBuffer;
+    if (maxBytes > 0 && buffer.byteLength > maxBytes) return { ok: false, reason: "too_large" };
     overlay = unzipped.overlayArrayBuffer || null;
+    if (overlay && maxBytes > 0 && overlay.byteLength > maxBytes) overlay = null;
   } catch (error) {
     return { ok: false, reason: "unzip_failed" };
   }
@@ -573,6 +614,8 @@ const conversationId = String(request.conversationId || "");
 const text = String(request.text || "");
 const messageId = String(request.messageId || "");
 const quotedId = request.quotedId == null ? "" : String(request.quotedId);
+const waitRaw = Number(request.resultWaitMs);
+const correlationTimeout = Number.isFinite(waitRaw) && waitRaw >= 0 ? waitRaw : 1500;
 const store = getStore();
 if (!store) return { ok: false, reason: "store_missing" };
 let state = null;
@@ -583,19 +626,26 @@ if (!api || typeof api.sendTextMessage !== "function") {
 }
 const target = resolveSerializedConversationId(state, conversationId);
 if (!target) return { ok: false, reason: "conversation_not_found" };
-let options = {};
-try {
-  if (quotedId) {
-    options = { messageId: /^\\d+$/.test(quotedId) ? BigInt(quotedId) : quotedId };
-  } else {
-    options = { messageId: /^\\d+$/.test(messageId) ? BigInt(messageId) : messageId };
-  }
-} catch (error) {
-  options = {};
+const selfId = idOf(state.auth && state.auth.userId);
+const beforeIds = selfMessageIds(state, conversationId, selfId);
+// Live-bundle investigation (Snapchat Web): sendTextMessage's third argument
+// messageId is forwarded as the content's quotedMessageId; the new message id
+// is generated internally. Pass the quoted id only when replying, never as the
+// new message id.
+let options;
+if (quotedId) {
+  if (!/^\\d+$/.test(quotedId)) return { ok: false, reason: "invalid_quote" };
+  try { options = { messageId: BigInt(quotedId) }; } catch (error) { options = undefined; }
 }
 try {
-  const result = await api.sendTextMessage(target, text, options);
-  const rid = idOf(result && result.descriptor && result.descriptor.messageId) || idOf(result && result.messageId) || idOf(result && result.id) || messageId;
+  const result = options === undefined
+    ? await api.sendTextMessage(target, text)
+    : await api.sendTextMessage(target, text, options);
+  let rid = idOf(result && result.descriptor && result.descriptor.messageId) || idOf(result && result.messageId) || idOf(result && result.id);
+  if (!rid) {
+    rid = await findNewSelfMessageId(store, conversationId, beforeIds, selfId, (message) => messageText(message) === text, correlationTimeout);
+  }
+  if (!rid) rid = messageId;
   return { ok: true, messageId: rid };
 } catch (error) {
   return {
@@ -617,6 +667,8 @@ const conversationId = String(request.conversationId || "");
 const fileName = String(request.fileName || "file");
 const mimeType = String(request.mimeType || "application/octet-stream");
 const clientToken = String(request.clientToken || "");
+const waitRaw = Number(request.resultWaitMs);
+const correlationTimeout = Number.isFinite(waitRaw) && waitRaw >= 0 ? waitRaw : 1500;
 const store = getStore();
 if (!store) return { ok: false, reason: "store_missing" };
 let state = null;
@@ -645,31 +697,25 @@ if (mimeType.indexOf("video/") === 0) {
     }
   } catch (error) {}
 }
-const startedAt = Date.now();
+const selfId = idOf(state.auth && state.auth.userId);
+const beforeIds = selfMessageIds(state, conversationId, selfId);
 try {
-  await api.sendMediaMessage({ phoneNumbers: [], conversations: [target], stories: [], massSnaps: [] }, [file]);
-  await new Promise((resolve) => setTimeout(resolve, 350));
-  let foundId = "";
-  try {
-    const freshState = store.getState();
-    const auth = freshState && freshState.auth ? freshState.auth : {};
-    const selfId = idOf(auth.userId);
-    const entry = getConversationEntry(freshState, conversationId);
-    if (entry && entry.conv) {
-      let newest = 0;
-      for (const message of conversationMessages(entry.conv)) {
-        if (!message || !message.descriptor) continue;
-        if (idOf(message.senderId) !== selfId) continue;
-        const metadata = message.metadata || {};
-        if (metadata.tombstone) continue;
-        const at = toMillis(metadata.createdAt);
-        if (at >= startedAt - 5000 && at >= newest) {
-          newest = at;
-          foundId = idOf(message.descriptor.messageId);
-        }
-      }
-    }
-  } catch (error) {}
+  const result = await api.sendMediaMessage({ phoneNumbers: [], conversations: [target], stories: [], massSnaps: [] }, [file]);
+  let foundId = idOf(result && result.descriptor && result.descriptor.messageId) || idOf(result && result.messageId) || idOf(result && result.id);
+  if (!foundId) {
+    foundId = await findNewSelfMessageId(
+      store,
+      conversationId,
+      beforeIds,
+      selfId,
+      (message) => {
+        const messageContent = (message && message.messageContent) || {};
+        const refs = Array.isArray(messageContent.remoteMediaReferences) ? messageContent.remoteMediaReferences : [];
+        return Number(messageContent.contentType || 0) === 3 || refs.length > 0;
+      },
+      correlationTimeout
+    );
+  }
   return { ok: true, messageId: foundId || clientToken };
 } catch (error) {
   return {

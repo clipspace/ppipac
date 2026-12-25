@@ -39,6 +39,7 @@ export interface BrowserLaunchOptions {
   headless?: boolean;
   executablePath?: string;
   args?: string[];
+  timeout?: number;
 }
 
 export interface BrowserDriver {

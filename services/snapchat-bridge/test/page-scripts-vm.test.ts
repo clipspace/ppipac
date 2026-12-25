@@ -312,7 +312,7 @@ describe("page-context scripts execute in a JS VM", () => {
     });
   });
 
-  it("sends text through sendTextMessage with BigInt ids", async () => {
+  it("sends text through sendTextMessage without misusing the quoted id as the new id", async () => {
     const env = createVmPage({ sendResult: { descriptor: { messageId: 999n } } });
     const result = (await env.run(sendTextScript(), {
       conversationId: "conv-1",
@@ -325,22 +325,63 @@ describe("page-context scripts execute in a JS VM", () => {
     const call = env.sendCalls[0];
     expect(call?.text).toBe("hello");
     expect(call?.target).toMatchObject({ str: "conv-1" });
-    const opts = call?.opts as { messageId: unknown };
-    expect(typeof opts.messageId).toBe("bigint");
-    expect(String(opts.messageId)).toBe("123456");
+    expect(call?.opts).toBeUndefined();
   });
 
-  it("falls back to the generated id for text sends and handles quoted replies", async () => {
+  it("passes a quoted id only as the quote field and correlates the new message id", async () => {
     const env = createVmPage({ sendResult: undefined });
+    const conv = env.state.messaging.conversations.get("conv-1") as {
+      messages: Map<string, unknown>;
+    };
+    env.state.messaging.sendTextMessage = async (
+      target: unknown,
+      text: string,
+      opts: unknown,
+    ) => {
+      env.sendCalls.push({ target, text, opts });
+      conv.messages.set("666", {
+        descriptor: { messageId: 666n },
+        senderId: { str: "self-1" },
+        metadata: { createdAt: BigInt(Date.now()) },
+        messageContent: {
+          contentType: 2,
+          content: protoTextField2Text(text),
+          remoteMediaReferences: [],
+        },
+      });
+      return undefined;
+    };
     const reply = (await env.run(sendTextScript(), {
       conversationId: "conv-1",
       text: "reply",
       messageId: "123456",
       quotedId: "555",
+      resultWaitMs: 100,
     })) as { ok: boolean; messageId: string };
-    expect(reply).toEqual({ ok: true, messageId: "123456" });
+    expect(reply).toEqual({ ok: true, messageId: "666" });
     const opts = env.sendCalls[0]?.opts as { messageId: unknown };
+    expect(typeof opts.messageId).toBe("bigint");
     expect(String(opts.messageId)).toBe("555");
+
+    // Non-numeric quote ids are rejected instead of hanging the native queue.
+    const invalid = (await env.run(sendTextScript(), {
+      conversationId: "conv-1",
+      text: "reply",
+      messageId: "123456",
+      quotedId: "not-a-number",
+      resultWaitMs: 10,
+    })) as { ok: boolean; reason: string };
+    expect(invalid).toEqual({ ok: false, reason: "invalid_quote" });
+
+    // No store correlation: fall back to the unique candidate id.
+    const fallback = (await env.run(sendTextScript(), {
+      conversationId: "conv-1",
+      text: "new text",
+      messageId: "123456",
+      quotedId: "",
+      resultWaitMs: 10,
+    })) as { ok: boolean; messageId: string };
+    expect(fallback).toEqual({ ok: true, messageId: "123456" });
 
     const missing = (await env.run(sendTextScript(), {
       conversationId: "missing-conv",
@@ -399,16 +440,47 @@ describe("page-context scripts execute in a JS VM", () => {
     });
   });
 
-  it("sends chat media via sendMediaMessage with a File and destination", async () => {
+  it("sends chat media via sendMediaMessage and correlates only a new media message", async () => {
     const env = createVmPage();
+    const conv = env.state.messaging.conversations.get("conv-1") as {
+      messages: Map<string, unknown>;
+    };
+    // A pre-existing self media message must never be returned as the new id.
+    conv.messages.set("media-old", {
+      descriptor: { messageId: 777n },
+      senderId: { str: "self-1" },
+      metadata: { createdAt: BigInt(Date.now()) },
+      messageContent: {
+        contentType: 3,
+        content: new Uint8Array(0),
+        remoteMediaReferences: [{ mediaReferences: [{}] }],
+      },
+    });
+    env.state.messaging.sendMediaMessage = async (
+      destination: unknown,
+      files: unknown[],
+    ) => {
+      env.mediaCalls.push({ destination, files });
+      conv.messages.set("media-new", {
+        descriptor: { messageId: 888n },
+        senderId: { str: "self-1" },
+        metadata: { createdAt: BigInt(Date.now()) },
+        messageContent: {
+          contentType: 3,
+          content: new Uint8Array(0),
+          remoteMediaReferences: [{ mediaReferences: [{}] }],
+        },
+      });
+    };
     const result = (await env.run(sendMediaScript(), {
       conversationId: "conv-1",
       fileName: "photo.png",
       mimeType: "image/png",
       mediaBase64: Buffer.from("png-bytes").toString("base64"),
       clientToken: "snapchat-media-test",
+      resultWaitMs: 100,
     })) as { ok: boolean; messageId: string };
-    expect(result).toEqual({ ok: true, messageId: "snapchat-media-test" });
+    expect(result).toEqual({ ok: true, messageId: "888" });
     expect(env.mediaCalls).toHaveLength(1);
     const call = env.mediaCalls[0];
     expect(call?.destination).toMatchObject({
@@ -417,5 +489,30 @@ describe("page-context scripts execute in a JS VM", () => {
     expect(call?.files).toHaveLength(1);
     expect((call?.files[0] as { name: string; type: string }).name).toBe("photo.png");
     expect((call?.files[0] as { type: string }).type).toBe("image/png");
+
+    // Without a new store message the unique client token is returned.
+    env.state.messaging.sendMediaMessage = async () => {};
+    const fallback = (await env.run(sendMediaScript(), {
+      conversationId: "conv-1",
+      fileName: "photo.png",
+      mimeType: "image/png",
+      mediaBase64: Buffer.from("png-bytes").toString("base64"),
+      clientToken: "snapchat-media-fallback",
+      resultWaitMs: 10,
+    })) as { ok: boolean; messageId: string };
+    expect(fallback).toEqual({
+      ok: true,
+      messageId: "snapchat-media-fallback",
+    });
+  });
+
+  it("returns too_large before base64 encoding when decrypted media exceeds the cap", async () => {
+    const env = createVmPage();
+    const result = (await env.run(decryptMediaScript(), {
+      conversationId: "conv-1",
+      messageId: "200",
+      maxBytes: 2,
+    })) as { ok: boolean; reason: string };
+    expect(result).toEqual({ ok: false, reason: "too_large" });
   });
 });
