@@ -33,17 +33,33 @@ const UNOFFICIAL_USER_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
 
 /**
  * Sources whose `user` mode completes with a code/password conversation:
- * Telegram (login code + 2FA), Instagram (password + 2FA/challenge) and
- * Discord (password first, then a 6-digit 2FA code when it asks for one).
+ * Telegram (login code + 2FA), Instagram (password + 2FA/challenge), Discord
+ * (password first, then a 6-digit 2FA code when it asks for one) and Snapchat
+ * (a browser sign-in that hands back cookies).
  */
 export const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
   "telegram",
   "instagram",
   "discord",
+  "snapchat",
 ]);
 
 export function supportsInteractiveLogin(id: SourceId): boolean {
   return INTERACTIVE_LOGIN_SOURCES.has(id);
+}
+
+/**
+ * Sources whose interactive login opens the platform's website and finishes
+ * by verifying cookies pasted from that browser session. The web client cannot
+ * read another origin's cookies, so it shows the login URL and a paste field;
+ * mobile and desktop can harvest them in a WebView.
+ */
+export const BROWSER_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
+  "snapchat",
+]);
+
+export function supportsBrowserLogin(id: SourceId): boolean {
+  return BROWSER_LOGIN_SOURCES.has(id);
 }
 
 /**

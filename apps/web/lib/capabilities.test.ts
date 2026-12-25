@@ -69,6 +69,23 @@ describe("source capability fallback", () => {
     expect(capabilityNotice(sms, "sms")).toContain("text only");
     expect(capabilityNotice(sms, "sms")).not.toContain("Threads");
   });
+
+  it("gives Snapchat text, media and replies only", () => {
+    const snapchat = FALLBACK_CAPABILITIES.snapchat;
+    expect(snapchat.text).toBe(true);
+    expect(snapchat.media).toBe(true);
+    expect(snapchat.replies).toBe(true);
+    for (const key of CAPABILITY_KEYS) {
+      if (key === "text" || key === "media" || key === "replies") continue;
+      expect(supports(snapchat, key), key).toBe(false);
+    }
+    expect(snapchat.native_poll_create).toBe(false);
+    expect(supportsPolls(snapchat)).toBe(false);
+    expect(resolveChatCapabilities("snapchat")).toEqual(snapchat);
+    expect(capabilityNotice(snapchat, "snapchat")).toContain("text, media and replies");
+    expect(capabilityNotice(snapchat, "snapchat")).not.toContain("Threads");
+    expect(supportsNativePollVoting("snapchat")).toBe(false);
+  });
 });
 
 describe("resolveCapabilities", () => {

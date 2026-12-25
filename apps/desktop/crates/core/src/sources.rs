@@ -11,7 +11,7 @@ use serde_json::Value;
 
 /// Sources named by the beta contract. WhatsApp is the legacy source; the rest
 /// are bridge-backed.
-pub const KNOWN_SOURCES: [&str; 8] = [
+pub const KNOWN_SOURCES: [&str; 9] = [
     "whatsapp",
     "telegram",
     "discord",
@@ -19,6 +19,7 @@ pub const KNOWN_SOURCES: [&str; 8] = [
     "matrix",
     "instagram",
     "facebook",
+    "snapchat",
     "sms",
 ];
 
@@ -197,6 +198,13 @@ impl Capabilities {
                 caps.voice = true;
                 caps.mentions = true;
             }
+            // Snapchat Web supports text, media and replies only. There are no
+            // reactions, edits, polls, attachments, receipts or typing events.
+            "snapchat" => {
+                caps.text = true;
+                caps.media = true;
+                caps.replies = true;
+            }
             // SMS chats are relayed by the server's phone gateway and are
             // text-only: media, reactions, replies, edits, deletes, typing,
             // presence, receipts and polls are not available.
@@ -363,8 +371,13 @@ fn default_field_type() -> String {
 /// `when: "user"` field is bot-only.
 pub const SIGN_IN_MODES: [&str; 2] = ["bot", "user"];
 
-/// Sources whose user mode finishes with a code/password conversation.
-pub const INTERACTIVE_LOGIN_SOURCES: [&str; 3] = ["telegram", "instagram", "discord"];
+/// Sources whose user mode finishes with a code/password conversation, or a
+/// browser sign-in followed by cookie verification for Snapchat.
+pub const INTERACTIVE_LOGIN_SOURCES: [&str; 4] = ["telegram", "instagram", "discord", "snapchat"];
+
+/// Sources whose interactive login opens the platform website and finishes by
+/// verifying cookies harvested from that signed-in browser session.
+pub const BROWSER_LOGIN_SOURCES: [&str; 1] = ["snapchat"];
 
 /// Sources that can link an account by showing a QR code to the platform app.
 pub const QR_LOGIN_SOURCES: [&str; 1] = ["discord"];
@@ -380,6 +393,11 @@ pub const NATIVE_POLL_VOTING_SOURCES: [&str; 1] = ["whatsapp"];
 #[must_use]
 pub fn supports_interactive_login(source: &str) -> bool {
     INTERACTIVE_LOGIN_SOURCES.contains(&source)
+}
+
+#[must_use]
+pub fn supports_browser_login(source: &str) -> bool {
+    BROWSER_LOGIN_SOURCES.contains(&source)
 }
 
 #[must_use]
@@ -743,39 +761,65 @@ fn credential(
 }
 
 /// Field shapes the client can supply locally, mirroring `GET /sources` for
-/// Discord: user-only, all optional, because the account is finished through
-/// `login/*`. Other sources wait for the server's field list.
+/// Discord and Snapchat: user-only, all optional, because the account is
+/// finished through `login/*`. Other sources wait for the server's field list.
 #[must_use]
 pub fn default_credential_fields(source: &str) -> Vec<CredentialField> {
-    if source != "discord" {
-        return Vec::new();
+    match source {
+        "discord" => vec![
+            credential(
+                "username",
+                "Username or email",
+                "text",
+                false,
+                Some("user"),
+                "Used once to sign in. Only the session token is kept.",
+            ),
+            credential(
+                "password",
+                "Password",
+                "password",
+                false,
+                Some("user"),
+                "Used once to sign in and never stored. Discord may ask for a two-factor code.",
+            ),
+            credential(
+                "user_token",
+                "Account token (optional)",
+                "password",
+                false,
+                Some("user"),
+                "Only if you already have one from a sign-in.",
+            ),
+        ],
+        "snapchat" => vec![
+            credential(
+                "cookies",
+                "Cookies",
+                "secret",
+                false,
+                Some("user"),
+                "Cookies from a signed-in Snapchat web session; normally filled by the in-app browser.",
+            ),
+            credential(
+                "user_agent",
+                "Browser user agent",
+                "text",
+                false,
+                Some("user"),
+                "User agent of the browser that produced the cookies.",
+            ),
+            credential(
+                "storage_state",
+                "Browser storage state",
+                "secret",
+                false,
+                Some("user"),
+                "Optional saved browser storage state for the bridge.",
+            ),
+        ],
+        _ => Vec::new(),
     }
-    vec![
-        credential(
-            "username",
-            "Username or email",
-            "text",
-            false,
-            Some("user"),
-            "Used once to sign in. Only the session token is kept.",
-        ),
-        credential(
-            "password",
-            "Password",
-            "password",
-            false,
-            Some("user"),
-            "Used once to sign in and never stored. Discord may ask for a two-factor code.",
-        ),
-        credential(
-            "user_token",
-            "Account token (optional)",
-            "password",
-            false,
-            Some("user"),
-            "Only if you already have one from a sign-in.",
-        ),
-    ]
 }
 
 #[must_use]
@@ -788,6 +832,7 @@ pub fn source_label(source: &str) -> &'static str {
         "matrix" => "Matrix",
         "instagram" => "Instagram",
         "facebook" => "Facebook",
+        "snapchat" => "Snapchat",
         "sms" => "SMS",
         "local" => "ppipac",
         _ => "Other source",
@@ -804,6 +849,7 @@ pub fn source_short(source: &str) -> &'static str {
         "matrix" => "MX",
         "instagram" => "IG",
         "facebook" => "FB",
+        "snapchat" => "SC",
         "sms" => "SM",
         "local" => "PP",
         _ => "??",
@@ -931,6 +977,25 @@ mod tests {
         assert!(!Capabilities::for_source("instagram").native_polls);
         assert!(!Capabilities::for_source("facebook").edits);
         assert!(Capabilities::for_source("facebook").deletes);
+        let snapchat = Capabilities::for_source("snapchat");
+        assert!(snapchat.text);
+        assert!(snapchat.media);
+        assert!(snapchat.replies);
+        assert!(!snapchat.attachments);
+        assert!(!snapchat.reactions);
+        assert!(!snapchat.threads);
+        assert!(!snapchat.edits);
+        assert!(!snapchat.deletes);
+        assert!(!snapchat.native_polls);
+        assert!(!snapchat.local_polls);
+        assert!(!snapchat.read_receipts);
+        assert!(!snapchat.typing);
+        assert!(!snapchat.presence);
+        assert!(!snapchat.voice);
+        assert!(!snapchat.stickers);
+        assert!(!snapchat.mentions);
+        assert!(!snapchat.private_reply);
+        assert!(!snapchat.polls());
         let sms = Capabilities::for_source("sms");
         assert!(sms.text);
         assert!(!sms.media);
@@ -1026,6 +1091,7 @@ mod tests {
             "matrix",
             "instagram",
             "facebook",
+            "snapchat",
         ] {
             assert!(!supports_native_poll_voting(source), "{source}");
         }
@@ -1120,9 +1186,25 @@ mod tests {
         assert!(supports_qr_login("discord"));
         assert!(!supports_qr_login("slack"));
         assert!(supports_interactive_login("discord"));
+        assert!(supports_interactive_login("snapchat"));
         assert!(!supports_interactive_login("facebook"));
-        // The fallback catalog describes Discord; other sources wait for /sources.
+        assert!(supports_browser_login("snapchat"));
+        assert!(!supports_browser_login("discord"));
+        // The fallback catalog describes Discord and Snapchat; other sources wait for /sources.
         assert!(default_credential_fields("slack").is_empty());
+        let snapchat_fields = default_credential_fields("snapchat");
+        let names: Vec<&str> = snapchat_fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["cookies", "user_agent", "storage_state"]);
+        assert!(snapchat_fields.iter().all(|field| !field.required));
+        assert!(snapchat_fields
+            .iter()
+            .all(|field| field.when.as_deref() == Some("user")));
+        assert!(supports_user_mode(&snapchat_fields));
+        assert!(!shows_mode_selector(&snapchat_fields));
+        assert_eq!(default_sign_in_mode(&snapchat_fields, "snapchat"), "user");
     }
 
     #[test]
@@ -1218,6 +1300,8 @@ mod tests {
         assert_eq!(source_short("whatsapp"), "WA");
         assert_eq!(source_label("sms"), "SMS");
         assert_eq!(source_short("sms"), "SM");
+        assert_eq!(source_label("snapchat"), "Snapchat");
+        assert_eq!(source_short("snapchat"), "SC");
     }
 
     #[test]

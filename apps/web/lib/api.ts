@@ -343,6 +343,7 @@ async function accountAction(
 const LOGIN_STATES: readonly AccountLoginState[] = [
   "code_sent",
   "password_required",
+  "browser_required",
   "connected",
   "code_invalid",
   "error",
@@ -360,7 +361,30 @@ function unwrapLoginResult(value: unknown): AccountLoginResult | null {
     typeof record.detail === "string" && record.detail.trim()
       ? record.detail
       : null;
-  return { state, detail };
+  const loginUrl =
+    typeof record.login_url === "string" &&
+    /^https?:\/\//i.test(record.login_url.trim())
+      ? record.login_url.trim()
+      : undefined;
+  const userAgent =
+    typeof record.user_agent === "string" && record.user_agent.trim()
+      ? record.user_agent.trim()
+      : undefined;
+  const cookieDomains = Array.isArray(record.cookie_domains)
+    ? record.cookie_domains.filter(
+        (domain): domain is string =>
+          typeof domain === "string" && domain.trim().length > 0,
+      )
+    : undefined;
+  return {
+    state,
+    detail,
+    ...(loginUrl ? { login_url: loginUrl } : {}),
+    ...(userAgent ? { user_agent: userAgent } : {}),
+    ...(cookieDomains && cookieDomains.length > 0
+      ? { cookie_domains: cookieDomains }
+      : {}),
+  };
 }
 
 function requireLoginResult(value: unknown): AccountLoginResult {

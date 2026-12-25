@@ -16,6 +16,7 @@ export const SOURCE_IDS = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
   "sms",
 ] as const;
 
@@ -146,6 +147,7 @@ export interface AccountsResponse {
 export const ACCOUNT_LOGIN_STATES = [
   "code_sent",
   "password_required",
+  "browser_required",
   "connected",
   "code_invalid",
   "error",
@@ -157,11 +159,23 @@ export type AccountLoginState = (typeof ACCOUNT_LOGIN_STATES)[number];
 export interface AccountLoginResult {
   state: AccountLoginState;
   detail: string | null;
+  /** Browser sign-in URL while `state == "browser_required"` (Snapchat). */
+  login_url?: string;
+  /** User agent the WebView should present while signing in. */
+  user_agent?: string;
+  /** Cookie domains the WebView should harvest after sign-in. */
+  cookie_domains?: string[];
 }
 
 export interface AccountLoginVerifyRequest {
   code?: string;
   password?: string;
+  /** Snapchat: Cookie header string, cookie map/array, or a storage state. */
+  cookies?: unknown;
+  /** Snapchat: user agent of the browser that produced the cookies. */
+  user_agent?: string;
+  /** Snapchat: optional Playwright-style browser storage state. */
+  storage_state?: Record<string, unknown>;
 }
 
 /** State of a QR sign-in from `POST|GET /accounts/{id}/login/qr`. */

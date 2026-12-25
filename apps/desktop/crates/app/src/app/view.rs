@@ -100,6 +100,19 @@ fn chip(value: impl Into<String>, color: Color, background: Color) -> Element<'s
         .into()
 }
 
+const SNAPCHAT_YELLOW: Color = Color::from_rgb8(0xFF, 0xFC, 0x00);
+const SNAPCHAT_INK: Color = Color::from_rgb8(0x13, 0x1F, 0x1A);
+
+/// Source monogram chip: Snapchat uses its yellow brand plate with dark ink;
+/// every other source keeps the caller's palette.
+fn source_chip(source: &str, color: Color, background: Color) -> Element<'static, Message> {
+    if source == "snapchat" {
+        chip(source_short(source), SNAPCHAT_INK, SNAPCHAT_YELLOW)
+    } else {
+        chip(source_short(source), color, background)
+    }
+}
+
 fn bubble_ghost(outgoing: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |t, status| {
         if outgoing {
@@ -1222,8 +1235,8 @@ impl App {
             .unwrap_or_else(|| preview.clone());
 
         let mut chips = row![].spacing(4).align_y(Alignment::Center);
-        chips = chips.push(chip(
-            source_short(&entry.chat.source),
+        chips = chips.push(source_chip(
+            &entry.chat.source,
             theme::moss(),
             theme::paper_color(),
         ));
@@ -3045,7 +3058,7 @@ impl App {
                     has_content = true;
                     content = content.push(
                         row![
-                            chip(source_short(&source), theme::moss(), theme::paper_color()),
+                            source_chip(&source, theme::moss(), theme::paper_color()),
                             gap(6),
                             label(source_label(&source), 11, theme::moss()),
                         ]
@@ -3671,6 +3684,14 @@ impl App {
                 ));
                 form_column = form_column.push(space().height(Length::Fixed(8.0)));
             }
+            if form.source == "snapchat" {
+                form_column = form_column.push(label(
+                    "Create the account to open Snapchat's browser sign-in, or paste cookies below to connect directly. Text, media and replies are supported.",
+                    10,
+                    theme::moss(),
+                ));
+                form_column = form_column.push(space().height(Length::Fixed(8.0)));
+            }
 
             for field in fields_for_mode(&fields, &form.mode) {
                 let value = form.values.get(&field.name).map_or("", String::as_str);
@@ -3755,11 +3776,7 @@ impl App {
                 let busy = self.accounts_busy.contains(&account.id);
                 let mut row_content = column![
                     row![
-                        chip(
-                            source_short(&account.source),
-                            theme::signal_ink(),
-                            theme::signal()
-                        ),
+                        source_chip(&account.source, theme::signal_ink(), theme::signal()),
                         gap(6),
                         medium(account.display_name.clone(), 14, theme::ink()),
                         gap(6),
@@ -3908,11 +3925,7 @@ impl App {
                 .filter(|account| account.source == source.id)
                 .count();
             let mut row = row![
-                chip(
-                    source_short(&source.id),
-                    theme::moss(),
-                    theme::paper_color()
-                ),
+                source_chip(&source.id, theme::moss(), theme::paper_color()),
                 gap(8),
                 column![
                     medium(source.display_label(), 14, theme::ink()),
@@ -4137,6 +4150,69 @@ impl App {
                     panel = panel.push(space().height(Length::Fixed(8.0)));
                     panel = panel.push(
                         button(label("Verify password", 12, theme::signal_ink()))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::primary)
+                            .on_press(Message::SubmitLoginVerify),
+                    );
+                }
+                LoginPhase::Browser => {
+                    panel = panel.push(label(
+                        "Sign in to Snapchat in your browser, then paste the cookies from that signed-in session.",
+                        12,
+                        theme::ink(),
+                    ));
+                    panel = panel.push(space().height(Length::Fixed(6.0)));
+                    if let Some(url) = &login.login_url {
+                        panel = panel.push(
+                            container(label(url.clone(), 11, theme::signal_text()))
+                                .padding(Padding::from([6, 9]))
+                                .width(Length::Fill)
+                                .style(theme::paper),
+                        );
+                        panel = panel.push(space().height(Length::Fixed(6.0)));
+                        panel = panel.push(
+                            row![
+                                button(label("Open browser", 11, theme::signal_ink()))
+                                    .padding(Padding::from([6, 10]))
+                                    .style(theme::primary)
+                                    .on_press(Message::OpenLoginUrl(url.clone())),
+                                button(label("Copy link", 11, theme::ink()))
+                                    .padding(Padding::from([6, 10]))
+                                    .style(theme::secondary)
+                                    .on_press(Message::CopyText(url.clone())),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        );
+                        panel = panel.push(space().height(Length::Fixed(6.0)));
+                    }
+                    if !login.cookie_domains.is_empty() {
+                        panel = panel.push(label(
+                            format!("Cookie domains: {}", login.cookie_domains.join(", ")),
+                            10,
+                            theme::moss(),
+                        ));
+                        panel = panel.push(space().height(Length::Fixed(4.0)));
+                    }
+                    panel = panel.push(label(
+                        "Snapchat cookies (Cookie header or JSON export)",
+                        11,
+                        theme::moss(),
+                    ));
+                    panel = panel.push(space().height(Length::Fixed(4.0)));
+                    panel = panel.push(
+                        text_input("name=value; ... or JSON", &login.cookies)
+                            .on_input(Message::LoginCookiesChanged)
+                            .secure(true)
+                            .padding(8.0)
+                            .size(13.0)
+                            .font(ui_font())
+                            .style(theme::field)
+                            .width(Length::Fill),
+                    );
+                    panel = panel.push(space().height(Length::Fixed(8.0)));
+                    panel = panel.push(
+                        button(label("Verify cookies", 12, theme::signal_ink()))
                             .padding(Padding::from([7, 11]))
                             .style(theme::primary)
                             .on_press(Message::SubmitLoginVerify),
@@ -5062,7 +5138,7 @@ impl App {
                 let removing = self.saved_removing.as_deref() == Some(message.id.as_str());
 
                 let mut header = row![
-                    chip(source_short(&source), theme::moss(), theme::paper_color()),
+                    source_chip(&source, theme::moss(), theme::paper_color()),
                     button(label(truncate(&title, 48), 13, theme::ink()))
                         .padding(Padding::from([2, 3]))
                         .style(theme::ghost)
@@ -5695,8 +5771,13 @@ fn source_rail_button(
     } else {
         theme::moss()
     };
+    let short_badge: Element<'static, Message> = if short == "SC" {
+        chip(short, SNAPCHAT_INK, SNAPCHAT_YELLOW)
+    } else {
+        medium(short, 10, color).into()
+    };
     let mut content = column![
-        medium(short, 10, color),
+        short_badge,
         space().height(Length::Fixed(2.0)),
         label(label_text, 8, color),
         if unread > 0 {

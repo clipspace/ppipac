@@ -66,5 +66,59 @@ describe("SMS fallback source metadata", () => {
   it("keeps the full fallback catalog when no server list is available", () => {
     expect(mergeSourceDefinitions(null)).toBe(FALLBACK_SOURCES);
     expect(FALLBACK_SOURCES.some((entry) => entry.id === "sms")).toBe(true);
+    expect(FALLBACK_SOURCES.some((entry) => entry.id === "snapchat")).toBe(true);
+  });
+});
+
+describe("Snapchat fallback source metadata", () => {
+  it("is a known source with the contract label and browser-login fields", () => {
+    expect(isSourceId("snapchat")).toBe(true);
+    expect(chatSourceId({ source: "snapchat" } as never)).toBe("snapchat");
+
+    const snapchat = fallbackSource("snapchat");
+    expect(snapchat.id).toBe("snapchat");
+    expect(snapchat.label).toBe("Snapchat");
+    expect(snapchat.description).toMatch(/Snapchat Web/i);
+    expect(snapchat.docs_url).toContain("#snapchat");
+    expect(snapchat.credentials.map((field) => field.name)).toEqual([
+      "cookies",
+      "user_agent",
+      "storage_state",
+    ]);
+    expect(snapchat.credentials.every((field) => field.when === "user")).toBe(true);
+    expect(snapchat.credentials.every((field) => field.required === false)).toBe(true);
+    expect(snapchat.capabilities).toEqual(FALLBACK_CAPABILITIES.snapchat);
+    expect(sourceOrder("snapchat")).toBeLessThan(sourceOrder("sms"));
+    expect(sourceOrder("snapchat")).toBeLessThan(sourceOrder("local"));
+  });
+
+  it("keeps fallback fields when a server publishes an empty Snapchat field list", () => {
+    const merged = mergeSourceDefinitions([{ ...source("snapchat"), label: "Snapchat" }]);
+    const snapchat = merged.find((entry) => entry.id === "snapchat");
+    expect(snapchat?.credentials.length).toBe(3);
+  });
+
+  it("normalizes server Snapchat metadata and credentials", () => {
+    const merged = mergeSourceDefinitions([
+      {
+        ...source("snapchat"),
+        label: "Snapchat",
+        capabilities: { text: true, media: true, replies: true, reactions: false },
+        credentials: [
+          { name: "cookies", label: "Snapchat cookies", type: "password", required: false, secret: true, when: "user" },
+          { name: "user_agent", label: "Browser user agent", type: "text", required: false, when: "user" },
+          { name: "storage_state", label: "Browser storage state", type: "password", required: false, secret: true, when: "user" },
+        ],
+      },
+    ]);
+    const snapchat = merged.find((entry) => entry.id === "snapchat");
+    expect(snapchat?.label).toBe("Snapchat");
+    expect(snapchat?.capabilities.media).toBe(true);
+    expect(snapchat?.capabilities.reactions).toBe(false);
+    expect(snapchat?.credentials.map((field) => field.name)).toEqual([
+      "cookies",
+      "user_agent",
+      "storage_state",
+    ]);
   });
 });

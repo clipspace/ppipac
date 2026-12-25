@@ -13,11 +13,11 @@ pub use crate::sources::{
     account_status_label, build_credentials, build_credentials_for_mode, can_create_poll_in_chat,
     can_vote_native_poll, capabilities_for, default_credential_fields, default_sign_in_mode,
     default_sources, fields_for_mode, merge_sources, qr_credentials, shows_mode_selector,
-    source_label, source_short, supports_interactive_login, supports_native_poll_voting,
-    supports_qr_login, supports_user_mode, validate_display_name, AccountCreateRequest,
-    AccountResponse, AccountUpdateRequest, AccountsResponse, BridgeAccount, Capabilities,
-    Capability, CredentialField, SourceInfo, SourcesResponse, INTERACTIVE_LOGIN_SOURCES,
-    QR_LOGIN_SOURCES, SIGN_IN_MODES,
+    source_label, source_short, supports_browser_login, supports_interactive_login,
+    supports_native_poll_voting, supports_qr_login, supports_user_mode, validate_display_name,
+    AccountCreateRequest, AccountResponse, AccountUpdateRequest, AccountsResponse, BridgeAccount,
+    Capabilities, Capability, CredentialField, SourceInfo, SourcesResponse, BROWSER_LOGIN_SOURCES,
+    INTERACTIVE_LOGIN_SOURCES, QR_LOGIN_SOURCES, SIGN_IN_MODES,
 };
 
 /// Message kind used for polls. The poll payload is in `Message::poll`.
@@ -28,21 +28,34 @@ pub const KIND_POLL: &str = "poll";
 /* ------------------------------------------------------------------------- */
 
 /// `POST /accounts/{id}/login/start` and `/login/verify` answer with a step.
-/// Discord answers `code_sent` when it wants the 6-digit 2FA code.
+/// Discord answers `code_sent` when it wants the 6-digit 2FA code; Snapchat
+/// answers `browser_required` with a browser login URL and cookie domains.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountLoginResult {
     pub state: String,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub login_url: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub cookie_domains: Vec<String>,
 }
 
-/// Body for `/login/verify`: exactly one of the two fields is sent.
+/// Body for `/login/verify`: a code, a password, or Snapchat cookies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountLoginVerifyRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_state: Option<Value>,
 }
 
 /// `POST /accounts/{id}/login/qr`: a ticket the platform's own app can scan.
@@ -70,6 +83,7 @@ pub enum LoginPhase {
     Start,
     Code,
     Password,
+    Browser,
     Connected,
     Error,
 }
@@ -81,6 +95,7 @@ impl LoginPhase {
             "code_sent" => Self::Code,
             "code_invalid" => Self::Code,
             "password_required" => Self::Password,
+            "browser_required" => Self::Browser,
             "connected" => Self::Connected,
             _ => Self::Error,
         }

@@ -8,6 +8,7 @@ import {
   loginAcceptsInput,
   loginPhaseFor,
   loginRequestFor,
+  snapchatVerifyRequest,
   type AccountLoginFlow,
 } from "@/lib/account-login";
 import { ApiError } from "@/lib/api";
@@ -20,9 +21,58 @@ describe("interactive login state machine", () => {
   it("maps every server state to a visible step", () => {
     expect(loginPhaseFor("code_sent")).toBe("code");
     expect(loginPhaseFor("password_required")).toBe("password");
+    expect(loginPhaseFor("browser_required")).toBe("browser");
     expect(loginPhaseFor("connected")).toBe("connected");
     expect(loginPhaseFor("code_invalid")).toBe("code");
     expect(loginPhaseFor("error")).toBe("error");
+  });
+
+  it("keeps the browser step and its metadata for Snapchat", () => {
+    const browser = applyLoginResult(flow(), {
+      state: "browser_required",
+      detail: "Sign in to Snapchat in the browser.",
+      login_url: "https://accounts.snapchat.com/v2/login",
+      user_agent: "Mozilla/5.0 SnapWeb",
+      cookie_domains: ["accounts.snapchat.com", ".snapchat.com"],
+    });
+    expect(browser.phase).toBe("browser");
+    expect(browser.browser?.loginUrl).toBe(
+      "https://accounts.snapchat.com/v2/login",
+    );
+    expect(browser.browser?.userAgent).toBe("Mozilla/5.0 SnapWeb");
+    expect(browser.browser?.cookieDomains).toEqual([
+      "accounts.snapchat.com",
+      ".snapchat.com",
+    ]);
+    expect(browser.error).toBeNull();
+  });
+
+  it("stays on the browser step when pasted cookies are rejected", () => {
+    const browser = flow({
+      phase: "browser",
+      browser: {
+        loginUrl: "https://accounts.snapchat.com/v2/login",
+        userAgent: null,
+        cookieDomains: [],
+      },
+    });
+    const rejected = applyLoginResult(browser, {
+      state: "error",
+      detail: "Snapchat did not accept these cookies.",
+    });
+    expect(rejected.phase).toBe("browser");
+    expect(rejected.error).toContain("did not accept");
+    expect(rejected.browser?.loginUrl).toContain("accounts.snapchat.com");
+  });
+
+  it("rejects unsafe browser login URLs from the server", () => {
+    const browser = applyLoginResult(flow(), {
+      state: "browser_required",
+      detail: null,
+      login_url: "javascript:alert(1)",
+    });
+    expect(browser.phase).toBe("browser");
+    expect(browser.browser?.loginUrl).toBeNull();
   });
 
   it("walks code_sent -> password_required -> connected", () => {
@@ -90,6 +140,66 @@ describe("interactive login request bodies", () => {
   it("sends nothing before the server asks for input", () => {
     expect(loginRequestFor(flow(), "12345", "hunter2")).toBeNull();
     expect(loginAcceptsInput(flow())).toBe(false);
+  });
+});
+
+describe("Snapchat cookie paste", () => {
+  it("accepts a Cookie header, optionally prefixed with Cookie:", () => {
+    expect(snapchatVerifyRequest("  sc-main=abc; sc-aux=def  ")).toEqual({
+      ok: true,
+      request: { cookies: "sc-main=abc; sc-aux=def" },
+      error: null,
+    });
+    expect(
+      snapchatVerifyRequest("Cookie: __Host-sc-a-auth-session=secret"),
+    ).toEqual({
+      ok: true,
+      request: { cookies: "__Host-sc-a-auth-session=secret" },
+      error: null,
+    });
+  });
+
+  it("accepts cookie JSON arrays and maps", () => {
+    const array = snapchatVerifyRequest(
+      '[{"name":"sc-main","value":"abc","domain":".snapchat.com"}]',
+    );
+    expect(array.ok).toBe(true);
+    expect(array.request?.cookies).toEqual([
+      { name: "sc-main", value: "abc", domain: ".snapchat.com" },
+    ]);
+    expect(array.request?.storage_state).toBeUndefined();
+
+    const map = snapchatVerifyRequest('{"sc-main":"abc"}');
+    expect(map.ok).toBe(true);
+    expect(map.request?.cookies).toEqual({ "sc-main": "abc" });
+  });
+
+  it("lifts cookies out of a Playwright storage state", () => {
+    const parsed = snapchatVerifyRequest(
+      JSON.stringify({
+        cookies: [{ name: "sc-main", value: "abc", domain: ".snapchat.com" }],
+        origins: [],
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    expect(parsed.request?.cookies).toEqual([
+      { name: "sc-main", value: "abc", domain: ".snapchat.com" },
+    ]);
+    expect(parsed.request?.storage_state).toEqual({
+      cookies: [{ name: "sc-main", value: "abc", domain: ".snapchat.com" }],
+      origins: [],
+    });
+  });
+
+  it("rejects empty input and malformed JSON before calling the server", () => {
+    const empty = snapchatVerifyRequest("   ");
+    expect(empty.ok).toBe(false);
+    expect(empty.request).toBeNull();
+    expect(empty.error).toMatch(/Paste/);
+
+    const bad = snapchatVerifyRequest("{not json");
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toMatch(/valid JSON/);
   });
 });
 

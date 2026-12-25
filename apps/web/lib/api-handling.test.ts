@@ -136,6 +136,36 @@ describe("api response handling", () => {
     expect(JSON.parse(String(verifyInit.body))).toEqual({ code: "12345" });
   });
 
+  it("parses the Snapchat browser_required login start response", async () => {
+    setApiToken("token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            state: "browser_required",
+            detail: "Sign in to Snapchat in the browser.",
+            login_url: "https://accounts.snapchat.com/v2/login",
+            user_agent: "Mozilla/5.0 SnapWeb",
+            cookie_domains: ["accounts.snapchat.com", ".snapchat.com"],
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      ),
+    );
+
+    await expect(api.startAccountLogin("acc-1")).resolves.toEqual({
+      state: "browser_required",
+      detail: "Sign in to Snapchat in the browser.",
+      login_url: "https://accounts.snapchat.com/v2/login",
+      user_agent: "Mozilla/5.0 SnapWeb",
+      cookie_domains: ["accounts.snapchat.com", ".snapchat.com"],
+    });
+  });
+
   it("rejects a login response without a state", async () => {
     setApiToken("token");
     vi.stubGlobal(

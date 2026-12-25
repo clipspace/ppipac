@@ -121,6 +121,23 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     stickers: false,
     private_reply: false,
   }),
+  snapchat: capabilities({
+    attachments: false,
+    reactions: false,
+    threads: false,
+    edits: false,
+    deletes: false,
+    native_polls: false,
+    native_poll_create: false,
+    local_polls: false,
+    read_receipts: false,
+    typing: false,
+    presence: false,
+    voice: false,
+    stickers: false,
+    mentions: false,
+    private_reply: false,
+  }),
   // SMS chats are relayed by the server's phone gateway and are text-only.
   sms: {
     ...emptyCapabilities(),
@@ -136,6 +153,7 @@ export const SOURCE_LABELS: Record<ChatSource, string> = {
   matrix: "Matrix",
   instagram: "Instagram",
   facebook: "Facebook",
+  snapchat: "Snapchat",
   sms: "SMS",
   local: "ppipac",
 };
@@ -299,6 +317,9 @@ export function capabilityNotice(
   }
   if (source === "sms") {
     return "SMS chats are text only. Media, reactions, replies, edits, deletes, typing and polls are not available.";
+  }
+  if (source === "snapchat") {
+    return "Snapchat supports text, media and replies. Attachments, reactions, edits, polls, read receipts, typing and stickers are not available.";
   }
   if (capabilities.threads) return null;
   if (source === "discord" || source === "slack" || source === "matrix") {

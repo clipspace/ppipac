@@ -345,6 +345,42 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     capabilities: FALLBACK_CAPABILITIES.facebook,
   },
   {
+    id: "snapchat",
+    label: SOURCE_LABELS.snapchat,
+    description:
+      "Signs in to Snapchat Web through its website. Text, media and replies sync; reactions, edits, polls and read receipts are not available.",
+    docs_url: "https://ppipac.dev/docs/bridges#snapchat",
+    credentials: [
+      {
+        name: "cookies",
+        label: "Cookies",
+        type: "password",
+        required: false,
+        secret: true,
+        when: "user",
+        help: "Cookies from a signed-in Snapchat web session; normally filled by the in-app browser.",
+      },
+      {
+        name: "user_agent",
+        label: "Browser user agent",
+        type: "text",
+        required: false,
+        when: "user",
+        help: "User agent of the browser that produced the cookies.",
+      },
+      {
+        name: "storage_state",
+        label: "Browser storage state",
+        type: "password",
+        required: false,
+        secret: true,
+        when: "user",
+        help: "Optional saved browser storage state for the bridge.",
+      },
+    ],
+    capabilities: FALLBACK_CAPABILITIES.snapchat,
+  },
+  {
     id: "sms",
     label: SOURCE_LABELS.sms,
     description:

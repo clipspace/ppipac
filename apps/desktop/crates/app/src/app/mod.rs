@@ -25,10 +25,10 @@ use ppipac_desktop_core::models::{
     build_credentials_for_mode, can_create_poll_in_chat, default_credential_fields,
     default_preferences, default_sign_in_mode, default_sources, find_caption_for_media,
     find_media_for_caption, merge_sources, poll_expiry, poll_options, poll_question,
-    qr_credentials, source_label, supports_interactive_login, supports_qr_login,
-    supports_user_mode, validate_display_name, AccountCreateRequest, AccountLoginResult,
-    AccountLoginVerifyRequest, AccountUpdateRequest, AccountsResponse, AuthResponse,
-    BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta, ChatParticipant,
+    qr_credentials, source_label, supports_browser_login, supports_interactive_login,
+    supports_qr_login, supports_user_mode, validate_display_name, AccountCreateRequest,
+    AccountLoginResult, AccountLoginVerifyRequest, AccountUpdateRequest, AccountsResponse,
+    AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta, ChatParticipant,
     ChatPatchResponse, ChatUpdateRequest, ChatWithLastMessage, Contact, CredentialField,
     DirectoryContact, DirectorySearchResponse, Health, LoginPhase, LoginQrPhase, LoginQrStart,
     LoginQrStatus, LoginResponse, MediaRef, MediaResponse, MentionRef, Message as WireMessage,
@@ -147,6 +147,14 @@ pub struct AccountLoginState {
     pub busy: bool,
     /// Present while a QR ticket is on screen.
     pub qr: Option<LoginQrState>,
+    /// Present during a browser sign-in (Snapchat): URL the user opens.
+    pub login_url: Option<String>,
+    /// User agent the server asked the WebView to present.
+    pub user_agent: Option<String>,
+    /// Cookie domains to harvest from the signed-in browser session.
+    pub cookie_domains: Vec<String>,
+    /// Pasted cookies (Cookie header or JSON) for `login/verify`.
+    pub cookies: String,
 }
 
 impl AccountLoginState {
@@ -163,15 +171,46 @@ impl AccountLoginState {
             password: String::new(),
             busy: false,
             qr: None,
+            login_url: None,
+            user_agent: None,
+            cookie_domains: Vec::new(),
+            cookies: String::new(),
         }
     }
 
     /// Fold a `login/start` or `login/verify` response into the step machine.
     pub fn apply_result(&mut self, result: AccountLoginResult) {
         let detail = result.detail.filter(|detail| !detail.trim().is_empty());
+        let next_phase = LoginPhase::from_state(&result.state);
+        // A rejected Snapchat cookie paste stays on the browser step so the
+        // user can correct the cookies instead of restarting the sign-in.
+        if self.phase == LoginPhase::Browser && next_phase == LoginPhase::Error {
+            self.detail = detail.clone();
+            self.busy = false;
+            self.error =
+                Some(detail.unwrap_or_else(|| {
+                    "Snapchat did not accept these cookies. Try again.".to_owned()
+                }));
+            return;
+        }
+        if next_phase == LoginPhase::Browser {
+            self.login_url = result
+                .login_url
+                .filter(|url| trusted_login_url(url).is_some());
+            self.user_agent = result.user_agent.filter(|agent| !agent.trim().is_empty());
+            self.cookie_domains = result
+                .cookie_domains
+                .into_iter()
+                .filter(|domain| !domain.trim().is_empty())
+                .collect();
+        } else {
+            self.login_url = None;
+            self.user_agent = None;
+            self.cookie_domains.clear();
+        }
         self.detail = detail.clone();
         self.busy = false;
-        self.phase = LoginPhase::from_state(&result.state);
+        self.phase = next_phase;
         self.error = match result.state.as_str() {
             "code_invalid" => Some(
                 detail
@@ -190,6 +229,91 @@ impl AccountLoginState {
             self.password.clear();
         }
     }
+}
+
+/// Accept only HTTPS Snapchat pages returned by `login/start` before showing
+/// or opening them in the system browser.
+fn trusted_login_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host == "snapchat.com" || host.ends_with(".snapchat.com") {
+        Some(parsed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Open a validated Snapchat sign-in URL in the user's default browser.
+fn open_login_url(raw: &str) -> Result<(), String> {
+    let url = trusted_login_url(raw)
+        .ok_or_else(|| "The sign-in link is not a Snapchat HTTPS URL.".to_owned())?;
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", &url]);
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg(&url);
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(&url);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the browser: {error}"))
+}
+
+/// Build the Snapchat `login/verify` body from pasted cookies. Accepts a raw
+/// Cookie header, cookie array/map JSON, or a Playwright storage-state object
+/// with a `cookies` list.
+fn snapchat_login_body(
+    raw_cookies: &str,
+    user_agent: Option<&str>,
+) -> Result<AccountLoginVerifyRequest, String> {
+    let mut raw = raw_cookies.trim();
+    if raw.is_empty() {
+        return Err("Paste the Snapchat cookies first.".to_owned());
+    }
+    if let Some(prefix) = raw.get(..7) {
+        if prefix.eq_ignore_ascii_case("cookie:") {
+            raw = raw[7..].trim_start();
+        }
+    }
+    let (cookies, storage_state) = if raw.starts_with('{') || raw.starts_with('[') {
+        let parsed: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|_| "Cookies must be a Cookie header or valid JSON.".to_owned())?;
+        match &parsed {
+            serde_json::Value::Object(map) if map.contains_key("cookies") => {
+                let cookies = map
+                    .get("cookies")
+                    .cloned()
+                    .filter(|value| !value.is_null())
+                    .ok_or_else(|| "The cookie JSON has no cookies list.".to_owned())?;
+                (cookies, Some(parsed))
+            }
+            serde_json::Value::Object(_) | serde_json::Value::Array(_) => (parsed, None),
+            _ => {
+                return Err("Cookies must be a Cookie header or valid JSON.".to_owned());
+            }
+        }
+    } else {
+        (serde_json::Value::String(raw.to_owned()), None)
+    };
+    Ok(AccountLoginVerifyRequest {
+        cookies: Some(cookies),
+        user_agent: user_agent
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+            .map(str::to_owned),
+        storage_state,
+        ..Default::default()
+    })
 }
 
 /// A QR ticket rendered locally from the URL string the server returned.
@@ -519,8 +643,10 @@ pub enum Message {
     LoginStarted(Result<AccountLoginResult, String>),
     LoginCodeChanged(String),
     LoginPasswordChanged(String),
+    LoginCookiesChanged(String),
     SubmitLoginVerify,
     LoginVerified(Result<AccountLoginResult, String>),
+    OpenLoginUrl(String),
     CancelLogin,
     AccountAction {
         account_id: String,
@@ -2271,12 +2397,23 @@ impl App {
                     let _ = self.cache.upsert_account(&account);
                     self.accounts.retain(|existing| existing.id != account.id);
                     self.accounts.push(account.clone());
+                    let waiting_for_browser = self.account_form.as_ref().is_some_and(|form| {
+                        supports_browser_login(&form.source)
+                            && form
+                                .values
+                                .get("cookies")
+                                .map_or(true, |value| value.trim().is_empty())
+                    });
                     self.account_form = None;
                     self.account_error = None;
-                    // Discord and the other interactive sources need one more
-                    // step before the bridge can connect; show it instead of
-                    // claiming the account is connecting.
-                    if supports_interactive_login(&account.source) && account.is_busy() {
+                    // Interactive sources need one more step before the bridge
+                    // can connect; Snapchat waits for its browser sign-in
+                    // unless cookies were already pasted in the form.
+                    if waiting_for_browser
+                        || (supports_interactive_login(&account.source)
+                            && !supports_browser_login(&account.source)
+                            && account.is_busy())
+                    {
                         self.account_login = Some(AccountLoginState::new(&account));
                     } else {
                         self.toast(
@@ -2473,6 +2610,18 @@ impl App {
             Message::LoginPasswordChanged(value) => {
                 if let Some(login) = &mut self.account_login {
                     login.password = value;
+                }
+                Task::none()
+            }
+            Message::LoginCookiesChanged(value) => {
+                if let Some(login) = &mut self.account_login {
+                    login.cookies = value;
+                }
+                Task::none()
+            }
+            Message::OpenLoginUrl(url) => {
+                if let Err(error) = open_login_url(&url) {
+                    self.toast(error, ToastTone::Error);
                 }
                 Task::none()
             }
@@ -5041,7 +5190,7 @@ impl App {
                 }
                 AccountLoginVerifyRequest {
                     code: Some(code.to_owned()),
-                    password: None,
+                    ..Default::default()
                 }
             }
             LoginPhase::Password => {
@@ -5050,8 +5199,18 @@ impl App {
                     return Task::none();
                 }
                 AccountLoginVerifyRequest {
-                    code: None,
                     password: Some(login.password.clone()),
+                    ..Default::default()
+                }
+            }
+            LoginPhase::Browser => {
+                let raw = login.cookies.clone();
+                match snapchat_login_body(&raw, login.user_agent.as_deref()) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        login.error = Some(error);
+                        return Task::none();
+                    }
                 }
             }
             LoginPhase::Start | LoginPhase::Connected | LoginPhase::Error => {
@@ -6969,5 +7128,106 @@ mod tests {
         assert_eq!(value["client_id"], "client-1");
         assert_eq!(value["mentions"], serde_json::json!(["p1"]));
         assert!(value.get("mention_all").is_none());
+    }
+
+    #[test]
+    fn snapchat_login_body_accepts_a_cookie_header_or_json() {
+        let header =
+            snapchat_login_body(" Cookie: sc-main=abc; sc-aux=def ", Some(" Mozilla/5.0 "))
+                .expect("header");
+        assert_eq!(
+            header.cookies,
+            Some(serde_json::json!("sc-main=abc; sc-aux=def"))
+        );
+        assert_eq!(header.user_agent.as_deref(), Some("Mozilla/5.0"));
+        assert!(header.storage_state.is_none());
+
+        let array = snapchat_login_body(
+            r#"[{"name":"sc-main","value":"abc","domain":".snapchat.com"}]"#,
+            None,
+        )
+        .expect("array");
+        assert_eq!(
+            array.cookies,
+            Some(serde_json::json!([{"name":"sc-main","value":"abc","domain":".snapchat.com"}]))
+        );
+        assert!(array.storage_state.is_none());
+
+        let state = snapchat_login_body(
+            r#"{"cookies":[{"name":"sc-main","value":"abc"}],"origins":[]}"#,
+            None,
+        )
+        .expect("storage state");
+        assert_eq!(
+            state.cookies,
+            Some(serde_json::json!([{"name":"sc-main","value":"abc"}]))
+        );
+        assert_eq!(
+            state.storage_state,
+            Some(serde_json::json!({"cookies":[{"name":"sc-main","value":"abc"}],"origins":[]}))
+        );
+
+        assert!(snapchat_login_body("   ", None).is_err());
+        assert!(snapchat_login_body("{not json", None).is_err());
+    }
+
+    #[test]
+    fn snapchat_login_urls_must_be_https_under_snapchat_com() {
+        assert_eq!(
+            trusted_login_url("https://accounts.snapchat.com/v2/login").as_deref(),
+            Some("https://accounts.snapchat.com/v2/login")
+        );
+        assert!(trusted_login_url("https://web.snapchat.com/").is_some());
+        assert!(trusted_login_url("http://accounts.snapchat.com/v2/login").is_none());
+        assert!(trusted_login_url("https://accounts.snapchat.com.evil.test/").is_none());
+        assert!(trusted_login_url("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn snapchat_browser_login_keeps_the_browser_step_after_rejected_cookies() {
+        let account = BridgeAccount {
+            id: "a1".to_owned(),
+            source: "snapchat".to_owned(),
+            display_name: "Snapchat".to_owned(),
+            remote_account_id: None,
+            status: "connecting".to_owned(),
+            last_error: None,
+            capabilities: Capabilities::for_source("snapchat"),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let mut login = AccountLoginState::new(&account);
+        login.apply_result(AccountLoginResult {
+            state: "browser_required".to_owned(),
+            detail: Some("Sign in to Snapchat in the browser.".to_owned()),
+            login_url: Some("https://accounts.snapchat.com/v2/login".to_owned()),
+            user_agent: Some("Mozilla/5.0 SnapWeb".to_owned()),
+            cookie_domains: vec![
+                "accounts.snapchat.com".to_owned(),
+                ".snapchat.com".to_owned(),
+            ],
+        });
+        assert_eq!(login.phase, LoginPhase::Browser);
+        assert_eq!(
+            login.login_url.as_deref(),
+            Some("https://accounts.snapchat.com/v2/login")
+        );
+        assert_eq!(login.cookie_domains.len(), 2);
+
+        login.cookies = "sc-main=abc".to_owned();
+        login.apply_result(AccountLoginResult {
+            state: "error".to_owned(),
+            detail: Some("Snapchat did not accept these cookies.".to_owned()),
+            login_url: None,
+            user_agent: None,
+            cookie_domains: Vec::new(),
+        });
+        assert_eq!(login.phase, LoginPhase::Browser);
+        assert_eq!(login.cookies, "sc-main=abc");
+        assert_eq!(
+            login.error.as_deref(),
+            Some("Snapchat did not accept these cookies.")
+        );
+        assert!(login.login_url.is_some());
     }
 }

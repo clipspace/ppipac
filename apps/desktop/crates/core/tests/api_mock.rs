@@ -618,7 +618,7 @@ async fn interactive_login_and_qr_endpoints_roundtrip() {
             "a2",
             &ppipac_desktop_core::models::AccountLoginVerifyRequest {
                 code: Some("123456".to_owned()),
-                password: None,
+                ..Default::default()
             },
         )
         .await
@@ -638,6 +638,70 @@ async fn interactive_login_and_qr_endpoints_roundtrip() {
     assert_eq!(
         ppipac_desktop_core::models::LoginQrPhase::from_state(&status.state),
         ppipac_desktop_core::models::LoginQrPhase::Pending
+    );
+}
+
+#[tokio::test]
+async fn snapchat_browser_login_endpoints_roundtrip() {
+    use ppipac_desktop_core::models::{AccountLoginVerifyRequest, LoginPhase};
+
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/accounts/snap/login/start"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state": "browser_required",
+            "detail": "Sign in to Snapchat in the browser.",
+            "login_url": "https://accounts.snapchat.com/v2/login",
+            "user_agent": "Mozilla/5.0 SnapWeb",
+            "cookie_domains": ["accounts.snapchat.com", ".snapchat.com"]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/accounts/snap/login/verify"))
+        .and(body_partial_json(json!({
+            "cookies": "sc-main=abc; sc-aux=def",
+            "user_agent": "Mozilla/5.0 SnapWeb"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state": "connected",
+            "detail": "Signed in to Snapchat"
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let started = client
+        .start_account_login("snap")
+        .await
+        .expect("login start");
+    assert_eq!(LoginPhase::from_state(&started.state), LoginPhase::Browser);
+    assert_eq!(
+        started.login_url.as_deref(),
+        Some("https://accounts.snapchat.com/v2/login")
+    );
+    assert_eq!(started.user_agent.as_deref(), Some("Mozilla/5.0 SnapWeb"));
+    assert_eq!(
+        started.cookie_domains,
+        vec!["accounts.snapchat.com", ".snapchat.com"]
+    );
+
+    let verified = client
+        .verify_account_login(
+            "snap",
+            &AccountLoginVerifyRequest {
+                cookies: Some(json!("sc-main=abc; sc-aux=def")),
+                user_agent: Some("Mozilla/5.0 SnapWeb".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("verify");
+    assert_eq!(
+        LoginPhase::from_state(&verified.state),
+        LoginPhase::Connected
     );
 }
 
