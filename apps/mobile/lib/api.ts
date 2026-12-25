@@ -148,6 +148,13 @@ import type {
 
 const API = "/api/v1";
 
+/**
+ * Server-side `login/verify` can spend up to 75 s in the Snapchat headless
+ * Chromium verification; keep the client timeout comfortably above it so a
+ * structured bridge error/result reaches the UI instead of a local timeout.
+ */
+export const ACCOUNT_LOGIN_VERIFY_TIMEOUT_MS = 90_000;
+
 let client: ApiClient | null = null;
 let token: string | null = null;
 let baseUrl: string | null = null;
@@ -1454,6 +1461,7 @@ export const api = {
     return normalizeLoginResult(raw);
   },
 
+  /** Exact body for `POST /accounts/{id}/login/verify`; server budget is 75 s. */
   verifyAccountLogin: async (
     id: string,
     body: AccountLoginVerifyRequest,
@@ -1462,7 +1470,7 @@ export const api = {
       requireClient().post<unknown>(
         `${API}/accounts/${encodeURIComponent(id)}/login/verify`,
         body,
-        { timeoutMs: 60_000 },
+        { timeoutMs: ACCOUNT_LOGIN_VERIFY_TIMEOUT_MS },
       ),
     );
     return normalizeLoginResult(raw);

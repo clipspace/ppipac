@@ -10,6 +10,7 @@ import {
   SNAPCHAT_ACCOUNTS_ORIGIN,
   SNAPCHAT_ALLOWED_HOSTS,
   SNAPCHAT_AUTH_COOKIE,
+  SNAPCHAT_AUTH_COOKIE_NAMES,
   SNAPCHAT_AUTH_HOSTS,
   SNAPCHAT_BROWSER_STOPPED_HINT,
   SNAPCHAT_CAPTURE_POLL_MS,
@@ -36,8 +37,10 @@ import {
   harvestSnapchatCookies,
   isSnapchatAuthCookieName,
   normalizeSnapchatCookies,
+  parseSnapchatCookieExpiry,
   parseSnapchatProbe,
   redactSnapchatSecrets,
+  shouldDeletePendingSnapchatAccount,
   snapchatAccountFailure,
   snapchatAuthCookiePresent,
   snapchatAuthPath,
@@ -238,32 +241,69 @@ describe("Snapchat signed-in detection", () => {
     ).toMatchObject({ hasCookies: true, hasAuthCookie: false, ready: false });
   });
 
-  it("accepts a DOM probe signal on a Snapchat page", () => {
+  it("accepts a verified DOM probe signal only with an explicit auth cookie", () => {
     const probe: SnapchatSessionProbe = {
       url: "https://accounts.snapchat.com/v2/welcome",
       signedInPage: true,
       hasAppShell: true,
     };
     const ready = snapchatSignInReady(
-      { "sc-a-nonce": "nonce-value" },
+      { [SNAPCHAT_AUTH_COOKIE]: "auth-value" },
       "https://accounts.snapchat.com/v2/welcome",
       probe,
     );
     expect(ready).toMatchObject({ hasAuthCookie: true, signedInPage: true, ready: true });
+    // A DOM signal alone without the auth cookie is not signed in.
     const domOnly = snapchatSignInReady(
       { "sc-a-nonce": "nonce-value" },
-      "https://web.snapchat.com/",
-      { ...probe, signedInPage: true },
+      "https://accounts.snapchat.com/v2/welcome",
+      probe,
     );
-    expect(domOnly.signedInPage).toBe(true);
+    expect(domOnly).toMatchObject({
+      hasCookies: true,
+      hasAuthCookie: false,
+      signedInPage: true,
+      ready: false,
+    });
   });
 
-  it("recognises auth cookie names including sc-a cookies", () => {
+  it("never treats a bare web.snapchat.com URL or nonce cookie as authenticated", () => {
+    const readiness = snapchatSignInReady(
+      { "sc-a-nonce": "nonce-value" },
+      "https://web.snapchat.com/",
+    );
+    expect(readiness).toEqual({
+      hasCookies: true,
+      hasAuthCookie: false,
+      signedInPage: true,
+      ready: false,
+    });
+    expect(snapchatSignInReady({}, "https://web.snapchat.com/")).toMatchObject({
+      hasCookies: false,
+      hasAuthCookie: false,
+      ready: false,
+    });
+    expect(
+      snapchatSignInReady(
+        { [SNAPCHAT_AUTH_COOKIE]: "auth-value" },
+        "https://web.snapchat.com/",
+      ),
+    ).toMatchObject({ hasAuthCookie: true, signedInPage: true, ready: true });
+  });
+
+  it("recognises only explicit auth cookie names", () => {
+    expect(SNAPCHAT_AUTH_COOKIE_NAMES).toEqual([
+      "__Host-sc-a-auth-session",
+      "sc-a-auth-session",
+    ]);
     expect(isSnapchatAuthCookieName(SNAPCHAT_AUTH_COOKIE)).toBe(true);
-    expect(isSnapchatAuthCookieName("sc-a-nonce")).toBe(true);
+    expect(isSnapchatAuthCookieName("sc-a-auth-session")).toBe(true);
+    expect(isSnapchatAuthCookieName("sc-a-nonce")).toBe(false);
+    expect(isSnapchatAuthCookieName("sc-a")).toBe(false);
     expect(isSnapchatAuthCookieName("sc-other")).toBe(false);
     expect(snapchatAuthCookiePresent({ [SNAPCHAT_AUTH_COOKIE]: "x" })).toBe(true);
-    expect(snapchatAuthCookiePresent({ "sc-a-nonce": "x" })).toBe(true);
+    expect(snapchatAuthCookiePresent({ "sc-a-auth-session": "x" })).toBe(true);
+    expect(snapchatAuthCookiePresent({ "sc-a-nonce": "x" })).toBe(false);
     expect(snapchatAuthCookiePresent({ "sc-a-nonce": "" })).toBe(false);
     expect(snapchatAuthCookiePresent({ other: "x" })).toBe(false);
   });
@@ -319,21 +359,159 @@ describe("Snapchat cookie normalization and harvesting", () => {
     expect(cookies.find((cookie) => cookie.name === "google-cookie")).toBeUndefined();
   });
 
-  it("keeps host-only cookies without a domain by inferring the origin host", () => {
+  it("keeps Android name=value cookies parent-scoped and __Host- auth host-only", () => {
     const cookies = normalizeSnapchatCookies(
-      [{ name: "web_session", value: "session-value" }],
+      {
+        "web_session": {
+          name: "web_session",
+          value: "session-value",
+          domain: null,
+          path: null,
+          secure: false,
+          httpOnly: false,
+        },
+        [SNAPCHAT_AUTH_COOKIE]: {
+          name: SNAPCHAT_AUTH_COOKIE,
+          value: "auth-value",
+          domain: null,
+          path: null,
+          secure: false,
+          httpOnly: false,
+        },
+      },
       "https://web.snapchat.com/",
     );
-    expect(cookies).toEqual([
+    expect(cookies.find((cookie) => cookie.name === "web_session")).toEqual({
+      name: "web_session",
+      value: "session-value",
+      domain: ".snapchat.com",
+      path: "/",
+      secure: false,
+      httpOnly: false,
+    });
+    expect(cookies.find((cookie) => cookie.name === SNAPCHAT_AUTH_COOKIE)).toMatchObject({
+      domain: "accounts.snapchat.com",
+      path: "/",
+    });
+    // Other __Host- cookies keep the origin host when Android omits domain.
+    const fromWeb = normalizeSnapchatCookies(
+      { "__Host-web-state": "state" },
+      "https://web.snapchat.com/",
+    );
+    expect(fromWeb[0]?.domain).toBe("web.snapchat.com");
+    // Explicit iOS domain scopes are preserved.
+    const parent = normalizeSnapchatCookies(
+      [{ name: "sc-a-nonce", value: "1", domain: ".snapchat.com", path: "/" }],
+      "https://web.snapchat.com/",
+    );
+    expect(parent[0]?.domain).toBe(".snapchat.com");
+    const hostOnly = normalizeSnapchatCookies(
+      [{ name: "host_only_cookie", value: "1", domain: "accounts.snapchat.com" }],
+      "https://accounts.snapchat.com/",
+    );
+    expect(hostOnly[0]?.domain).toBe("accounts.snapchat.com");
+  });
+
+  it("parses iOS/Android expires strings into epoch seconds and drops expired cookies", () => {
+    expect(parseSnapchatCookieExpiry(1_900_000_000)).toBe(1_900_000_000);
+    expect(parseSnapchatCookieExpiry(1_900_000_000_000)).toBe(1_900_000_000);
+    expect(parseSnapchatCookieExpiry("1900000000")).toBe(1_900_000_000);
+    expect(parseSnapchatCookieExpiry("2030-03-17T17:46:40.000Z")).toBe(
+      1_900_000_000,
+    );
+    expect(parseSnapchatCookieExpiry("2030-03-17T19:46:40.000+02:00")).toBe(
+      1_900_000_000,
+    );
+    expect(parseSnapchatCookieExpiry("2030-03-17T19:46:40.000 GMT+02:00")).toBe(
+      1_900_000_000,
+    );
+    expect(parseSnapchatCookieExpiry(undefined)).toBeUndefined();
+    expect(parseSnapchatCookieExpiry("")).toBeUndefined();
+    expect(parseSnapchatCookieExpiry("not-a-date")).toBeUndefined();
+
+    const now = 1_700_000_000;
+    const cookies = normalizeSnapchatCookies(
       {
-        name: "web_session",
-        value: "session-value",
-        domain: "web.snapchat.com",
-        path: "/",
-        secure: true,
-        httpOnly: false,
+        "sc-iso-expiry": {
+          name: "sc-iso-expiry",
+          value: "1",
+          domain: ".snapchat.com",
+          expires: "2030-03-17T17:46:40.000Z",
+        },
+        "sc-numeric-expiry": {
+          name: "sc-numeric-expiry",
+          value: "1",
+          domain: ".snapchat.com",
+          expirationDate: 1_900_000_000,
+        },
+        "sc-expired": {
+          name: "sc-expired",
+          value: "1",
+          domain: ".snapchat.com",
+          expires: "2020-01-01T00:00:00.000Z",
+        },
+        "sc-invalid-expiry": {
+          name: "sc-invalid-expiry",
+          value: "1",
+          domain: ".snapchat.com",
+          expires: "not-a-date",
+        },
+        "sc-session": {
+          name: "sc-session",
+          value: "1",
+          domain: ".snapchat.com",
+        },
+        [SNAPCHAT_AUTH_COOKIE]: {
+          name: SNAPCHAT_AUTH_COOKIE,
+          value: "auth",
+          expires: "2030-03-17T17:46:40.000Z",
+        },
       },
+      "https://accounts.snapchat.com/",
+      { nowSeconds: now },
+    );
+    expect(cookies.map((cookie) => cookie.name).sort()).toEqual([
+      "__Host-sc-a-auth-session",
+      "sc-invalid-expiry",
+      "sc-iso-expiry",
+      "sc-numeric-expiry",
+      "sc-session",
     ]);
+    expect(cookies.find((cookie) => cookie.name === "sc-iso-expiry")?.expirationDate).toBe(
+      1_900_000_000,
+    );
+    expect(cookies.find((cookie) => cookie.name === "sc-numeric-expiry")?.expirationDate).toBe(
+      1_900_000_000,
+    );
+    expect(cookies.find((cookie) => cookie.name === "sc-invalid-expiry")).not.toHaveProperty(
+      "expirationDate",
+    );
+    expect(cookies.find((cookie) => cookie.name === "sc-session")).not.toHaveProperty(
+      "expirationDate",
+    );
+    expect(cookies.find((cookie) => cookie.name === SNAPCHAT_AUTH_COOKIE)?.domain).toBe(
+      "accounts.snapchat.com",
+    );
+  });
+
+  it("normalizes RFC-style and max-age expiry strings", () => {
+    const now = 1_700_000_000;
+    const cookies = normalizeSnapchatCookies(
+      {
+        "sc-rfc": "v; expires=Wed, 21 Oct 2030 07:28:00 GMT; domain=.snapchat.com",
+        "sc-age": "v; max-age=3600; domain=.snapchat.com",
+        "sc-dead": "v; max-age=-1; domain=.snapchat.com",
+      },
+      "https://web.snapchat.com/",
+      { nowSeconds: now },
+    );
+    expect(cookies.find((cookie) => cookie.name === "sc-rfc")?.expirationDate).toBe(
+      Math.floor(Date.parse("Wed, 21 Oct 2030 07:28:00 GMT") / 1000),
+    );
+    expect(cookies.find((cookie) => cookie.name === "sc-age")?.expirationDate).toBe(
+      now + 3600,
+    );
+    expect(cookies.find((cookie) => cookie.name === "sc-dead")).toBeUndefined();
   });
 
   it("keeps __Host- auth cookies host-only even with a parent domain", () => {
@@ -614,6 +792,79 @@ describe("Snapchat login handshake and session helpers", () => {
     expect(clearFormData).toHaveBeenCalled();
     expect(clearAll).toHaveBeenCalledWith(true);
     expect(flush).toHaveBeenCalled();
+  });
+
+  it("only deletes a pending Snapchat account when cancellation is safe", () => {
+    expect(
+      shouldDeletePendingSnapchatAccount({
+        reconnecting: false,
+        verifyAttempted: false,
+        clearRejection: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeletePendingSnapchatAccount({
+        reconnecting: false,
+        verifyAttempted: true,
+        clearRejection: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeletePendingSnapchatAccount({
+        reconnecting: false,
+        verifyAttempted: true,
+        clearRejection: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeletePendingSnapchatAccount({
+        reconnecting: true,
+        verifyAttempted: false,
+        clearRejection: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a Snapchat session's expired cookies out of verification", () => {
+    const cookies = normalizeSnapchatCookies(
+      [
+        {
+          name: SNAPCHAT_AUTH_COOKIE,
+          value: "live-auth",
+          expires: "2030-03-17T17:46:40.000Z",
+        },
+        {
+          name: "sc-expired",
+          value: "old",
+          expires: "2020-01-01T00:00:00.000Z",
+        },
+      ],
+      "https://accounts.snapchat.com/",
+      { nowSeconds: 1_700_000_000 },
+    );
+    const session = buildSnapchatWebSession(
+      cookies,
+      BRIDGE_UA,
+      SNAPCHAT_LOGIN_URL,
+      1_700_000_000,
+    );
+    expect(session?.cookies.map((cookie) => cookie.name)).toEqual([
+      SNAPCHAT_AUTH_COOKIE,
+    ]);
+    expect(
+      buildSnapchatWebSession(
+        [
+          {
+            name: "sc-expired",
+            value: "old",
+            expirationDate: 1_600_000_000,
+          },
+        ],
+        BRIDGE_UA,
+        null,
+        1_700_000_000,
+      ),
+    ).toBeNull();
   });
 
   it("tracks the WebView renderer recovery lifecycle", () => {

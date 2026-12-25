@@ -46,6 +46,15 @@ export const SNAPCHAT_COOKIE_DOMAINS = [
 /** The host-only auth cookie Snapchat Web sets after a successful login. */
 export const SNAPCHAT_AUTH_COOKIE = "__Host-sc-a-auth-session";
 
+/**
+ * Exact cookie names that prove an authenticated Snapchat Web session.
+ * `sc-a-nonce` is a pre-login helper cookie and must never count as auth.
+ */
+export const SNAPCHAT_AUTH_COOKIE_NAMES = [
+  "__Host-sc-a-auth-session",
+  "sc-a-auth-session",
+] as const;
+
 /** Default origins to harvest cookies from. */
 export const SNAPCHAT_COOKIE_ORIGINS = [
   SNAPCHAT_ACCOUNTS_ORIGIN,
@@ -301,8 +310,10 @@ export function snapchatIsLoginUrl(rawUrl: string): boolean {
 }
 
 /**
- * Whether a URL is a signed-in Snapchat page: `web.snapchat.com` (not an
- * auth path), or Snapchat's `/v2/welcome` landing after login.
+ * Whether a URL is a Snapchat Web-app page that can follow login:
+ * `web.snapchat.com` (not an auth path), or Snapchat's `/v2/welcome` landing.
+ * A URL alone is only a page signal; readiness still requires the explicit
+ * auth cookie so a bare redirect or pre-login nonce cannot look signed in.
  */
 export function snapchatSignedInUrl(rawUrl: string): boolean {
   const parsed = parseHttpsUrl(rawUrl);
@@ -363,13 +374,55 @@ function normalizeSameSite(value: unknown): string | undefined {
   }
 }
 
-function numberValue(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value.trim());
-    if (Number.isFinite(parsed)) return parsed;
+const EPOCH_SECONDS_MS_THRESHOLD = 1e12;
+
+/**
+ * Parse a cookie expiry from a number (seconds or milliseconds) or a date
+ * string (ISO/RFC formats returned by @react-native-cookies on iOS/Android)
+ * into epoch seconds, matching the server's `expirationDate` wire shape.
+ * Missing or invalid values return undefined so the cookie stays a session
+ * cookie instead of silently getting a bogus expiry.
+ */
+export function parseSnapchatCookieExpiry(value: unknown): number | undefined {
+  const fromNumeric = (raw: number): number | undefined => {
+    if (!Number.isFinite(raw) || raw <= 0) return undefined;
+    const seconds =
+      raw > EPOCH_SECONDS_MS_THRESHOLD ? raw / 1_000 : raw;
+    if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+    // Reject clearly bogus far-future values (year > 9999 / overflow).
+    if (seconds > 253_402_300_800) return undefined;
+    return Math.floor(seconds);
+  };
+  if (typeof value === "number") return fromNumeric(value);
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? fromNumeric(ms / 1_000) : undefined;
   }
-  return undefined;
+  if (typeof value !== "string") return undefined;
+  const raw = value.trim();
+  if (!raw) return undefined;
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(raw)) {
+    return fromNumeric(Number(raw));
+  }
+  let parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) {
+    // Some native formatters emit "GMT+02:00", "GMT", or a compact +0000.
+    let normalized = raw;
+    const gmt = /\s*(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(raw);
+    if (gmt) {
+      const hours = (gmt[2] ?? "0").padStart(2, "0");
+      const minutes = gmt[3] ?? "00";
+      normalized =
+        raw.slice(0, gmt.index) + `${gmt[1]}${hours}:${minutes}`;
+    } else if (/\s+(?:GMT|UTC)$/i.test(raw)) {
+      normalized = raw.replace(/\s+(?:GMT|UTC)$/i, "Z");
+    } else {
+      normalized = raw.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    }
+    parsed = Date.parse(normalized);
+  }
+  if (!Number.isFinite(parsed)) return undefined;
+  return fromNumeric(parsed / 1_000);
 }
 
 function parseBoolean(value: unknown): boolean | undefined {
@@ -393,7 +446,10 @@ function originHostname(origin: string | undefined): string | null {
   return host && isSnapchatDomain(host) ? host : null;
 }
 
-function parseMapValue(raw: string): {
+function parseMapValue(
+  raw: string,
+  nowSeconds: number,
+): {
   value: string;
   domain?: string;
   path?: string;
@@ -423,12 +479,12 @@ function parseMapValue(raw: string): {
     else if (key === "httponly") result.httpOnly = true;
     else if (key === "samesite") result.sameSite = val;
     else if (key === "expires") {
-      const parsed = Date.parse(val);
-      if (Number.isFinite(parsed)) result.expirationDate = parsed / 1_000;
+      const parsed = parseSnapchatCookieExpiry(val);
+      if (parsed !== undefined) result.expirationDate = parsed;
     } else if (key === "max-age") {
       const seconds = Number.parseInt(val, 10);
       if (Number.isInteger(seconds)) {
-        result.expirationDate = Date.now() / 1_000 + seconds;
+        result.expirationDate = nowSeconds + seconds;
       }
     }
   }
@@ -439,12 +495,13 @@ function normalizeCookieEntry(
   raw: unknown,
   fallbackName?: string,
   origin?: string,
+  nowSeconds = Date.now() / 1_000,
 ): SnapchatCookie | null {
   let record: Record<string, unknown>;
   if (isRecord(raw)) {
     record = raw;
   } else if (typeof raw === "string" && fallbackName) {
-    record = { name: fallbackName, ...parseMapValue(raw) };
+    record = { name: fallbackName, ...parseMapValue(raw, nowSeconds) };
   } else {
     return null;
   }
@@ -465,31 +522,47 @@ function normalizeCookieEntry(
   if (typeof value !== "string" || value.length > 4_096) return null;
   if (/[\u0000-\u0008\u000a-\u001f\u007f;]/.test(value)) return null;
 
-  let domain =
-    typeof record.domain === "string"
+  let rawDomain =
+    typeof record.domain === "string" && record.domain.trim().length > 0
       ? record.domain.trim().toLowerCase()
-      : typeof record.host === "string"
+      : typeof record.host === "string" && record.host.trim().length > 0
         ? record.host.trim().toLowerCase()
-        : typeof record.host_key === "string"
+        : typeof record.host_key === "string" && record.host_key.trim().length > 0
           ? record.host_key.trim().toLowerCase()
           : "";
-  if (domain) {
-    domain = domain.replace(/\.$/, "");
+  const hadExplicitDomain = rawDomain !== "";
+  let domain = rawDomain.replace(/\.$/, "");
+  if (hadExplicitDomain) {
     if (!/^\.?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain)) return null;
     if (!isSnapchatDomain(domain)) return null;
-  } else {
-    domain = originHostname(origin) ?? "";
   }
 
   if (name.startsWith("__Host-")) {
     const bare = domain.replace(/^\.+/, "");
     if (!bare || bare === "snapchat.com" || !isSnapchatDomain(bare)) {
-      domain = name === SNAPCHAT_AUTH_COOKIE ? "accounts.snapchat.com" : "web.snapchat.com";
+      // Explicit parent-domain mistakes follow the bridge rule (auth ->
+      // accounts host, other __Host- -> web host). When Android omits the
+      // domain, keep the host the cookie was read from for non-auth cookies.
+      const originHost = originHostname(origin);
+      domain =
+        name === SNAPCHAT_AUTH_COOKIE || name === "sc-a-auth-session"
+          ? "accounts.snapchat.com"
+          : hadExplicitDomain
+            ? "web.snapchat.com"
+            : originHost && originHost !== "snapchat.com"
+              ? originHost
+              : "web.snapchat.com";
     } else {
       domain = bare;
     }
-  } else if (!domain) {
-    // Match the server/bridge rule for cookies without host metadata.
+  } else if (!hadExplicitDomain) {
+    // Native CookieManager may omit the domain (Android often returns only
+    // name=value). Parent-scope non-__Host cookies so the sidecar's Chromium
+    // sends them to both accounts.snapchat.com and web.snapchat.com, matching
+    // the bridge's normalization of bare cookie maps. The explicit __Host-
+    // auth cookie is still pinned host-only to accounts.snapchat.com above.
+    domain = ".snapchat.com";
+  } else if (domain === "snapchat.com") {
     domain = ".snapchat.com";
   }
 
@@ -506,9 +579,12 @@ function normalizeCookieEntry(
     record.httpOnly ?? record.httponly,
   );
   const sameSite = normalizeSameSite(record.sameSite ?? record.samesite);
-  const expirationDate = numberValue(
+  const expirationDate = parseSnapchatCookieExpiry(
     record.expirationDate ?? record.expires ?? record.expiry,
   );
+  if (expirationDate !== undefined && expirationDate <= nowSeconds) {
+    return null;
+  }
 
   const cookie: SnapchatCookie = {
     name,
@@ -519,7 +595,7 @@ function normalizeCookieEntry(
     httpOnly: httpOnlyRaw ?? false,
   };
   if (sameSite) cookie.sameSite = sameSite;
-  if (expirationDate !== undefined && expirationDate > 0) {
+  if (expirationDate !== undefined) {
     cookie.expirationDate = expirationDate;
   }
   return cookie;
@@ -537,36 +613,53 @@ function dedupeCookies(
   return [...byKey.values()];
 }
 
+export interface SnapchatCookieOptions {
+  /** Current time in epoch seconds; tests can pin expiry filtering. */
+  nowSeconds?: number;
+}
+
 /**
  * Normalize a `CookieManager.get` map, a Playwright-like cookie array, or a
- * single cookie object into server-accepted Snapchat cookie objects. Cookies
- * with a missing domain inherit the origin host (host-only inclusion, which
- * keeps `__Host-` cookies valid); non-Snapchat domains are dropped.
+ * single cookie object into server-accepted Snapchat cookie objects.
+ *
+ * - explicit domains keep their scope (`.snapchat.com` parent, bare host for
+ *   host-only cookies);
+ * - Android maps without a domain scope non-__Host cookies to `.snapchat.com`
+ *   (so Chromium sends them to accounts + web) while `__Host-` auth cookies
+ *   are pinned host-only to `accounts.snapchat.com`;
+ * - expired cookies are dropped, and invalid/missing expiry stays a session
+ *   cookie; non-Snapchat domains are dropped.
+ *
+ * Residual limitation: when Android omits the domain completely, a host-only
+ * non-__Host cookie cannot be distinguished from a parent-domain cookie and is
+ * kept parent-scoped; `__Host-` cookies always keep exact host-only scope.
  */
 export function normalizeSnapchatCookies(
   cookies: unknown,
   origin?: string,
+  options: SnapchatCookieOptions = {},
 ): SnapchatCookie[] {
   if (cookies === null || cookies === undefined) return [];
+  const nowSeconds = options.nowSeconds ?? Date.now() / 1_000;
   const out: SnapchatCookie[] = [];
   if (Array.isArray(cookies)) {
     for (const entry of cookies) {
-      const cookie = normalizeCookieEntry(entry, undefined, origin);
+      const cookie = normalizeCookieEntry(entry, undefined, origin, nowSeconds);
       if (cookie) out.push(cookie);
     }
   } else if (isRecord(cookies)) {
     if (cookies.cookies !== undefined) {
-      return normalizeSnapchatCookies(cookies.cookies, origin);
+      return normalizeSnapchatCookies(cookies.cookies, origin, options);
     }
     if (
       typeof cookies.name === "string" &&
       typeof cookies.value === "string"
     ) {
-      const cookie = normalizeCookieEntry(cookies, undefined, origin);
+      const cookie = normalizeCookieEntry(cookies, undefined, origin, nowSeconds);
       if (cookie) out.push(cookie);
     } else {
       for (const [name, raw] of Object.entries(cookies)) {
-        const cookie = normalizeCookieEntry(raw, name, origin);
+        const cookie = normalizeCookieEntry(raw, name, origin, nowSeconds);
         if (cookie) out.push(cookie);
       }
     }
@@ -577,7 +670,12 @@ export function normalizeSnapchatCookies(
       if (eq <= 0) continue;
       const name = token.slice(0, eq).trim();
       const value = token.slice(eq + 1).trim();
-      const cookie = normalizeCookieEntry({ name, value }, undefined, origin);
+      const cookie = normalizeCookieEntry(
+        { name, value },
+        undefined,
+        origin,
+        nowSeconds,
+      );
       if (cookie) out.push(cookie);
     }
   }
@@ -592,25 +690,24 @@ export interface SnapchatCookieJar {
 /** Combine cookie jars from several origins; last one wins per name/domain/path. */
 export function harvestSnapchatCookies(
   jars: readonly SnapchatCookieJar[],
+  options: SnapchatCookieOptions = {},
 ): SnapchatCookie[] {
   const combined: SnapchatCookie[] = [];
   for (const jar of jars) {
-    combined.push(...normalizeSnapchatCookies(jar.cookies, jar.origin));
+    combined.push(
+      ...normalizeSnapchatCookies(jar.cookies, jar.origin, options),
+    );
   }
   return dedupeCookies(combined);
 }
 
-/** Whether a cookie name is Snapchat's auth session signal. */
+/** Whether a cookie name is an explicit Snapchat auth session cookie. */
 export function isSnapchatAuthCookieName(name: string): boolean {
   const value = name.trim();
-  return (
-    value === SNAPCHAT_AUTH_COOKIE ||
-    value === "sc-a" ||
-    value.startsWith("sc-a-")
-  );
+  return (SNAPCHAT_AUTH_COOKIE_NAMES as readonly string[]).includes(value);
 }
 
-/** Whether the cookie jar carries Snapchat's auth cookie or `sc-a` signal. */
+/** Whether the cookie jar carries an explicit Snapchat auth session cookie. */
 export function snapchatAuthCookiePresent(cookies: unknown): boolean {
   const list = normalizeSnapchatCookies(cookies);
   return list.some(
@@ -646,13 +743,15 @@ export function snapchatPageProbeScript(nonce?: string): string {
     var domSignal = false;
     try {
       domSignal = !!document.querySelector(
-        '[data-testid="chat-list"], [data-testid="conversation-list"], [aria-label*="Chat"], [class*="chat-list"], [class*="ChatList"]'
+        '[data-testid="chat-list"], [data-testid="conversation-list"], [aria-label*="Chat"], [class*="chat-list"], [class*="ChatList"], [data-testid="app-shell"]'
       );
     } catch (e) {}
     var href = "";
     try { href = location.href; } catch (e) {}
     if (!href) return;
-    var signedInPage = host === "web.snapchat.com" || /^\\/v2\\/welcome(?:\\/|$)/i.test(path) || domSignal;
+    // A bare web.snapchat.com host is not proof of sign-in; wait for the
+    // authenticated welcome landing or the real chat DOM shell.
+    var signedInPage = /^\\/v2\\/welcome(?:\\/|$)/i.test(path) || domSignal;
     var last = window.__ppipacSnapchatPostedUrl + "|" + window.__ppipacSnapchatPostedState;
     var next = href + "|" + signedInPage;
     if (last === next) return;
@@ -662,7 +761,7 @@ export function snapchatPageProbeScript(nonce?: string): string {
       type: "${SNAPCHAT_SESSION_PROBE_TYPE}",${nonceField}
       url: href,
       signedInPage: signedInPage,
-      hasAppShell: domSignal || host === "web.snapchat.com"
+      hasAppShell: domSignal
     }));
   } catch (e) {}
 })();
@@ -751,11 +850,15 @@ export interface SnapchatWebSession {
   loginUrl?: string | null;
 }
 
-/** Build a validated session from harvested cookies and the WebView UA. */
+/**
+ * Build a validated session from harvested cookies and the WebView UA.
+ * Expired cookies are dropped even if a caller passes already-normalized data.
+ */
 export function buildSnapchatWebSession(
   cookies: readonly SnapchatCookie[],
   userAgent: string,
   loginUrl?: string | null,
+  nowSeconds = Date.now() / 1_000,
 ): SnapchatWebSession | null {
   const normalized = dedupeCookies(
     cookies.filter(
@@ -764,7 +867,12 @@ export function buildSnapchatWebSession(
         typeof cookie.name === "string" &&
         cookie.name.trim().length > 0 &&
         typeof cookie.value === "string" &&
-        cookie.value.length <= 4_096,
+        cookie.value.length <= 4_096 &&
+        !(
+          typeof cookie.expirationDate === "number" &&
+          Number.isFinite(cookie.expirationDate) &&
+          cookie.expirationDate <= nowSeconds
+        ),
     ),
   );
   if (normalized.length === 0) return null;
@@ -781,6 +889,22 @@ export function buildSnapchatWebSession(
 export interface SnapchatConnectOutcome {
   ok: boolean;
   error?: string | null;
+}
+
+/**
+ * Whether cancelling the Snapchat browser should delete a brand-new pending
+ * account. It is only safe before any verify request, or after the server
+ * explicitly rejected the cookies; a timeout/network failure after verify
+ * started may have completed login server-side and must keep the row.
+ */
+export function shouldDeletePendingSnapchatAccount(state: {
+  reconnecting: boolean;
+  verifyAttempted: boolean;
+  clearRejection: boolean;
+}): boolean {
+  if (state.reconnecting) return false;
+  if (!state.verifyAttempted) return true;
+  return state.clearRejection;
 }
 
 /** Body for `POST /accounts/{id}/login/verify` from a captured session. */

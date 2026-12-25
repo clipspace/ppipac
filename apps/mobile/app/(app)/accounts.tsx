@@ -104,6 +104,7 @@ import {
 } from "@/lib/slack-session";
 import {
   SNAPCHAT_DEFAULT_LOGIN_CONFIG,
+  shouldDeletePendingSnapchatAccount,
   snapchatAccountFailure,
   snapchatLoginCodeMessage,
   snapchatLoginConfig,
@@ -186,6 +187,10 @@ export default function AccountsScreen() {
   const [snapchatAccount, setSnapchatAccount] = useState<BridgeAccount | null>(null);
   /** Reconnecting an existing Snapchat account: cancelling keeps it. */
   const [snapchatReconnect, setSnapchatReconnect] = useState(false);
+  /** Verify request was sent; a timeout/network failure may have completed login. */
+  const [snapchatVerifyAttempted, setSnapchatVerifyAttempted] = useState(false);
+  /** Server explicitly rejected the cookies, so a new pending row can be dropped. */
+  const [snapchatClearRejection, setSnapchatClearRejection] = useState(false);
   /** Login URL/UA/domains from Snapchat's login/start handshake. */
   const [snapchatConfig, setSnapchatConfig] = useState<SnapchatLoginConfig>(() => ({
     ...SNAPCHAT_DEFAULT_LOGIN_CONFIG,
@@ -301,6 +306,8 @@ export default function AccountsScreen() {
     setSnapchatOpen(false);
     setSnapchatAccount(null);
     setSnapchatReconnect(false);
+    setSnapchatVerifyAttempted(false);
+    setSnapchatClearRejection(false);
     setSnapchatConfig({
       ...SNAPCHAT_DEFAULT_LOGIN_CONFIG,
       cookieDomains: [...SNAPCHAT_DEFAULT_LOGIN_CONFIG.cookieDomains],
@@ -680,6 +687,8 @@ export default function AccountsScreen() {
       prepareSource("snapchat");
     }
     setSnapchatReconnect(Boolean(existing));
+    setSnapchatVerifyAttempted(false);
+    setSnapchatClearRejection(false);
     setSnapchatConfig({
       ...SNAPCHAT_DEFAULT_LOGIN_CONFIG,
       cookieDomains: [...SNAPCHAT_DEFAULT_LOGIN_CONFIG.cookieDomains],
@@ -736,6 +745,8 @@ export default function AccountsScreen() {
         void api.deleteAccount(pending.id).then(refetch).catch(refetch);
         setSnapchatAccount(null);
       }
+      // A timed-out createAccount has no id to clean up; refetch so any row
+      // the server managed to create is visible instead of blind-retrying.
       if (isTimeoutFailure(cause)) {
         setError(t("accounts.stillConnecting"));
         refetch();
@@ -907,12 +918,18 @@ export default function AccountsScreen() {
     setFormBusy(true);
     setError(null);
     setNotice(null);
+    // Keep a new account if this verify times out or fails mid-request: the
+    // server may have completed login. A clear `state:"error"` reply flips
+    // this back so cancelling a rejected attempt can clean up the row.
+    setSnapchatVerifyAttempted(true);
+    setSnapchatClearRejection(false);
     try {
       const result = await api.verifyAccountLogin(
         account.id,
         snapchatVerifyRequest(session),
       );
       if (result.state !== "connected") {
+        setSnapchatClearRejection(true);
         const message =
           snapchatLoginCodeMessage(result.code) ??
           result.detail ??
@@ -1079,10 +1096,19 @@ export default function AccountsScreen() {
     const pending = snapchatAccount;
     const reconnecting = snapchatReconnect;
     const wasRelogin = Boolean(reloginAccount);
+    const shouldDelete =
+      Boolean(pending) &&
+      shouldDeletePendingSnapchatAccount({
+        reconnecting,
+        verifyAttempted: snapchatVerifyAttempted,
+        clearRejection: snapchatClearRejection,
+      });
     setSnapchatOpen(false);
     setSnapchatAccount(null);
     setSnapchatReconnect(false);
-    if (pending && !reconnecting) {
+    setSnapchatVerifyAttempted(false);
+    setSnapchatClearRejection(false);
+    if (pending && shouldDelete) {
       removeAccountCache(pending.id);
       void api.deleteAccount(pending.id).then(refetch).catch(refetch);
     }

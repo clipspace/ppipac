@@ -448,9 +448,9 @@ export function SnapchatLoginSheet({
         probeRef.current,
       );
       setReadiness(ready);
-      if (cookies.length === 0) {
+      if (cookies.length === 0 || !ready.hasAuthCookie) {
         setError(
-          ready.signedInPage
+          ready.signedInPage || cookies.length > 0
             ? t("snapchat.missingCookie")
             : t("snapchat.finishSignInHint"),
         );
@@ -604,7 +604,7 @@ export function SnapchatLoginSheet({
                     {loading ? t("snapchat.loading") : t("snapchat.detecting")}
                   </AppText>
                 ) : null}
-                {phase === "signingIn" && readiness.hasCookies ? (
+                {phase === "signingIn" && readiness.hasAuthCookie ? (
                   <TextButton
                     onPress={() => void finish()}
                     disabled={reading}
