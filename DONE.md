@@ -6,6 +6,37 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Mobile 0.9.3: expo-camera Android camera-open crash fix + release (`63d9d62`, `320d4ca`, 2026-12-25 morning)
+
+Branch `beta` at `320d4ca` + docs. No JS changes vs 0.9.2 (tests remain 188
+files / 2486); Kotlin compile + independent verification PASS for the patched
+camera module.
+
+- **Camera-open crash fix (`63d9d62`, `patches/expo-camera+58.0.15.patch`):**
+  APK 0.9.2 could crash on Android when opening the in-app camera because lens
+  discovery (`findUltraWidePhysicalCameraId`/`getAvailableLenses` called from
+  the camera OPEN observer) and the fallback `bindToLifecycle` could throw
+  uncaught CameraX exceptions (for example `IllegalArgumentException`). The
+  patch hardens the open path: `try/catch Throwable` around physical-camera/
+  zoom/FOV lookups and focal-length/FOV math, `getAvailableLenses` returns
+  `emptyList()` on failure, OPEN observer/event emission is wrapped, fallback
+  bind failures report `CameraOpenExceptions.CameraOpenFailed`/`onMountError`
+  instead of crashing, `createCamera` cleans up on `Throwable`, and
+  `setCameraZoom` guards NaN/non-positive/inverted min-max ratios with a
+  finite clamp. Kotlin compile + independent verify PASS.
+- **Mobile 0.9.3 (`320d4ca`, `apps/mobile/app.json` only):** version 0.9.3 /
+  versionCode 63 / runtime 0.9.3; tag `mobile-v0.9.3-beta`; GitHub release
+  published 2026-12-25T09:30:09Z; APK `ppipac-mobile-0.9.3-beta.apk`
+  46,399,658 B, SHA-256
+  `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`
+  (arm64-v8a, debug cert `fac61745…`); OTA runtime 0.9.3
+  `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` (42 assets, 12.42 MB, created
+  2026-12-25T09:28:00Z); public `latest.json` and `/dl` serve 0.9.3 / 63
+  (`required: false`); DM sent. Release notes: fixes in-app camera crash on
+  open, keeps 0.9.2 ultra-wide/1280px previews/system camera/framing and
+  0.9.1 notification avatars/hideable login chrome; no JS changes vs 0.9.2
+  (runtime bumped per convention). Native change → APK 63 required.
+
 ### YORD restore, 0.9.x releases, Instagram reliability/voice, 1280px previews and camera ultra-wide (`9d64038`..`3048b13`, 2026-12-24 evening)
 
 Branch `beta` at `3048b13` + docs; full stack deployed 2026-12-24 23:23 CET
@@ -63,8 +94,8 @@ already lists `expo-camera` 58.0.15 (MIT).
   ultra-wide fallback, 1280px chat-photo thumbnail requests and session
   send-error mapping. `barcodeScannerEnabled: false` is now actually applied,
   dropping the ML Kit barcode runtime (APK shrinks by ~6 MB); there is no
-  in-app QR-scanning feature. Public `latest.json` serves 0.9.2 / 62
-  (`required: false`); older runtimes (0.8.0/59 and earlier) need manual APK 62
+  in-app QR-scanning feature. Public `latest.json` now serves 0.9.3 / 63 (see
+  above); for 0.9.2, older runtimes (0.8.0/59 and earlier) needed manual APK 62
   install (Play Protect bypass for SMS permissions), then Wi-Fi OTA. OTA 0.8.0
   `40d08070-6970-5840-a486-883b2ee42619` is untouched.
 - **Desktop 0.2.1 (YORD) published:** commit `ded8d68`, tag `desktop-v0.2.1`,

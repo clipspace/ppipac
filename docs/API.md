@@ -290,9 +290,10 @@ manifest at launch and on foreground, then downloads and installs a newer
 into an Install/Later prompt. `apk_url` may be a relative path such as
 `/downloads/app.apk`; the client resolves it against the server that served the
 manifest, and verifies `sha256` before opening the installer. Live manifest
-(2026-12-24): `0.9.2` / versionCode `62`, `required: false`, APK
-`ppipac-mobile-0.9.2-beta.apk` 46,399,658 B, SHA-256
-`2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`.
+(2026-12-25): `0.9.3` / versionCode `63`, `required: false`, APK
+`ppipac-mobile-0.9.3-beta.apk` 46,399,658 B, SHA-256
+`087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7` (fixes the
+0.9.2 Android in-app camera-open crash; no JS changes vs 0.9.2).
 
 ### JavaScript updates (expo-updates protocol v1)
 
@@ -309,12 +310,15 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 `runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
-Current OTA releases (2026-12-24): runtime `0.9.2` serves
+Current OTA releases (2026-12-25): runtime `0.9.3` serves
+`a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` (42 assets, 12.42 MB, created
+2026-12-25T09:28:00Z; same JS bundle as 0.9.2); runtime `0.9.2` serves
 `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; runtime `0.9.1` serves
 `6bce6741-cac2-5443-a762-b8ca1162c09f`; runtime `0.9.0` serves
-`ab1e32bb-f601-5941-a947-87810d191219`. APK 62 is required for native changes
-in 0.9.2 (patched `expo-camera` ultra-wide support); runtime 0.8.0 OTA
-`40d08070-6970-5840-a486-883b2ee42619` remains untouched.
+`ab1e32bb-f601-5941-a947-87810d191219`. APK 63 is required for native changes
+in 0.9.3 (hardened patched `expo-camera` Android camera-open path; 0.9.2 added
+ultra-wide support); runtime 0.8.0 OTA `40d08070-6970-5840-a486-883b2ee42619`
+remains untouched.
 
 Files live in `DOWNLOAD_DIR/ota/<runtime>/<platform>/`; the bundle and assets
 are ordinary immutable files served from `/downloads/ota/...`. Publish with:
@@ -324,8 +328,9 @@ DOWNLOAD_DIR=/home/jachym/web/site/downloads \
   node apps/mobile/scripts/publish-ota.mjs
 ```
 
-The client downloads the ~11 MB bundle (runtime 0.9.2) in the background and
-applies it on the next launch; Android never shows an installer prompt. Native
+The client downloads the ~11 MB bundle (runtime `0.9.3` has the same JS bundle
+as 0.9.2) in the background and applies it on the next launch; Android never
+shows an installer prompt. Native
 changes still need a new APK (bump `versionCode` **and** `runtimeVersion` so
 the old bundle stops matching), published through `latest.json`.
 

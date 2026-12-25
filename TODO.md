@@ -1,11 +1,11 @@
 # ppipac project status
 
-Last updated: 2026-12-24 late evening (after `3048b13`; YORD appearance restored
-over M3, mobile 0.9.0/0.9.1/0.9.2 releases, desktop 0.2.1, Slack/Discord
-hideable login chrome, Android notification avatars, Instagram send/session/
-voice fixes, 1280px media previews, camera ultra-wide, full stack deploy 23:23
-CET)
-Branch: `beta` at `3048b13` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-25 morning (after `320d4ca`; mobile 0.9.3 fixes the
+0.9.2 camera-open crash; YORD appearance restored over M3, mobile
+0.9.0–0.9.3 releases, desktop 0.2.1, Slack/Discord hideable login chrome,
+Android notification avatars, Instagram send/session/voice fixes, 1280px media
+previews, camera ultra-wide, full stack deploy 2026-12-24 23:23 CET)
+Branch: `beta` at `320d4ca` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -22,7 +22,7 @@ A free, self-hosted Beeper-like messaging hub.
 - `apps/web` — Next.js web client (YORD appearance restored).
 - `apps/desktop` — pure-Rust iced desktop client (0.2.1, YORD appearance restored).
 - `apps/mobile` — Expo / React Native client (primary surface; Android SMS
-  gateway module; 0.9.2 / versionCode 62 / runtime 0.9.2).
+  gateway module; 0.9.3 / versionCode 63 / runtime 0.9.3).
 - `packages/contracts` — shared TypeScript types + OpenAPI.
 - `brand/` — project logo, icons, tokens (YORD appearance restored; YORD logo
   concepts in untracked `docs/branding/yord/` are undecided).
@@ -53,7 +53,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - Mobile additions carried into 0.9.0: Stories profile pictures + horizontal
      swipe navigation (`9d64038`), Reels hold-to-2x playback (`486dafd`).
    - Verified: desktop app 26 / core 127 (+20 `api_mock`, +6 `update_fixture`) /
-     ffi 22; web 333 tests + build; mobile 188 files / 2486 tests at 0.9.2.
+     ffi 22; web 333 tests + build; mobile 188 files / 2486 tests at 0.9.2/0.9.3
+     (no JS changes in 0.9.3).
      M3-only visual residuals (desktop ripple/focus/hover/reduced-motion/
      typography tracking; web drawer/thread motion) are obsolete unless M3 is
      revisited; web still lacks browser E2E.
@@ -86,33 +87,44 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      scopes `openid email drive.file`). **Blocks end-to-end Drive backups.**
    - Desktop Drive backup settings UI not added (skipped in 0.2.0/0.2.1;
      server endpoints shared; tracked in CLIENT-PARITY §3).
-3. **Mobile release 0.9.2 published (0.9.0/0.9.1 earlier today).**
-   - `86b00eb`, tag `mobile-v0.9.2-beta`, release published
-     2026-12-24T17:51:45Z; APK `ppipac-mobile-0.9.2-beta.apk` 46,399,658 B,
-     SHA-256 `2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`
-     (arm64-v8a, debug cert `fac61745…`); OTA runtime 0.9.2
-     `8dfcb3a7-222f-58c8-a5f9-65de2a32402e` (created 17:49:22Z); public
-     `latest.json` serves 0.9.2 / 62 (`required: false`). Carries camera/photo
-     fixes `ce7e15c`, Android ultra-wide expo-camera patch `9154ea4`, iOS
-     lens chips, system camera ultra-wide fallback, 1280px chat-photo requests,
-     session send-error mapping. `barcodeScannerEnabled=false` now actually
-     applied → ML Kit barcode runtime dropped; there is no in-app QR-scanning
-     feature. Native change requires APK 62.
-   - 0.9.1 `d21bf11`, tag `mobile-v0.9.1-beta`, release 15:15:57Z; APK
-     `ppipac-mobile-0.9.1-beta.apk` 52,443,323 B, SHA-256
-     `0783efa6e43b9903e8111916f0c39f6978a653ee4a71bda10b310268398410d0`; OTA
-     runtime 0.9.1 `6bce6741-cac2-5443-a762-b8ca1162c09f`; carries async Android
-     notification avatars `b7031ba` and hideable Slack/Discord login chrome
-     `a8f287b` (`lib/login-chrome.ts`, `discord.hideHeader` 19 locales).
-   - 0.9.0 `81fb6fd`, tag `mobile-v0.9.0-beta`, release 12:58:51Z; APK
-     `ppipac-mobile-0.9.0-beta.apk` 52,440,535 B, SHA-256
-     `945654be2f2d9d2196ab24745339f13202ba248cc8cd96126604d99a2d684f20`; OTA
-     runtime 0.9.0 `ab1e32bb-f601-5941-a947-87810d191219`; carries YORD restore,
-     Stories profile pics/swipe and Reels hold-to-2x.
-   - Users on 0.8.0/59 or older must install APK 62 manually (Play Protect
+3. **Mobile release 0.9.3 published — fixes the 0.9.2 camera-open crash.**
+   - `320d4ca`, tag `mobile-v0.9.3-beta`, release published
+     2026-12-25T09:30:09Z; APK `ppipac-mobile-0.9.3-beta.apk` 46,399,658 B,
+     SHA-256 `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`
+     (arm64-v8a, debug cert `fac61745…`); OTA runtime 0.9.3
+     `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` (42 assets, 12.42 MB, created
+     2026-12-25T09:28:00Z); public `latest.json` + `/dl` serve 0.9.3 / 63
+     (`required: false`); DM sent. Only `apps/mobile/app.json` changed; no JS
+     changes vs 0.9.2 (runtime bumped per convention). Keeps 0.9.2 ultra-wide/
+     1280px previews/system camera/framing and 0.9.1 notification avatars/
+     hideable login chrome. Native change requires APK 63.
+   - Crash history: APK 0.9.2 (`86b00eb`) camera-open crash reported by user —
+     patched expo-camera Android lens discovery (`findUltraWidePhysicalCameraId`/
+     `getAvailableLenses` called from the camera OPEN observer) plus uncaught
+     fallback `bindToLifecycle` CameraX exceptions (e.g.
+     `IllegalArgumentException`). Fixed in `63d9d62` by hardening
+     `patches/expo-camera+58.0.15.patch`: try/catch `Throwable` around
+     physical-camera/zoom/FOV lookups and focal-length/FOV math,
+     `getAvailableLenses` → `emptyList()` on failure, wrapped OPEN observer/
+     event emission, fallback bind → `CameraOpenExceptions.CameraOpenFailed`/
+     `onMountError`, `createCamera` Throwable cleanup, `setCameraZoom`
+     NaN/non-positive/inverted min-max guards. Kotlin compile + independent
+     verify PASS.
+   - Superseded 0.9.2 (`86b00eb`, tag `mobile-v0.9.2-beta`, APK 46,399,658 B sha
+     `2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`, OTA
+     runtime 0.9.2 `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; `barcodeScannerEnabled=false`
+     applied → ML Kit barcode runtime dropped, no in-app QR scanning), 0.9.1
+     (`d21bf11`, tag `mobile-v0.9.1-beta`, APK 52,443,323 B sha
+     `0783efa6e43b9903e8111916f0c39f6978a653ee4a71bda10b310268398410d0`, OTA
+     runtime 0.9.1 `6bce6741-cac2-5443-a762-b8ca1162c09f`), 0.9.0 (`81fb6fd`,
+     tag `mobile-v0.9.0-beta`, APK 52,440,535 B sha
+     `945654be2f2d9d2196ab24745339f13202ba248cc8cd96126604d99a2d684f20`, OTA
+     runtime 0.9.0 `ab1e32bb-f601-5941-a947-87810d191219`) remain published
+     but superseded.
+   - Users on 0.9.2/62 or older must install APK 63 manually (Play Protect
      bypass needed due SMS permissions), then Wi-Fi OTA; 0.8.0 OTA
-     `40d08070-6970-5840-a486-883b2ee42619` stays untouched. 0.9.0/0.9.1 are
-     intermediate builds superseded by 0.9.2.
+     `40d08070-6970-5840-a486-883b2ee42619` stays untouched; 0.9.0–0.9.2 are
+     intermediate builds superseded by 0.9.3.
 4. **Desktop release 0.2.1 (YORD) published — host update pending.**
    Commit `ded8d68`, tag `desktop-v0.2.1`, GitHub release published
    2026-12-24T12:37:48Z with 5 platform archives (Linux aarch64/x86_64, macOS
@@ -154,15 +166,17 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (including hideable chrome/floating controls/error Reload).
    - Provide Google OAuth client ID/secret (redirect + scopes in item 2) —
      blocking Drive backups (`drive_not_configured` 503).
-   - Device QA on 0.9.2: camera/ultra-wide (Android 0.5×/1× chips via patched
-     expo-camera + safe fallback, iOS 0.5×/1× chips, system camera ultra-wide
-     fallback, 3:4 framing, 4096 px cap/downscale), 1280px chat photo previews
-     + data-saver/metered 512 fallback, notification icons/avatars (async
-     cache/last-good/shortcut icon/silent repost), Stories profile pics/swipe/
-     reduced motion, Reels hold-to-2x, Drive backup UI, Slack/Discord hideable
-     login chrome, WhatsApp group avatars, IG send collapse + voice notes,
-     plus earlier native modules (SMS gateway import/send/receive, inline
-     reply, image manipulator).
+   - Device QA on 0.9.3 (0.9.2 camera-open crash was found by the user and
+     fixed in 0.9.3; verify): camera open + ultra-wide (Android 0.5×/1× chips
+     via hardened patched expo-camera + failure fallback to onMountError, iOS
+     0.5×/1× chips, system camera ultra-wide fallback, 3:4 framing, 4096 px
+     cap/downscale), 1280px chat photo previews + data-saver/metered 512
+     fallback, notification icons/avatars (async cache/last-good/shortcut icon/
+     silent repost), Stories profile pics/swipe/reduced motion, Reels
+     hold-to-2x, Drive backup UI, Slack/Discord hideable login chrome,
+     WhatsApp group avatars, IG send collapse + voice notes, plus earlier
+     native modules (SMS gateway import/send/receive, inline reply, image
+     manipulator).
    - Desktop host update to 0.2.1 (`ppipac-desktop --self-update` on
      `jachym-desktop` when online).
    - Resend mail channel is broken (Resend 550, `bot.solta.tech` unverified);
@@ -235,9 +249,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      license files unchanged, WhatsApp bridge stays AGPL-3.0-or-later. The
      `expo-camera` patch is applied by root `patch-package` postinstall.
    - Old APK ≤49 passkey spinner: WebAuthn `FOR_APP` patch needed impossible
-     Instagram `assetlinks`; APK 57+ (including 59–62) removed it. On 5G auto
+     Instagram `assetlinks`; APK 57+ (including 59–63) removed it. On 5G auto
      Wi-Fi update checks are skipped — use Settings → This device → Check for
-     updates or `/dl`. If APK 62 still spins, collect device logs.
+     updates or `/dl`. If APK 63 still spins, collect device logs.
    - OpenAPI `thumbnail` `w` enum still lists 128/256/512 while the server
      serves 1280 (contracts sync follow-up; docs/API.md documents 1280).
 
@@ -269,18 +283,22 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   chat bridge `18101`, Meta bridge `18102`.
 - Downloads: `/home/jachym/web/site/downloads`; API serves the same folder at
   `/downloads/*` (`DOWNLOAD_DIR`), `/dl` redirects to
-  `/downloads/ppipac-mobile-latest.apk`. Mobile release 0.9.2 (commit
-  `86b00eb`, versionCode 62, runtime 0.9.2) published: public `latest.json`
-  serves 0.9.2 / 62 (`required: false`, APK 46,399,658 B, SHA-256
-  `2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`), GitHub
-  release `mobile-v0.9.2-beta`. OTA runtime 0.9.2
-  `8dfcb3a7-222f-58c8-a5f9-65de2a32402e` (created 17:49:22Z), runtime 0.9.1
+  `/downloads/ppipac-mobile-latest.apk`. Mobile release 0.9.3 (commit
+  `320d4ca`, versionCode 63, runtime 0.9.3) published: public `latest.json` +
+  `/dl` serve 0.9.3 / 63 (`required: false`, APK 46,399,658 B, SHA-256
+  `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`), GitHub
+  release `mobile-v0.9.3-beta`. OTA runtime 0.9.3
+  `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` (42 assets, 12.42 MB, created
+  2026-12-25T09:28:00Z), runtime 0.9.2 `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`
+  (created 2026-12-24T17:49:22Z), runtime 0.9.1
   `6bce6741-cac2-5443-a762-b8ca1162c09f`, runtime 0.9.0
   `ab1e32bb-f601-5941-a947-87810d191219`; 0.8.0 OTA
-  `40d08070-6970-5840-a486-883b2ee42619` untouched. 0.9.0/0.9.1 APKs
-  (`81fb6fd`/`d21bf11`) remain published but superseded. Caddy `/downloads/*`
+  `40d08070-6970-5840-a486-883b2ee42619` untouched. 0.9.0–0.9.2 APKs
+  (`81fb6fd`/`d21bf11`/`86b00eb`) remain published but superseded (0.9.2
+  camera-open crash fixed in 0.9.3 `320d4ca`/`63d9d62`; no JS changes vs
+  0.9.2, runtime bumped per convention). Caddy `/downloads/*`
   sends no-store for `latest.json`, no-cache for OTA manifests (APK ~4 h
-  cache). Devices on 0.8.0/59 or older need manual APK 62 install (Play
+  cache). Devices on 0.9.2/62 or older need manual APK 63 install (Play
   Protect bypass for SMS permissions) then Wi-Fi OTA. Full stack last deployed
   2026-12-24 23:23 CET (backup
   `/tmp/opencode/ppipac-deploy-20261224-231840/`): server `3048b13`, contracts,
