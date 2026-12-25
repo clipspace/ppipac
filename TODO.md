@@ -177,6 +177,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      WhatsApp group avatars, IG send collapse + voice notes, plus earlier
      native modules (SMS gateway import/send/receive, inline reply, image
      manipulator).
+   - Republish OTA runtime 0.9.3 with the mobile message-actions fix
+     (`72ca15d`: Edit promoted to a primary row after Copy, no longer under
+     More; JS-only, no APK bump).
    - Desktop host update to 0.2.1 (`ppipac-desktop --self-update` on
      `jachym-desktop` when online).
    - Resend mail channel is broken (Resend 550, `bot.solta.tech` unverified);

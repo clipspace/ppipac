@@ -6,6 +6,23 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Mobile message actions: Edit promoted to primary (`72ca15d`, 2026-12-25)
+
+- **Edit is no longer hidden under "More".** `components/message-actions-sheet.tsx`
+  renders Edit as a primary `ActionRow` right after Copy (before Save and
+  More) for own editable text messages; primary row order and predicates live
+  in `lib/message-actions.ts` (`canEditMessage`, `hasOverflowActions`,
+  `primaryMessageActions`). `canMore` now covers only Thread/Reveal/Remind,
+  so the More toggle disappears when Edit was the only extra action, and the
+  overflow list derives from `moreOpen && canMore` so a stale open state
+  cannot leak. Delete rows stay last; labels/accessibility/i18n keys and Sheet
+  back behavior unchanged. Web (`message-item.tsx`) and desktop (`view.rs`)
+  already show Edit as a flat primary action.
+- Tests: mobile **189 files / 2491 tests** (+ `lib/message-actions.test.ts`,
+  5 tests for edit eligibility, primary order and overflow flags); `tsc
+  --noEmit` clean. JS-only change; OTA republish on runtime 0.9.3 still needed
+  (no APK bump).
+
 ### Mobile 0.9.3: expo-camera Android camera-open crash fix + release (`63d9d62`, `320d4ca`, 2026-12-25 morning)
 
 Branch `beta` at `320d4ca` + docs. No JS changes vs 0.9.2 (tests remain 188
