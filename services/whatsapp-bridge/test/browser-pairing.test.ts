@@ -152,6 +152,12 @@ describe("WA_BROWSER config", () => {
     expect(loadConfig({ WA_BROWSER: "android" }).whatsappBrowser).toBe("android");
     expect(loadConfig({ WA_PAIRED_AS: "Android" }).whatsappBrowser).toBe("android");
     expect(loadConfig({ WA_BROWSER: "web" }).whatsappBrowser).toBe("web");
+    expect(
+      loadConfig({ WA_BROWSER: "  ", WA_PAIRED_AS: "android" }).whatsappBrowser,
+    ).toBe("android");
+    expect(
+      loadConfig({ WA_BROWSER: " ", WA_PAIRED_AS: "  " }).whatsappBrowser,
+    ).toBe("web");
   });
 
   it("rejects unknown browser values instead of silently pairing as web", () => {
@@ -159,11 +165,26 @@ describe("WA_BROWSER config", () => {
   });
 
   it("reads the Android version and rejects malformed values", () => {
-    expect(loadConfig({ WA_ANDROID_VERSION: "14" }).whatsappAndroidVersion).toBe("14");
-    expect(loadConfig({ WA_ANDROID_VERSION: "14.0" }).whatsappAndroidVersion).toBe("14.0");
-    expect(() => loadConfig({ WA_ANDROID_VERSION: "android" })).toThrow(
-      /WA_ANDROID_VERSION/,
-    );
+    expect(
+      loadConfig({ WA_BROWSER: "android", WA_ANDROID_VERSION: "14" })
+        .whatsappAndroidVersion,
+    ).toBe("14");
+    expect(
+      loadConfig({ WA_BROWSER: "android", WA_ANDROID_VERSION: "14.0" })
+        .whatsappAndroidVersion,
+    ).toBe("14.0");
+    expect(() =>
+      loadConfig({ WA_BROWSER: "android", WA_ANDROID_VERSION: "android" }),
+    ).toThrow(/WA_ANDROID_VERSION/);
+  });
+
+  it("ignores malformed WA_ANDROID_VERSION when the web browser is selected", () => {
+    const config = loadConfig({
+      WA_BROWSER: "web",
+      WA_ANDROID_VERSION: "not-a-version",
+    });
+    expect(config.whatsappBrowser).toBe("web");
+    expect(config.whatsappAndroidVersion).toBe("13");
   });
 });
 

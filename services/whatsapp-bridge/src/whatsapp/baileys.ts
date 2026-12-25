@@ -587,10 +587,8 @@ class BaileysSession implements WhatsAppSession {
         },
         "pairing as an experimental Android companion: view-once media may be delivered, but WhatsApp Business accounts reject this identity and an already-paired session keeps its old identity until it is unlinked and paired again",
       );
-      this.logStoredBrowserHint(auth.creds);
-    } else {
-      this.logStoredBrowserHint(auth.creds);
     }
+    this.logStoredBrowserHint(auth.creds);
 
     const sock = makeWASocket({
       auth,

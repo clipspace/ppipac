@@ -100,8 +100,10 @@ function parseInteger(
 function parseWhatsAppBrowser(
   env: NodeJS.ProcessEnv,
 ): WhatsAppBrowser {
-  const raw = env["WA_BROWSER"] ?? env["WA_PAIRED_AS"];
-  if (raw === undefined || raw.trim() === "") return "web";
+  const raw = [env["WA_BROWSER"], env["WA_PAIRED_AS"]].find(
+    (value) => value !== undefined && value.trim() !== "",
+  );
+  if (raw === undefined) return "web";
   const value = raw.trim().toLowerCase();
   if (value === "web" || value === "android") return value;
   throw new Error(`WA_BROWSER must be "web" or "android", got: ${raw}`);
@@ -129,6 +131,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     }
   }
 
+  const whatsappBrowser = parseWhatsAppBrowser(env);
   return {
     port: parsePort(env["BRIDGE_PORT"]),
     bindAddr: env["BRIDGE_BIND_ADDR"] ?? "127.0.0.1",
@@ -187,7 +190,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
       0,
       10_000,
     ),
-    whatsappBrowser: parseWhatsAppBrowser(env),
-    whatsappAndroidVersion: parseAndroidVersion(env["WA_ANDROID_VERSION"]),
+    whatsappBrowser,
+    whatsappAndroidVersion:
+      whatsappBrowser === "android"
+        ? parseAndroidVersion(env["WA_ANDROID_VERSION"])
+        : DEFAULT_ANDROID_VERSION,
   };
 }
