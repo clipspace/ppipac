@@ -385,6 +385,120 @@ describe("SnapchatSessionManager", () => {
     }
   });
 
+  it("does not let an account token escalate to the shared token on restart", async () => {
+    const collector = await startEventCollector();
+    const manager = new SnapchatSessionManager({
+      config: testConfig(),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: {
+        async launch() {
+          throw new Error("unused");
+        },
+      },
+      sessionFactory: (sessionOptions) => {
+        const session = new FakeSession(sessionOptions.accountId);
+        session.emit = sessionOptions.emit;
+        return session;
+      },
+    });
+    try {
+      const accountToken = "account-token-esc-1";
+      await manager.start(ACCOUNT_ID, {
+        ...startRequest(),
+        event_url: collector.url,
+        account_token: accountToken,
+      });
+      await waitFor(() => collector.events.length >= 1);
+      expect(collector.headers[0]?.["x-bridge-token"]).toBe(accountToken);
+
+      // Restart with changed credentials, authenticated by the account token
+      // and omitting account_token: the outbound token must stay scoped.
+      await manager.start(
+        ACCOUNT_ID,
+        {
+          ...startRequest({
+            credentials: parseCredentials(
+              sampleCredentials({
+                cookies: [
+                  {
+                    name: "__Host-sc-a-auth-session",
+                    value: "rotated-token-check",
+                    domain: "accounts.snapchat.com",
+                    path: "/",
+                    httpOnly: true,
+                    secure: true,
+                    sameSite: "Lax",
+                  },
+                ],
+              }),
+            ),
+          }),
+          event_url: collector.url,
+        },
+        accountToken,
+      );
+      await waitFor(() => collector.events.length >= 2);
+      expect(collector.headers[1]?.["x-bridge-token"]).toBe(accountToken);
+      expect(collector.headers[1]?.["authorization"]).toBe(`Bearer ${accountToken}`);
+
+      // An account-token caller also cannot rotate the account token itself.
+      await expect(
+        manager.start(
+          ACCOUNT_ID,
+          {
+            ...startRequest(),
+            event_url: collector.url,
+            account_token: "attacker-token-123",
+          },
+          accountToken,
+        ),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+    } finally {
+      await manager.shutdown();
+      await collector.close();
+    }
+  });
+
+  it("delivers connection: disconnected before closing the dispatcher on stop", async () => {
+    const collector = await startEventCollector();
+    const manager = new SnapchatSessionManager({
+      config: testConfig(),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: {
+        async launch() {
+          throw new Error("unused");
+        },
+      },
+      sessionFactory: (sessionOptions) => {
+        const session = new FakeSession(sessionOptions.accountId);
+        session.emit = sessionOptions.emit;
+        return session;
+      },
+    });
+    try {
+      await manager.start(ACCOUNT_ID, {
+        ...startRequest(),
+        event_url: collector.url,
+      });
+      await waitFor(() => collector.events.length >= 1);
+      await manager.stop(ACCOUNT_ID);
+      await waitFor(() =>
+        collector.events.some(
+          (event) =>
+            typeof event === "object" &&
+            event !== null &&
+            (event as { type?: string }).type === "connection" &&
+            (event as { data?: { state?: string } }).data?.state === "disconnected",
+        ),
+      );
+    } finally {
+      await manager.shutdown();
+      await collector.close();
+    }
+  });
+
   it("routes send, read, typing, directory, direct chat, logout, and stop", async () => {
     const { manager, sessions } = makeManager();
     await manager.start(ACCOUNT_ID, startRequest());

@@ -178,6 +178,23 @@ const helperSpecs = [
   ["downloadAndDecrypt", ["media_download_total_latency", "forceRefresh=True"], "V"],
   ["unzipSnap", ["Please ensure video uses H264 encoding", "get_audio_info_attempt"], "qe"]
 ];
+const resolveFunctionExport = (mod, exportKey) => {
+  if (!mod) return null;
+  const direct = mod[exportKey];
+  if (typeof direct === "function") return direct;
+  let functions = [];
+  try {
+    functions = Object.keys(mod)
+      .map((key) => mod[key])
+      .filter((value) => typeof value === "function");
+  } catch (error) {
+    functions = [];
+  }
+  // If a bundle renames the minified export key but exposes only one
+  // function from the module, it is still unambiguous after source-string
+  // module discovery. Multi-export modules keep the Cloakchat key hint.
+  return functions.length === 1 ? functions[0] : null;
+};
 const getHelpers = () => {
   if (cache.helpers) return cache.helpers;
   const req = getRequire();
@@ -196,7 +213,7 @@ const getHelpers = () => {
       const moduleId = findModuleId(needles);
       if (moduleId == null) { missing.push(name); continue; }
       const mod = req(moduleId);
-      const fn = mod ? mod[exportKey] : null;
+      const fn = resolveFunctionExport(mod, exportKey);
       if (typeof fn === "function") helpers[name] = fn;
       else missing.push(name);
     } catch (error) {
@@ -206,11 +223,12 @@ const getHelpers = () => {
   cache.helpers = { ok: missing.length === 0, helpers, missing, reason: missing.length === 0 ? "" : "helpers_missing" };
   return cache.helpers;
 };
+const isMapLike = (value) => Boolean(value) && typeof value.get === "function" && typeof value.entries === "function";
 const getFeedMap = (state) => {
   const feed = state && state.messaging ? state.messaging.feed : null;
   const map = new Map();
   if (!feed) return map;
-  const entries = feed instanceof Map ? Array.from(feed.entries()) : Object.entries(feed);
+  const entries = isMapLike(feed) ? Array.from(feed.entries()) : Object.entries(feed);
   for (const entry of entries) {
     const key = String(entry[0]);
     const item = entry[1];
@@ -225,7 +243,7 @@ const getPublicUsers = (state) => {
   const users = new Map();
   const raw = state && state.user ? state.user.publicUsers : null;
   if (!raw) return users;
-  const entries = raw instanceof Map ? Array.from(raw.entries()) : Object.entries(raw);
+  const entries = isMapLike(raw) ? Array.from(raw.entries()) : Object.entries(raw);
   for (const entry of entries) {
     const id = idOf(entry[0]);
     if (id && entry[1]) users.set(id, entry[1]);
@@ -235,7 +253,7 @@ const getPublicUsers = (state) => {
 const getConversationEntry = (state, convId) => {
   const convs = state && state.messaging ? state.messaging.conversations : null;
   if (!convs) return null;
-  if (convs instanceof Map) {
+  if (isMapLike(convs)) {
     const direct = convs.get(convId);
     if (direct) return { key: convId, conv: direct };
     for (const entry of convs.entries()) {
@@ -258,7 +276,7 @@ const getConversationEntry = (state, convId) => {
 };
 const conversationMessages = (conv) => {
   if (!conv || !conv.messages) return [];
-  if (conv.messages instanceof Map) return Array.from(conv.messages.values());
+  if (isMapLike(conv.messages)) return Array.from(conv.messages.values());
   if (Array.isArray(conv.messages)) return conv.messages;
   return Object.values(conv.messages);
 };
@@ -340,7 +358,7 @@ const users = getPublicUsers(state);
 const feedMap = getFeedMap(state);
 const convsRaw = state.messaging ? state.messaging.conversations : null;
 if (!convsRaw) return { ok: true, userId: selfId, conversations: [] };
-const entries = convsRaw instanceof Map ? Array.from(convsRaw.entries()) : Object.entries(convsRaw);
+const entries = isMapLike(convsRaw) ? Array.from(convsRaw.entries()) : Object.entries(convsRaw);
 const conversations = [];
 for (const entry of entries) {
   let key = String(entry[0]);

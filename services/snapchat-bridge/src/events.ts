@@ -218,6 +218,22 @@ export class EventDispatcher {
     }
   }
 
+  /**
+   * Give already-enqueued events a bounded chance to finish before an
+   * explicit stop closes the dispatcher (e.g. a final `connection:
+   * disconnected` event). Never blocks shutdown for long.
+   */
+  async drain(timeoutMs = 250): Promise<void> {
+    if (this.closed) return;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (!this.closed && this.size > 0 && Date.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 5);
+        timer.unref?.();
+      });
+    }
+  }
+
   private pump(): void {
     if (this.closed) return;
     while (this.active < this.concurrency && this.pending.length > 0) {

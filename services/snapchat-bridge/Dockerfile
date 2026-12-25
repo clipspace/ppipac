@@ -16,11 +16,12 @@ FROM node:20.19-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     BRIDGE_BIND_ADDR=0.0.0.0 \
-    BRIDGE_SNAPCHAT_PORT=18103
+    BRIDGE_SNAPCHAT_PORT=18103 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 COPY package.json package-lock.json ./
 RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev \
-    && npx playwright install --with-deps chromium-headless-shell
+    && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright npx playwright install --with-deps chromium-headless-shell
 
 COPY --from=builder /app/dist ./dist
 

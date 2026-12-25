@@ -145,7 +145,12 @@ export function buildServer(
     "/accounts/:accountId/start",
     async (request) => {
       const accountId = requireUuid(request.params.accountId, "accountId");
-      return manager.start(accountId, parseStartRequest(request.body, config));
+      const authToken = headerValue(request.headers["x-bridge-token"]);
+      return manager.start(
+        accountId,
+        parseStartRequest(request.body, config),
+        authToken,
+      );
     },
   );
 

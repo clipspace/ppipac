@@ -177,24 +177,32 @@ describe("SnapchatObserver", () => {
     observer2.stop();
   });
 
-  it("ignores handler failures without re-emitting or breaking later messages", async () => {
+  it("retries failed handlers on later snapshots, then drops after three attempts", async () => {
     const emitted: string[] = [];
+    let badAttempts = 0;
     const observer = new SnapchatObserver({
       poll: async () => snapshotWith([]),
       onMessage: (context) => {
-        if (context.message.id === "bad") throw new Error("bad");
+        if (context.message.id === "bad") {
+          badAttempts += 1;
+          throw new Error("bad");
+        }
         emitted.push(context.message.id);
       },
       pollIntervalMs: 100,
       logger: testLogger(),
     });
     await observer.start();
-    const count = await observer.processSnapshot(
-      snapshotWith([{ id: "bad" }, { id: "good" }]),
-    );
-    expect(count).toBe(1);
+    const snapshot = snapshotWith([{ id: "bad" }, { id: "good" }]);
+    expect(await observer.processSnapshot(snapshot)).toBe(1);
     expect(emitted).toEqual(["good"]);
-    await observer.processSnapshot(snapshotWith([{ id: "bad" }, { id: "good" }]));
+    expect(await observer.processSnapshot(snapshot)).toBe(0);
+    expect(badAttempts).toBe(2);
+    expect(await observer.processSnapshot(snapshot)).toBe(0);
+    expect(badAttempts).toBe(3);
+    // Dropped after the third failure; no more attempts or duplicates.
+    expect(await observer.processSnapshot(snapshot)).toBe(0);
+    expect(badAttempts).toBe(3);
     expect(emitted).toEqual(["good"]);
   });
 });

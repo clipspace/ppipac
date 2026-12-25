@@ -3,6 +3,7 @@ import { verifyBridgeToken } from "../auth.js";
 import {
   BadRequestError,
   NotFoundError,
+  UnauthorizedError,
   safeErrorMessage,
 } from "../errors.js";
 import {
@@ -176,13 +177,17 @@ export class SnapchatSessionManager {
   async start(
     accountId: string,
     request: StartAccountRequest,
+    authToken?: string,
   ): Promise<AccountStatus> {
-    return this.withLock(accountId, () => this.startLocked(accountId, request));
+    return this.withLock(accountId, () =>
+      this.startLocked(accountId, request, authToken),
+    );
   }
 
   private async startLocked(
     accountId: string,
     request: StartAccountRequest,
+    authToken?: string,
   ): Promise<AccountStatus> {
     if (this.shuttingDown) {
       throw new NotFoundError("bridge is shutting down");
@@ -199,7 +204,25 @@ export class SnapchatSessionManager {
     if (request.source !== "snapchat") {
       throw new BadRequestError("source must be snapchat");
     }
-    const token = request.account_token ?? this.config.bridgeToken;
+    const sharedAuth =
+      authToken === undefined ||
+      verifyBridgeToken(authToken, this.config.bridgeToken);
+    let token: string;
+    if (sharedAuth) {
+      token = request.account_token ?? this.config.bridgeToken;
+    } else {
+      // An account-token caller must never cause the shared bridge token to
+      // be attached to outbound requests. It can only keep its own token.
+      if (
+        request.account_token !== undefined &&
+        request.account_token !== authToken
+      ) {
+        throw new UnauthorizedError(
+          "an account token cannot change this account's token",
+        );
+      }
+      token = authToken ?? "";
+    }
 
     const existing = this.accounts.get(accountId);
     if (existing !== undefined) {
@@ -240,6 +263,11 @@ export class SnapchatSessionManager {
         updated_at: new Date().toISOString(),
       };
       this.pendingLogin.set(accountId, pending);
+      if (token === this.config.bridgeToken || token === "") {
+        this.accountTokens.delete(accountId);
+      } else {
+        this.accountTokens.set(accountId, token);
+      }
       this.logger.info(
         { accountId },
         "Snapchat account has no cookies yet; waiting for browser sign-in",
@@ -313,7 +341,10 @@ export class SnapchatSessionManager {
       await session.start();
     } catch (error) {
       entryRef.current = null;
-      dispatcher.close({ abortInFlight: true });
+      // Let a just-enqueued connection:error event reach the server; the
+      // dispatcher request timeout bounds this even when the server is down.
+      await dispatcher.drain(250);
+      dispatcher.close();
       if (this.accounts.get(accountId) === entry) {
         this.accounts.delete(accountId);
       }
@@ -336,6 +367,7 @@ export class SnapchatSessionManager {
   async stop(accountId: string): Promise<AccountStatus> {
     return this.withLock(accountId, async () => {
       if (this.pendingLogin.delete(accountId)) {
+        this.accountTokens.delete(accountId);
         return disconnectedStatus(accountId);
       }
       const entry = this.accounts.get(accountId);
@@ -347,6 +379,7 @@ export class SnapchatSessionManager {
   async logout(accountId: string): Promise<AccountStatus> {
     return this.withLock(accountId, async () => {
       if (this.pendingLogin.delete(accountId)) {
+        this.accountTokens.delete(accountId);
         return disconnectedStatus(accountId);
       }
       const entry = this.accounts.get(accountId);
@@ -476,6 +509,7 @@ export class SnapchatSessionManager {
         "error stopping Snapchat session",
       );
     } finally {
+      await entry.dispatcher.drain(250);
       entry.dispatcher.close();
     }
     return entry.session.status();

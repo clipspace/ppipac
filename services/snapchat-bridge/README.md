@@ -43,10 +43,11 @@ server ──HTTP loopback──▶ snapchat-bridge (Fastify)
 
 ### Page-context discovery
 
-No webpack module IDs or minified export IDs are hardcoded. Every script
-pushes a synthetic chunk into `window.webpackChunk_snapchat_web_calling_app` to
-capture webpack's `require`, then finds modules by stable source strings
-(Cloakchat style):
+No webpack module IDs are hardcoded. Every script pushes a synthetic chunk
+into `window.webpackChunk_snapchat_web_calling_app` to capture webpack's
+`require`, then finds modules by stable source strings (Cloakchat style). The
+Cloakchat minified export keys are tried first as hints; single-function
+modules also resolve unambiguously when the minified key changes:
 
 - store: module containing `broadcastTypingActivity`, export with
   `getState` + `setState`;
@@ -237,8 +238,9 @@ Mobile login handshake:
    `state:"error", code:"browser_unavailable"`.
 
 Events (POSTed to the `event_url` from `start` with `Authorization: Bearer` and
-`x-bridge-token`, bounded at-least-once retry queue, deterministic `event_id`
-dedup, ordered delivery):
+`x-bridge-token`, bounded at-least-once retry queue with deterministic
+`event_id` dedup; delivery is serialized, but a retried event rejoins the tail
+so strict cross-event ordering is not guaranteed after a retry):
 
 ```json
 {

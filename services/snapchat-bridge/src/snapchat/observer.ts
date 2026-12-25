@@ -41,6 +41,7 @@ export class SnapchatObserver {
   private readonly cancel: (timer: ReturnType<typeof setTimeout>) => void;
 
   private readonly seen = new Set<string>();
+  private readonly handlerAttempts = new Map<string, number>();
   private readonly localSendSuppression = new Map<string, number>();
   private started = false;
   private stopped = false;
@@ -167,18 +168,30 @@ export class SnapchatObserver {
     );
     let emitted = 0;
     for (const item of pending) {
+      const key = SnapchatObserver.key(item.conversation.id, item.message.id);
       try {
         await this.onMessage({
           conversation: item.conversation,
           message: item.message,
           snapshot,
         });
+        this.handlerAttempts.delete(key);
         emitted += 1;
       } catch (error) {
+        const attempts = (this.handlerAttempts.get(key) ?? 0) + 1;
+        if (attempts < 3) {
+          // Retry transient handler failures on a later snapshot rather than
+          // permanently dropping the message.
+          this.handlerAttempts.set(key, attempts);
+          this.seen.delete(key);
+        } else {
+          this.handlerAttempts.delete(key);
+        }
         this.logger.warn(
           {
             conversationId: item.conversation.id,
             messageId: item.message.id,
+            attempts,
             error: safeErrorMessage(error),
           },
           "Snapchat message handling failed",

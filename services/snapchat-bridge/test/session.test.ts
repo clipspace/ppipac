@@ -160,6 +160,99 @@ describe("SnapchatWebSession lifecycle", () => {
     expect(session.status().state).toBe("connected");
     await session.stop();
   });
+
+  it("does not resurrect a session stopped while recovery is in flight", async () => {
+    const driver = new FakeBrowserDriver();
+    let snapshotCalls = 0;
+    routePageScripts(driver, {
+      snapshot: () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 2) {
+          throw new Error("Target page, context or browser has been closed");
+        }
+        return defaultSnapshot();
+      },
+    });
+    let launches = 0;
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const gatedDriver = {
+      async launch() {
+        launches += 1;
+        if (launches === 2) await secondGate;
+        return driver.launch({ headless: true });
+      },
+    };
+    const events: EmittedEvent[] = [];
+    const session = new SnapchatWebSession({
+      accountId: ACCOUNT_ID,
+      userId: USER_ID,
+      eventUrl: "http://127.0.0.1:9/events",
+      internalBaseUrl: "http://127.0.0.1:9",
+      credentials: parseCredentials(sampleCredentials()),
+      config: testConfig(),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: gatedDriver,
+      emit: (type, data, options) => {
+        events.push({
+          type,
+          data: data as BridgeEventDataMap[BridgeEventType],
+          options,
+        });
+      },
+    });
+    await session.start();
+    await waitFor(() => launches === 2, 2_000);
+    const stopping = session.stop();
+    releaseSecond();
+    await stopping;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(session.status().state).toBe("disconnected");
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "connection" &&
+          (event.data as BridgeEventDataMap["connection"]).state === "connected",
+      ),
+    ).toHaveLength(1);
+    expect(driver.browsers.every((browser) => browser.closed)).toBe(true);
+  });
+
+  it("relaunches the page when a helper call times out", async () => {
+    const driver = new FakeBrowserDriver();
+    let snapshotCalls = 0;
+    routePageScripts(driver, {
+      snapshot: () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 2) {
+          return new Promise(() => {
+            // never resolves; evaluatePage must time out and recover
+          });
+        }
+        return defaultSnapshot();
+      },
+    });
+    const { session, events } = makeSession({
+      driver,
+      config: testConfig({ snapchatHelperTimeoutMs: 1_000, snapchatPollIntervalMs: 250 }),
+    });
+    await session.start();
+    await waitFor(() => driver.launchCount === 2, 3_000);
+    await waitFor(
+      () =>
+        events.filter(
+          (event) =>
+            event.type === "connection" &&
+            (event.data as BridgeEventDataMap["connection"]).state === "connected",
+        ).length >= 2,
+      3_000,
+    );
+    expect(session.status().state).toBe("connected");
+    await session.stop();
+  });
 });
 
 describe("SnapchatWebSession inbound messages", () => {

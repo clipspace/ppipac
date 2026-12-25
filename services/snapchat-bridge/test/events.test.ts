@@ -226,6 +226,25 @@ describe("EventDispatcher", () => {
     dispatcher.close();
   });
 
+  it("drain waits for a queued event to finish before close", async () => {
+    let calls = 0;
+    const dispatcher = new EventDispatcher({
+      token: TOKEN,
+      retryAttempts: 0,
+      fetchImpl: (async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+      logger: testLogger(),
+    });
+    dispatcher.enqueue("http://127.0.0.1:9/events", messageEnvelope());
+    await dispatcher.drain(100);
+    expect(calls).toBe(1);
+    expect(dispatcher.size).toBe(0);
+    dispatcher.close();
+  });
+
   it("close aborts in-flight delivery and drops pending events", async () => {
     let aborted = false;
     const dispatcher = new EventDispatcher({

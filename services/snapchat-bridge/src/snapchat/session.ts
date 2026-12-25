@@ -320,17 +320,20 @@ export class SnapchatWebSession implements SnapchatSession {
     if (this.state === "disconnected" && this.page === null) {
       return;
     }
+    // Set stopping before taking the page lock so a concurrent recover()
+    // either sees it before relaunching or is cancelled after the launch.
     this.stopping = true;
     this.observer?.stop();
     this.observer = null;
-    await this.closeBrowser();
+    await this.withPageLock(async () => {
+      await this.closeBrowser();
+    });
     this.state = "disconnected";
     this.lastError = null;
     this.lastErrorCode = null;
     if (options.reportConnection !== false) {
       this.emitConnection("disconnected");
     }
-    this.stopping = false;
   }
 
   async logout(): Promise<void> {
@@ -845,6 +848,8 @@ export class SnapchatWebSession implements SnapchatSession {
     this.lastError = message;
     this.lastErrorCode = code;
     this.observer?.stop();
+    // Never leave a headless Chromium running behind an errored status.
+    void this.closeBrowser();
     this.emitConnection("error");
   }
 
@@ -858,17 +863,26 @@ export class SnapchatWebSession implements SnapchatSession {
     this.logger.warn({ accountId: this.accountId }, "Snapchat Web page crashed; restarting");
     try {
       await this.withPageLock(async () => {
+        if (this.stopping) {
+          await this.closeBrowser();
+          return;
+        }
         await this.closeBrowser();
         this.state = "connecting";
         await this.launchPage();
+        if (this.stopping) {
+          // stop() raced with us while blocked on the page lock.
+          await this.closeBrowser();
+        }
       });
-      if (this.stopping) return;
+      if (this.stopping || this.page === null) return;
       this.state = "connected";
       this.lastError = null;
       this.lastErrorCode = null;
       this.emitConnection("connected");
       this.logger.info({ accountId: this.accountId }, "Snapchat Web page recovered");
     } catch (error) {
+      await this.closeBrowser();
       if (this.stopping) return;
       const bridgeError =
         error instanceof BridgeError
@@ -1109,7 +1123,7 @@ function isFatalPageError(error: unknown): boolean {
   if (error instanceof LoginRequiredError) return true;
   const message =
     error instanceof Error ? `${error.name} ${error.message}` : String(error);
-  return /target.*closed|page crashed|browser.*disconnect|context.*closed|execution context was destroyed|target closed|navigation/i.test(
+  return /target.*closed|page crashed|browser.*disconnect|context.*closed|execution context was destroyed|target closed|navigation|helper timeout/i.test(
     message,
   );
 }
