@@ -17,10 +17,11 @@ set -a
 source deploy/.env
 set +a
 
-# Mirrors deploy/run.sh: the server rejects chat/meta tokens equal to BRIDGE_TOKEN.
+# Mirrors deploy/run.sh: the server rejects scoped tokens equal to BRIDGE_TOKEN.
 BRIDGE_TOKEN_CHAT="${BRIDGE_TOKEN_CHAT:-${BRIDGE_TOKEN}-chat}"
 BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN}-meta}"
-export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
+BRIDGE_TOKEN_SNAPCHAT="${BRIDGE_TOKEN_SNAPCHAT:-${BRIDGE_TOKEN}-snapchat}"
+export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META BRIDGE_TOKEN_SNAPCHAT
 
 mkdir -p data .run
 # clip pal coder mode spawns `opencode`. Pin its exact path instead of
@@ -106,6 +107,20 @@ BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
 MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
 node services/bridge-meta/dist/index.js > .run/bridge-meta.log 2>&1 &
 PIDS+=($!); echo "${PIDS[-1]}" > .run/bridge-meta.pid
+
+if [[ -f services/snapchat-bridge/dist/index.js ]]; then
+  echo "ppipac-stack: starting Snapchat bridge on 127.0.0.1:${BRIDGE_SNAPCHAT_PORT:-18103}"
+  rotate_log .run/snapchat-bridge.log
+  BRIDGE_PORT="${BRIDGE_SNAPCHAT_PORT:-18103}" \
+  BRIDGE_BIND_ADDR=127.0.0.1 \
+  BRIDGE_TOKEN="$BRIDGE_TOKEN_SNAPCHAT" \
+  INTERNAL_URL="$INTERNAL_URL" \
+  BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
+  BRIDGE_ALLOW_LOOPBACK_SERVER_URLS=0 \
+  MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
+  node services/snapchat-bridge/dist/index.js > .run/snapchat-bridge.log 2>&1 &
+  PIDS+=($!); echo "${PIDS[-1]}" > .run/snapchat-bridge.pid
+fi
 
 echo "ppipac-stack: starting web on 127.0.0.1:$WEB_PORT"
 rotate_log .run/web.log

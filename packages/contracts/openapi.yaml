@@ -4183,7 +4183,7 @@ components:
         Server-local ppipac rooms and server-owned SMS are not connectable
         bridge accounts; see `ChatSource`.
       enum:
-        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, sms]
+        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, snapchat, sms]
 
     ChatSource:
       type: string
@@ -4195,7 +4195,7 @@ components:
         Android gateway phone, has `account_id: null`, and uses the peer
         E.164 phone as its remote id.
       enum:
-        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, sms, local]
+        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, snapchat, sms, local]
 
     AccountStatus:
       type: string
@@ -4479,9 +4479,14 @@ components:
             Instagram user accounts may carry a nested `web_session` object
             (`sessionid`, `ds_user_id`, `csrftoken`, optional `mid`, `ig_did`,
             `rur`) from a sign-in in the app's browser instead of a password.
-            The server manages a monotonic `credentials_version` inside the
-            stored blob (incremented on login and rotated session updates); it
-            is never accepted from or echoed back to clients here.
+            Snapchat accounts carry `{ cookies, user_agent, storage_state? }`
+            (cookie objects normalized to `name`, `value`, optional `domain`,
+            `path`, `secure`, `httpOnly`, `sameSite`, `expirationDate`); they
+            may be created empty and finished through the interactive
+            `login/start` (`browser_required` + `login_url`) and `login/verify`
+            flows. The server manages a monotonic `credentials_version` inside
+            the stored blob (incremented on login and rotated session updates);
+            it is never accepted from or echoed back to clients here.
 
     UpdateAccountRequest:
       type: object

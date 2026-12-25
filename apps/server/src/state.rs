@@ -30,6 +30,7 @@ pub struct AppState {
     pub bridge: BridgeClient,
     pub bridge_chat: BridgeClient,
     pub bridge_meta: BridgeClient,
+    pub bridge_snapchat: BridgeClient,
     pub ws: WsHub,
     /// Decrypted rule cache and bounded action retry queue.
     pub rules: Arc<RuleEngine>,
@@ -77,6 +78,7 @@ impl std::fmt::Debug for AppState {
             .field("bridge", &self.bridge)
             .field("bridge_chat", &self.bridge_chat)
             .field("bridge_meta", &self.bridge_meta)
+            .field("bridge_snapchat", &self.bridge_snapchat)
             .field("ws", &self.ws)
             .field("rules", &self.rules)
             .field("instance", &"<instance>")
@@ -100,6 +102,8 @@ impl AppState {
         let bridge = BridgeClient::new(&config.bridge_url, &config.bridge_token)?;
         let bridge_chat = BridgeClient::new(&config.bridge_chat_url, &config.bridge_token_chat)?;
         let bridge_meta = BridgeClient::new(&config.bridge_meta_url, &config.bridge_token_meta)?;
+        let bridge_snapchat =
+            BridgeClient::new(&config.bridge_snapchat_url, &config.bridge_token_snapchat)?;
         let auth = Arc::new(AuthService::new(
             Arc::clone(&db),
             config.clone(),
@@ -120,6 +124,7 @@ impl AppState {
                 bridge.clone(),
                 bridge_chat.clone(),
                 bridge_meta.clone(),
+                bridge_snapchat.clone(),
             ),
         );
         let scheduler_enabled = config.scheduler_enabled;
@@ -148,6 +153,7 @@ impl AppState {
             bridge,
             bridge_chat,
             bridge_meta,
+            bridge_snapchat,
             ws,
             rules,
             instance,
@@ -192,6 +198,7 @@ impl AppState {
             bridge: self.bridge.clone(),
             bridge_chat: self.bridge_chat.clone(),
             bridge_meta: self.bridge_meta.clone(),
+            bridge_snapchat: self.bridge_snapchat.clone(),
             ws: self.ws.clone(),
             rules: Arc::clone(&self.rules),
             instance: Arc::clone(&self.instance),
@@ -328,6 +335,7 @@ impl AppState {
                 &self.bridge_chat
             }
             Source::Instagram | Source::Facebook => &self.bridge_meta,
+            Source::Snapchat => &self.bridge_snapchat,
             // SMS and local rooms never route through a bridge.
             Source::Sms | Source::Local => &self.bridge_chat,
         }

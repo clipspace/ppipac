@@ -80,6 +80,24 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  bridge-snapchat:
+    name: Snapchat bridge build and test
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/snapchat-bridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19"
+          cache: npm
+          cache-dependency-path: services/snapchat-bridge/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+
   compose:
     name: Compose config
     runs-on: ubuntu-24.04
@@ -88,6 +106,9 @@ jobs:
       - run: docker compose config --quiet
         env:
           BRIDGE_TOKEN: ci-test-token
+          BRIDGE_TOKEN_CHAT: ci-test-chat-token
+          BRIDGE_TOKEN_META: ci-test-meta-token
+          BRIDGE_TOKEN_SNAPCHAT: ci-test-snapchat-token
 
   contract:
     name: OpenAPI lint

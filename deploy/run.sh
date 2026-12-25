@@ -17,11 +17,12 @@ source deploy/.env
 set +a
 
 # The beta bridges get their own token groups. Derive stable defaults when the
-# .env predates BRIDGE_TOKEN_CHAT / BRIDGE_TOKEN_META; the server rejects a
-# chat/meta token that equals BRIDGE_TOKEN, so these must differ.
+# .env predates BRIDGE_TOKEN_CHAT / BRIDGE_TOKEN_META / BRIDGE_TOKEN_SNAPCHAT;
+# the server rejects scoped tokens equal to BRIDGE_TOKEN, so these must differ.
 BRIDGE_TOKEN_CHAT="${BRIDGE_TOKEN_CHAT:-${BRIDGE_TOKEN}-chat}"
 BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN}-meta}"
-export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
+BRIDGE_TOKEN_SNAPCHAT="${BRIDGE_TOKEN_SNAPCHAT:-${BRIDGE_TOKEN}-snapchat}"
+export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META BRIDGE_TOKEN_SNAPCHAT
 
 mkdir -p data .run
 # clip pal coder mode spawns `opencode`. Pin its exact path instead of
@@ -53,8 +54,11 @@ NEXT_PUBLIC_API_URL="$PUBLIC_URL" npm run build --workspace @ppipac/web >/dev/nu
 npm run build --workspace @ppipac/whatsapp-bridge >/dev/null
 npm --prefix services/bridge-chat run build >/dev/null
 npm --prefix services/bridge-meta run build >/dev/null
+if [[ -f services/snapchat-bridge/package.json ]]; then
+  npm --prefix services/snapchat-bridge run build >/dev/null
+fi
 
-for pidfile in .run/server.pid .run/bridge.pid .run/bridge-chat.pid .run/bridge-meta.pid .run/web.pid .run/clip-pal-agent.pid; do
+for pidfile in .run/server.pid .run/bridge.pid .run/bridge-chat.pid .run/bridge-meta.pid .run/snapchat-bridge.pid .run/web.pid .run/clip-pal-agent.pid; do
   if [[ -f "$pidfile" ]]; then
     kill "$(cat "$pidfile")" 2>/dev/null || true
     rm -f "$pidfile"
@@ -95,6 +99,20 @@ MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
 nohup node services/bridge-meta/dist/index.js > .run/bridge-meta.log 2>&1 &
 echo $! > .run/bridge-meta.pid
 
+if [[ -f services/snapchat-bridge/dist/index.js ]]; then
+  echo "starting Snapchat bridge on 127.0.0.1:${BRIDGE_SNAPCHAT_PORT:-18103}"
+  rotate_log .run/snapchat-bridge.log
+  BRIDGE_PORT="${BRIDGE_SNAPCHAT_PORT:-18103}" \
+  BRIDGE_BIND_ADDR=127.0.0.1 \
+  BRIDGE_TOKEN="$BRIDGE_TOKEN_SNAPCHAT" \
+  INTERNAL_URL="$INTERNAL_URL" \
+  BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
+  BRIDGE_ALLOW_LOOPBACK_SERVER_URLS=0 \
+  MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
+  nohup node services/snapchat-bridge/dist/index.js > .run/snapchat-bridge.log 2>&1 &
+  echo $! > .run/snapchat-bridge.pid
+fi
+
 echo "starting web on 127.0.0.1:$WEB_PORT"
 (
   cd apps/web
@@ -123,6 +141,9 @@ sleep 2
 curl -fsS "http://127.0.0.1:$PORT/api/v1/health" && echo
 curl -fsS "http://127.0.0.1:${BRIDGE_CHAT_PORT:-18101}/health" >/dev/null && echo "chat bridge ok"
 curl -fsS "http://127.0.0.1:${BRIDGE_META_PORT:-18102}/health" >/dev/null && echo "Meta bridge ok"
+if [[ -f .run/snapchat-bridge.pid ]]; then
+  curl -fsS "http://127.0.0.1:${BRIDGE_SNAPCHAT_PORT:-18103}/health" >/dev/null && echo "Snapchat bridge ok"
+fi
 curl -fsS "http://127.0.0.1:$WEB_PORT/" >/dev/null && echo "web ok"
 # Health is simply "the loop is alive". The pid must be validated first:
 # `kill -0 0` signals the caller's own process group and succeeds, which is how
@@ -149,4 +170,4 @@ if [[ "${CLIP_PAL_AGENT:-1}" != "0" ]]; then
     exit 1
   fi
 fi
-echo "logs: .run/server.log .run/bridge.log .run/bridge-chat.log .run/bridge-meta.log .run/web.log .run/clip-pal-agent.log"
+echo "logs: .run/server.log .run/bridge.log .run/bridge-chat.log .run/bridge-meta.log .run/snapchat-bridge.log .run/web.log .run/clip-pal-agent.log"

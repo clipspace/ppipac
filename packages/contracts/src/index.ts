@@ -348,6 +348,7 @@ export type Source =
   | "matrix"
   | "instagram"
   | "facebook"
+  | "snapchat"
   | "sms";
 
 /**
@@ -374,6 +375,7 @@ export const BRIDGE_SOURCES = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
 ] as const satisfies readonly Source[];
 
 /** Stable id of the instance-local room source. */
@@ -658,6 +660,29 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#facebook",
+  },
+  snapchat: {
+    id: "snapchat",
+    label: "Snapchat",
+    capabilities: sourceCapabilities({
+      attachments: false,
+      reactions: false,
+      threads: false,
+      edits: false,
+      deletes: false,
+      native_polls: false,
+      native_poll_create: false,
+      local_polls: false,
+      read_receipts: false,
+      typing: false,
+      presence: false,
+      voice: false,
+      stickers: false,
+      mentions: false,
+      private_reply: false,
+    }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#snapchat",
   },
 };
 

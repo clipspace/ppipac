@@ -1288,6 +1288,7 @@ enum BridgeGroup {
     Whatsapp,
     Chat,
     Meta,
+    Snapchat,
 }
 
 impl BridgeGroup {
@@ -1297,6 +1298,7 @@ impl BridgeGroup {
             Self::Whatsapp => Source::Whatsapp,
             Self::Chat => Source::Telegram,
             Self::Meta => Source::Instagram,
+            Self::Snapchat => Source::Snapchat,
         }
     }
 }
@@ -1308,6 +1310,7 @@ const fn bridge_group_for_source(source: Source) -> Option<BridgeGroup> {
             Some(BridgeGroup::Chat)
         }
         Source::Instagram | Source::Facebook => Some(BridgeGroup::Meta),
+        Source::Snapchat => Some(BridgeGroup::Snapchat),
         Source::Sms | Source::Local => None,
     }
 }
@@ -1319,6 +1322,8 @@ fn bridge_group_for_token(state: &AppState, provided: &str) -> Option<BridgeGrou
         Some(BridgeGroup::Chat)
     } else if bridge_token_matches(&state.config.bridge_token_meta, provided) {
         Some(BridgeGroup::Meta)
+    } else if bridge_token_matches(&state.config.bridge_token_snapchat, provided) {
+        Some(BridgeGroup::Snapchat)
     } else {
         None
     }
@@ -2339,7 +2344,10 @@ fn is_group_kind(kind: ChatKind) -> bool {
 /// Sources whose bridge can serve a participant photo through the signed
 /// notification sender route.
 fn supports_sender_avatar_notifications(chat: &Chat) -> bool {
-    matches!(chat.source, Source::Whatsapp | Source::Instagram)
+    matches!(
+        chat.source,
+        Source::Whatsapp | Source::Instagram | Source::Snapchat
+    )
 }
 
 /// Identity spellings of the signed-in user for per-chat `mentions` gating.
@@ -5339,6 +5347,12 @@ async fn start_direct_chat(
                     .direct_chat_account(account_id, &request)
                     .await
             }
+            Source::Snapchat => {
+                state
+                    .bridge_snapchat
+                    .direct_chat_account(account_id, &request)
+                    .await
+            }
             Source::Sms | Source::Local => {
                 return Err(AppError::unsupported_source(
                     "this source cannot start a bridge direct chat",
@@ -7504,10 +7518,237 @@ fn valid_instagram_web_session(value: &Value) -> bool {
     })
 }
 
+/// Normalize one Snapchat cookie object. Accepts the browser cookie shape
+/// (`name`, `value`, optional domain/path/secure/httpOnly/sameSite/
+/// expirationDate) and preserves extra provider fields. Never logs values.
+fn normalize_snapchat_cookie_entry(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let name = object.get("name").and_then(Value::as_str)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let raw_value = object.get("value").and_then(Value::as_str)?;
+    let mut cookie = serde_json::Map::new();
+    cookie.insert("name".to_owned(), Value::String(name.to_owned()));
+    cookie.insert("value".to_owned(), Value::String(raw_value.to_owned()));
+    for key in ["domain", "path", "sameSite"] {
+        if let Some(field) = object.get(key).and_then(Value::as_str) {
+            cookie.insert(key.to_owned(), Value::String(field.to_owned()));
+        }
+    }
+    for key in ["secure", "httpOnly"] {
+        if let Some(field) = object.get(key).and_then(Value::as_bool) {
+            cookie.insert(key.to_owned(), Value::Bool(field));
+        }
+    }
+    let expiration = object
+        .get("expirationDate")
+        .or_else(|| object.get("expires"))
+        .and_then(Value::as_f64);
+    if let Some(expiration) = expiration {
+        cookie.insert("expirationDate".to_owned(), Value::from(expiration));
+    }
+    for (key, field) in object {
+        if !cookie.contains_key(key) && key != "expires" {
+            cookie.insert(key.clone(), field.clone());
+        }
+    }
+    Some(Value::Object(cookie))
+}
+
+/// Accept cookies as an array of cookie objects, a `name -> value` map, a
+/// single cookie object, or a raw `Cookie` header string.
+fn normalize_snapchat_cookies(value: &Value) -> Result<Vec<Value>, AppError> {
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::String(raw) => {
+            let mut cookies = Vec::new();
+            for part in raw.split(';') {
+                let Some((name, raw_value)) = part.split_once('=') else {
+                    continue;
+                };
+                let name = name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                cookies.push(json!({"name": name, "value": raw_value.trim()}));
+            }
+            Ok(cookies)
+        }
+        Value::Array(items) => {
+            let mut cookies = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(cookie) = normalize_snapchat_cookie_entry(item) else {
+                    return Err(AppError::bad_request(
+                        "each cookie needs a non-empty name and a string value",
+                    ));
+                };
+                cookies.push(cookie);
+            }
+            Ok(cookies)
+        }
+        Value::Object(map) => {
+            if map.contains_key("name") && map.contains_key("value") {
+                let cookie = normalize_snapchat_cookie_entry(value).ok_or_else(|| {
+                    AppError::bad_request("each cookie needs a non-empty name and a string value")
+                })?;
+                return Ok(vec![cookie]);
+            }
+            let mut cookies = Vec::with_capacity(map.len());
+            for (name, raw) in map {
+                let name = name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let value = match raw {
+                    Value::String(value) => value.clone(),
+                    Value::Number(number) => number.to_string(),
+                    Value::Bool(flag) => flag.to_string(),
+                    _ => {
+                        return Err(AppError::bad_request(
+                            "cookies must be an array of cookie objects or a name/value map",
+                        ));
+                    }
+                };
+                cookies.push(json!({"name": name, "value": value}));
+            }
+            Ok(cookies)
+        }
+        _ => Err(AppError::bad_request(
+            "cookies must be an array of cookie objects, a name/value map, or a Cookie header string",
+        )),
+    }
+}
+
+/// Canonical Snapchat credential JSON: `{ cookies, user_agent, storage_state? }`
+/// plus any extra fields the bridge or a future login flow adds. An account
+/// created empty for the interactive browser sign-in is accepted; a present
+/// `cookies` field must be a non-empty valid list. A `storage_state.cookies`
+/// list is lifted to the top-level `cookies` array when none was provided.
+fn normalize_snapchat_credentials(mut value: Value) -> Result<Value, AppError> {
+    if !value.is_object() {
+        return Err(AppError::bad_request("credentials must be a JSON object"));
+    }
+    if let Some(object) = value.as_object_mut() {
+        if object.get("credentials_version").is_some() {
+            object.remove("credentials_version");
+        }
+        if !object.contains_key("user_agent") {
+            if let Some(alias) = object.remove("userAgent") {
+                object.insert("user_agent".to_owned(), alias);
+            }
+        }
+        if object
+            .get("storage_state")
+            .is_some_and(|state| !state.is_object() && !state.is_null())
+        {
+            return Err(AppError::bad_request("storage_state must be a JSON object"));
+        }
+        if object.get("storage_state").is_some_and(Value::is_null) {
+            object.remove("storage_state");
+        }
+        let has_cookies_key = object.contains_key("cookies");
+        let raw_cookies = object.get("cookies").cloned();
+        let cookies = match raw_cookies {
+            Some(Value::Null) | None => None,
+            Some(raw) => Some(normalize_snapchat_cookies(&raw)?),
+        };
+        let cookies = match cookies {
+            Some(cookies) if cookies.is_empty() => {
+                return Err(AppError::bad_request(
+                    "cookies must contain at least one cookie",
+                ));
+            }
+            Some(cookies) => Some(cookies),
+            None => object
+                .get("storage_state")
+                .and_then(|state| state.get("cookies"))
+                .filter(|cookies| !cookies.is_null())
+                .map(normalize_snapchat_cookies)
+                .transpose()?
+                .filter(|cookies| !cookies.is_empty()),
+        };
+        if let Some(cookies) = cookies {
+            object.insert("cookies".to_owned(), Value::Array(cookies));
+        } else if has_cookies_key {
+            object.remove("cookies");
+        }
+        let user_agent = object.get("user_agent").cloned();
+        match user_agent {
+            Some(Value::Null) | None => {
+                if object.get("user_agent").is_some_and(Value::is_null) {
+                    object.remove("user_agent");
+                }
+            }
+            Some(Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(AppError::bad_request("user_agent must not be empty"));
+                }
+                if trimmed.chars().count() > 512 {
+                    return Err(AppError::bad_request("user_agent is too long"));
+                }
+                if trimmed != raw {
+                    object.insert("user_agent".to_owned(), Value::String(trimmed.to_owned()));
+                }
+            }
+            Some(_) => {
+                return Err(AppError::bad_request("user_agent must be a string"));
+            }
+        }
+    }
+    if value.to_string().len() >= CREDS_MAX_BYTES {
+        return Err(AppError::payload_too_large("credentials are too large"));
+    }
+    Ok(value)
+}
+
+fn merge_snapchat_login_credentials(
+    stored: &Value,
+    input: &AccountLoginVerifyInput,
+) -> Result<Value, AppError> {
+    let mut merged = stored.as_object().cloned().unwrap_or_default();
+    if let Some(extra) = input.credentials.as_ref() {
+        let extra = extra
+            .as_object()
+            .ok_or_else(|| AppError::bad_request("credentials must be a JSON object"))?;
+        for (key, value) in extra {
+            if key != "credentials_version" {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    if let Some(cookies) = input.cookies.as_ref() {
+        if !cookies.is_null() {
+            merged.insert("cookies".to_owned(), cookies.clone());
+        }
+    }
+    if let Some(user_agent) = input.user_agent.as_ref() {
+        merged.insert("user_agent".to_owned(), Value::String(user_agent.clone()));
+    }
+    if let Some(storage_state) = input.storage_state.as_ref() {
+        if !storage_state.is_null() {
+            merged.insert("storage_state".to_owned(), storage_state.clone());
+        }
+    }
+    let normalized = normalize_snapchat_credentials(Value::Object(merged))?;
+    let has_cookies = normalized
+        .get("cookies")
+        .and_then(Value::as_array)
+        .is_some_and(|cookies| !cookies.is_empty());
+    if !has_cookies {
+        return Err(AppError::bad_request("cookies are required"));
+    }
+    Ok(normalized)
+}
+
 fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppError> {
     let object = credentials
         .as_object()
         .ok_or_else(|| AppError::bad_request("credentials must be a JSON object"))?;
+    if source == Source::Snapchat {
+        normalize_snapchat_credentials(credentials.clone())?;
+    }
     // Instagram carries one field set per sign-in mode; only the fields for the
     // chosen mode are required.
     let mode = credential_mode(credentials)?;
@@ -7775,9 +8016,12 @@ fn should_resume_account(account: &BridgeAccount) -> bool {
     if account.user_disconnected {
         return false;
     }
-    let meta_account = matches!(account.source, Source::Instagram | Source::Facebook);
+    let resumable_disconnected = matches!(
+        account.source,
+        Source::Instagram | Source::Facebook | Source::Snapchat
+    );
     match account.status {
-        AccountStatus::Disconnected => meta_account,
+        AccountStatus::Disconnected => resumable_disconnected,
         AccountStatus::Connected | AccountStatus::Connecting => true,
         AccountStatus::Error => is_transient_account_error(account.last_error_code.as_deref()),
     }
@@ -8131,6 +8375,9 @@ async fn create_account(
         object.remove("credentials_version");
     }
     validate_credentials(input.source, &credentials)?;
+    if input.source == Source::Snapchat {
+        credentials = normalize_snapchat_credentials(credentials)?;
+    }
     if input.source == Source::Instagram && credential_mode(&credentials)? == "user" {
         if let Some(object) = credentials.as_object_mut() {
             object.insert("credentials_version".to_owned(), Value::from(0));
@@ -8223,6 +8470,16 @@ struct AccountLoginVerifyInput {
     /// Token from the captcha widget; relayed to the bridge and never stored.
     #[serde(default)]
     captcha: Option<String>,
+    /// Cookies from a WebView/browser sign-in (Snapchat). Never logged.
+    #[serde(default)]
+    cookies: Option<Value>,
+    #[serde(default)]
+    user_agent: Option<String>,
+    #[serde(default)]
+    storage_state: Option<Value>,
+    /// Optional credential object from clients that submit the whole blob.
+    #[serde(default)]
+    credentials: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -8238,6 +8495,18 @@ struct AccountLoginResponse {
     /// Masked delivery target (e.g. `j***@gmail.com`), never a full address.
     #[serde(skip_serializing_if = "Option::is_none")]
     destination: Option<String>,
+    /// Browser/WebView login URL while `state == "browser_required"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login_url: Option<String>,
+    /// Browser user agent the WebView should present (Snapchat login/start).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_agent: Option<String>,
+    /// Cookie domains the WebView should harvest after sign-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cookie_domains: Option<Vec<String>>,
+    /// Stable machine outcome code when the bridge reports one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
 }
 
 async fn account_login_start(
@@ -8273,7 +8542,7 @@ async fn run_account_login(
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
     if !matches!(
         account.source,
-        Source::Telegram | Source::Instagram | Source::Discord
+        Source::Telegram | Source::Instagram | Source::Discord | Source::Snapchat
     ) {
         return Err(AppError::conflict_code(
             "login_not_supported",
@@ -8284,19 +8553,20 @@ async fn run_account_login(
     // Opening storage enforces the unlocked-vault requirement before any
     // credential is read or written.
     let storage = state.storage_for(user).await?;
-    let credentials = storage.read_account_credentials(account.id, account.source)?;
+    let stored_credentials = storage.read_account_credentials(account.id, account.source)?;
     if account.source == Source::Discord {
         // A Discord sign-in always ends in a user session, so an account
         // created empty (in either mode) may start one; a bot token may not.
-        if has_bot_token(&credentials) {
+        if has_bot_token(&stored_credentials) {
             return Err(AppError::conflict_code(
                 "login_not_supported",
                 "a Discord bot account cannot sign in as a person",
             ));
         }
-    } else if credential_mode(&credentials)? != "user" {
+    } else if account.source != Source::Snapchat && credential_mode(&stored_credentials)? != "user"
+    {
         // Works for bots and token/password sources; only `user` mode has a
-        // code/password conversation.
+        // code/password conversation. Snapchat's browser sign-in has no mode.
         return Err(AppError::conflict_code(
             "login_not_supported",
             "interactive login requires user mode",
@@ -8304,6 +8574,28 @@ async fn run_account_login(
     }
     let source = account.source.as_str().to_owned();
     let client = state.bridge_for(account.source);
+    let credentials = if account.source == Source::Snapchat && verify.is_some() {
+        match verify {
+            Some(input) => merge_snapchat_login_credentials(&stored_credentials, input)?,
+            None => stored_credentials,
+        }
+    } else {
+        stored_credentials
+    };
+    let snapchat_cookies = (account.source == Source::Snapchat)
+        .then(|| credentials.get("cookies").cloned())
+        .flatten();
+    let snapchat_user_agent = (account.source == Source::Snapchat)
+        .then(|| {
+            credentials
+                .get("user_agent")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .flatten();
+    let snapchat_storage_state = (account.source == Source::Snapchat)
+        .then(|| credentials.get("storage_state").cloned())
+        .flatten();
 
     let result = match verify {
         None => {
@@ -8327,6 +8619,9 @@ async fn run_account_login(
                         code: input.code.clone(),
                         password: input.password.clone(),
                         captcha: input.captcha.clone(),
+                        cookies: snapchat_cookies,
+                        user_agent: snapchat_user_agent,
+                        storage_state: snapchat_storage_state,
                     },
                 )
                 .await
@@ -8452,6 +8747,28 @@ async fn run_account_login(
             .filter(|value| !value.is_empty()),
         destination: result
             .destination
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+        login_url: result
+            .login_url
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+        user_agent: result
+            .user_agent
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+        cookie_domains: result
+            .cookie_domains
+            .map(|domains| {
+                domains
+                    .into_iter()
+                    .map(|domain| domain.trim().to_owned())
+                    .filter(|domain| !domain.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|domains| !domains.is_empty()),
+        code: result
+            .code
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty()),
     }))
@@ -8609,6 +8926,25 @@ async fn persist_login_credentials(
         return Err(AppError::payload_too_large("credentials are too large"));
     }
     let mut blob = blob.clone();
+    if account.source == Source::Snapchat {
+        // Merge bridge-returned fields onto the stored blob so a partial
+        // result never drops the user agent or storage state, then normalize
+        // cookies and encrypt through the vault like every other credential.
+        let existing = storage
+            .read_account_credentials(account.id, account.source)
+            .unwrap_or_else(|_| json!({}));
+        let mut merged = existing.as_object().cloned().unwrap_or_default();
+        if let Some(incoming) = blob.as_object() {
+            for (key, value) in incoming {
+                if key != "credentials_version" {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let normalized = normalize_snapchat_credentials(Value::Object(merged))?;
+        storage.write_account_credentials(account.id, account.source, &normalized)?;
+        return Ok(());
+    }
     if account.source == Source::Instagram && credential_mode(&blob)? == "user" {
         let lock = state.account_credentials_lock(account.id).await;
         let _guard = lock.lock().await;
@@ -13235,7 +13571,10 @@ async fn resolve_sender_avatar(
     sender: &str,
     refresh: bool,
 ) -> Result<Vec<u8>, AppError> {
-    if !matches!(chat.source, Source::Whatsapp | Source::Instagram) {
+    if !matches!(
+        chat.source,
+        Source::Whatsapp | Source::Instagram | Source::Snapchat
+    ) {
         return Err(AppError::not_found("avatar not available"));
     }
     let gate = sender_avatar_gate(sender);
@@ -17925,6 +18264,88 @@ mod tests {
         assert!(validate_credentials(Source::Instagram, &personal).is_err());
     }
 
+    #[test]
+    fn snapchat_credentials_accept_flexible_shapes_and_reject_bad_cookies() {
+        validate_credentials(Source::Snapchat, &json!({}))
+            .expect("empty account for interactive browser login");
+        validate_credentials(Source::Snapchat, &json!({"mode": "user"})).expect("mode only");
+
+        let array = json!({
+            "mode": "user",
+            "cookies": [
+                {
+                    "name": "sc-a",
+                    "value": "v1",
+                    "domain": ".snapchat.com",
+                    "path": "/",
+                    "secure": true,
+                    "httpOnly": true,
+                    "sameSite": "Lax",
+                    "expirationDate": 1_900_000_000,
+                    "extra": "kept"
+                },
+                {"name": "sc-b", "value": "v2", "expires": 1_900_000_001}
+            ],
+            "user_agent": "Mozilla/5.0",
+            "storage_state": {"origins": []},
+            "extra_field": 42
+        });
+        validate_credentials(Source::Snapchat, &array).expect("cookie array");
+        let normalized = normalize_snapchat_credentials(array).expect("normalize");
+        assert_eq!(normalized["cookies"][0]["name"], "sc-a");
+        assert_eq!(normalized["cookies"][0]["domain"], ".snapchat.com");
+        assert_eq!(normalized["cookies"][0]["sameSite"], "Lax");
+        assert_eq!(normalized["cookies"][0]["expirationDate"], 1_900_000_000.0);
+        assert_eq!(normalized["cookies"][0]["extra"], "kept");
+        assert_eq!(normalized["cookies"][1]["expirationDate"], 1_900_000_001.0);
+        assert_eq!(normalized["extra_field"], 42);
+        assert_eq!(normalized["storage_state"]["origins"], json!([]));
+
+        let map = normalize_snapchat_credentials(
+            json!({"cookies": {"sc-main": "abc", "sc-aux": "def"}, "user_agent": "UA"}),
+        )
+        .expect("name/value map");
+        let cookies = map["cookies"].as_array().expect("cookies");
+        assert_eq!(cookies.len(), 2);
+        assert!(cookies
+            .iter()
+            .any(|cookie| cookie["name"] == "sc-main" && cookie["value"] == "abc"));
+        assert!(cookies
+            .iter()
+            .any(|cookie| cookie["name"] == "sc-aux" && cookie["value"] == "def"));
+
+        let header = normalize_snapchat_credentials(json!({"cookies": "sc-main=abc; sc-aux=def"}))
+            .expect("header string");
+        let cookies = header["cookies"].as_array().expect("cookies");
+        assert_eq!(cookies[0]["name"], "sc-main");
+        assert_eq!(cookies[0]["value"], "abc");
+        assert_eq!(cookies[1]["name"], "sc-aux");
+        assert_eq!(cookies[1]["value"], "def");
+
+        let state_only = normalize_snapchat_credentials(json!({
+            "storage_state": {"cookies": [{"name": "sc-s", "value": "v"}]}
+        }))
+        .expect("storage_state cookies lift");
+        assert_eq!(state_only["cookies"][0]["name"], "sc-s");
+
+        for bad in [
+            json!({"cookies": []}),
+            json!({"cookies": [{"name": "only-name"}]}),
+            json!({"cookies": [{"value": "only-value"}]}),
+            json!({"cookies": {"nested": {"value": "x"}}}),
+            json!({"cookies": "   "}),
+            json!({"user_agent": 42}),
+            json!({"user_agent": "   "}),
+            json!({"storage_state": "nope"}),
+        ] {
+            assert!(
+                validate_credentials(Source::Snapchat, &bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(validate_credentials(Source::Snapchat, &json!([])).is_err());
+    }
+
     fn visible_native_poll(voters: Vec<PollVoter>) -> Poll {
         Poll {
             id: Uuid::new_v4(),
@@ -20847,6 +21268,8 @@ mod tests {
     struct LoginCapture {
         start: Option<Value>,
         verify: Vec<Value>,
+        sends: Vec<Value>,
+        directs: Vec<Value>,
         qr_start: Option<Value>,
         qr_polls: usize,
         start_gate: Option<StartGate>,
@@ -20890,7 +21313,13 @@ mod tests {
                         .is_some_and(|value| !value.is_empty())
                 };
                 let source = body.get("source").and_then(Value::as_str);
-                let remote = if non_empty("session") {
+                let snapchat_cookies = credentials
+                    .and_then(|values| values.get("cookies"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|cookies| !cookies.is_empty());
+                let remote = if source == Some("snapchat") {
+                    snapchat_cookies.then_some("snap-user")
+                } else if non_empty("session") {
                     if source == Some("instagram") {
                         Some("ig-user")
                     } else {
@@ -20930,6 +21359,40 @@ mod tests {
                     .expect("capture verify")
                     .verify
                     .push(body.clone());
+                let snapchat = body.get("source").and_then(Value::as_str) == Some("snapchat");
+                if snapchat {
+                    let cookies = body
+                        .pointer("/credentials/cookies")
+                        .and_then(Value::as_array)
+                        .filter(|cookies| !cookies.is_empty())
+                        .cloned();
+                    let Some(cookies) = cookies else {
+                        return Json(json!({
+                            "state": "error",
+                            "detail": "Snapchat cookies are missing",
+                        }));
+                    };
+                    let mut credentials = json!({
+                        "mode": "user",
+                        "cookies": cookies,
+                        "session_type": "web",
+                    });
+                    if let Some(user_agent) = body.pointer("/credentials/user_agent") {
+                        if !user_agent.is_null() {
+                            credentials["user_agent"] = user_agent.clone();
+                        }
+                    }
+                    if let Some(storage_state) = body.pointer("/credentials/storage_state") {
+                        if !storage_state.is_null() {
+                            credentials["storage_state"] = storage_state.clone();
+                        }
+                    }
+                    return Json(json!({
+                        "state": "connected",
+                        "detail": "Signed in to Snapchat",
+                        "credentials": credentials,
+                    }));
+                }
                 let discord = body.get("source").and_then(Value::as_str) == Some("discord");
                 if discord {
                     if body.get("captcha").and_then(Value::as_str) == Some("rejected-captcha") {
@@ -21028,10 +21491,52 @@ mod tests {
             }
         };
 
+        let send_sink = Arc::clone(&captured);
+        let send_route = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&send_sink);
+            async move {
+                let count = {
+                    let mut capture = sink.lock().expect("capture send");
+                    capture.sends.push(body);
+                    capture.sends.len()
+                };
+                Json(json!({
+                    "remote_message_id": format!("snap-message-{count}"),
+                    "timestamp": "2026-12-02T18:00:00Z",
+                }))
+            }
+        });
+
+        let direct_sink = Arc::clone(&captured);
+        let direct_route = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&direct_sink);
+            async move {
+                sink.lock()
+                    .expect("capture direct")
+                    .directs
+                    .push(body.clone());
+                let remote = body
+                    .get("remote_id")
+                    .or_else(|| body.get("username"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("snap-peer");
+                Json(json!({
+                    "chat": {
+                        "remote_id": remote,
+                        "title": "Snap Friend",
+                    },
+                    "created": true,
+                    "needs_send": false,
+                }))
+            }
+        });
+
         let app = Router::new()
             .route("/accounts/{id}/start", start_route)
             .route("/accounts/{id}/stop", post(|| async { StatusCode::OK }))
             .route("/accounts/{id}/logout", post(|| async { StatusCode::OK }))
+            .route("/accounts/{id}/send", send_route)
+            .route("/accounts/{id}/chats/direct", direct_route)
             .route(
                 "/accounts/{id}/login/start",
                 post(|Json(body): Json<Value>| async move {
@@ -21062,6 +21567,13 @@ mod tests {
                                 }))
                             }
                         }
+                        Some("snapchat") => Json(json!({
+                            "state": "browser_required",
+                            "detail": "Sign in to Snapchat in the browser.",
+                            "login_url": "https://accounts.snapchat.com/v2/login",
+                            "user_agent": "Mozilla/5.0 SnapWeb",
+                            "cookie_domains": ["accounts.snapchat.com", ".snapchat.com"],
+                        })),
                         Some("discord") => {
                             let username = body
                                 .pointer("/credentials/username")
@@ -32883,7 +33395,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sources_lists_all_seven_with_capabilities_and_requires_auth() {
+    async fn sources_lists_all_eight_with_capabilities_and_requires_auth() {
         let server = TestServer::new().await;
 
         let unauth = Request::builder()
@@ -32898,7 +33410,7 @@ mod tests {
         let (status, body) = server.json(get_request("/api/v1/sources", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let sources = body.as_array().expect("sources array");
-        assert_eq!(sources.len(), 7, "{body}");
+        assert_eq!(sources.len(), 8, "{body}");
         for id in [
             "whatsapp",
             "telegram",
@@ -32907,6 +33419,7 @@ mod tests {
             "matrix",
             "instagram",
             "facebook",
+            "snapchat",
         ] {
             let entry = sources
                 .iter()
@@ -32918,6 +33431,142 @@ mod tests {
             // Never leak anything secret in source metadata.
             assert!(!entry.to_string().contains("token_value"));
         }
+    }
+
+    #[tokio::test]
+    async fn snapchat_browser_login_persists_cookies_and_starts_bridge() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_snapchat_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "snap-login").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "snapchat", "credentials": {}}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["source"], "snapchat");
+        assert_eq!(created["display_name"], "Snapchat");
+        assert_eq!(created["status"], "connecting", "{created}");
+        assert_eq!(created["capabilities"]["text"], true);
+        assert_eq!(created["capabilities"]["media"], true);
+        assert_eq!(created["capabilities"]["replies"], true);
+        assert_eq!(created["capabilities"]["read_receipts"], false);
+        assert_eq!(created["capabilities"]["reactions"], false);
+        assert_eq!(created["capabilities"]["edits"], false);
+        assert_eq!(created["capabilities"]["native_polls"], false);
+        assert_eq!(created["capabilities"]["local_polls"], false);
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+        {
+            let captured = captured.lock().expect("capture");
+            let start = captured.start.as_ref().expect("start body");
+            assert_eq!(start["source"], "snapchat");
+            assert_eq!(start["credentials"], json!({}));
+            assert!(captured.verify.is_empty());
+        }
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "browser_required", "{body}");
+        assert_eq!(
+            body["login_url"], "https://accounts.snapchat.com/v2/login",
+            "{body}"
+        );
+        assert_eq!(body["detail"], "Sign in to Snapchat in the browser.");
+        assert_eq!(body["user_agent"], "Mozilla/5.0 SnapWeb", "{body}");
+        assert_eq!(
+            body["cookie_domains"],
+            json!(["accounts.snapchat.com", ".snapchat.com"]),
+            "{body}"
+        );
+
+        // Verify without cookies is rejected before calling the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({
+                    "cookies": "sc-main=abc; sc-aux=def",
+                    "user_agent": "Mozilla/5.0 SnapWeb",
+                    "storage_state": {"origins": []},
+                    "credentials_version": 99,
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+        assert_eq!(body["detail"], "Signed in to Snapchat");
+        assert!(body.get("credentials").is_none(), "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Snapchat)
+            .expect("stored credentials");
+        assert_eq!(stored["mode"], "user");
+        assert_eq!(stored["user_agent"], "Mozilla/5.0 SnapWeb");
+        assert_eq!(stored["session_type"], "web");
+        assert_eq!(stored["storage_state"]["origins"], json!([]));
+        assert!(stored.get("credentials_version").is_none(), "{stored}");
+        let cookies = stored["cookies"].as_array().expect("cookies");
+        assert_eq!(cookies.len(), 2);
+        assert_eq!(cookies[0]["name"], "sc-main");
+        assert_eq!(cookies[0]["value"], "abc");
+        assert_eq!(cookies[1]["name"], "sc-aux");
+        assert_eq!(cookies[1]["value"], "def");
+
+        let account = wait_for_account_status(&server, &token, account_id, "connected").await;
+        assert_eq!(account["remote_account_id"], "snap-user", "{account}");
+        let captured = captured.lock().expect("capture");
+        let verify = captured.verify.last().expect("verify body");
+        assert_eq!(verify["source"], "snapchat");
+        assert_eq!(verify["credentials"]["cookies"][0]["name"], "sc-main");
+        assert_eq!(verify["credentials"]["user_agent"], "Mozilla/5.0 SnapWeb");
+        assert_eq!(verify["cookies"][1]["value"], "def");
+        assert_eq!(verify["user_agent"], "Mozilla/5.0 SnapWeb");
+        assert_eq!(verify["storage_state"]["origins"], json!([]));
+        let start = captured.start.as_ref().expect("start body");
+        assert_eq!(start["credentials"]["cookies"][1]["value"], "def");
+        assert_eq!(start["credentials"]["user_agent"], "Mozilla/5.0 SnapWeb");
+        drop(captured);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/logout"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "disconnected", "{body}");
+        assert!(body["remote_account_id"].is_null(), "{body}");
+        assert!(storage
+            .read_account_credentials(account_id, Source::Snapchat)
+            .is_err());
     }
 
     async fn register_encrypted_unlocked(server: &TestServer, username: &str) -> (String, User) {
@@ -32932,6 +33581,253 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         (token, user)
+    }
+
+    #[tokio::test]
+    async fn snapchat_events_ingest_and_send_routes_to_snapchat_bridge() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_snapchat_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "snap-events").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "snapchat",
+                    "credentials": {
+                        "cookies": [{
+                            "name": "sc-main",
+                            "value": "abc",
+                            "domain": ".snapchat.com",
+                            "path": "/",
+                            "secure": true,
+                            "httpOnly": true,
+                            "sameSite": "Lax"
+                        }],
+                        "user_agent": "SnapWeb/1"
+                    }
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["status"], "connected", "{created}");
+        assert_eq!(created["remote_account_id"], "snap-user", "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+        let snap_bridge_token = server.state.config.bridge_token_snapchat.clone();
+
+        // Bridge token group is enforced for snapchat account events.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-wrong-token-1",
+                json!({"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"}),
+                &server.state.config.bridge_token_meta.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-chat-1",
+                json!({"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"}),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-msg-1",
+                json!({
+                    "chat": {"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"},
+                    "message": {
+                        "remote_id": "snap-remote-1",
+                        "sender_remote_id": "snap-peer",
+                        "sender_name": "Snap Friend",
+                        "timestamp": "2026-12-25T10:00:00Z",
+                        "direction": "incoming",
+                        "kind": "image",
+                        "view_once": true
+                    },
+                    "raw_metadata": {"view_once": true, "snap_media": "kept"}
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, chats) = server
+            .json(get_request("/api/v1/chats?source=snapchat", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chats}");
+        let chat_id = chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["title"] == "Snap Friend")
+            .and_then(|chat| chat["id"].as_str())
+            .expect("snapchat chat")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let message = &page["messages"][0];
+        assert_eq!(message["source"], "snapchat");
+        assert_eq!(message["view_once"], true);
+        assert_eq!(message["raw_metadata"]["snap_media"], "kept");
+
+        // Read stays local (no network receipt); mute reports unsupported
+        // without calling the bridge's no-op mute route.
+        let (status, _) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/read"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, muted) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"notification_level": "none"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{muted}");
+        assert_eq!(muted["mute_result"]["applied"], false, "{muted}");
+        assert_eq!(
+            muted["mute_result"]["reason"], "unsupported_source",
+            "{muted}"
+        );
+
+        // Account media upload works with the snapchat token group and media
+        // sends route through the snapchat bridge.
+        let (status, uploaded) = server
+            .json(upload_form(
+                &format!("/internal/accounts/{account_id}/media"),
+                &snap_bridge_token,
+                &tiny_png(),
+                "image/png",
+                Some("image"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+        let internal_media_id = uploaded["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .to_owned();
+        let (status, body) = server
+            .json(account_event_request(
+                "message_media",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-media-attach-1",
+                json!({
+                    "chat_remote_id": "snap-peer",
+                    "message_remote_id": "snap-remote-1",
+                    "media_id": internal_media_id
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hey snap"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["source"], "snapchat");
+        assert_eq!(sent["kind"], "text");
+        {
+            let captured = captured.lock().expect("capture");
+            assert_eq!(captured.sends.len(), 1);
+            assert_eq!(captured.sends[0]["kind"], "text");
+            assert_eq!(captured.sends[0]["text"], "hey snap");
+            assert_eq!(captured.sends[0]["remote_id"], "snap-peer");
+        }
+
+        let (status, media) = server
+            .json(upload_request("/api/v1/media", &token, &tiny_png(), false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{media}");
+        let media_id = media["media"]["id"].as_str().expect("media id").to_owned();
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"media_ids": [media_id]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["kind"], "image", "{sent}");
+        {
+            let captured = captured.lock().expect("capture");
+            assert_eq!(captured.sends.len(), 2);
+            assert_eq!(captured.sends[1]["kind"], "image");
+            assert_eq!(captured.sends[1]["media"]["kind"], "image");
+        }
+
+        // View-once sending stays WhatsApp-only; receiving is already generic.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"media_ids": [media_id], "view_once": true}),
+                Some(&token),
+            ))
+            .await;
+        assert!(status.is_client_error(), "{status}: {body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability", "{body}");
+
+        // Direct-chat start dispatches to the snapchat bridge.
+        let (status, direct) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct/start",
+                &json!({
+                    "source": "snapchat",
+                    "account_id": account_id,
+                    "username": "snap-friend"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{direct}");
+        assert_eq!(direct["chat"]["source"], "snapchat");
+        {
+            let captured = captured.lock().expect("capture");
+            assert_eq!(captured.directs.len(), 1);
+            assert_eq!(captured.directs[0]["username"], "snap-friend");
+        }
     }
 
     #[tokio::test]
@@ -46599,7 +47495,7 @@ mod tests {
 
         let (status, sources) = server.json(get_request("/api/v1/sources", &token)).await;
         assert_eq!(status, StatusCode::OK, "{sources}");
-        assert_eq!(sources.as_array().expect("sources").len(), 7);
+        assert_eq!(sources.as_array().expect("sources").len(), 8);
         assert!(!sources
             .as_array()
             .expect("sources")

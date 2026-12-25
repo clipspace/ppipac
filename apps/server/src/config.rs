@@ -40,6 +40,8 @@ pub struct Config {
     pub bridge_chat_url: String,
     /// Meta sources (Instagram, Facebook Messenger).
     pub bridge_meta_url: String,
+    /// Experimental Snapchat Web bridge.
+    pub bridge_snapchat_url: String,
     /// Public TikTok oEmbed endpoint used by `GET /api/v1/tiktok/oembed`.
     /// Fixed in production; tests override it with a loopback mock server.
     pub tiktok_oembed_url: String,
@@ -48,6 +50,7 @@ pub struct Config {
     /// token and vice versa.
     pub bridge_token_chat: String,
     pub bridge_token_meta: String,
+    pub bridge_token_snapchat: String,
     /// Bearer token for the local agent-notify CLI. Empty disables the route.
     pub agent_token: String,
     pub session_ttl_days: u32,
@@ -136,6 +139,10 @@ impl Config {
             .unwrap_or_else(|_| "http://127.0.0.1:3102".to_owned())
             .trim_end_matches('/')
             .to_owned();
+        let bridge_snapchat_url = env::var("BRIDGE_SNAPCHAT_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18103".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
         let tiktok_oembed_url = "https://www.tiktok.com/oembed".to_owned();
         let bridge_token = env::var("BRIDGE_TOKEN").unwrap_or_default();
         // Scoped tokens must be configured separately. Falling back to the
@@ -143,6 +150,7 @@ impl Config {
         // and defeat the token-group isolation in `bridge_group_for_token`.
         let bridge_token_chat = env::var("BRIDGE_TOKEN_CHAT").unwrap_or_default();
         let bridge_token_meta = env::var("BRIDGE_TOKEN_META").unwrap_or_default();
+        let bridge_token_snapchat = env::var("BRIDGE_TOKEN_SNAPCHAT").unwrap_or_default();
         let agent_token = env::var("AGENT_TOKEN").unwrap_or_default();
         if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token {
             anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN");
@@ -152,6 +160,15 @@ impl Config {
         }
         if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token_meta {
             anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN_META");
+        }
+        if !bridge_token_snapchat.is_empty() && bridge_token_snapchat == bridge_token {
+            anyhow::bail!("BRIDGE_TOKEN_SNAPCHAT must differ from BRIDGE_TOKEN");
+        }
+        if !bridge_token_snapchat.is_empty() && bridge_token_snapchat == bridge_token_chat {
+            anyhow::bail!("BRIDGE_TOKEN_SNAPCHAT must differ from BRIDGE_TOKEN_CHAT");
+        }
+        if !bridge_token_snapchat.is_empty() && bridge_token_snapchat == bridge_token_meta {
+            anyhow::bail!("BRIDGE_TOKEN_SNAPCHAT must differ from BRIDGE_TOKEN_META");
         }
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
@@ -221,6 +238,11 @@ impl Config {
                 "BRIDGE_TOKEN_META is empty; Instagram/Facebook bridge events will be rejected"
             );
         }
+        if bridge_token_snapchat.is_empty() {
+            tracing::warn!(
+                "BRIDGE_TOKEN_SNAPCHAT is empty; Snapchat bridge events will be rejected"
+            );
+        }
         if agent_token.is_empty() {
             tracing::warn!(
                 "AGENT_TOKEN is empty; /internal/agent/notify will reject requests until it is configured"
@@ -247,10 +269,12 @@ impl Config {
             bridge_url,
             bridge_chat_url,
             bridge_meta_url,
+            bridge_snapchat_url,
             tiktok_oembed_url,
             bridge_token,
             bridge_token_chat,
             bridge_token_meta,
+            bridge_token_snapchat,
             agent_token,
             session_ttl_days,
             unlock_idle_minutes,
@@ -352,10 +376,12 @@ impl Config {
             bridge_url: "http://127.0.0.1:3001".to_owned(),
             bridge_chat_url: "http://127.0.0.1:3101".to_owned(),
             bridge_meta_url: "http://127.0.0.1:3102".to_owned(),
+            bridge_snapchat_url: "http://127.0.0.1:18103".to_owned(),
             tiktok_oembed_url: "https://www.tiktok.com/oembed".to_owned(),
             bridge_token: "test-bridge-token".to_owned(),
             bridge_token_chat: "test-chat-token".to_owned(),
             bridge_token_meta: "test-meta-token".to_owned(),
+            bridge_token_snapchat: "test-snapchat-token".to_owned(),
             agent_token: "test-agent-token".to_owned(),
             session_ttl_days: 30,
             unlock_idle_minutes: 15,
@@ -399,9 +425,11 @@ impl fmt::Debug for Config {
             .field("bridge_url", &self.bridge_url)
             .field("bridge_chat_url", &self.bridge_chat_url)
             .field("bridge_meta_url", &self.bridge_meta_url)
+            .field("bridge_snapchat_url", &self.bridge_snapchat_url)
             .field("bridge_token", &"<redacted>")
             .field("bridge_token_chat", &"<redacted>")
             .field("bridge_token_meta", &"<redacted>")
+            .field("bridge_token_snapchat", &"<redacted>")
             .field("agent_token", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)

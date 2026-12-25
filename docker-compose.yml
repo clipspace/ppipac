@@ -20,9 +20,11 @@ services:
       BRIDGE_URL: http://bridge:3001
       BRIDGE_CHAT_URL: http://bridge-chat:3101
       BRIDGE_META_URL: http://bridge-meta:3102
+      BRIDGE_SNAPCHAT_URL: http://bridge-snapchat:18103
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
       BRIDGE_TOKEN_CHAT: ${BRIDGE_TOKEN_CHAT:?set BRIDGE_TOKEN_CHAT in .env}
       BRIDGE_TOKEN_META: ${BRIDGE_TOKEN_META:?set BRIDGE_TOKEN_META in .env}
+      BRIDGE_TOKEN_SNAPCHAT: ${BRIDGE_TOKEN_SNAPCHAT:?set BRIDGE_TOKEN_SNAPCHAT in .env}
       MAX_USERS: ${MAX_USERS:-0}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       UNLOCK_IDLE_MINUTES: ${UNLOCK_IDLE_MINUTES:-15}
@@ -125,6 +127,35 @@ services:
           "node",
           "-e",
           "fetch('http://127.0.0.1:3102/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  bridge-snapchat:
+    build:
+      context: services/snapchat-bridge
+      dockerfile: Dockerfile
+    environment:
+      BRIDGE_PORT: "18103"
+      BRIDGE_BIND_ADDR: 0.0.0.0
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN_SNAPCHAT:?set BRIDGE_TOKEN_SNAPCHAT in .env}
+      BRIDGE_LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+      INTERNAL_URL: http://server:8080
+      BRIDGE_ALLOWED_ORIGINS: http://server:8080
+      BRIDGE_ALLOW_LOOPBACK_SERVER_URLS: "0"
+      LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+    expose:
+      - "18103"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:18103/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
         ]
       interval: 15s
       timeout: 5s

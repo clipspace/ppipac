@@ -58,6 +58,7 @@ pub struct ActionServices<'a> {
     pub bridge: &'a BridgeClient,
     pub bridge_chat: &'a BridgeClient,
     pub bridge_meta: &'a BridgeClient,
+    pub bridge_snapchat: &'a BridgeClient,
     /// Historical imports/backfills still run local rule actions (labels,
     /// archives, local mute) but must not mutate the live network account.
     pub allow_network_mute: bool,
@@ -73,6 +74,7 @@ impl<'a> ActionServices<'a> {
             bridge: &state.bridge,
             bridge_chat: &state.bridge_chat,
             bridge_meta: &state.bridge_meta,
+            bridge_snapchat: &state.bridge_snapchat,
             allow_network_mute: true,
         }
     }
@@ -91,6 +93,7 @@ impl<'a> ActionServices<'a> {
             Source::Whatsapp => self.bridge,
             Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => self.bridge_chat,
             Source::Instagram | Source::Facebook => self.bridge_meta,
+            Source::Snapchat => self.bridge_snapchat,
             // SMS and local rooms never route through a bridge.
             Source::Sms | Source::Local => self.bridge_chat,
         }
@@ -1076,6 +1079,7 @@ pub struct OwnedServices {
     bridge: BridgeClient,
     bridge_chat: BridgeClient,
     bridge_meta: BridgeClient,
+    bridge_snapchat: BridgeClient,
 }
 
 impl OwnedServices {
@@ -1087,6 +1091,7 @@ impl OwnedServices {
         bridge: BridgeClient,
         bridge_chat: BridgeClient,
         bridge_meta: BridgeClient,
+        bridge_snapchat: BridgeClient,
     ) -> Self {
         Self {
             db,
@@ -1095,6 +1100,7 @@ impl OwnedServices {
             bridge,
             bridge_chat,
             bridge_meta,
+            bridge_snapchat,
         }
     }
 
@@ -1106,6 +1112,7 @@ impl OwnedServices {
             bridge: &self.bridge,
             bridge_chat: &self.bridge_chat,
             bridge_meta: &self.bridge_meta,
+            bridge_snapchat: &self.bridge_snapchat,
             allow_network_mute: true,
         }
     }

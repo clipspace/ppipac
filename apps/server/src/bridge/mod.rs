@@ -148,6 +148,14 @@ pub struct AccountLoginVerifyRequest {
     /// Token solved in the app's browser; relayed once and never stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captcha: Option<String>,
+    /// Browser cookies submitted during an interactive web sign-in. Mirrored
+    /// from `credentials.cookies` for bridges that read the top-level field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_state: Option<Value>,
 }
 
 /// A captcha the app has to solve in its own browser. `rqdata` and `rqtoken`
@@ -182,6 +190,19 @@ pub struct AccountLoginResult {
     /// Masked delivery target (e.g. `j***@gmail.com`), never a full address.
     #[serde(default)]
     pub destination: Option<String>,
+    /// Present when `state == "browser_required"` for WebView/browser-assisted
+    /// sign-in (Snapchat): the URL the app should open.
+    #[serde(default)]
+    pub login_url: Option<String>,
+    /// Browser user agent the WebView should present (Snapchat login/start).
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    /// Cookie domains the WebView should harvest after sign-in.
+    #[serde(default)]
+    pub cookie_domains: Option<Vec<String>>,
+    /// Stable machine outcome code (for example `login_rejected`).
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 /// `POST /accounts/{id}/login/qr` body. The bridge only mints a code for the
@@ -1732,7 +1753,7 @@ fn parse_mute_response(text: &str, mode: NotificationLevel) -> MuteResult {
 
 /// Best-effort propagation of a chat's notification level to the bridge that
 /// owns it. Sources without a bridge mute API (SMS, local, Facebook Graph,
-/// and non-WhatsApp chats with no account) report `unsupported_source`
+/// Snapchat, and non-WhatsApp chats with no account) report `unsupported_source`
 /// immediately without any network call. Transport or HTTP failures return
 /// `applied: false, reason: "bridge_error"`; the local level is already stored
 /// by the caller and must never be rolled back.
@@ -1748,7 +1769,7 @@ pub async fn propagate_chat_mute(
         return MuteResult::local("unsupported_source");
     };
     let result = match chat.source {
-        Source::Sms | Source::Local | Source::Facebook => {
+        Source::Sms | Source::Local | Source::Facebook | Source::Snapchat => {
             return MuteResult::local("unsupported_source")
         }
         Source::Whatsapp => match chat.account_id {

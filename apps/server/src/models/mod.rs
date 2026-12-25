@@ -150,6 +150,7 @@ wire_enum!(Source {
     Matrix => "matrix",
     Instagram => "instagram",
     Facebook => "facebook",
+    Snapchat => "snapchat",
     // The account's Android phone is the SMS gateway. Never advertised as a
     // bridge source in `Source::ALL`: it has no bridge account, just a device
     // token and a queue of SMS commands stored per user.
@@ -1115,7 +1116,7 @@ impl Capabilities {
 impl Source {
     /// Bridge sources advertised by `/sources`. `Local` is intentionally not
     /// in this list: it has no bridge account, credentials or connection.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Whatsapp,
         Self::Telegram,
         Self::Discord,
@@ -1123,6 +1124,7 @@ impl Source {
         Self::Matrix,
         Self::Instagram,
         Self::Facebook,
+        Self::Snapchat,
     ];
 
     #[must_use]
@@ -1135,6 +1137,7 @@ impl Source {
             Self::Matrix => "Matrix",
             Self::Instagram => "Instagram",
             Self::Facebook => "Facebook Messenger",
+            Self::Snapchat => "Snapchat",
             Self::Sms => "SMS",
             Self::Local => "ppipac",
         }
@@ -1150,6 +1153,7 @@ impl Source {
             Self::Matrix => "https://ppipac.dev/docs/bridges#matrix",
             Self::Instagram => "https://ppipac.dev/docs/bridges#instagram",
             Self::Facebook => "https://ppipac.dev/docs/bridges#facebook",
+            Self::Snapchat => "https://ppipac.dev/docs/bridges#snapchat",
             Self::Sms => "https://ppipac.dev/docs/sms",
             Self::Local => "",
         }
@@ -1203,6 +1207,28 @@ impl Source {
                 private_reply: false,
                 ..Capabilities::FULL
             },
+            // Experimental Snapchat Web bridge. Default is no read receipts
+            // or viewing; reactions, edits, polls and attachments stay off.
+            // Quote replies and media travel; view-once snaps are received
+            // generically, while sending view-once stays WhatsApp-only.
+            Self::Snapchat => Capabilities {
+                attachments: false,
+                reactions: false,
+                threads: false,
+                edits: false,
+                deletes: false,
+                native_polls: false,
+                native_poll_create: false,
+                local_polls: false,
+                read_receipts: false,
+                typing: false,
+                presence: false,
+                voice: false,
+                stickers: false,
+                mentions: false,
+                private_reply: false,
+                ..Capabilities::FULL
+            },
             // SMS is plain text handled by the phone gateway: no MMS/RCS,
             // reactions, replies, edits, receipts, typing or polls.
             Self::Sms => Capabilities::TEXT_ONLY,
@@ -1235,6 +1261,7 @@ impl Source {
             Self::Matrix => &MATRIX_CREDENTIALS,
             Self::Instagram => &INSTAGRAM_CREDENTIALS,
             Self::Facebook => &FACEBOOK_CREDENTIALS,
+            Self::Snapchat => &SNAPCHAT_CREDENTIALS,
             Self::Sms => &[],
             Self::Local => &[],
         }
@@ -1446,6 +1473,42 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 5] = [
         secret: true,
         help: Some("Token with instagram_manage_messages."),
         when: Some("bot"),
+    },
+];
+
+// Snapchat signs in through the WebView/browser flow; these fields are
+// optional so an account can be created empty and finished by
+// `POST /accounts/{id}/login/*`. Cookies are a JSON array of cookie objects
+// (or a plain name->value map), stored encrypted and never logged.
+const SNAPCHAT_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "cookies",
+        label: "Cookies",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some(
+            "Cookies from a signed-in Snapchat web session; normally filled by the in-app browser.",
+        ),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "user_agent",
+        label: "Browser user agent",
+        kind: "string",
+        required: false,
+        secret: false,
+        help: Some("User agent of the browser that produced the cookies."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "storage_state",
+        label: "Browser storage state",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Optional saved browser storage state for the bridge."),
+        when: Some("user"),
     },
 ];
 
@@ -1990,17 +2053,21 @@ mod tests {
 
     #[test]
     fn sources_advertise_a_capability_matrix() {
-        assert_eq!(Source::ALL.len(), 7);
+        assert_eq!(Source::ALL.len(), 8);
         for source in Source::ALL {
             let capabilities = source.capabilities();
             assert!(capabilities.text, "{source:?} must support text");
-            assert!(
+            assert_eq!(
                 capabilities.local_polls,
-                "every beta source gets local polls"
+                !matches!(source, Source::Snapchat),
+                "local poll matrix for {source:?}"
             );
             assert_eq!(
                 capabilities.native_polls,
-                !matches!(source, Source::Slack | Source::Instagram | Source::Facebook),
+                !matches!(
+                    source,
+                    Source::Slack | Source::Instagram | Source::Facebook | Source::Snapchat
+                ),
                 "native poll matrix for {source:?}"
             );
             // Voting as the account is a WhatsApp-only capability: the linked
@@ -2034,6 +2101,13 @@ mod tests {
         assert!(!Source::Instagram.capabilities().mentions);
         assert!(!Source::Facebook.capabilities().mentions);
         assert!(!Source::Local.capabilities().private_reply);
+        let snapchat = Source::Snapchat.capabilities();
+        assert!(snapchat.text && snapchat.media && snapchat.replies);
+        assert!(!snapchat.read_receipts && !snapchat.typing && !snapchat.presence);
+        assert!(!snapchat.reactions && !snapchat.edits && !snapchat.deletes);
+        assert!(!snapchat.native_polls && !snapchat.local_polls && !snapchat.stickers);
+        assert!(!snapchat.attachments && !snapchat.private_reply);
+        assert_eq!(Source::Snapchat.label(), "Snapchat");
     }
 
     #[test]
