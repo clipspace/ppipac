@@ -23,6 +23,11 @@ import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
 import { canReplyPrivately } from "@/lib/private-reply";
 import {
+  canEditMessage,
+  hasOverflowActions,
+  primaryMessageActions,
+} from "@/lib/message-actions";
+import {
   canReactToMessage,
   ownReactionEmoji,
   quickReactionsFor,
@@ -288,12 +293,7 @@ export function MessageActionsSheet({
     active.direction === "outgoing" &&
     active.status === "failed" &&
     (canRetryMessage(active) || retryable);
-  const canEdit =
-    supports(capabilities, "edits") &&
-    active.direction === "outgoing" &&
-    active.kind === "text" &&
-    Boolean(active.text) &&
-    !active.deleted;
+  const canEdit = canEditMessage(capabilities, active);
   const canReveal = active.deleted && !active.text && !active.media;
   const canDelete = supports(capabilities, "deletes");
   // A tombstone can still be hidden for me; deleting it for everyone again
@@ -306,8 +306,12 @@ export function MessageActionsSheet({
   const quickReactions = quickReactionsFor(source, genZ, customPalette);
   const ownReaction = ownReactionEmoji(active.reactions, userId);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
-  const canMore =
-    canThread || canEdit || canReveal || (Boolean(onRemind) && !active.deleted);
+  const canMore = hasOverflowActions({
+    canThread,
+    canReveal,
+    canRemind: Boolean(onRemind) && !active.deleted,
+  });
+  const overflowOpen = moreOpen && canMore;
 
   async function copy() {
     if (active?.text) {
@@ -527,74 +531,114 @@ export function MessageActionsSheet({
           </>
         ) : null}
 
-        {canRetry ? (
-          <ActionRow
-            icon="retry"
-            label={t("common.tryAgain")}
-            index={0}
-            onPress={() => {
-              if (busy) return;
-              void onRetry?.(active);
-              onClose();
-            }}
-          />
-        ) : null}
+        {primaryMessageActions({
+          retry: canRetry,
+          reply: canReply,
+          privateReply: canPrivateReply,
+          copy: Boolean(active.text),
+          edit: canEdit,
+          star: Boolean(onStar),
+          more: canMore,
+        }).map((action) => {
+          switch (action) {
+            case "retry":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="retry"
+                  label={t("common.tryAgain")}
+                  index={0}
+                  onPress={() => {
+                    if (busy) return;
+                    void onRetry?.(active);
+                    onClose();
+                  }}
+                />
+              );
+            case "reply":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="reply"
+                  label={t("chat.action.reply")}
+                  index={0}
+                  onPress={() => {
+                    onReply(active);
+                    onClose();
+                  }}
+                />
+              );
+            case "privateReply":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="chat"
+                  label={t("chat.replyPrivately")}
+                  index={1}
+                  onPress={() => {
+                    if (busy) return;
+                    void onReplyPrivately?.(active);
+                    onClose();
+                  }}
+                />
+              );
+            case "copy":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="copy"
+                  label={t("chat.action.copy")}
+                  index={1}
+                  onPress={() => void copy()}
+                />
+              );
+            case "edit":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="edit"
+                  label={t("chat.action.edit")}
+                  index={2}
+                  onPress={() => {
+                    onEdit(active);
+                    onClose();
+                  }}
+                />
+              );
+            case "star":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="star"
+                  label={
+                    active.starred
+                      ? t("chat.action.saved")
+                      : t("chat.action.save")
+                  }
+                  index={2}
+                  onPress={() => void star()}
+                />
+              );
+            case "more":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="more"
+                  label={
+                    overflowOpen
+                      ? t("chat.action.less")
+                      : t("chat.action.more")
+                  }
+                  index={3}
+                  onPress={() => setMoreOpen((open) => !open)}
+                />
+              );
+            default:
+              return null;
+          }
+        })}
 
-        {canReply ? (
-          <ActionRow
-            icon="reply"
-            label={t("chat.action.reply")}
-            index={0}
-            onPress={() => {
-              onReply(active);
-              onClose();
-            }}
-          />
-        ) : null}
-
-        {canPrivateReply ? (
-          <ActionRow
-            icon="chat"
-            label={t("chat.replyPrivately")}
-            index={1}
-            onPress={() => {
-              if (busy) return;
-              void onReplyPrivately?.(active);
-              onClose();
-            }}
-          />
-        ) : null}
-
-        {active.text ? (
-          <ActionRow
-            icon="copy"
-            label={t("chat.action.copy")}
-            index={1}
-            onPress={() => void copy()}
-          />
-        ) : null}
-
-        {onStar ? (
-          <ActionRow
-            icon="star"
-            label={
-              active.starred ? t("chat.action.saved") : t("chat.action.save")
-            }
-            index={2}
-            onPress={() => void star()}
-          />
-        ) : null}
-
-        {canMore ? (
-          <ActionRow
-            icon="more"
-            label={moreOpen ? t("chat.action.less") : t("chat.action.more")}
-            index={3}
-            onPress={() => setMoreOpen((open) => !open)}
-          />
-        ) : null}
-
-        {moreOpen ? (
+        {overflowOpen ? (
           <>
             {canThread ? (
               <ActionRow
@@ -607,22 +651,11 @@ export function MessageActionsSheet({
                 }}
               />
             ) : null}
-            {canEdit ? (
-              <ActionRow
-                icon="edit"
-                label={t("chat.action.edit")}
-                index={5}
-                onPress={() => {
-                  onEdit(active);
-                  onClose();
-                }}
-              />
-            ) : null}
             {onRemind && !active.deleted ? (
               <ActionRow
                 icon="bell"
                 label={t("chat.action.remind")}
-                index={6}
+                index={5}
                 onPress={() => {
                   onRemind(active);
                   onClose();
@@ -633,7 +666,7 @@ export function MessageActionsSheet({
               <ActionRow
                 icon="eye"
                 label={busy ? t("chat.action.revealing") : t("chat.reveal")}
-                index={7}
+                index={6}
                 onPress={() => void reveal()}
               />
             ) : null}
